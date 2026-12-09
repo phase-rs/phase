@@ -1961,6 +1961,7 @@ export interface SerializedAbility {
 
 export type ChooseFromZoneConstraint =
   | { type: "DistinctCardTypes"; categories: string[] }
+  | { type: "SharesQualities"; qualities: string[]; relation: SharedQualityRelation }
   | { type: "TotalManaValue"; comparator: string; value: number };
 
 // Mirrors Rust `SharedQualityRelation` (relation among the chosen cards).
@@ -2848,12 +2849,13 @@ export type TargetSelectionConstraint =
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }
-  // CR 202.3 + CR 601.2c: the chosen target set's combined mana value must satisfy
+  // CR 202.3 + CR 601.2c: the chosen target set's property total must satisfy
   // `comparator` against `value`. `value` is an engine `QuantityExpr` (internally
   // tagged); the frontend never evaluates it — legality is delivered via
   // `current_legal_targets` — so the value shape is left structural.
   | {
-      type: "TotalManaValue";
+      type: "Total";
+      property: "Power" | "Toughness" | "ManaValue" | { ManaSymbolCount: ManaColor };
       comparator: "GT" | "LT" | "GE" | "LE" | "EQ" | "NE";
       value: { type: string; [key: string]: unknown };
     };

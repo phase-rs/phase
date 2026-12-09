@@ -379,7 +379,7 @@ fn cards_exiled_this_turn_for_context(state: &GameState, ctx: &QuantityContext) 
 /// non-object population feed characteristic extraction without smuggling
 /// history into `TargetFilter` (which is object/zone-oriented and is consumed by
 /// targeting legality, the layer system, and combat).
-enum CharacteristicView<'a> {
+pub(super) enum CharacteristicView<'a> {
     Object(&'a crate::game::game_object::GameObject),
     Lki(&'a crate::types::game_state::LKISnapshot),
     AttackDeclaration(Box<crate::types::game_state::AttackDeclarationRecord>),
@@ -430,7 +430,7 @@ impl<'a> CharacteristicView<'a> {
     /// Reads the characteristic supplied by this population member. In
     /// particular, an attack declaration record must not be re-resolved through
     /// the live object: Pack Tactics is defined by the declaration event.
-    fn property_value(&self, property: ObjectProperty) -> Option<i32> {
+    pub(super) fn property_value(&self, property: ObjectProperty) -> Option<i32> {
         match (self, property) {
             (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power,
             (CharacteristicView::Object(obj), ObjectProperty::Toughness) => obj.toughness,
@@ -1589,7 +1589,7 @@ fn duration_is_cast_stable_for_pre_cast(duration: &Duration) -> bool {
 
 fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionConstraint) -> bool {
     match constraint {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => {
+        TargetSelectionConstraint::Total { value, .. } => {
             quantity_is_cast_stable_for_pre_cast(value)
         }
         TargetSelectionConstraint::DifferentTargetPlayers
@@ -12078,7 +12078,8 @@ mod tests {
         };
         definition
             .target_constraints
-            .push(TargetSelectionConstraint::TotalManaValue {
+            .push(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: graveyard_count.clone(),
             });

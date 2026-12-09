@@ -2381,7 +2381,7 @@ pub(super) const UNENFORCED_AGGREGATE_RESOLUTION_SELECTION_GAP: &str =
 /// CR 608.2d + CR 202.3 + CR 115.1: refuse a resolution-timed `ChangeZone`
 /// selection whose aggregate budget constraint has no enforcement channel.
 ///
-/// The constraint is AGGREGATE: `TargetSelectionConstraint::TotalManaValue`
+/// The constraint is AGGREGATE: `TargetSelectionConstraint::Total`
 /// bounds the COMBINED mana value (CR 202.3) of the whole chosen set, so it can
 /// never be folded into the per-card filter the resolution prompt is built from.
 /// Its only ENFORCEMENT site is
@@ -2430,7 +2430,7 @@ pub(super) fn refuse_unenforced_aggregate_resolution_selection(def: &mut Ability
                 matches!(node.target_choice_timing, TargetChoiceTiming::Resolution)
                     && matches!(&*node.effect, Effect::ChangeZone { .. })
                     && node.target_constraints.iter().any(|constraint| {
-                        matches!(constraint, TargetSelectionConstraint::TotalManaValue { .. })
+                        matches!(constraint, TargetSelectionConstraint::Total { .. })
                     });
             if aggregate_budget_selection {
                 let fragment = node.description.clone().unwrap_or_else(|| {
@@ -10476,44 +10476,49 @@ pub(super) fn parse_same_zone_owner_target_constraint(
         })
 }
 
-/// CR 202.3 + CR 115.1: Detect a "with total mana value <N|X> or less" target-set
-/// constraint anywhere in the clause and build the typed
-/// `TargetSelectionConstraint::TotalManaValue`. Literal numbers stay fixed;
-/// X remains a variable placeholder for the where-X form (Ancient Brass Dragon)
-/// so `apply_where_x_*` later rebinds it to the die-result `EventContextAmount`.
-///
-/// Target side accepts only the "or less" (LE) comparator — see
-/// `validate_target_constraints` / the parser strip in `oracle_effect/mod.rs`
-/// for why GE is never emitted for targeting.
-pub(super) fn parse_total_mana_value_target_constraint(
-    text: &str,
-) -> Option<TargetSelectionConstraint> {
-    let lower = text.to_lowercase();
-    let (_, (value, comparator), _) =
-        nom_primitives::scan_preceded(lower.as_str(), total_mana_value_bound)?;
-    if comparator != Comparator::LE {
-        return None;
-    }
-    Some(TargetSelectionConstraint::TotalManaValue {
+/// CR 601.2c: attach the set-wide bound to the declaration. Variable
+/// quantities also participate in the normal where-X binding pass.
+pub(super) fn parse_total_target_constraint(text: &str) -> Option<TargetSelectionConstraint> {
+    let lower = text.to_ascii_lowercase();
+    let (_, (property, value), _) = scan_total_target_bound(&lower)?;
+    Some(TargetSelectionConstraint::Total {
+        property,
         comparator: Comparator::LE,
         value,
     })
 }
 
-/// "with total mana value <N|X> or less/greater": the bound shared by the
-/// TotalManaValue detector and the TargetOnly fallback's exemption.
-fn total_mana_value_bound(input: &str) -> OracleResult<'_, (QuantityExpr, Comparator)> {
+fn total_target_bound(input: &str) -> OracleResult<'_, (ObjectProperty, QuantityExpr)> {
     preceded(
-        tag("with total mana value "),
+        tag("with total "),
         (
-            nom_quantity::parse_quantity_expr_number,
             alt((
-                value(Comparator::LE, tag(" or less")),
-                value(Comparator::GE, tag(" or greater")),
+                value(ObjectProperty::ManaValue, tag("mana value ")),
+                value(ObjectProperty::Power, tag("power ")),
             )),
+            terminated(nom_quantity::parse_quantity_expr_number, tag(" or less")),
         ),
     )
     .parse(input)
+}
+
+fn scan_total_target_bound(lower: &str) -> Option<(&str, (ObjectProperty, QuantityExpr), &str)> {
+    let (before, (property, value), after) =
+        nom_primitives::scan_preceded(lower, total_target_bound)?;
+    // CR 601.2c + CR 608.2d: signed totals are supported for declared
+    // targets. A descriptor-only power budget needs a resolution choice.
+    if property == ObjectProperty::Power && !nom_primitives::scan_contains(before, "target ") {
+        return None;
+    }
+    Some((before, (property, value), after))
+}
+
+pub(super) fn strip_total_target_phrase(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (before, _, rest) = scan_total_target_bound(&lower)?;
+    let before = text[..before.len()].trim_end();
+    let after = text[lower.len() - rest.len()..].trim_start();
+    Some(format!("{before} {after}").trim().to_string())
 }
 
 /// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
@@ -10525,15 +10530,7 @@ pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
         value((), tag(CONTROLLED_BY_DIFFERENT_PLAYERS)),
         value((), tag(CONTROLLED_BY_SAME_PLAYER)),
         value((), preceded(tag(" "), tag(SAME_ZONE_OWNER_GRAVEYARD))),
-        value(
-            (),
-            preceded(
-                tag(" "),
-                verify(total_mana_value_bound, |(_, comparator)| {
-                    *comparator == Comparator::LE
-                }),
-            ),
-        ),
+        value((), preceded(tag(" "), total_target_bound)),
     ))
     .parse(lower.as_str());
     matches!(constraint, Ok((rest, ())) if super::imperative::terminal_punctuation_only(rest))
@@ -11080,11 +11077,23 @@ pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTa
     }
 
     let verb_end = lower.find(' ').map(|i| i + 1).unwrap_or(0);
-    let (verb_tp, after_verb_tp) = tp.split_at(verb_end);
-
-    let (rest, spec) = strip_leading_quantifier(after_verb_tp.original);
+    let (_, after_verb_tp) = tp.split_at(verb_end);
+    let quantity_head = if tag::<_, _, OracleError<'_>>("return ")
+        .parse(lower.as_str())
+        .is_ok()
+    {
+        strip_leading_return_destination_ext(after_verb_tp.original).0
+    } else {
+        after_verb_tp.original
+    };
+    let prefix_len = if quantity_head.len() == after_verb_tp.original.len() {
+        verb_end
+    } else {
+        text.trim_end().len() - quantity_head.len()
+    };
+    let (rest, spec) = strip_leading_quantifier(quantity_head);
     match spec {
-        Some(spec) => (format!("{}{}", verb_tp.original, rest), Some(spec)),
+        Some(spec) => (format!("{}{rest}", &text[..prefix_len]), Some(spec)),
         None => (text.to_string(), None),
     }
 }
@@ -11620,12 +11629,31 @@ pub(super) fn strip_leading_return_destination_ext(
     text: &str,
 ) -> (&str, Option<ReturnDestination>) {
     let lower = text.to_lowercase();
-    if let Ok((rest, dest)) = parse_leading_return_destination(lower.as_str()) {
+    let destination_text = fronted_return_origin(&lower);
+    if let Ok((rest, dest)) = parse_leading_return_destination(destination_text) {
         let consumed = lower.len() - rest.len();
         return (text[consumed..].trim(), Some(dest));
     }
 
     (text, None)
+}
+
+/// CR 400.1: preserve the controller's source pile when the return grammar
+/// puts it before the destination and the card description.
+fn fronted_return_origin(input: &str) -> &str {
+    if tag::<_, _, OracleError<'_>>("from your ")
+        .parse(input)
+        .is_err()
+    {
+        return input;
+    }
+    crate::parser::oracle_target::parse_zone_suffix(input)
+        .filter(|(props, _, _)| {
+            props
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::InZone { .. }))
+        })
+        .map_or(input, |(_, _, consumed)| input[consumed..].trim_start())
 }
 
 fn parse_leading_return_destination(input: &str) -> OracleResult<'_, ReturnDestination> {
@@ -15906,7 +15934,7 @@ fn apply_where_x_to_target_constraint(
     where_x: WhereXBinding<'_>,
     unbound: &mut Option<String>,
 ) {
-    if let TargetSelectionConstraint::TotalManaValue { value, .. } = constraint {
+    if let TargetSelectionConstraint::Total { value, .. } = constraint {
         bind_where_x_quantity(value, where_x, unbound);
     }
 }
@@ -20383,7 +20411,8 @@ mod where_x_tests {
         use crate::types::ability::Comparator;
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
-        let mut constraint = TargetSelectionConstraint::TotalManaValue {
+        let mut constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Variable { name: "X".into() },
@@ -20401,7 +20430,8 @@ mod where_x_tests {
         );
         assert_eq!(
             constraint,
-            TargetSelectionConstraint::TotalManaValue {
+            TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
@@ -20411,15 +20441,16 @@ mod where_x_tests {
     }
 
     #[test]
-    fn parse_total_mana_value_target_constraint_preserves_fixed_cap() {
+    fn parse_total_target_constraint_preserves_fixed_cap() {
         use crate::types::ability::Comparator;
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
         assert_eq!(
-            super::parse_total_mana_value_target_constraint(
+            super::parse_total_target_constraint(
                 "target creature cards with total mana value 6 or less from graveyards"
             ),
-            Some(TargetSelectionConstraint::TotalManaValue {
+            Some(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: QuantityExpr::Fixed { value: 6 },
             })

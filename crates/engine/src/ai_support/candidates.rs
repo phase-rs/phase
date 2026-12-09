@@ -1710,33 +1710,68 @@ pub fn candidate_actions_broad_with_probe(
             constraint,
             ..
         } => {
-            let sizes = if *up_to {
-                (0..=*count).collect()
-            } else {
-                vec![*count]
-            };
-            bounded_combinations_for_sizes(
-                cards,
-                sizes,
-                SELECTION_POOL_CAP,
-                SELECTION_CANDIDATE_CAP,
-            )
-            .into_iter()
-            .filter(|combo| {
+            let legal = |combo: &[ObjectId]| {
                 crate::game::effects::choose_from_zone::selection_satisfies_constraint(
                     state,
                     combo,
                     constraint.as_ref(),
                 )
-            })
-            .map(|combo| {
-                candidate(
-                    GameAction::SelectCards { cards: combo },
-                    TacticalClass::Selection,
-                    Some(*player),
-                )
-            })
-            .collect()
+            };
+            let sizes = if *up_to {
+                (0..=*count).collect()
+            } else {
+                vec![*count]
+            };
+            let mut selections = bounded_combinations_for_sizes(
+                cards,
+                sizes,
+                SELECTION_POOL_CAP,
+                SELECTION_CANDIDATE_CAP,
+            );
+            selections.retain(|combo| legal(combo));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+                ..
+            }) = constraint
+            {
+                // The bounded combination pool can be entirely one name.
+                // Grow a legal set across the full pool before applying the output cap.
+                let mut maximal = Vec::new();
+                for &card in cards.iter() {
+                    if maximal.len() == *count {
+                        break;
+                    }
+                    maximal.push(card);
+                    if !legal(&maximal) {
+                        maximal.pop();
+                    }
+                }
+                if (*up_to || maximal.len() == *count) && !selections.contains(&maximal) {
+                    selections.insert(0, maximal);
+                }
+                if *up_to && *count > 0 {
+                    for &card in cards.iter() {
+                        if selections.len() >= SELECTION_CANDIDATE_CAP {
+                            break;
+                        }
+                        let singleton = vec![card];
+                        if !selections.contains(&singleton) && legal(&singleton) {
+                            selections.push(singleton);
+                        }
+                    }
+                }
+                selections.truncate(SELECTION_CANDIDATE_CAP);
+            }
+            selections
+                .into_iter()
+                .map(|combo| {
+                    candidate(
+                        GameAction::SelectCards { cards: combo },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .collect()
         }
         // CR 701.4a: behold picks exactly one beholdable object. Each candidate is
         // a single-object `SelectCards`. The choice is rational-neutral for the

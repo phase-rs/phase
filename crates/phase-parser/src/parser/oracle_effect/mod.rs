@@ -194,10 +194,7 @@ use self::imperative::{
     lower_zone_counter_ast, parse_imperative_family_ast, parse_shuffle_ast, try_parse_amass,
 };
 use self::search::parse_search_filter;
-use self::search::{
-    classify_search_zone_list, parse_search_library_details, parse_seek_details,
-    parse_total_mana_value_comparator,
-};
+use self::search::{classify_search_zone_list, parse_search_library_details, parse_seek_details};
 use self::sequence::SearchResultReferent;
 use self::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, continuation_absorbs_current,
@@ -62338,8 +62335,8 @@ fn try_parse_put_zone_change_parts(
             // suffix, breaking the contiguous "<type> cards from graveyards"
             // parse that `parse_zone_suffix_nom` needs. Strip it here so the
             // remaining text is contiguous; the cap itself is recovered as a
-            // `TargetSelectionConstraint::TotalManaValue` on the lowering path
-            // (see `parse_total_mana_value_target_constraint` in `lower.rs`).
+            // `TargetSelectionConstraint::Total` on the lowering path
+            // (see `parse_total_target_constraint` in `lower.rs`).
             let stripped_mv = strip_total_mana_value_target_phrase(target_text);
             let target_text: &str = stripped_mv.as_deref().unwrap_or(target_text);
             // CR 400.7 + CR 110.2a: Mass put-onto-battlefield text moves every
@@ -62742,28 +62739,9 @@ fn strip_put_resolution_choice_quantifier(target_text: &str) -> (&str, Option<Mu
 /// set is only monotonic-safe for LE (mana value is non-negative), so the
 /// target-side parser never emits GE (no GE target card exists). The matched
 /// comparator value is discarded — the cap is recovered as a typed
-/// `TargetSelectionConstraint::TotalManaValue` on the lowering path.
+/// `TargetSelectionConstraint::Total` on the lowering path.
 fn strip_total_mana_value_target_phrase(target_text: &str) -> Option<String> {
-    let lower = target_text.to_ascii_lowercase();
-    let (before, (comparator, _value), rest) =
-        nom_primitives::scan_preceded(lower.as_str(), |input| {
-            preceded(
-                tag::<_, _, OracleError<'_>>("with total mana value "),
-                parse_total_mana_value_comparator,
-            )
-            .parse(input)
-        })?;
-    if comparator != Comparator::LE {
-        return None;
-    }
-    // Slice the original-case text using the byte offsets from the (length-
-    // preserving, ASCII) lowercase scan: everything before the phrase plus
-    // everything after it.
-    let before_len = before.len();
-    let after_start = lower.len() - rest.len();
-    let before_orig = target_text[..before_len].trim_end();
-    let after_orig = target_text[after_start..].trim_start();
-    Some(format!("{before_orig} {after_orig}").trim().to_string())
+    lower::strip_total_target_phrase(target_text)
 }
 
 fn parse_up_to_one_target_prefix(input: &str) -> bool {

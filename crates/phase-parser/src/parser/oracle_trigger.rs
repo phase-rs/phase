@@ -874,7 +874,7 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
     }
     for constraint in &def.target_constraints {
         match constraint {
-            TargetSelectionConstraint::TotalManaValue { value, .. } => {
+            TargetSelectionConstraint::Total { value, .. } => {
                 if value.contains_x() {
                     return true;
                 }
@@ -934,7 +934,7 @@ fn rewrite_cost_x_in_ability(def: &mut crate::types::ability::AbilityDefinition)
         });
     }
     for constraint in def.target_constraints.iter_mut() {
-        if let TargetSelectionConstraint::TotalManaValue { value, .. } = constraint {
+        if let TargetSelectionConstraint::Total { value, .. } = constraint {
             rewrite_variable_x_to_cost_x_paid(value);
         }
     }

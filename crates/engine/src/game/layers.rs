@@ -168,8 +168,8 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 /// 2. it comes from a printed static definition (`def_index`), not a resolved
 ///    transient: CR 400.7 makes a source that changed zones a new object, so a
 ///    resolved effect must not write into it (CR 611.2c);
-/// 3. for a characteristic-defining ability, it sets P/T and the source is a
-///    spell on the stack (CR 208.2a);
+/// 3. a characteristic-defining ability sets P/T in layer 7a (CR 208.2a +
+///    CR 604.3 + CR 613.4a);
 /// 4. its layer is one the remote-recipient bookkeeping restores
 ///    (`layer_restored_on_remote_objects`), so what is written can be undone;
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
@@ -192,9 +192,11 @@ fn declared_zone_self_static_candidates(
     }
     let zone = state.objects.get(&effect.source_id)?.zone;
     if effect.characteristic_defining {
-        return (zone == Zone::Stack
-            && effect.layer == Layer::CharDef
-            && state
+        if effect.layer != Layer::CharDef {
+            return None;
+        }
+        if zone == Zone::Stack {
+            return state
                 .stack
                 .iter()
                 .chain(state.resolving_stack_entry.iter())
@@ -204,8 +206,11 @@ fn declared_zone_self_static_candidates(
                             entry.kind,
                             crate::types::game_state::StackEntryKind::Spell { .. }
                         )
-                }))
-        .then(|| vec![effect.source_id]);
+                })
+                .then(|| vec![effect.source_id]);
+        }
+        // CR 604.3 + CR 613.4a: the same P/T layer also materializes
+        // the CDA on its card in off-battlefield zones.
     }
     if zone == Zone::Battlefield || !zone_cache.zone_contains(state, zone, effect.source_id) {
         return None;

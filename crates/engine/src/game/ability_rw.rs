@@ -2007,7 +2007,7 @@ fn legacy_multi_target(m: &MultiTargetSpec) -> bool {
 
 fn legacy_target_constraint(c: &TargetSelectionConstraint) -> bool {
     match c {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => legacy_quantity_expr(value),
+        TargetSelectionConstraint::Total { value, .. } => legacy_quantity_expr(value),
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
         | TargetSelectionConstraint::SameZoneOwner { .. } => false,
@@ -5181,10 +5181,18 @@ fn rw_target_constraint(c: &TargetSelectionConstraint) -> RwProfile {
         TargetSelectionConstraint::DifferentTargetPlayers => RwProfile::empty(),
         TargetSelectionConstraint::ObjectControllers { relation: _ } => RwProfile::empty(),
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => RwProfile::empty(),
-        TargetSelectionConstraint::TotalManaValue {
+        TargetSelectionConstraint::Total {
+            property,
             value,
             comparator: _,
-        } => rw_quantity_expr(value),
+        } => {
+            let mut profile = rw_quantity_expr(value);
+            if matches!(property, ObjectProperty::Power | ObjectProperty::Toughness) {
+                profile.merge(reads_board_of(StateKind::ObjectPt));
+                profile.current_pt_reads.add(PtReadScope::Board);
+            }
+            profile
+        }
     }
 }
 
@@ -6092,6 +6100,7 @@ fn rw_effect(
             filter,
             candidate_source,
             reciprocal_role,
+            constraint,
             // `..` covers `gather_role`: it names only the tracked set the pick
             // is published into (a `SetMembership` write, below); the pool is
             // read via `candidate_source`, and neither role reads the set's
@@ -6107,6 +6116,18 @@ fn rw_effect(
             }
             p.merge(zone_choice_candidate_source_read(*candidate_source));
             p.merge(reciprocal_zone_choice_role_read(*reciprocal_role));
+            if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities, relation: _,
+            }) if qualities.iter().any(|quality| matches!(
+                    quality,
+                    crate::types::ability::SharedQuality::Power
+                    | crate::types::ability::SharedQuality::Toughness
+                    | crate::types::ability::SharedQuality::TotalPowerToughness
+                )))
+            {
+                p.merge(reads_board_of(StateKind::ObjectPt));
+                p.current_pt_reads.add(PtReadScope::Board);
+            }
             (p, None)
         }
         Effect::Explore => {

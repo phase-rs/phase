@@ -26405,7 +26405,8 @@ fn target_choice_positions_read_created_referent(
     let constraint_reads = target_constraints
         .iter()
         .any(|constraint| match constraint {
-            TargetSelectionConstraint::TotalManaValue {
+            TargetSelectionConstraint::Total {
+                property: _,
                 comparator: _,
                 value,
             } => has_quantity(value),
@@ -67650,7 +67651,8 @@ mod tests {
                 "granted ability target_constraints TotalManaValue",
                 effect_row(Box::new(move |filter| {
                     let mut ability = granted();
-                    ability.target_constraints = vec![TargetSelectionConstraint::TotalManaValue {
+                    ability.target_constraints = vec![TargetSelectionConstraint::Total {
+                        property: crate::types::ability::ObjectProperty::ManaValue,
                         comparator: Comparator::LE,
                         value: count_of(filter),
                     }];

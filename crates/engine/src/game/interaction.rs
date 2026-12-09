@@ -5440,7 +5440,8 @@ fn selection_projection(
                     }
                 }
                 Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-                | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
+                | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
+                | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
                     SelectionConstraint::EngineValidatedCount {
                         min: if *up_to { 0 } else { *count }.min(u32::MAX as usize) as u32,
                         max: (*count).min(u32::MAX as usize) as u32,

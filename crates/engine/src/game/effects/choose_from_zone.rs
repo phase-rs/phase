@@ -2869,6 +2869,26 @@ pub fn selection_satisfies_constraint(
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
+        Some(ChooseFromZoneConstraint::SharesQualities {
+            qualities,
+            relation,
+        }) => qualities.iter().all(|quality| {
+            let sets = chosen
+                .iter()
+                .map(|id| {
+                    state.objects.get(id).map(|object| {
+                        crate::game::filter::object_shared_quality_values_public(
+                            object,
+                            quality,
+                            &state.all_creature_types,
+                        )
+                    })
+                })
+                .collect::<Option<Vec<_>>>();
+            sets.is_some_and(|sets| {
+                crate::game::filter::chosen_quality_sets_satisfy_relation(&sets, quality, *relation)
+            })
+        }),
         Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value }) => {
             // CR 202.3 + CR 608.2d: validate the whole set before moving any
             // card. Missing objects and arithmetic overflow cannot authorize a pick.

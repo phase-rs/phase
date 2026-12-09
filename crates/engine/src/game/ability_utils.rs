@@ -14,13 +14,13 @@ use crate::types::ability::{
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
-    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, ControllerRef,
-    DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
-    PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
-    SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
+    ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
+    ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
+    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::EngineError;
 use super::players;
-use super::quantity::resolve_quantity_with_targets;
+use super::quantity::{resolve_quantity_with_targets, CharacteristicView};
 use super::stack::stack_object_controller;
 use super::targeting;
 
@@ -2263,6 +2263,95 @@ impl AbilityTargetingView<'_> {
         )
     }
 
+    fn validate_prefix(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
+        let validation = self.validate(selected);
+        if validation.is_ok()
+            || selected.len() == self.target_slots.len()
+            || self.constraints.iter().all(constraint_can_prune_prefix)
+        {
+            return validation;
+        }
+        let monotone_constraints = self
+            .constraints
+            .iter()
+            .filter(|constraint| constraint_can_prune_prefix(constraint))
+            .cloned()
+            .collect::<Vec<_>>();
+        validate_selected_slots_with_specs(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            &monotone_constraints,
+        )?;
+        for constraint in self.constraints {
+            if let TargetSelectionConstraint::Total {
+                property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+                comparator: Comparator::LE | Comparator::LT,
+                ..
+            } = constraint
+            {
+                self.validate_signed_upper_bound(selected, constraint, *property)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 107.1b + CR 115.3: an optimistic subtotal includes every
+    /// remaining distinct negative addend, even if the player cannot choose
+    /// all of them. A subtotal that still exceeds the cap has no completion.
+    fn validate_signed_upper_bound(
+        self,
+        selected: &[Option<TargetRef>],
+        constraint: &TargetSelectionConstraint,
+        property: ObjectProperty,
+    ) -> Result<(), EngineError> {
+        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+            return Ok(());
+        };
+        let mut counted: std::collections::HashSet<_> = self
+            .specs
+            .iter()
+            .zip(selected)
+            .filter_map(|(spec, target)| match target {
+                Some(TargetRef::Object(id)) => Some((spec.instance, *id)),
+                Some(TargetRef::Player(_)) | None => None,
+            })
+            .collect();
+        let negatives: Vec<_> = self
+            .state
+            .objects
+            .iter()
+            .filter(|(_, object)| {
+                CharacteristicView::Object(object)
+                    .property_value(property)
+                    .is_some_and(|value| value < 0)
+            })
+            .collect();
+        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
+        let mut visited = std::collections::HashSet::new();
+        for spec in remaining {
+            let zone = match &spec.filter {
+                TargetFilter::Typed(_) => spec.filter.extract_in_zone(),
+                _ => None,
+            };
+            if !visited.insert((spec.instance, zone)) {
+                continue;
+            }
+            optimistic.extend(negatives.iter().filter_map(|&(&id, object)| {
+                (zone.is_none_or(|zone| zone == object.zone) && counted.insert((spec.instance, id)))
+                    .then_some(TargetRef::Object(id))
+            }));
+        }
+        validate_target_constraints(
+            Some(self.state),
+            &optimistic,
+            std::slice::from_ref(constraint),
+            Some(self.ability),
+        )
+    }
+
     fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
         if held.is_empty() {
             return has_legal_completion_with_specs(
@@ -2287,6 +2376,25 @@ impl AbilityTargetingView<'_> {
         }
         .frame(selected.len(), selected, false)
             == WalkOutcome::Accepted
+    }
+}
+
+// CR 107.1b: signed additions can repair an otherwise illegal subtotal.
+fn constraint_can_prune_prefix(constraint: &TargetSelectionConstraint) -> bool {
+    match constraint {
+        TargetSelectionConstraint::Total {
+            property,
+            comparator,
+            ..
+        } => {
+            matches!(
+                property,
+                ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_)
+            ) && matches!(comparator, Comparator::LE | Comparator::LT)
+        }
+        TargetSelectionConstraint::DifferentTargetPlayers
+        | TargetSelectionConstraint::ObjectControllers { .. }
+        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
     }
 }
 
@@ -11212,7 +11320,7 @@ fn visit_target_assignments(
             .find(|&other| !same_run(other))
             .unwrap_or(view.target_slots.len());
         current.resize(end, None);
-        let accepted = view.validate(current).is_ok()
+        let accepted = view.validate_prefix(current).is_ok()
             && visit_target_assignments(view, current, optional_left, classes, accepts);
         current.truncate(index);
         accepted
@@ -11252,7 +11360,7 @@ fn visit_target_assignments(
             }
         }
         current.push(Some(target));
-        let accepted = view.validate(current).is_ok()
+        let accepted = view.validate_prefix(current).is_ok()
             && visit_target_assignments(view, current, next_optional, classes, accepts);
         current.pop();
         accepted
@@ -11373,7 +11481,7 @@ fn build_target_selection_progress_with_specs(
         current_slot += 1;
         held = rest;
     }
-    view.validate(&selected_slots)?;
+    view.validate_prefix(&selected_slots)?;
 
     if current_slot == target_slots.len() {
         return Ok(TargetSelectionProgress {
@@ -11672,7 +11780,7 @@ fn legal_targets_for_slot_with_specs(
     .filter(|target| {
         let mut next_slots = selected_slots.to_vec();
         next_slots.push(Some(target.clone()));
-        view.validate(&next_slots).is_ok() && view.completes(&next_slots, held)
+        view.validate_prefix(&next_slots).is_ok() && view.completes(&next_slots, held)
     })
     .collect()
 }
@@ -11899,7 +12007,13 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             let mut completed_slots = selected_slots.to_vec();
             completed_slots.resize(target_slots.len(), None);
             match self.leaf(&completed_slots) {
-                WalkOutcome::Rejected if self.visitor.explores_past_refused_empty_completion() => {
+                WalkOutcome::Rejected
+                    if self.visitor.explores_past_refused_empty_completion()
+                        || self
+                            .constraints
+                            .iter()
+                            .any(|c| !constraint_can_prune_prefix(c)) =>
+                {
                     empty_remainder_refused = true;
                 }
                 outcome => return outcome,
@@ -11914,7 +12028,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             let mut next = selected_slots.to_vec();
             next.push(answer.target.clone());
             return if answer_player_is_live(self.state, answer.target.as_ref())
-                && self.view().validate(&next).is_ok()
+                && self.view().validate_prefix(&next).is_ok()
             {
                 self.frame(index + 1, &next, false)
             } else {
@@ -11965,16 +12079,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             record_walk_work(WalkOp::PrefixValidation);
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            if validate_selected_slots_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                target_slots,
-                &next_slots,
-                self.constraints,
-            )
-            .is_err()
-            {
+            if self.view().validate_prefix(&next_slots).is_err() {
                 continue;
             }
             let outcome = self.frame(index + 1, &next_slots, false);
@@ -12448,14 +12553,7 @@ fn matches_declared_shared_qualities<'a>(
         else {
             return false;
         };
-        match relation {
-            SharedQualityRelation::Shares => super::filter::quality_sets_have_common_value(&sets),
-            SharedQualityRelation::DoesNotShare => sets.iter().enumerate().all(|(index, set)| {
-                sets[..index]
-                    .iter()
-                    .all(|other| !super::filter::quality_sets_overlap(other, set))
-            }),
-        }
+        super::filter::chosen_quality_sets_satisfy_relation(&sets, quality, relation)
     })
 }
 
@@ -13486,7 +13584,7 @@ type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
 
 /// The characteristics of one object target occurrence that the announced
 /// group restrictions (`TargetSelectionConstraint`) compare.
-struct ConstraintMember {
+struct ConstraintMember<'a> {
     controller: PlayerId,
     owner: PlayerId,
     /// The zone the occurrence is in now; `None` once it has left. A departed
@@ -13494,7 +13592,10 @@ struct ConstraintMember {
     /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
     /// last known characteristics take part in the group comparison.
     zone: Option<Zone>,
-    mana_value: i32,
+    characteristics: Option<CharacteristicView<'a>>,
+    // Legacy mana-value comparisons have a successor fallback when no exit
+    // record exists. Other properties read only the announced incarnation.
+    legacy_mana_value: Option<i32>,
 }
 
 /// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
@@ -13510,7 +13611,7 @@ fn constraint_member(
     state: &GameState,
     id: ObjectId,
     pin: Option<ObjectIncarnationRef>,
-) -> Option<ConstraintMember> {
+) -> Option<ConstraintMember<'_>> {
     let live = state.objects.get(&id);
     if let Some(object) =
         live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
@@ -13519,7 +13620,8 @@ fn constraint_member(
             controller: object.controller,
             owner: object.owner,
             zone: Some(object.zone),
-            mana_value: object.effective_mana_value() as i32,
+            characteristics: Some(CharacteristicView::Object(object)),
+            legacy_mana_value: None,
         });
     }
     let pin = pin?;
@@ -13528,22 +13630,24 @@ fn constraint_member(
             controller: lki.controller,
             owner: lki.owner,
             zone: None,
-            mana_value: lki.mana_value as i32,
+            characteristics: Some(CharacteristicView::Lki(lki)),
+            legacy_mana_value: None,
         });
     }
     live.map(|card| ConstraintMember {
         controller: card.owner,
         owner: card.owner,
         zone: None,
-        mana_value: card.effective_mana_value() as i32,
+        characteristics: None,
+        legacy_mana_value: Some(card.effective_mana_value() as i32),
     })
 }
 
 /// The group-restriction reads of every object occurrence, in order.
-fn constraint_members(
-    state: &GameState,
+fn constraint_members<'a>(
+    state: &'a GameState,
     occurrences: &[ConstraintOccurrence<'_>],
-) -> Result<Vec<ConstraintMember>, EngineError> {
+) -> Result<Vec<ConstraintMember<'a>>, EngineError> {
     occurrences
         .iter()
         .filter_map(|(target, pin)| match target {
@@ -13662,7 +13766,11 @@ fn validate_occurrence_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::TotalManaValue { comparator, value } => {
+            TargetSelectionConstraint::Total {
+                property,
+                comparator,
+                value,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13678,21 +13786,26 @@ fn validate_occurrence_constraints(
                         crate::game::quantity::resolve_quantity_with_targets(state, value, ability)
                     }
                 };
-                // CR 202.3 + CR 202.3e: combined mana value of the chosen object
-                // targets; on-stack spells include the announced X value.
-                // CR 202.3d + CR 709.4b: object targets may be off the stack
-                // (cards in a graveyard), where a split card's mana value is
-                // its combined halves (`effective_mana_value`).
-                let sum: i32 = constraint_members(state, occurrences)?
+                // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
+                // characteristics or the departing incarnation's own snapshot.
+                let sum = constraint_members(state, occurrences)?
                     .iter()
-                    .map(|member| member.mana_value)
+                    .filter_map(|member| {
+                        match &member.characteristics {
+                            Some(view) => view.property_value(*property),
+                            None if *property == ObjectProperty::ManaValue => {
+                                member.legacy_mana_value
+                            }
+                            // CR 107.2: a characteristic without a surviving
+                            // incarnation or exit record contributes zero.
+                            None => None,
+                        }
+                    })
                     .sum();
-                // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
-                // chosen set.
                 if !comparator.evaluate(sum, cap) {
-                    return Err(EngineError::InvalidAction(
-                        "Selected targets exceed the allowed total mana value".to_string(),
-                    ));
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected targets do not satisfy the allowed total {property:?}"
+                    )));
                 }
             }
         }
@@ -23555,7 +23668,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_rejects_over_cap_and_accepts_at_cap() {
         let (state, ability, ids) = total_mv_fixture(&[2, 3, 4]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -23582,7 +23696,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_enforces_fixed_cap_without_ability() {
         let (state, _ability, ids) = total_mv_fixture(&[2]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 1 },
         };
@@ -23603,7 +23718,8 @@ mod tests {
         let (mut state, ability, ids) = total_mv_fixture(&[3, 4]);
         // CR 706.2: the cap is the rolled die result.
         state.die_result_this_resolution = Some(7);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -23638,7 +23754,8 @@ mod tests {
         // a legal completion.
         let (state, mut ability, ids) = total_mv_fixture(&[3, 3, 3]);
         ability.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 3 }));
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
