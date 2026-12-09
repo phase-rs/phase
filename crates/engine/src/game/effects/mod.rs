@@ -4477,12 +4477,13 @@ fn append_to_pending_continuation_with_scope(
         .resolution_stack
         .ability_continuation_between_marker_and_top_batch_mut()
     {
-        // CR 608.2c + CR 400.7j: a batch-awaiting ChangeZone marker already has
+        // CR 608.2c: a batch-awaiting ChangeZone marker already has
         // its one resolving continuation above it (Time Spiral's per-seat legs
         // paused on a commander replacement). A later instruction of the same
         // chain (the post-scope "untap") resumes after that continuation, so it
         // joins the end of its chain instead of becoming a second continuation
-        // between the marker and its batch.
+        // between the marker and its batch, which the resolution-stack
+        // validator forbids.
         if scope.is_some() {
             frame.pending.install_player_scope_tail(scope);
         }

@@ -11042,7 +11042,7 @@ pub(super) fn strip_leading_quantifier(after_verb: &str) -> (&str, Option<MultiT
 pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTargetSpec>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
-    // CR 115.1d + CR 608.2d: the controller-subject spelling of a tap/untap
+    // CR 115.10a + CR 608.2d: the controller-subject spelling of a tap/untap
     // choice ("You untap up to six lands." — Time Spiral) names the same
     // non-targeted "up to N" pick as the bare imperative ("Untap up to three
     // lands." — Frantic Search). Skip only that leading "you " so the verb

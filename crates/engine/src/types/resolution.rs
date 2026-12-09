@@ -2273,7 +2273,7 @@ impl ResolutionStack {
         }
     }
 
-    /// CR 608.2c + CR 400.7j: the ONE continuation that already sits between a
+    /// CR 608.2c: the ONE continuation that already sits between a
     /// batch-awaiting `ChangeZone` marker and the staged `BatchDelivery` on top,
     /// i.e. the exact `[marker, continuation, batch]` shape. A later instruction
     /// of the same resolving chain belongs at the END of that continuation: the
