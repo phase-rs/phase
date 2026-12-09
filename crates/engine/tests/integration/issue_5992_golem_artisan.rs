@@ -28,6 +28,7 @@
 
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
@@ -35,6 +36,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const GOLEM_ARTISAN_ORACLE: &str = "{2}: Target artifact creature gets +1/+1 until \
      end of turn.\n{2}: Target artifact creature gains your choice of flying, \
@@ -68,15 +70,7 @@ fn make_artifact_creature(runner: &mut GameRunner, id: ObjectId) {
 /// After the ability has resolved (state halted at `ChooseOneOfBranch`), choose
 /// the branch whose description names `keyword`, then drive priority until the
 /// stack empties and layers settle.
-fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) {
-    choose_branch_and_settle_with_branch_count(runner, keyword, 3);
-}
-
-fn choose_branch_and_settle_with_branch_count(
-    runner: &mut GameRunner,
-    keyword: &str,
-    expected_branch_count: usize,
-) {
+fn choose_branch_and_settle(runner: &mut GameRunner, keyword: &str) -> usize {
     let index = match &runner.state().waiting_for {
         WaitingFor::ChooseOneOfBranch {
             branch_descriptions,
@@ -85,8 +79,8 @@ fn choose_branch_and_settle_with_branch_count(
         } => {
             assert_eq!(
                 branches.len(),
-                expected_branch_count,
-                "the keyword choice must offer {expected_branch_count} legal branches, got {:?}",
+                3,
+                "the three-way keyword choice must offer 3 branches, got {:?}",
                 branch_descriptions
             );
             branch_descriptions
@@ -110,7 +104,7 @@ fn choose_branch_and_settle_with_branch_count(
             WaitingFor::Priority { .. } => {
                 if runner.state().stack.is_empty() && runner.state().deferred_triggers.is_empty() {
                     evaluate_layers(runner.state_mut());
-                    return;
+                    return index;
                 }
                 runner.pass_both_players();
             }
@@ -224,12 +218,14 @@ fn golem_artisan_three_way_choice_can_target_opponent_artifact_creature() {
 }
 
 /// Walking Sponge drives the same resolution-time choice pipeline in the
-/// removal direction. CR 608.2d means only listed abilities the target
-/// currently has are legal choices; with Flying present but First Strike and
-/// Trample absent, the prompt must have one branch, and resolving it must
-/// remove only Flying.
+/// removal direction. The target is the committed Baneslayer Angel fixture,
+/// so choosing the non-first First Strike branch proves the public action is
+/// honored rather than silently taking branch zero.
 #[test]
 fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     for pid in [P0, P1] {
@@ -238,28 +234,29 @@ fn walking_sponge_three_way_choice_removes_only_the_chosen_keyword() {
     let sponge = scenario
         .add_creature_from_oracle(P0, "Walking Sponge", 1, 1, WALKING_SPONGE_ORACLE)
         .id();
-    let target = scenario.add_creature(P1, "Keyword Bear", 2, 2).id();
+    let target = scenario.add_real_card(P1, "Baneslayer Angel", Zone::Battlefield, db);
 
     let mut runner = scenario.build();
-    {
-        let object = runner.state_mut().objects.get_mut(&target).unwrap();
-        for keyword in [Keyword::Flying, Keyword::Haste] {
-            object.base_keywords.push(keyword.clone());
-            object.keywords.push(keyword);
-        }
-    }
-    evaluate_layers(runner.state_mut());
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
     runner.activate(sponge, 0).target_object(target).resolve();
-    choose_branch_and_settle_with_branch_count(&mut runner, "Flying", 1);
+    let selected_index = choose_branch_and_settle(&mut runner, "First Strike");
+    assert!(
+        selected_index > 0,
+        "the runtime regression must choose a non-first branch"
+    );
 
     let target_object = runner.state().objects.get(&target).unwrap();
     assert!(
-        !target_object.has_keyword(&Keyword::Flying),
-        "the chosen keyword (flying) must be removed from the target"
+        !target_object.has_keyword(&Keyword::FirstStrike),
+        "the chosen keyword (first strike) must be removed from the target"
     );
     assert!(
-        target_object.has_keyword(&Keyword::Haste),
-        "an unrelated keyword must remain on the target"
+        target_object.has_keyword(&Keyword::Flying),
+        "an unchosen keyword (flying) must remain on the target"
+    );
+    assert!(
+        target_object.has_keyword(&Keyword::Lifelink),
+        "an unchosen keyword (lifelink) must remain on the target"
     );
 }
