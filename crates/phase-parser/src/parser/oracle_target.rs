@@ -369,9 +369,15 @@ pub(crate) fn parse_exiled_card_anaphor(input: &str) -> OracleResult<'_, Anaphor
 /// CR 607.2a: the members the linked exile instruction put into exile — the
 /// chain's tracked set narrowed to the `Exiled`-caused subset.
 pub(crate) fn exiled_caused_tracked_set() -> TargetFilter {
+    exiled_caused_tracked_set_matching(TargetFilter::Any)
+}
+
+/// CR 607.2a + CR 608.2c: the Exiled-caused members of the chain's tracked set
+/// that also match `filter` — a qualified "the exiled <qualifier> card" referent.
+pub(crate) fn exiled_caused_tracked_set_matching(filter: TargetFilter) -> TargetFilter {
     TargetFilter::TrackedSetFiltered {
         id: TrackedSetId(0),
-        filter: Box::new(TargetFilter::Any),
+        filter: Box::new(filter),
         caused_by: Some(ThisWayCause::Exiled),
     }
 }

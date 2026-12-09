@@ -109,14 +109,15 @@ use super::oracle_quantity::{
     parse_for_each_object_filter_clause_with_context,
 };
 use super::oracle_target::{
-    exiled_caused_tracked_set, history_clause_subject, parse_anaphoric_target_ref,
-    parse_block_history_clause, parse_definite_anaphor, parse_definite_parent_reference,
-    parse_event_context_ref, parse_exiled_card_anaphor, parse_fight_target,
-    parse_parent_target_controller_population, parse_return_target_with_syntax, parse_target,
-    parse_target_with_ctx, parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, population_drops_block_history_clause,
-    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
-    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
+    parse_anaphoric_target_ref, parse_block_history_clause, parse_definite_anaphor,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_parent_target_controller_population, parse_return_target_with_syntax,
+    parse_target, parse_target_with_ctx, parse_target_with_disjunctive_restriction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    population_drops_block_history_clause, resolve_demonstrative_target,
+    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
+    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -20911,7 +20912,7 @@ fn parse_self_card_play_grant(input: &str) -> OracleResult<'_, CardPlayMode> {
 }
 
 fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClause> {
-    let ((mode, duration, mana_spend_permission), rest_orig) =
+    let ((mode, qualifier, duration, mana_spend_permission), rest_orig) =
         nom_on_lower(tp.original, tp.lower, |input| {
             let (input, _) = opt(alt((tag("you may "), tag("may ")))).parse(input)?;
             let (input, mode) = alt((
@@ -20919,11 +20920,16 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
                 value(CardPlayMode::Cast, tag("cast ")),
             ))
             .parse(input)?;
-            // "the exiled nonland card" generalizes the bare "the exiled card"
-            // referent — the optional "nonland " qualifier (Black Widow, Super
-            // Spy) selects the same tracked exile set, so the grant is identical.
+            // CR 608.2c + CR 205.2a: the printed "nonland" qualifier narrows
+            // "the exiled card" to the exiled member that is not a land (Black
+            // Widow, Super Spy's exile-until loop exiles the lands above the
+            // nonland card too).
             let (input, _) = tag("the exiled ").parse(input)?;
-            let (input, _) = opt(tag("nonland ")).parse(input)?;
+            let (input, qualifier) = opt(value(
+                TypeFilter::Non(Box::new(TypeFilter::Land)),
+                tag("nonland "),
+            ))
+            .parse(input)?;
             let (input, _) = tag("card").parse(input)?;
             // CR 514.2 + CR 611.2a: inline "until end of turn" sets the grant
             // duration directly (it is not patched by `with_clause_duration` for
@@ -20951,7 +20957,7 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
                 ),
             ))
             .parse(input)?;
-            Ok((input, (mode, duration, mana_spend_permission)))
+            Ok((input, (mode, qualifier, duration, mana_spend_permission)))
         })?;
     if !rest_orig.trim().is_empty() {
         return None;
@@ -20981,8 +20987,13 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
         // tracked set gained from a mill or sacrifice instruction was not
         // produced by that exile, wherever a replacement sent it, so the
         // reader is narrowed to Exiled-caused members (the CastFromZone
-        // sibling's binding).
-        target: exiled_caused_tracked_set(),
+        // sibling's binding). A printed qualifier ("the exiled nonland card")
+        // further narrows those members by card type.
+        target: qualifier.map_or_else(exiled_caused_tracked_set, |type_filter| {
+            exiled_caused_tracked_set_matching(TargetFilter::Typed(
+                TypedFilter::card().with_type(type_filter),
+            ))
+        }),
         grantee: Default::default(),
     }))
 }

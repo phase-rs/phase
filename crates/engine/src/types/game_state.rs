@@ -7964,11 +7964,13 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// emit the same per-sacrifice event twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followed_up_sacrifices: Vec<ObjectId>,
-    /// `EffectZoneChoice` starts a fresh selected-object set. Its replacement
-    /// pause must defer that publication until every selected sacrifice has
-    /// settled, so continuation consumers see the full actual set.
-    #[serde(default)]
-    pub publish_fresh_tracked_set: bool,
+    /// The completed sacrifice publishes its sacrificed members into the
+    /// resolution chain's tracked set with the `Sacrificed` cause, exactly as
+    /// the inline route's outer publisher does. A replacement pause defers
+    /// that publication until every selected sacrifice has settled, so
+    /// continuation consumers see the full actual set.
+    #[serde(default, rename = "publish_fresh_tracked_set")]
+    pub publish_tracked_set: bool,
     /// The interactive selection path normally snapshots the completed
     /// sacrifice for a parent-referential continuation. Retain that suffix work
     /// on the same typed batch when the selected sacrifice pauses.

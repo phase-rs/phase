@@ -27152,17 +27152,29 @@ fn perform_player_scope_sacrifices(
         i32::try_from(completion.sacrificed.len())
             .expect("a game cannot announce more sacrifices than i32 can represent"),
     );
-    if completion.publish_fresh_tracked_set {
-        // CR 608.2c + CR 701.21a: an interactive sacrifice publishes a fresh
-        // tracked set for a chained "sacrificed this way" consumer, so each
-        // member carries the action this completion names — otherwise
-        // `FilteredTrackedSetSize { caused_by: Sacrificed }` reads 0 (Hunger
-        // Tide Rises chapter IV, #5977). The completion carries no destination,
-        // so the table answers from the kind alone.
+    if completion.publish_tracked_set {
+        // CR 608.2c + CR 701.21a: a sacrifice is a producer in its resolution
+        // chain whether or not it paused for a choice. The paused route
+        // publishes into the chain set like the inline route
+        // (`resolve_ability_with_events`' outer publisher), so an earlier
+        // producer's members stay visible to a later reader ("the exiled
+        // card", Reno and Rude), and the cause stamp keeps "sacrificed this
+        // way" readers exact — otherwise `FilteredTrackedSetSize { caused_by:
+        // Sacrificed }` reads 0 (Hunger Tide Rises chapter IV, #5977). With no
+        // earlier producer the chain has no set yet and this allocates one,
+        // identical to a fresh publication. The completion carries no
+        // destination, so the table answers from the kind alone.
         let cause = completion
             .effect_kind
             .and_then(|kind| this_way_cause_for_action(kind, None));
-        publish_fresh_tracked_set_with_causes(state, completion.sacrificed.clone(), cause);
+        publish_tracked_set_with_causes(
+            state,
+            completion
+                .sacrificed
+                .iter()
+                .map(|id| (*id, cause))
+                .collect(),
+        );
     }
     // CR 118.12 + CR 608.2c + CR 609.3: "Sacrifice a creature. If you do, [rider]." — seed
     // the performed-flag for a sacrifice that completed through the INTERACTIVE

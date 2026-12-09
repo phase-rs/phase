@@ -3,6 +3,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CastingPermission, Duration};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -149,6 +150,9 @@ enum ExiledPick {
     PreExisting,
 }
 
+/// Advanced Reconstruction's verbatim Oracle text (MTGJSON 5.3.0+20261129).
+const ADVANCED_RECONSTRUCTION: &str = "(Gain the next level as a sorcery to add its ability.)\nAt the beginning of your first main phase, mill a card, then exile a card from your graveyard at random. You may play the exiled card this turn.\n{1}{R}: Level 2\nWhenever one or more cards leave your graveyard, this Class deals 2 damage to each opponent.\n{1}{R}: Level 3\nSpells you cast from anywhere other than your hand cost {2} less to cast.";
+
 /// Advanced Reconstruction level 1: "At the beginning of your first main
 /// phase, mill a card, then exile a card from your graveyard at random. You
 /// may play the exiled card this turn."
@@ -160,18 +164,44 @@ enum ExiledPick {
 /// the graveyard — milled or pre-existing — carries no permission, is absent
 /// from `legal_actions`, and cannot be cast from the graveyard. Returns which
 /// card the random pick took.
-fn advanced_reconstruction_exile_outcome(seed: u64) -> Option<ExiledPick> {
-    let db = load_db()?;
-
+///
+/// This path parses the Oracle text live through the Class route (the `Class`
+/// subtype is set before `from_oracle_text`, so the level bars are sectioned),
+/// so a parser-only revert flips it.
+fn advanced_reconstruction_exile_outcome(seed: u64) -> ExiledPick {
     let mut scenario = GameScenario::new_n_player(2, seed);
-    let _advanced_reconstruction =
-        scenario.add_real_card(P0, "Advanced Reconstruction", Zone::Battlefield, db);
-    let draw_card = scenario.add_real_card(P0, "Island", Zone::Library, db);
-    let memnite = scenario.add_real_card(P0, "Memnite", Zone::Library, db);
-    let ornithopter = scenario.add_real_card(P0, "Ornithopter", Zone::Graveyard, db);
+    let _advanced_reconstruction = scenario
+        .add_creature(P0, "Advanced Reconstruction", 0, 0)
+        .as_enchantment()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Red],
+        })
+        .with_subtypes(vec!["Class"])
+        .from_oracle_text(ADVANCED_RECONSTRUCTION)
+        .id();
+    // Library, bottom first: Memnite under Island, so the draw step draws
+    // Island and the trigger mills Memnite.
+    let memnite = scenario
+        .add_creature_to_library_top(P0, "Memnite", 1, 1)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![],
+        })
+        .id();
+    let draw_card = scenario.add_land_to_library_top(P0, "Island").id();
+    let ornithopter = scenario
+        .add_creature_to_graveyard(P0, "Ornithopter", 0, 2)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![],
+        })
+        .id();
 
     let mut runner = scenario.build();
-    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    let p1_life = runner.state().players[1].life;
 
     runner.state_mut().turn_number = 2;
     runner.state_mut().phase = Phase::Untap;
@@ -204,6 +234,14 @@ fn advanced_reconstruction_exile_outcome(seed: u64) -> Option<ExiledPick> {
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
         "seed {seed}: expected P0 priority, got {:?}",
         runner.state().waiting_for
+    );
+    // CR 716.2a: the level-2 "whenever one or more cards leave your
+    // graveyard" trigger applies only while the Class is level 2 or higher;
+    // at level 1 the graveyard exile deals no damage.
+    assert_eq!(
+        runner.state().players[1].life,
+        p1_life,
+        "seed {seed}: the level-2 trigger is inactive at level 1"
     );
 
     let zone_of =
@@ -289,7 +327,7 @@ fn advanced_reconstruction_exile_outcome(seed: u64) -> Option<ExiledPick> {
         "seed {seed}: the exiled zero-cost artifact creature resolves onto the battlefield"
     );
 
-    Some(pick)
+    pick
 }
 
 /// The random pick is over the whole post-mill graveyard, so the witness is
@@ -305,10 +343,7 @@ fn advanced_reconstruction_milled_card_gets_no_play_permission() {
     let mut saw_milled = false;
     let mut saw_preexisting = false;
     for seed in SEEDS {
-        let Some(pick) = advanced_reconstruction_exile_outcome(seed) else {
-            return;
-        };
-        match pick {
+        match advanced_reconstruction_exile_outcome(seed) {
             ExiledPick::Milled => saw_milled = true,
             ExiledPick::PreExisting => saw_preexisting = true,
         }
