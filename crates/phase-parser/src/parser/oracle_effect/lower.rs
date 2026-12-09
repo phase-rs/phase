@@ -52,18 +52,20 @@ use crate::types::ability::{
     CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipRun, CombatHistoryScope,
     Comparator, ConjureSource, ContinuousEffectOnset, ContinuousModification, ControllerRef,
     CountBinding, DamageChannel, DamageSource, DelayedTriggerCondition, Duration, Effect,
-    EffectScope, ExiledSpellRider, FilterProp, GameRestriction, LibraryPosition,
-    LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope,
-    PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount, PreventionScope,
-    PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming, RestrictionPlayerScope,
-    RestrictionScope, RoundingMode, SpellStackToGraveyardReplacement, StaticCondition,
-    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
-    TokenCreationMember, TypeFilter, TypedFilter,
+    EffectScope, ExiledSpellRider, FilterProp, GameRestriction, LibraryInstructionActor,
+    LibraryPosition, LingeringCastBudget, MultiTargetSpec, NameStickerSet, ObjectProperty,
+    ObjectScope, PermissionGrantee, PlayerFilter, PlayerRelation, PreventionAmount,
+    PreventionScope, PropertyAggregate, PtValue, QuantityExpr, QuantityRef, RepeatForTiming,
+    ResolutionCastPool, RestrictionPlayerScope, RestrictionScope, RoundingMode,
+    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetSelectionMode, TokenCreationMember, TypeFilter,
+    TypedFilter,
 };
 use crate::types::ability_visit::nodes_mut::visit_ability_def;
 use crate::types::ability_visit::DefinitionNodeMut;
 use crate::types::counter::CounterType;
 use crate::types::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
+use crate::types::identifiers::TrackedSetId;
 use crate::types::phase::Phase;
 use crate::types::statics::{CostModifyMode, StaticMode};
 use crate::types::zones::{EtbTapState, Zone};
@@ -911,21 +913,75 @@ mod self_ref_tap_anaphor_tests {
     }
 }
 
-/// CR 608.2c + CR 401.4: After an optional `CastFromZone` from a linked-exile
-/// pool (Sanwell, Chaos Wand class), a trailing "put the rest / put the exiled
-/// cards … on the bottom" clause must route uncards still linked to the source
-/// through `ExiledBySource`, not a `TrackedSet` of library cards.
-pub(super) fn normalize_linked_exile_cast_bottom_cleanup(effect: &mut Effect) {
-    if let Effect::PutAtLibraryPosition {
-        ref mut target,
-        ref mut count,
-        position,
-        arranger: _,
-    } = effect
-    {
-        if matches!(position, LibraryPosition::Bottom) {
-            *target = TargetFilter::ExiledBySource;
-            *count = QuantityExpr::Fixed { value: 0 };
+/// CR 608.2c + CR 400.7j + CR 401.4: "put the exiled cards [not cast this way]
+/// / the rest on the bottom … in a random order" after a current-resolution
+/// exile — every card of THIS resolution's batch still in exile, randomized; a
+/// cast card on the stack (CR 608.2g) and older same-source exiles are not
+/// members. The runtime binds the sentinel to the producer's concrete set
+/// (exile_from_top_until / resolve_chain_body).
+pub(super) fn exiled_batch_random_bottom_cleanup() -> Effect {
+    Effect::ChangeZoneAll {
+        actor: LibraryInstructionActor::Controller,
+        origin: Some(Zone::Exile),
+        destination: Zone::Library,
+        target: TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        },
+        enters_under: None,
+        enter_tapped: EtbTapState::Unspecified,
+        enters_attacking: false,
+        enter_with_counters: vec![],
+        conditional_enter_with_counters: vec![],
+        face_down_profile: None,
+        library_position: Some(LibraryPosition::Bottom),
+        library_shuffle: Default::default(),
+        random_order: true,
+        host_restriction: None,
+    }
+}
+
+/// CR 608.2c + CR 401.4: After a linked-exile `CastFromZone` admitted by
+/// [`is_linked_exile_cast_bottom_cleanup`], choose the form of the trailing
+/// "put the rest / put the exiled cards … on the bottom" clause by the cast's
+/// pool:
+/// - a `ResolutionWindow` over the current resolution's batch
+///   (`ResolutionCastPool::CurrentResolution` — Uhura, Herald of Amity,
+///   Collected Conjuring) takes the batch move
+///   [`exiled_batch_random_bottom_cleanup`];
+/// - a source-linked window, or a resolution-time optional cast (Kiora,
+///   Aetherworks Marvel, Possibility Storm class), routes the cards still linked to the
+///   source through `ExiledBySource`, not a `TrackedSet` of library cards.
+pub(super) fn normalize_linked_exile_cast_bottom_cleanup(
+    cast: &AbilityDefinition,
+    effect: &mut Effect,
+) {
+    let Effect::CastFromZone { driver, .. } = &*cast.effect else {
+        return;
+    };
+    if !matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    ) {
+        return;
+    }
+    match driver.window_bounds().map(|bounds| bounds.pool) {
+        // CR 607.2a + CR 608.2c + CR 400.7j: a current-resolution window cast
+        // from this resolution's batch — "the rest" is that batch, never the
+        // source's older links. The engine pins it to the producer's set.
+        Some(ResolutionCastPool::CurrentResolution) => {
+            *effect = exiled_batch_random_bottom_cleanup();
+        }
+        // CR 607.2a: a source-linked pool, or a resolution-time optional cast
+        // (look-then-cast's last_revealed fallback, Possibility Storm's
+        // "all cards exiled with this enchantment"): unchanged ledger form.
+        Some(ResolutionCastPool::SourceLinked) | None => {
+            if let Effect::PutAtLibraryPosition { target, count, .. } = effect {
+                *target = TargetFilter::ExiledBySource;
+                *count = QuantityExpr::Fixed { value: 0 };
+            }
         }
     }
 }
@@ -1459,30 +1515,54 @@ pub(super) fn attach_land_enters_tapped_to_previous_play_from_exile(
     true
 }
 
+/// CR 608.2g + CR 608.2c + CR 400.7j: the single admission gate for the
+/// "cast from among the exiled cards, then put the rest on the bottom" pair.
+/// True when all three hold:
+/// - the cast choice is made while this ability resolves (CR 608.2g) — an
+///   `OptionalEffectChoice` (`optional`) or the resolution-scoped free-cast
+///   window, whose own `CastOffer` carries the printed "may";
+/// - the cleanup is a Bottom placement that names the exiled pile (CR 608.2c +
+///   CR 400.7j) — "the rest" (the chain tracked-set sentinel) or an explicit
+///   linked-exile population;
+/// - the cast or the cleanup references the source's linked exile.
 pub(super) fn is_linked_exile_cast_bottom_cleanup(
-    cast_effect: &Effect,
+    cast: &AbilityDefinition,
     cleanup_effect: &Effect,
 ) -> bool {
-    let Effect::CastFromZone { target, .. } = cast_effect else {
+    let Effect::CastFromZone { target, driver, .. } = &*cast.effect else {
         return false;
     };
+    // CR 608.2g: the cast choice is made while this ability resolves — an
+    // `OptionalEffectChoice` (`optional`) or the resolution-scoped free-cast
+    // window, whose own `CastOffer` carries the printed "may".
+    if !(cast.optional || driver.window_bounds().is_some()) {
+        return false;
+    }
     let Effect::PutAtLibraryPosition {
         target: cleanup_target,
-        position,
+        position: LibraryPosition::Bottom,
         ..
     } = cleanup_effect
     else {
         return false;
     };
-    matches!(position, LibraryPosition::Bottom)
+    // CR 608.2c + CR 400.7j: the cleanup names the exiled pile — "the rest"
+    // (the chain tracked-set sentinel) or an explicit linked-exile population;
+    // an unclassified noun phrase (`Any`) is never rewritten to the pile.
+    let names_pile = matches!(
+        cleanup_target,
+        TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+    ) || cleanup_target.references_exiled_by_source();
+    names_pile
         && (target.references_exiled_by_source() || cleanup_target.references_exiled_by_source())
 }
 
 #[cfg(test)]
 mod linked_exile_cleanup_tests {
     use super::*;
+    use crate::types::ability::ResolutionCastWindow;
 
-    fn cast_from_zone(target: TargetFilter) -> Effect {
+    fn cast_from_zone_with(target: TargetFilter, driver: CastFromZoneDriver) -> Effect {
         Effect::CastFromZone {
             target,
             without_paying_mana_cost: false,
@@ -1491,41 +1571,328 @@ mod linked_exile_cleanup_tests {
             alt_ability_cost: None,
             constraint: None,
             duration: None,
-            driver: CastFromZoneDriver::PER_OBJECT_LINGERING,
+            driver,
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
         }
     }
 
-    fn bottom_cleanup() -> Effect {
+    fn cast_def(
+        target: TargetFilter,
+        driver: CastFromZoneDriver,
+        optional: bool,
+    ) -> AbilityDefinition {
+        let mut def =
+            AbilityDefinition::new(AbilityKind::Spell, cast_from_zone_with(target, driver));
+        def.optional = optional;
+        def
+    }
+
+    fn window(pool: ResolutionCastPool) -> CastFromZoneDriver {
+        CastFromZoneDriver::ResolutionWindow {
+            bounds: ResolutionCastWindow {
+                pool,
+                max_casts: Some(1),
+                max_total_mv: None,
+            },
+        }
+    }
+
+    fn typed_exiled_by_source() -> TargetFilter {
+        TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::default()),
+                TargetFilter::ExiledBySource,
+            ],
+        }
+    }
+
+    fn cleanup(target: TargetFilter, position: LibraryPosition) -> Effect {
         Effect::PutAtLibraryPosition {
-            target: TargetFilter::Any,
+            target,
             count: QuantityExpr::Fixed { value: 1 },
+            position,
+            arranger: None,
+        }
+    }
+
+    fn the_rest() -> TargetFilter {
+        TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        }
+    }
+
+    fn ledger_cleanup() -> Effect {
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::ExiledBySource,
+            count: QuantityExpr::Fixed { value: 0 },
             position: LibraryPosition::Bottom,
             arranger: None,
         }
     }
 
+    /// P1: the gate admits a cast whose choice is made during this resolution
+    /// (optional, or a resolution window) followed by a Bottom cleanup that
+    /// names the exiled pile, with a linked-exile reference on either side.
     #[test]
-    fn linked_exile_cleanup_accepts_cast_target_or_cleanup_target_exile_link() {
-        let mut cleanup = bottom_cleanup();
-
-        assert!(is_linked_exile_cast_bottom_cleanup(
-            &cast_from_zone(TargetFilter::ExiledBySource),
-            &cleanup
-        ));
-        if let Effect::PutAtLibraryPosition { ref mut target, .. } = cleanup {
-            *target = TargetFilter::ExiledBySource;
+    fn linked_exile_cleanup_gate_admission_table() {
+        let admitted = [
+            (
+                "optional during-resolution cast from the linked pile + the rest",
+                cast_def(
+                    TargetFilter::ExiledBySource,
+                    CastFromZoneDriver::DuringResolution,
+                    true,
+                ),
+                cleanup(the_rest(), LibraryPosition::Bottom),
+            ),
+            (
+                "optional cast of the parent target + linked-pile cleanup",
+                cast_def(
+                    TargetFilter::ParentTarget,
+                    CastFromZoneDriver::DuringResolution,
+                    true,
+                ),
+                cleanup(TargetFilter::ExiledBySource, LibraryPosition::Bottom),
+            ),
+            (
+                "current-resolution window over the batch + the rest",
+                cast_def(
+                    typed_exiled_by_source(),
+                    window(ResolutionCastPool::CurrentResolution),
+                    false,
+                ),
+                cleanup(the_rest(), LibraryPosition::Bottom),
+            ),
+            (
+                "source-linked window + linked-pile cleanup",
+                cast_def(
+                    TargetFilter::ExiledBySource,
+                    window(ResolutionCastPool::SourceLinked),
+                    false,
+                ),
+                cleanup(TargetFilter::ExiledBySource, LibraryPosition::Bottom),
+            ),
+        ];
+        for (label, cast, cleanup) in &admitted {
+            assert!(
+                is_linked_exile_cast_bottom_cleanup(cast, cleanup),
+                "expected admission: {label}"
+            );
         }
-        assert!(is_linked_exile_cast_bottom_cleanup(
-            &cast_from_zone(TargetFilter::ParentTarget),
-            &cleanup
-        ));
-        assert!(!is_linked_exile_cast_bottom_cleanup(
-            &cast_from_zone(TargetFilter::Any),
-            &bottom_cleanup()
-        ));
+
+        let refused = [
+            (
+                "lingering permission: the cast is not made during this resolution",
+                cast_def(
+                    TargetFilter::ExiledBySource,
+                    CastFromZoneDriver::PER_OBJECT_LINGERING,
+                    false,
+                ),
+                cleanup(the_rest(), LibraryPosition::Bottom),
+            ),
+            (
+                "no linked-exile reference on either side",
+                cast_def(
+                    TargetFilter::Any,
+                    CastFromZoneDriver::DuringResolution,
+                    true,
+                ),
+                cleanup(the_rest(), LibraryPosition::Bottom),
+            ),
+            (
+                "cleanup names no pile (Muse Vortex shape)",
+                cast_def(
+                    typed_exiled_by_source(),
+                    window(ResolutionCastPool::CurrentResolution),
+                    false,
+                ),
+                cleanup(TargetFilter::Any, LibraryPosition::Bottom),
+            ),
+            (
+                "top placement",
+                cast_def(
+                    typed_exiled_by_source(),
+                    window(ResolutionCastPool::CurrentResolution),
+                    false,
+                ),
+                cleanup(the_rest(), LibraryPosition::Top),
+            ),
+        ];
+        for (label, cast, cleanup) in &refused {
+            assert!(
+                !is_linked_exile_cast_bottom_cleanup(cast, cleanup),
+                "expected refusal: {label}"
+            );
+        }
+    }
+
+    /// P2: the cast's pool selects the cleanup form — the current-resolution
+    /// window takes the batch move, every other admitted cast the ledger form.
+    #[test]
+    fn linked_exile_cleanup_form_follows_the_cast_pool() {
+        let mut batch = cleanup(the_rest(), LibraryPosition::Bottom);
+        normalize_linked_exile_cast_bottom_cleanup(
+            &cast_def(
+                typed_exiled_by_source(),
+                window(ResolutionCastPool::CurrentResolution),
+                false,
+            ),
+            &mut batch,
+        );
+        assert_eq!(batch, exiled_batch_random_bottom_cleanup());
+        assert!(batch.is_random_bottom_from_exile());
+
+        for (label, cast) in [
+            (
+                "source-linked window",
+                cast_def(
+                    TargetFilter::ExiledBySource,
+                    window(ResolutionCastPool::SourceLinked),
+                    false,
+                ),
+            ),
+            (
+                "optional during-resolution cast",
+                cast_def(
+                    TargetFilter::ExiledBySource,
+                    CastFromZoneDriver::DuringResolution,
+                    true,
+                ),
+            ),
+        ] {
+            let mut ledger = cleanup(the_rest(), LibraryPosition::Bottom);
+            normalize_linked_exile_cast_bottom_cleanup(&cast, &mut ledger);
+            assert_eq!(ledger, ledger_cleanup(), "{label}");
+        }
+    }
+
+    /// Every node on the definition's `sub_ability` / `else_ability` spine.
+    fn chain_nodes(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+        let mut nodes = vec![def];
+        let mut index = 0;
+        while let Some(node) = nodes.get(index).copied() {
+            nodes.extend(node.sub_ability.as_deref());
+            nodes.extend(node.else_ability.as_deref());
+            index += 1;
+        }
+        nodes
+    }
+
+    /// The window cast node and the node chained under it, after asserting the
+    /// reach-guard: a current-resolution window over a linked-exile pool, and
+    /// no unimplemented node anywhere in the chain.
+    fn window_cast_and_cleanup(
+        def: &AbilityDefinition,
+    ) -> (&AbilityDefinition, &AbilityDefinition) {
+        let nodes = chain_nodes(def);
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| matches!(&*node.effect, Effect::Unimplemented { .. })),
+            "chain carries an unimplemented node: {def:?}"
+        );
+        let cast = nodes
+            .into_iter()
+            .find(|node| matches!(&*node.effect, Effect::CastFromZone { .. }))
+            .expect("chain carries a CastFromZone node");
+        let Effect::CastFromZone { target, driver, .. } = &*cast.effect else {
+            unreachable!();
+        };
+        assert_eq!(
+            driver.window_bounds().map(|bounds| bounds.pool),
+            Some(ResolutionCastPool::CurrentResolution),
+            "cast is a current-resolution window: {driver:?}"
+        );
+        assert!(target.references_exiled_by_source(), "{target:?}");
+        let cleanup = cast
+            .sub_ability
+            .as_deref()
+            .expect("cleanup chained under the window cast");
+        (cast, cleanup)
+    }
+
+    fn parse(text: &str, name: &str, types: &[&str]) -> crate::parser::oracle::ParsedAbilities {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        crate::parser::parse_oracle_text(text, name, &[], &types, &[])
+    }
+
+    const UHURA: &str = "Strange new worlds — {4}, {T}: Target opponent exiles the top X cards of their library, where X is the number of differently named lands you control. You may cast an instant or sorcery spell from among them without paying its mana cost. Then that player puts the rest on the bottom of their library in a random order.";
+    const HERALD: &str = "Flying\nWhen this creature enters, exile the top eight cards of your library. You may cast an Aura spell from among them without paying its mana cost. Then put the rest on the bottom of your library in a random order.\nWhenever this creature attacks, it gets +X/+X until end of turn, where X is the number of Auras you control.";
+    const COLLECTED_CONJURING: &str = "Exile the top six cards of your library. You may cast up to two sorcery spells with mana value 3 or less from among them without paying their mana costs. Put the exiled cards not cast this way on the bottom of your library in a random order.";
+    const CHAOS_WAND: &str = "{4}, {T}: Target opponent exiles cards from the top of their library until they exile an instant or sorcery card. You may cast that card without paying its mana cost. Then put the exiled cards that weren't cast this way on the bottom of that library in a random order.";
+    const MUSE_VORTEX: &str = "Exile the top X cards of your library. You may cast an instant or sorcery spell with mana value X or less from among them without paying its mana cost. Then put the exiled instant and sorcery cards that weren't cast this way into your hand and the rest on the bottom of your library in a random order.";
+
+    /// P3 (SHAPE): the printed current-resolution window cards carry the batch
+    /// move under the window cast, with no decline branch.
+    #[test]
+    fn window_cast_cards_carry_the_batch_bottom_cleanup() {
+        let uhura = parse(UHURA, "Lieutenant Nyota Uhura", &["Creature"]);
+        let herald = parse(HERALD, "Herald of Amity", &["Creature"]);
+        let conjuring = parse(COLLECTED_CONJURING, "Collected Conjuring", &["Sorcery"]);
+        let herald_trigger = herald
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("Herald's ETB trigger");
+        for (label, def) in [
+            ("Lieutenant Nyota Uhura", &uhura.abilities[0]),
+            ("Herald of Amity", herald_trigger),
+            ("Collected Conjuring", &conjuring.abilities[0]),
+        ] {
+            let (cast, cleanup) = window_cast_and_cleanup(def);
+            assert_eq!(
+                *cleanup.effect,
+                exiled_batch_random_bottom_cleanup(),
+                "{label}: cleanup is the current-batch random-bottom move"
+            );
+            assert!(cast.else_ability.is_none(), "{label}: no decline branch");
+        }
+    }
+
+    /// P3 (SHAPE): Chaos Wand's exile-until cleanup is the same constructor.
+    #[test]
+    fn chaos_wand_cleanup_uses_the_batch_bottom_constructor() {
+        let wand = parse(CHAOS_WAND, "Chaos Wand", &["Artifact"]);
+        let cleanup = chain_nodes(&wand.abilities[0])
+            .into_iter()
+            .find(|node| node.effect.is_random_bottom_from_exile())
+            .expect("Chaos Wand carries a random-bottom cleanup");
+        assert_eq!(*cleanup.effect, exiled_batch_random_bottom_cleanup());
+    }
+
+    /// H3 (SHAPE): Muse Vortex's partition tail ("… into your hand and the rest
+    /// on the bottom") names no pile, so the gate leaves it alone.
+    #[test]
+    fn muse_vortex_partition_tail_is_not_rewritten() {
+        let vortex = parse(MUSE_VORTEX, "Muse Vortex", &["Sorcery"]);
+        let def = &vortex.abilities[0];
+        let cast = chain_nodes(def)
+            .into_iter()
+            .find(|node| matches!(&*node.effect, Effect::CastFromZone { .. }))
+            .expect("Muse Vortex carries a CastFromZone node");
+        let Effect::CastFromZone { target, driver, .. } = &*cast.effect else {
+            unreachable!();
+        };
+        assert_eq!(
+            driver.window_bounds().map(|bounds| bounds.pool),
+            Some(ResolutionCastPool::CurrentResolution)
+        );
+        assert!(target.references_exiled_by_source(), "{target:?}");
+        assert!(
+            chain_nodes(def).into_iter().any(|node| matches!(
+                &*node.effect,
+                Effect::PutAtLibraryPosition {
+                    target: TargetFilter::Any,
+                    ..
+                }
+            )),
+            "Muse Vortex's tail stays PutAtLibraryPosition {{ Any }}: {def:?}"
+        );
+        assert!(!chain_nodes(def)
+            .into_iter()
+            .any(|node| node.effect.is_random_bottom_from_exile()));
     }
 }
 

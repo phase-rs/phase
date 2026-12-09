@@ -738,6 +738,7 @@ fn scan_game_restriction(r: &GameRestriction, mode: ScanMode) -> Axes<'_> {
                 ProhibitedActivity::CastOnlyFromZones { .. }
                 | ProhibitedActivity::ActivateAbilities { .. }
                 | ProhibitedActivity::Attack { .. }
+                | ProhibitedActivity::BlockWithMoreThan { .. }
                 | ProhibitedActivity::ProhibitPlayFromZone { .. } => None,
             };
             if let Some(f) = filter {
