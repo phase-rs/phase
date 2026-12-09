@@ -1839,7 +1839,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private draftRoomUnavailable = false;
   /** A closed reservation can answer first contact without claiming the engine. */
   private draftCloseHandoff: {
-    playerToken: string | undefined;
+    tokenDelivered: Map<string, boolean>;
+    admissions: Map<PeerSession, ReturnType<typeof setTimeout>>;
     finished: Promise<void>;
     finish: () => void;
   } | null = null;
@@ -2758,9 +2759,14 @@ export class P2PHostAdapter implements EngineAdapter {
       if (start.type === "closed") {
         this.draftRoomUnavailable = true;
         if (start.session) this.sessionKey = start.session.sessionKey;
+        this.draftRoomDeadline = start.session?.draftRoom?.recoverUntil ?? Date.now();
         let finish!: () => void;
         const finished = new Promise<void>((resolve) => { finish = resolve; });
-        this.draftCloseHandoff = { playerToken: start.session?.playerTokens[1], finished, finish };
+        const tokenDelivered = new Map<string, boolean>();
+        for (const [seat, token] of Object.entries(start.session?.playerTokens ?? {})) {
+          if (seat !== "0") tokenDelivered.set(token, false);
+        }
+        this.draftCloseHandoff = { tokenDelivered, admissions: new Map(), finished, finish };
       } else if (start.type === "resume") {
         const { session, state } = start;
         this.isResume = true;
@@ -2984,6 +2990,11 @@ export class P2PHostAdapter implements EngineAdapter {
       this.rejectSuperseded(session);
       return;
     }
+    const handoff = this.draftCloseHandoff;
+    if (handoff && Date.now() >= this.draftRoomDeadline) {
+      conn.close();
+      return;
+    }
     traceAdapter("Host", "handle-new-connection", { connOpen: conn.open });
     // Reconnect path: the first message determines whether this is a fresh
     // join or a reconnect. We attach a one-shot pre-handler to peek at the
@@ -3002,6 +3013,11 @@ export class P2PHostAdapter implements EngineAdapter {
       },
       onTransportClosed: () => {
         this.closedPregameSessions.add(session);
+        if (handoff) {
+          clearTimeout(handoff.admissions.get(session));
+          handoff.admissions.delete(session);
+          this.maybeFinishDraftRoomCloseDelivery();
+        }
         // Admission/liveness must not wait for this session's game handler.
         // A late drained session end must never remove its replacement.
         // Find which seat this session belonged to (if any) and route to the
@@ -3031,6 +3047,14 @@ export class P2PHostAdapter implements EngineAdapter {
       },
     });
 
+    const armAdmissionTimeout = () => {
+      if (!handoff) return;
+      clearTimeout(handoff.admissions.get(session));
+      handoff.admissions.set(session, setTimeout(
+        () => session.close("Draft room admission timed out"), RECONNECT_DIAL_TIMEOUT_MS,
+      ));
+    };
+    armAdmissionTimeout();
     let endpointProved = false;
     const unsub = session.onMessage(async (msg) => {
       if (identified) return;
@@ -3039,6 +3063,9 @@ export class P2PHostAdapter implements EngineAdapter {
           session.close("Invalid draft host challenge");
           return;
         }
+        // Give the admitted challenge its own proof window even if the room
+        // stops accepting new connections during the exchange.
+        armAdmissionTimeout();
         try {
           await this.pregameReady;
           const proof = await draftRoomHostProof(this.draftRoom.binding, msg.challenge, conn.peer);
@@ -3110,10 +3137,9 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
 
-      if (this.draftCloseHandoff && this.draftRoom) {
-        const handoff = this.draftCloseHandoff;
+      if (handoff && this.draftRoom) {
         if (msg.type === "reconnect") {
-          const authenticated = handoff.playerToken !== undefined && msg.playerToken === handoff.playerToken
+          const authenticated = handoff.tokenDelivered.has(msg.playerToken)
             && (msg.sessionKey === undefined || msg.sessionKey === this.sessionKey)
             && (msg.authority === undefined || (isP2PAuthorityStamp(msg.authority)
               && msg.authority.sessionKey === this.sessionKey));
@@ -3122,8 +3148,8 @@ export class P2PHostAdapter implements EngineAdapter {
             type: "reconnect_rejected", reason, authority: this.authority,
             ...(authenticated ? { roomClosed: true } : {}),
           });
+          if (authenticated && delivered) handoff.tokenDelivered.set(msg.playerToken, true);
           session.close(reason);
-          if (authenticated && delivered) handoff.finish();
         } else {
           const verifier = msg.reservationToken?.length === 36
             ? await draftRoomCredentialVerifier(this.draftRoom.binding, msg.reservationToken)
@@ -5084,17 +5110,25 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   async waitForDraftRoomCloseDelivery(): Promise<void> {
-    if (!this.draftCloseHandoff) return;
-    // Release the endpoint after the returning guest's response is sent, or
-    // after one dial window if no authenticated reconnect reaches this host.
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const handoff = this.draftCloseHandoff;
+    if (!handoff) return;
+    const timer = setTimeout(
+      () => this.maybeFinishDraftRoomCloseDelivery(),
+      Math.max(0, this.draftRoomDeadline - Date.now()),
+    );
     try {
-      await Promise.race([
-        this.draftCloseHandoff.finished,
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, RECONNECT_DIAL_TIMEOUT_MS); }),
-      ]);
+      this.maybeFinishDraftRoomCloseDelivery();
+      await handoff.finished;
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  private maybeFinishDraftRoomCloseDelivery(): void {
+    const handoff = this.draftCloseHandoff;
+    if (!handoff || handoff.admissions.size > 0) return;
+    if (Date.now() >= this.draftRoomDeadline || !Array.from(handoff.tokenDelivered.values()).includes(false)) {
+      handoff.finish();
     }
   }
 
@@ -5336,7 +5370,11 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.terminalDisposal !== null) return;
     // Fence public engine calls immediately, including during the receipt drain.
     this.disposed = true;
-    this.draftCloseHandoff?.finish();
+    const handoff = this.draftCloseHandoff;
+    if (handoff) {
+      for (const session of handoff.admissions.keys()) session.close("Draft room responder disposed");
+      handoff.finish();
+    }
     this.unsubscribeHostConnections();
     this.listeners = [];
     this.disarmHostPublicationRetry();
