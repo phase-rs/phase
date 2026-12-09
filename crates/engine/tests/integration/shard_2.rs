@@ -450,6 +450,7 @@ mod creature_type_choice_suggestions;
 mod crime_tracking;
 mod crippling_fear_chosen_type_exclusion;
 mod cross_line_instead_override_branch;
+mod cross_zone_target_disjunction;
 mod crow_storm;
 mod crowd_control_warden_dual_counters;
 mod cruel_calculations_mill_count;

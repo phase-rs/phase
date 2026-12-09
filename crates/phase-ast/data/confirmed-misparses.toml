@@ -450,7 +450,6 @@ face = [
   { key = "danitha, benalia's hope", class = "missing_effect", clauses = ["When Danitha enters, you may put an Aura or Equipment card from your hand or graveyard onto the battlefield attached to Danitha."] },
   { key = "danitha, sword of hope", class = "trigger_wrong", clauses = ["Whenever you cast an Equipment spell or a spell that targets a creature you control, draw a card."] },
   { key = "daredevil, man without fear", class = "wrong_object", clauses = ["If that card is a Hero card, Daredevil gets +2/+1 until end of turn."] },
-  { key = "daretti, ingenious iconoclast", class = "wrong_zone", clauses = ["[−6]: Choose target artifact card in a graveyard or artifact on the battlefield."] },
   { key = "dargo, the shipwrecker", class = "cost_wrong", clauses = ["This spell costs {2} less to cast for each permanent sacrificed this way and {2} less to cast for each other artifact or creature you've sacrificed this turn."] },
   { key = "daring waverider", class = "other", clauses = ["If that spell would be put into your graveyard, exile it instead."] },
   { key = "dark dabbling", class = "wrong_count", clauses = ["Spell mastery — If there are two or more instant and/or sorcery cards in your graveyard, also regenerate each other creature you control."] },
