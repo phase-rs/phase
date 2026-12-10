@@ -170,3 +170,26 @@ test("choices stay clear of the prompt and on screen when the plate is dragged t
   const { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount } = await placement(page);
   expect({ clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount }).toEqual({ clearOfPrompt: true, promptCentered: true, promptOnBoard: true, fullAndClickable: true, choiceCount: 4 });
 });
+
+test("choices stay clear of the prompt when the plate is dragged to sit level with it", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadTargetChoice(page);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
+  const prompt = (await page.locator("[data-targeting-prompt] > div").boundingBox())!;
+  await page.keyboard.press("Control+Shift+L");
+  const plate = (await page.locator(bottomHud).boundingBox())!;
+  // The plate's top lands inside the prompt's height: the row that sits just
+  // above the plate would fall across the instruction.
+  const wanted = prompt.y + 16;
+  await page.mouse.move(plate.x + 4, plate.y + plate.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(plate.x + 4, wanted + plate.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => Math.abs((await page.locator(bottomHud).boundingBox())!.y - wanted)).toBeLessThan(6);
+  // Judged once the choices have followed the plate, not on the frame before.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await page.waitForTimeout(500);
+  const { clearOfPrompt, promptCentered, fullAndClickable, choiceCount } = await placement(page);
+  expect({ clearOfPrompt, promptCentered, fullAndClickable, choiceCount }).toEqual({ clearOfPrompt: true, promptCentered: true, fullAndClickable: true, choiceCount: 4 });
+});
