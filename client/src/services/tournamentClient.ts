@@ -205,8 +205,8 @@ interface InboundFrame {
 type ReplyMatcher<T> = (msg: InboundFrame) => T | null;
 
 /**
- * The correlated half of a gated request's settlement. Supplied by
- * {@link gatedRequestOver} and by nothing else — an uncorrelated request passes
+ * The correlated half of a request's settlement. Supplied by
+ * {@link gatedRequestOver} and {@link claimHostedSeatOver}; an uncorrelated request passes
  * `null` and keeps the pre-correlation behavior exactly.
  *
  * Exported only so {@link requestOver} can name it in its own signature; it is

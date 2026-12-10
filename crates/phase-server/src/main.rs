@@ -26818,7 +26818,7 @@ mod game_submission_tests {
             .await;
             get_tournament_view(&mut actor, code).await;
 
-            // One fresh table per case: the control, then each retirement.
+            // The control leaves its table untouched, so the next case reuses it.
             let cases = [
                 (seeded.round_one[0], Retirement::None),
                 (seeded.round_one[0], Retirement::FullKeyRetired),

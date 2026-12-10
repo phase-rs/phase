@@ -2066,9 +2066,12 @@ pub enum LobbyClientMessage {
     /// live server-hosted game. The broker authenticates `player_token` and
     /// resolves it to the entrant. It never takes the entrant's identity from
     /// the payload, so no one can claim another entrant's seat. A Full server
-    /// answers with a point reply carrying the credential. Any refusal is a
-    /// [`LobbyServerMessage::HostedSeatRefused`]. The credential is a secret, so
-    /// it never rides a broadcast.
+    /// answers with a point reply carrying the credential. A claim that was
+    /// dispatched and not granted is answered with
+    /// [`LobbyServerMessage::HostedSeatRefused`]; one whose fields fail their
+    /// bounds is answered before dispatch with
+    /// [`LobbyServerMessage::TournamentActionRejected`]. Both echo `request_id`.
+    /// The credential is a secret, so it never rides a broadcast.
     ClaimHostedSeat {
         code: String,
         player_token: String,
@@ -2472,11 +2475,11 @@ pub enum ParsedFrame {
     /// failed validation. Unlike [`Self::Malformed`] — a bare `Error` the
     /// correlated client authority ignores — this carries the request id so the
     /// shell answers with a correlated `TournamentActionRejected`, settling the
-    /// client's pending submission instead of leaving it to time out. Only a
-    /// frame that adopts the optional correlation contract AND is routinely
-    /// trippable by a non-hostile client (today: `SubmitTournamentDeck`, whose
-    /// `DeckData` can legitimately approach the per-list caps) takes this path; an
-    /// uncorrelated (`None`) one keeps [`Self::Malformed`]. This mirrors the
+    /// client's pending request instead of leaving it to time out. Two frames
+    /// take this path: a correlated `SubmitTournamentDeck`, whose `DeckData` can
+    /// legitimately approach the per-list caps (an uncorrelated `None` one keeps
+    /// [`Self::Malformed`]), and `ClaimHostedSeat`, which is always correlated
+    /// and settles on nothing else. This mirrors the
     /// native boundary's split in `server_core::wire_rejection_message`.
     RejectedTournamentAction {
         request_id: TournamentRequestId,
@@ -2568,9 +2571,9 @@ pub fn parse_lobby_client_message(text: &str) -> ParsedFrame {
 }
 
 /// Route a validation refusal on a fully-deserialized frame to a correlated
-/// [`ParsedFrame::RejectedTournamentAction`] when the frame is a routinely-
-/// trippable tournament action that adopted the correlation contract, and to a
-/// bare [`ParsedFrame::Malformed`] otherwise. The native boundary makes the same
+/// [`ParsedFrame::RejectedTournamentAction`] when the frame is a correlated
+/// deck submission or a seat claim, and to a bare
+/// [`ParsedFrame::Malformed`] otherwise. The native boundary makes the same
 /// split in `server_core::wire_rejection_message`; keeping both in step is what
 /// lets a correlated `SubmitTournamentDeck` settle identically on either
 /// transport.

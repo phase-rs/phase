@@ -767,7 +767,9 @@ pub enum ClientMessage {
     /// Ask for the presenting entrant's seat in their live server-hosted
     /// tournament game. Mirrors [`lobby_broker::LobbyClientMessage::ClaimHostedSeat`].
     /// Answered only to the requester, with [`ServerMessage::HostedSeatGranted`]
-    /// or [`ServerMessage::HostedSeatRefused`].
+    /// or [`ServerMessage::HostedSeatRefused`], or with
+    /// [`ServerMessage::TournamentActionRejected`] when its fields fail their
+    /// bounds.
     ClaimHostedSeat {
         code: String,
         player_token: String,

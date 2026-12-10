@@ -308,8 +308,8 @@ impl WasmBroker {
                 let reason = format!("malformed frame: {e}");
                 (reject_reply(&reason), false, Some(reason))
             }
-            // A correlated tournament action (today `SubmitTournamentDeck`) whose
-            // deck failed its bounds. Answer with a correlated
+            // A correlated deck submission or a seat claim whose fields failed
+            // their bounds. Answer with a correlated
             // `TournamentActionRejected` so the client's correlated authority
             // settles the pending submission instead of ignoring a bare `Error`.
             // Nothing mutated, so still flag `reject` and skip the snapshot.
