@@ -1094,7 +1094,13 @@ fn payment_shard_order(
                 ShardRequirement::Single(_) => 1,
                 ShardRequirement::Snow => 3,
                 ShardRequirement::TwoGenericHybrid(_) => 4,
-                _ => 2,
+                ShardRequirement::Hybrid(_, _)
+                | ShardRequirement::Phyrexian(_)
+                | ShardRequirement::TwoOrMoreColorSource
+                | ShardRequirement::X
+                | ShardRequirement::ColorlessHybrid(_)
+                | ShardRequirement::HybridPhyrexian(_, _)
+                | ShardRequirement::TwoGenericHybridPhyrexian(_) => 2,
             }
         } else if !has_snow || is_phyrexian {
             0
@@ -1102,7 +1108,14 @@ fn payment_shard_order(
             match shard_to_mana_type(shards[i]) {
                 ShardRequirement::Snow => 1,
                 ShardRequirement::TwoGenericHybrid(_) => 2,
-                _ => 0,
+                ShardRequirement::Single(_)
+                | ShardRequirement::Hybrid(_, _)
+                | ShardRequirement::Phyrexian(_)
+                | ShardRequirement::TwoOrMoreColorSource
+                | ShardRequirement::X
+                | ShardRequirement::ColorlessHybrid(_)
+                | ShardRequirement::HybridPhyrexian(_, _)
+                | ShardRequirement::TwoGenericHybridPhyrexian(_) => 0,
             }
         };
         (is_phyrexian, quality_order)

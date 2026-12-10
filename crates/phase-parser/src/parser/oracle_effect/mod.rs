@@ -55256,13 +55256,14 @@ fn parse_effect_chain_ir_body(
                 .clauses_mut()
                 .get_mut(clauses_before_previous_chunk..),
         ) {
-            match &mut prior.parsed.effect {
-                Effect::GainActivatedAbilitiesOfTarget {
-                    mana_spend_concession: rider @ None,
-                    ..
-                } if matches!(prior.boundary, Some(ClauseBoundary::Sentence))
+            if let Effect::GainActivatedAbilitiesOfTarget {
+                mana_spend_concession: rider @ None,
+                ..
+            } = &mut prior.parsed.effect
+            {
+                if matches!(prior.boundary, Some(ClauseBoundary::Sentence))
                     && matches!(prior.disposition, ClauseDisposition::Emit { .. })
-                    && prior.parsed.sub_ability.is_none() =>
+                    && prior.parsed.sub_ability.is_none()
                 {
                     *rider = Some(concession);
                     builder
@@ -55275,7 +55276,6 @@ fn parse_effect_chain_ir_body(
                         .push();
                     continue;
                 }
-                _ => {}
             }
         }
 

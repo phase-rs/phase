@@ -84,7 +84,11 @@ impl ManaSpendPolicy {
     pub fn substitution_types(self, required: ManaType) -> ManaTypeSet {
         match required {
             ManaType::Colorless => self.any_type,
-            _ => self.any_color.union(self.any_type),
+            ManaType::White
+            | ManaType::Blue
+            | ManaType::Black
+            | ManaType::Red
+            | ManaType::Green => self.any_color.union(self.any_type),
         }
     }
 

@@ -2378,6 +2378,13 @@ fn quicksilver_elemental_pays_only_its_own_activation_with_blue() {
             payment_mode: CastPaymentMode::Auto,
         },
     );
+    let mut dragon_control = GameRunner::from_state(runner.state().clone());
+    add_test_mana(&mut dragon_control, P0, dragon, &[ManaType::Red]);
+    dragon_control.activate(dragon, dragon_index).resolve();
+    assert_eq!(pool(dragon_control.state()), pool(runner.state()));
+    assert_eq!(dragon_control.state().objects[&dragon].power, Some(6));
+    assert!(dragon_control.state().stack.is_empty() && at_priority(dragon_control.state()));
+
     assert!(can_activate_ability_now(
         runner.state(),
         P0,
@@ -2925,6 +2932,8 @@ fn grell_philosopher_rechecks_restricted_mana_after_nexus_leaves() {
 
     scenario.add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR);
     let mut runner = scenario.build();
+    // Keep Island out of the auto-tapper until the test supplies its mana.
+    set_tapped(&mut runner, island);
     runner.state_mut().all_creature_types = ["Bear", "Elemental", "Horror", "Shaman", "Wizard"]
         .map(str::to_owned)
         .to_vec();
@@ -2972,6 +2981,13 @@ fn grell_philosopher_rechecks_restricted_mana_after_nexus_leaves() {
         },
     );
 
+    let mut nexus_present = GameRunner::from_state(runner.state().clone());
+    act(&mut nexus_present, GameAction::PassPriority);
+    assert_eq!(nexus_present.state().stack.len(), 1);
+    assert!(!nexus_present.state().players[P0.0 as usize]
+        .mana_pool
+        .contains_pip(restricted_pip));
+
     // CR 608.2h: this sibling leaves the battlefield while still an Elemental.
     let mut departed = GameRunner::from_state(runner.state().clone());
     assert!(departed.state().objects[&bears]
@@ -3018,9 +3034,20 @@ fn grell_philosopher_rechecks_restricted_mana_after_nexus_leaves() {
 
         // CR 106.6 + CR 609.4b: the concession changes which color can pay.
         // Smokebraider's restriction still reads the source's subtype.
-        let tap_island =
-            land_tap(runner.state(), island).expect("Island is available during payment");
-        act(runner, tap_island);
+        if !expected_restricted_debit {
+            let fresh_pip = runner.state().players[P0.0 as usize]
+                .mana_pool
+                .units()
+                .find(|unit| unit.source_id == smokebraider && unit.pip_id != restricted_pip)
+                .expect("Smokebraider's other blue pip remains unpinned")
+                .pip_id;
+            assert_refused(runner, &GameAction::SpendPoolMana { pip_id: fresh_pip });
+            assert_refused(runner, &GameAction::PassPriority);
+            assert!(runner.state().players[P0.0 as usize]
+                .mana_pool
+                .contains_pip(restricted_pip));
+        }
+        add_test_mana(runner, P0, island, &[ManaType::Blue]);
         let unrestricted_pip = mana_pip_from(runner.state(), island);
         act(runner, GameAction::PassPriority);
         assert_eq!(runner.state().stack.len(), 1);
@@ -3154,6 +3181,14 @@ fn grell_philosopher_concession_follows_ordinary_and_inline_granted_abilities() 
 
     add_test_mana(&mut runner, P0, horror, &[ManaType::Blue, ManaType::Blue]);
     assert_refused(&mut runner, &activation(native));
+    let mut native_control = GameRunner::from_state(runner.state().clone());
+    add_test_mana(&mut native_control, P0, horror, &[ManaType::Black]);
+    native_control.activate(horror, native).resolve();
+    assert_eq!(pool(native_control.state()), pool(runner.state()));
+    assert_eq!(native_control.state().objects[&horror].power, Some(2));
+    assert_eq!(native_control.state().objects[&horror].toughness, Some(3));
+    assert!(native_control.state().stack.is_empty() && at_priority(native_control.state()));
+
     let mut spell_attempt = GameRunner::from_state(runner.state().clone());
     let bolt_card_id = spell_attempt.state().objects[&bolt].card_id;
     act(
@@ -3342,6 +3377,15 @@ fn grell_philosopher_does_not_enroll_an_identical_grant_from_another_source() {
             payment_mode: CastPaymentMode::Auto,
         },
     );
+    let mut unqualified_control = GameRunner::from_state(runner.state().clone());
+    add_test_mana(&mut unqualified_control, P0, kraj, &[ManaType::Red]);
+    unqualified_control.activate(kraj, unqualified).resolve();
+    assert_eq!(pool(unqualified_control.state()), pool(runner.state()));
+    assert_eq!(unqualified_control.state().objects[&kraj].power, Some(5));
+    assert!(
+        unqualified_control.state().stack.is_empty() && at_priority(unqualified_control.state())
+    );
+
     runner.activate(kraj, qualified).resolve();
     assert_eq!(runner.state().objects[&kraj].power, Some(5));
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
