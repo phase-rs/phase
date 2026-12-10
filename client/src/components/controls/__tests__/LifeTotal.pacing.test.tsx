@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { StrictMode, type CSSProperties, type ReactNode } from "react";
+import { StrictMode, useEffect, type CSSProperties, type ReactNode } from "react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -600,11 +600,14 @@ describe("LifeTotal effects pacing", () => {
     expect(lifeTotal().style.transitionDuration).toBe("200ms");
   });
 
-  it("does not flash a split-seat readout mounted after its hit landed at Effects 0, and flashes the next hit", async () => {
+  it.each([
+    { name: "landed at Effects 0", before: [0] },
+    { name: "Effects 0 cut short", before: [2, 0] },
+  ])("does not flash a split-seat readout mounted after a hit that $name, and flashes the next hit", async ({ before }) => {
     const setEffects = (effects: number) => act(() => usePreferencesStore.setState({
       pacingMultipliers: { ...preferences.pacingMultipliers, effects },
     }));
-    setEffects(0);
+    setEffects(before[0]);
     const monsters = [11, 13].map((id) => gameObjectFactory.withId(id).named("Phantom Monster")
       .creature(3, 3).ownedBy(0).params({ keywords: ["Flying"], base_keywords: ["Flying"] }).build());
     const events: GameEvent[] = [
@@ -622,6 +625,7 @@ describe("LifeTotal effects pacing", () => {
     act(() => vi.advanceTimersByTime(contact));
     expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(17);
 
+    for (const effects of before.slice(1)) setEffects(effects);
     // Effects goes up and the board goes from Focused to Split during the hit's step.
     setEffects(2);
     render(<OpponentSeatHeader playerId={1} />);
@@ -631,10 +635,19 @@ describe("LifeTotal effects pacing", () => {
     // The next hit lands at Effects 2.
     act(() => vi.advanceTimersByTime(steps[0].duration - contact));
     expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(false);
-    act(() => vi.advanceTimersByTime(contact + 16));
+    act(() => vi.advanceTimersByTime(contact + 32));
     expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     await playback;
+  });
+
+  it("does not flash a readout switched to a seat whose change already landed", () => {
+    const { rerender } = render(<LifeTotal playerId={1} />);
+    lifeChange();
+    rerender(<LifeTotal playerId={0} />);
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
+    lifeChange();
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
   });
 
   it("cuts a flash already fading out when Effects becomes 0", () => {
@@ -793,10 +806,18 @@ describe("LifeTotal effects pacing", () => {
     expect(vi.getTimerCount()).toBe(before);
   });
 
-  it("ends the flash of a readout mounted under StrictMode after its change landed", () => {
-    lifeChange();
+  it("ends the flash of a change that lands as a StrictMode readout mounts", () => {
+    const effects: StepEffect[] = [
+      { event: { type: "LifeChanged", data: { player_id: 0, amount: -3 } }, duration: 300 },
+    ];
+    // Presented before the readout subscribes, as the overlay does for a hit with no flight.
+    function Presenter() {
+      useEffect(() => stepLandings(effects).presentLife(effects[0], () => {}), []);
+      return null;
+    }
+    act(() => useAnimationStore.setState({ activeStep: { duration: 300, snapshotSeq: 1, effects } }));
     const before = vi.getTimerCount();
-    const { unmount } = render(<StrictMode><LifeTotal playerId={0} /></StrictMode>);
+    const { unmount } = render(<StrictMode><Presenter /><LifeTotal playerId={0} /></StrictMode>);
     expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
     act(() => vi.advanceTimersByTime(401));
     expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);

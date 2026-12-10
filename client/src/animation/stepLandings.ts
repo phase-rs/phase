@@ -1,21 +1,19 @@
-import { useAnimationStore } from "../stores/animationStore.ts";
-import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { isLossOfHit, isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
 
 type Listener = () => void;
 interface Landing {
   landed: boolean;
-  /** The effects pace it landed at, for a listener that subscribes later. */
-  effectsPace: number;
+  /** Its place in the order landings happen (`landingOrder`). */
+  order: number;
   paint?: Listener;
   listeners: Set<Listener>;
 }
 
-/** The pace effects run at now: the Director's applied pace, or the speed
- * preference outside a run, times the Effects setting. */
-export function currentEffectsPace(): number {
-  const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
-  return (useAnimationStore.getState().pace ?? animationSpeedMultiplier) * pacingMultipliers.effects;
+let landings = 0;
+/** How many reports have landed so far. A readout notes it when it mounts, to
+ * tell a later landing from one that was over before it appeared. */
+export function landingOrder(): number {
+  return landings;
 }
 
 /** A failed renderer must not hold the action's commit indefinitely. Wall clock,
@@ -38,7 +36,7 @@ export class StepLandings {
     for (const effect of effects) {
       const { event } = effect;
       if (event.type !== "DamageDealt" && event.type !== "GroupedDamageFlurry" && event.type !== "LifeChanged") continue;
-      const entry = { landed: false, effectsPace: 0, listeners: new Set<Listener>() };
+      const entry = { landed: false, order: 0, listeners: new Set<Listener>() };
       if (event.type === "DamageDealt" || event.type === "GroupedDamageFlurry") {
         this.hits.set(effect, entry);
         if (event.type === "DamageDealt" && "Object" in event.data.target) {
@@ -94,7 +92,7 @@ export class StepLandings {
     if (this.closed || entry.landed) return;
     // Mark first: a presenter callback or store subscriber may re-enter.
     entry.landed = true;
-    entry.effectsPace = currentEffectsPace();
+    entry.order = ++landings;
     try {
       entry.paint?.();
       for (const listener of entry.listeners) listener();
@@ -112,11 +110,11 @@ export class StepLandings {
     return this.listen(this.hits.get(effect)!, listener);
   }
 
-  /** Call `listener` when this life change lands, or now if it has, with the
-   * effects pace it landed at. */
-  whenLife(effect: StepEffect, listener: (effectsPace: number) => void): () => void {
+  /** Call `listener` with the landing's order: when this change lands, or now
+   * if it already has. */
+  whenLife(effect: StepEffect, listener: (order: number) => void): () => void {
     const entry = this.lives.get(effect)!;
-    return this.listen(entry, () => listener(entry.effectsPace));
+    return this.listen(entry, () => listener(entry.order));
   }
 
   private listen(entry: Landing, listener: Listener): () => void {

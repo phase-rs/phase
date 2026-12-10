@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { lifePopOwnsStep } from "../../animation/lifePop.ts";
-import { currentEffectsPace, stepLandings } from "../../animation/stepLandings.ts";
+import { landingOrder, stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import {
   formatLifeReadout,
@@ -52,12 +52,22 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   const flashTimerRef = useRef<number | undefined>(undefined);
   // The pace the last flash landed at: its fade-out keeps it.
   const [flashPace, setFlashPace] = useState<number | null>(null);
+  // A change that landed before this readout showed this seat (a switch to the
+  // split board, or of the focused opponent, mid-step) is over: only a later
+  // landing flashes here.
+  const [shown, setShown] = useState(() => ({ playerId, since: landingOrder() }));
+  if (shown.playerId !== playerId) setShown({ playerId, since: landingOrder() });
+  const shownSince = shown.since;
   const lastFlashedEffectRef = useRef<StepEffect | null>(null);
 
   const effectMultiplier = usePreferencesStore((s) => s.pacingMultipliers.effects);
   const effectPace = usePresentationPace() * effectMultiplier;
   // Reduced motion drops the scale pop only; the colour flash is not motion.
   const popDuration = reducedMotion ? 0 : 0.2 * effectPace;
+  // Read through a ref when the hit lands, so moving the effects slider never
+  // disturbs a landing still being waited for or a flash already running.
+  const effectPaceRef = useRef(effectPace);
+  effectPaceRef.current = effectPace;
 
   useEffect(() => () => {
     clearTimeout(flashTimerRef.current);
@@ -96,12 +106,11 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     if (effect?.event.type === "LifeChanged") {
       const lifeEvent = effect.event;
 
-      return stepLandings(activeStep.effects).whenLife(effect, (landedPace) => {
+      return stepLandings(activeStep.effects).whenLife(effect, (landedAt) => {
         if (lastFlashedEffectRef.current === effect) return;
         lastFlashedEffectRef.current = effect;
-        // The pace comes from the landing, not from now: a readout mounted
-        // after its hit landed at instant effects must not flash for it.
-        if (landedPace > 0 && currentEffectsPace() > 0) {
+        const landedPace = effectPaceRef.current;
+        if (landedPace > 0 && landedAt > shownSince) {
           setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
           setFlashPace(landedPace);
           clearTimeout(flashTimerRef.current);
@@ -112,7 +121,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
         }
       });
     }
-  }, [activeStep, playerId, reducedMotion, popsAmount]);
+  }, [activeStep, playerId, reducedMotion, popsAmount, shownSince]);
 
   const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
   const numberColor = model?.numberColorHex ?? null;
