@@ -291,13 +291,13 @@ fn every_census_read_answers_on_the_blink_boards_and_a_restored_offer_as_at_the_
         return;
     };
     for (frame, state) in board_a.read.iter().enumerate() {
-        // CR 117.3b/c: board A is offered at the first window after a repeated resolution.
+        // CR 603.6a + CR 732.2a: board A is offered where Abdel Adrian's trigger is back on top.
         assert_eq!(
             engine::game::play_trace_view(state)
                 .and_then(|view| view.offered)
                 .map(|span| span.cause),
-            Some(engine::game::NamingCause::Repeat),
-            "board A frame {frame} is an offer of the span a repeat named"
+            Some(engine::game::NamingCause::TriggerTop),
+            "board A frame {frame} is an offer of the span a trigger's return to the top named"
         );
         assert_eq!(answers(state), trigger_driven, "board A frame {frame}");
     }

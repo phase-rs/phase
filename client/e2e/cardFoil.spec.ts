@@ -652,7 +652,12 @@ test("foil layers align with a centered preview image at a nonzero offset", asyn
   for (const recipe of ["fracture", "surge"] as const) {
     const index = cards.findIndex((card) => card.recipe === recipe);
     const card = cards[index];
-    await boardImage(page, index).hover();
+    // Hover only once the exact art has painted. Until then the board shows
+    // text fallbacks, and the art loading in reflows the cards out from under
+    // a pointer that is already resting there, so the preview never opens.
+    const boardCard = boardImage(page, index);
+    await expectExactImage(boardCard, card);
+    await boardCard.hover();
     const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
     await expectExactImage(image, card);
     const overlay = foilOverlay(image);

@@ -1011,7 +1011,7 @@ pub(crate) fn as_enters_choice_options(
 /// the chooser-relative arms (`Opponent`, restricted `Player`) read it; every
 /// other arm is perspective-free. Callers with a controller-only choice pass
 /// `ability.controller` unchanged.
-fn compute_options(
+pub(crate) fn compute_options(
     state: &GameState,
     choice_type: &ChoiceType,
     choosing_player: PlayerId,

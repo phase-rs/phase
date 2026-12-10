@@ -1141,12 +1141,14 @@ fn parse_search_found_replacement(original: &str, lower: &str) -> Option<Replace
                 // alt-cost grant is a `LandLookCompanion`, which keeps the
                 // one-alternative-cost invariant (CR 118.9a) decidable at
                 // cast election.
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: parsed.play_permission.mode,
                 duration: parsed.play_permission.duration,
                 granted_to: crate::types::player::PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(parsed.mana_spend_permission),
                 card_filter: None,
@@ -40095,6 +40097,7 @@ mod opposition_agent_parser_tests {
                     granted_to: crate::types::player::PlayerId(0),
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                     card_filter: None,

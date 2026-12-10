@@ -360,6 +360,7 @@ pub(crate) fn apply_zone_exit_cleanup(
         // CR 400.7 + CR 601.2i: A cast occurrence belongs to the spell object
         // represented on the stack, never to the new object after it leaves.
         if from == Zone::Stack && to != Zone::Stack {
+            super::casting_costs::retire_spell_graveyard_replacement_rider(obj);
             obj.cast_occurrence = None;
             obj.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
             obj.prepared_copy_source = None;
