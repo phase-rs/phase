@@ -13150,6 +13150,40 @@ fn an_extremum_read_inside_a_measured_repetition_performs_the_take() {
     assert_eq!(lives(&taken), [42, 178]);
 }
 
+/// CR 106.7 + CR 608.2h: tapping Spinerock Knoll for {R} asks what it could produce, and its
+/// "{R}, {T}: You may play the exiled card without paying its mana cost if an opponent was dealt 7
+/// or more damage this turn." would add no mana, so its greatest-damage gate is not read.
+#[test]
+fn a_gate_on_an_ability_that_adds_no_mana_is_not_read_for_mana() {
+    use engine::types::ability::AbilityCondition;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let knoll = scenario
+        .add_land_from_oracle(
+            P0,
+            "Spinerock Knoll",
+            "Hideaway 4 (When this land enters, look at the top four cards of your library, exile one face down, then put the rest on the bottom in a random order.)\nThis land enters tapped.\n{T}: Add {R}.\n{R}, {T}: You may play the exiled card without paying its mana cost if an opponent was dealt 7 or more damage this turn.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    assert!(
+        runner.state().objects[&knoll].abilities.iter().any(|a| {
+            a.kind == AbilityKind::Activated
+                && !is_mana_ability(a)
+                && matches!(a.condition, Some(AbilityCondition::QuantityCheck { .. }))
+        }),
+        "reach: the play ability's gate"
+    );
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == knoll)
+        .expect("Spinerock Knoll taps for mana");
+    let pool = runner.state().players[0].mana_pool.total();
+    let read = reads(|| act(&mut runner, GameAction::TapLandForMana { selection }));
+    assert_eq!(runner.state().players[0].mana_pool.total(), pool + 1);
+    assert!(!read);
+}
+
 /// Every quantity expression of a fixture card whose serialized form names a `Max` or `Min`
 /// aggregate, and every one naming `Sum`, with its card's name.
 fn fixture_aggregate_quantities(

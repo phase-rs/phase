@@ -1222,6 +1222,11 @@ fn walk_chain(
     node: &ResolvedAbility,
     productions: &mut Vec<HypotheticalProduction>,
 ) {
+    // CR 106.7: a chain that would add no mana if it resolved defines no type, so none of its
+    // gates is read (Spinerock Knoll's play ability).
+    if !chain_carries_mana(node) {
+        return;
+    }
     let instead = node
         .sub_ability
         .as_deref()
