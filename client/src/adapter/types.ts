@@ -4800,8 +4800,8 @@ export type TargetChoiceKind =
 export type CopyRetargetKeepLabel = "Remaining" | "CurrentAndContinue" | "Current";
 
 export type CopyRetargetKeepAction =
-  | { type: "ChooseTarget"; data: { target: null } }
-  | { type: "KeepAllCopyTargets" };
+  | (Extract<GameAction, { type: "ChooseTarget" }> & { data: { target: null } })
+  | Extract<GameAction, { type: "KeepAllCopyTargets" }>;
 
 /** A keep button and its exact reducer action, authored by the engine. */
 export interface CopyRetargetKeepControl {
