@@ -19188,7 +19188,7 @@ fn record_doubled_trigger_fired(state: &mut GameState, trigger_context: &Pending
             )
             .expect("once-per-game trigger must have a valid ledger prefix");
         }
-        TriggerConstraint::MaxTimesPerTurn { max } => {
+        TriggerConstraint::MaxTimesPerTurn { .. } => {
             let expected_old = state
                 .trigger_fire_counts_this_turn
                 .get(key)
