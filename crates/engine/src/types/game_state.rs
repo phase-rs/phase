@@ -4323,9 +4323,10 @@ pub(crate) struct AttachCompletion {
 ///   `after_scope` resolves, exactly as a clause that completes without a
 ///   pause publishes its whole event span;
 /// - the clause's per-seat arrival counts (CR 608.2c + CR 608.2i), live when
-///   `arrival_counts` is `Some`: published as `last_effect_counts_by_player`
-///   before `after_scope` resolves, exactly as a clause that completes without
-///   a pause publishes its whole span.
+///   `arrival_counts` is `Some`: each seat's count of the cards that arrived
+///   in `destination` (CR 614.6: a card a replacement put elsewhere instead
+///   never arrived), published as `last_effect_counts_by_player` before
+///   `after_scope` resolves.
 ///
 /// Wire keys are unchanged from the linked-exile-only sidecar; a sidecar
 /// serialized without `created_tokens` decodes as linked-exile-only, one
@@ -4347,12 +4348,11 @@ pub(crate) struct PendingPlayerScopeTail {
 
 /// CR 608.2c + CR 608.2i: a paused player-scope move clause's per-seat count of
 /// the cards that arrived in its destination, for a detached "that many" tail.
-/// Seat-ordered like [`SeatCreatedTokens`]: one entry per player, in the order
-/// the clause counted them.
+/// Ordered by `PlayerId` so the sidecar serializes deterministically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ClauseArrivalCounts {
     pub destination: Zone,
-    pub by_player: Vec<(PlayerId, i32)>,
+    pub by_player: BTreeMap<PlayerId, i32>,
 }
 
 /// CR 608.2e + CR 400.7: one seat's creation result inside a player-scoped

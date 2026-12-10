@@ -2030,7 +2030,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                     .and_then(|frame| frame.pending.player_scope_tail.as_mut())
                     .and_then(|scope| scope.arrival_counts.as_mut())
                 {
-                    merge_seat_arrival_counts(&mut counts.by_player, additions);
+                    counts.by_player.extend(additions);
                 }
             }
             let linked_additions = if links {
@@ -26324,22 +26324,6 @@ fn tail_reads_effect_count(tail: &ResolvedAbility) -> bool {
         .unwrap_or(false)
 }
 
-/// Adds a completed move's per-owner counts to a paused clause's seat-ordered
-/// arrival counts: an owner already present takes its new count in place (a
-/// seat's count is computed from its whole move), and a new owner is appended.
-/// The additions are applied in `PlayerId` order so the stored order never
-/// depends on hash iteration.
-fn merge_seat_arrival_counts(by_player: &mut Vec<(PlayerId, i32)>, counts: HashMap<PlayerId, i32>) {
-    let mut counts: Vec<_> = counts.into_iter().collect();
-    counts.sort_unstable_by_key(|(player, _)| player.0);
-    for (player, count) in counts {
-        match by_player.iter_mut().find(|(seat, _)| *seat == player) {
-            Some(entry) => entry.1 = count,
-            None => by_player.push((player, count)),
-        }
-    }
-}
-
 /// CR 607.2a: the linked-exile channel is live exactly when the detached tail
 /// holds a linked-exile consumer — the predicate that opened every linked
 /// sidecar, legacy saves included.
@@ -31569,26 +31553,13 @@ fn resolve_chain_body(
                     zone_changed_this_way,
                     // Seeded with the seats the pre-pause publication above
                     // counted.
-                    arrival_counts: seat_count_destination.map(|destination| {
-                        // The completed seats in APNAP order, then any other
-                        // owner the publication counted.
-                        let mut by_player: Vec<(PlayerId, i32)> = matching_players
+                    arrival_counts: seat_count_destination.map(|destination| ClauseArrivalCounts {
+                        destination,
+                        by_player: state
+                            .last_effect_counts_by_player
                             .iter()
-                            .filter_map(|seat| {
-                                state
-                                    .last_effect_counts_by_player
-                                    .get(seat)
-                                    .map(|count| (*seat, *count))
-                            })
-                            .collect();
-                        merge_seat_arrival_counts(
-                            &mut by_player,
-                            state.last_effect_counts_by_player.clone(),
-                        );
-                        ClauseArrivalCounts {
-                            destination,
-                            by_player,
-                        }
+                            .map(|(player, count)| (*player, *count))
+                            .collect(),
                     }),
                 };
                 match paused_legs {
@@ -33638,7 +33609,7 @@ fn resolve_chain_body(
                 .as_mut()
                 .and_then(|scope| scope.arrival_counts.as_mut())
             {
-                merge_seat_arrival_counts(&mut counts.by_player, seat_counts);
+                counts.by_player.extend(seat_counts);
             }
         }
     }
