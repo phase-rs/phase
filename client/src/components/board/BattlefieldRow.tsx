@@ -202,21 +202,27 @@ export function BattlefieldRow({
     // An open pile spaces its own cards more closely than the row spaces the rest.
     const gaps = Math.max(0, slots - 1 - pileGaps) * ROW_GAP_PX + pileGaps * PILE_GAP_PX;
     // The line each item (a card, or an open pile, which wraps as one piece) lands on when every card is `width` wide.
+    // A piece wider than the row wraps inside itself, which this packing cannot place: no answer then.
     const lineOf = (width: number) => {
       let line = 0;
       let used = 0;
-      return items.map((cards) => {
+      const lines: number[] = [];
+      for (const cards of items) {
         const wide = cards * width + (cards - 1) * PILE_GAP_PX;
+        if (wide > available - 0.5) return null;
         if (used > 0 && used + ROW_GAP_PX + wide > available - 0.5) {
           line++;
           used = wide;
         } else used += (used > 0 ? ROW_GAP_PX : 0) + wide;
-        return line;
-      });
+        lines.push(line);
+      }
+      return lines;
     };
+    const roomy = lineOf(slot);
+    const bare = lineOf(faceWidth);
     // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves every item on the line it was on.
-    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && lineOf(faceWidth).some((line) => line > 0)
-      && lineOf(slot).join() === lineOf(faceWidth).join();
+    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && roomy !== null && bare !== null && bare.some((line) => line > 0)
+      && roomy.join() === bare.join();
     setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
   });
 

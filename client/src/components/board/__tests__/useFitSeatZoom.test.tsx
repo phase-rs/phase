@@ -228,6 +228,53 @@ describe("useFitSeatZoom", () => {
       expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointercancel:1"]);
       expect(hold()).toBeNull();
     });
+
+    const lift = (pointerId: number) => window.dispatchEvent(new Touch("pointerup", { pointerId }));
+
+    it("lets go of the picture when a finger lifts off it before the rows have settled back", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerdown", 2);
+      lift(2);
+      await pass(5000);
+      expect(hold(), "the lift before the replay began stopped the cleanup").toBeNull();
+    });
+
+    it("lets go of a finger whose lift was lost once the other has lifted", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      lift(2);
+      await pass(300);
+      expect(hold()).not.toBeNull();
+      await pass(4000);
+      expect(hold(), "one lift cancelled the watchdog for the other").toBeNull();
+    });
+
+    it("keeps the picture for a second finger that lands while an earlier release waits for its click", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerup", 1);
+      await pass(60);
+      await pass(50);
+      touch("pointerdown", 2);
+      await pass(100);
+      expect(hold(), "an earlier timer removed the picture under the second finger").not.toBeNull();
+    });
+
+    it("gives a click without a pointer id to the gesture already released", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 1);
+      document.querySelector("[data-seat-hold] button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      expect(seen.filter((entry) => entry.startsWith("click"))).toHaveLength(1);
+      lift(2);
+      await pass(300);
+      expect(hold(), "the click retired the finger that is still down").toBeNull();
+    });
   });
 
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
@@ -237,7 +284,7 @@ describe("useFitSeatZoom", () => {
       ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
       : mutavault).priority(0).build();
     // A card is drawn at the zoom of the seat holding it, in a 200px pane that does not zoom. In the creature row it starts at 180px:
-    // it reaches the pane's edge (200.5px with the layout's rounding) only at a zoom of 200.5 / 230. In the lands row it fits at any zoom.
+    // it reaches the pane's edge (200.25px with the layout's rounding) only at a zoom of 200.25 / 230. In the lands row it fits at any zoom.
     const zoomOf = (element: Element) => {
       for (let node: Element | null = element; node; node = node.parentElement) {
         const zoom = (node as HTMLElement).style?.zoom;
@@ -252,7 +299,7 @@ describe("useFitSeatZoom", () => {
       }
       return new DOMRect(0, 0, 200, 200);
     });
-    const largestFit = 200.5 / 230;
+    const largestFit = 200.25 / 230;
     useGameStore.setState({ gameState: state(false) });
     const { container } = render(<Pane />);
     const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;

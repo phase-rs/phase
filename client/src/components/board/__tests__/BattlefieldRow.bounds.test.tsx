@@ -181,7 +181,7 @@ describe("BattlefieldRow fixed grid that wraps", () => {
 describe("BattlefieldRow fixed grid that wraps beside an open pile", () => {
   // Seven pieces: six cards, an open pile of three (it wraps as one piece) and a tapped card, 100px faces. At 600px the first line
   // holds five cards and the second the rest whether or not each keeps its tilt's room; at 560px only four would fit a line.
-  it.each([[600, ""], [560, "2px"]])("closes its gaps for a tap only when keeping the room would move a piece, at %ipx", (width, gap) => {
+  it.each([[600, ""], [560, "2px"], [260, "2px"]])("closes its gaps for a tap only when keeping the room would move a piece, at %ipx", (width, gap) => {
     size(1920, 1080);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);

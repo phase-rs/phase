@@ -126,6 +126,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // once and reaches the real control.
     let cover: HTMLElement | null = null;
     let endTimer = 0;
+    // The press that armed the trial waits this long for the rows to settle back before the queued gesture is replayed.
+    let settleTimer = 0;
     // Puts the seat back as shown, under the copy.
     const restore = (zoom: string) => {
       cancelAnimationFrame(frame);
@@ -142,15 +144,23 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     // until every gesture has ended, so a second touch can neither end the first nor lose its own tap.
     const gestures = new Map<number, { pressed: Element | null; released: boolean }>();
     let lastPointer = 0;
+    // Whether the rows have settled back and the queued gestures have been replayed.
+    let settled = false;
+    // An event without a pointer id (a mouse event) belongs to a gesture already released if there is one, else to the latest press.
     const pointerOf = (event: Event) => {
       const id = (event as PointerEvent).pointerId;
-      return typeof id === "number" ? id : lastPointer;
+      if (typeof id === "number") return id;
+      return [...gestures].find(([, gesture]) => gesture.released)?.[0] ?? lastPointer;
     };
-    // The click that follows a release is still to come: let go of the copy once every gesture is released and none has clicked.
-    const afterRelease = () => {
+    // One timer ends the copy, and only once the replay has begun: when every gesture is released the click that follows is still
+    // to come (a short grace), otherwise a release may have been lost (a long watchdog). Any press or release starts it over.
+    const rearm = () => {
       window.clearTimeout(endTimer);
-      if ([...gestures.values()].every((gesture) => gesture.released)) endTimer = window.setTimeout(abandon, 100);
+      if (!settled || gestures.size === 0) return;
+      const released = [...gestures.values()].every((gesture) => gesture.released);
+      endTimer = window.setTimeout(abandon, released ? 100 : SETTLE_MS * 4);
     };
+    const afterRelease = rearm;
     // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
     const onWindowEnd = (event: PointerEvent) => {
       const id = pointerOf(event);
@@ -172,7 +182,9 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       window.removeEventListener("pointerup", onWindowEnd);
       window.removeEventListener("pointercancel", onWindowEnd);
       gestures.clear();
+      settled = false;
       window.clearTimeout(endTimer);
+      window.clearTimeout(settleTimer);
       cover?.remove();
       cover = null;
       content.removeAttribute("data-seat-held");
@@ -215,7 +227,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // click or context menu) is replayed in order on what is under the finger, so a hold or a touch tooltip behaves as it would
       // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
       const queue: { event: MouseEvent; id: number }[] = [];
-      let settled = false;
       let arming = false;
       const replay = (event: MouseEvent, id: number) => {
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
@@ -249,17 +260,16 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
           gestures.set(id, { pressed: null, released: false });
           if (settled) {
             // Another finger: the copy stays for it too.
-            window.clearTimeout(endTimer);
-            endTimer = window.setTimeout(abandon, SETTLE_MS * 4);
+            rearm();
           } else if (!arming) {
             arming = true;
             restore(held.dataset.zoom ?? "");
             // The rows may have begun to solve for the trial size: give them a moment to settle back.
-            endTimer = window.setTimeout(() => {
+            settleTimer = window.setTimeout(() => {
               settled = true;
               for (const queued of queue.splice(0)) replay(queued.event, queued.id);
               // A gesture that never ends (a lost release) is let go.
-              if (cover === held && gestures.size > 0) endTimer = window.setTimeout(abandon, SETTLE_MS * 4);
+              if (cover === held) rearm();
             }, 50);
           }
         }
