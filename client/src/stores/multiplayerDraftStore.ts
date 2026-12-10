@@ -3041,7 +3041,11 @@ export const useMultiplayerDraftStore = create<
     }
     if (epoch !== draftAdapterEpoch || generation !== lifecycleGeneration) return { status: "superseded" };
     const result = ownFailure();
-    if (failureReport === "store") bindTerminalPresentation(set, ownerSignal ?? draftPodVisit, controller.signal);
+    const failureSignal = ownerSignal ?? draftPodVisit;
+    // A setup failure outside a route is still eligible for display on entry.
+    if (failureReport === "store" && failureSignal) {
+      bindTerminalPresentation(set, failureSignal, controller.signal);
+    }
     return result;
   },
 
