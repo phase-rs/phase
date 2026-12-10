@@ -4692,35 +4692,29 @@ fn validate_blockers_core(
                     if !combat.blockers_declared_by.contains(&player) {
                         combat.blockers_declared_by.push(player);
                     }
+                    // CR 702.22h: production propagates band block state on
+                    // landing; the future state must carry it too.
+                    propagate_banding_block_state(combat);
                 }
-                let valid = get_valid_block_targets_for_player(&future, *defender);
-                let mut pairs: Vec<(ObjectId, ObjectId)> = valid
-                    .iter()
-                    .flat_map(|(blocker, targets)| {
-                        targets.iter().map(move |attacker| (*blocker, *attacker))
-                    })
-                    .collect();
-                pairs.sort_unstable();
-                pairs.dedup();
-                // Companion candidates: single blockers, plus two-pair
-                // declarations (two blockers on one attacker — a menace pair
-                // completion — or one multi-block creature on two attackers).
-                // Bounded at 512 validated candidates per defender.
-                let mut candidates: Vec<Vec<(ObjectId, ObjectId)>> =
-                    pairs.iter().map(|pair| vec![*pair]).collect();
-                for i in 0..pairs.len() {
-                    for j in (i + 1)..pairs.len() {
-                        let (first_blocker, first_attacker) = pairs[i];
-                        let (second_blocker, second_attacker) = pairs[j];
-                        if first_attacker == second_attacker || first_blocker == second_blocker {
-                            candidates.push(vec![pairs[i], pairs[j]]);
-                        }
-                    }
-                }
-                candidates
-                    .iter()
-                    .take(512)
-                    .any(|candidate| validate_blockers_core(&future, *defender, candidate).is_ok())
+                // Ask the declaration solver itself whether this defender has
+                // any non-empty declaration the production validator accepts
+                // in the future combined state — the same search (and node
+                // budget) as find_blocker_proposal, so menace pairs, floor-3
+                // triples, banded completions and capacity shapes are all
+                // judged by the one authority instead of a hand enumeration.
+                let constraints = BlockDeclarationConstraints::build(&future, *defender);
+                let mut chosen: Vec<(ObjectId, ObjectId)> = Vec::new();
+                let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+                constraints.find_declaration(
+                    0,
+                    constraints.max_new_blockers,
+                    &mut chosen,
+                    &mut budget,
+                    &mut |candidate| {
+                        !candidate.is_empty()
+                            && validate_blockers_for_player(&future, *defender, candidate).is_ok()
+                    },
+                )
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));

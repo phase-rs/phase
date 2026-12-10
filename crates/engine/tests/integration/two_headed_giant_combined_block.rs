@@ -14,9 +14,12 @@ use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::{CombatAloneAction, CombatAloneRequirement, StaticMode};
+use engine::types::statics::{
+    BlockExceptionKind, CombatAloneAction, CombatAloneRequirement, StaticMode,
+};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
@@ -727,5 +730,121 @@ fn cant_block_alone_defers_to_a_menace_pair_completion() {
             .get(&tiger)
             .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
         "the Flunkies-shaped block stands"
+    );
+}
+
+/// CR 506.5 + CR 509.1b: the companion may need three blockers — a floor-3
+/// attacker ("can't be blocked except by three or more creatures", printed
+/// on Pathrazer of Ulamog) takes three creatures from the teammate while the
+/// tiger attacker is already full, so only that triple keeps the first
+/// defender's Flunkies-shaped declaration alive.
+#[test]
+fn cant_block_alone_defers_to_a_floor_three_completion() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature(P0, "Host Tiger", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
+            max: 1,
+        }))
+        .id();
+    let floor_three = sc
+        .add_creature(P0, "Floor Three Giant", 9, 9)
+        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedExceptBy {
+            kind: BlockExceptionKind::MinBlockers { min: 3 },
+        }))
+        .id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let p3_first = sc.add_creature(P3, "P3 Wall One", 0, 4).id();
+    let p3_second = sc.add_creature(P3, "P3 Wall Two", 0, 4).id();
+    let p3_third = sc.add_creature(P3, "P3 Wall Three", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (floor_three, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, tiger)])
+        .expect("the floor-3 triple keeps the lone block alive");
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[
+            (p3_first, floor_three),
+            (p3_second, floor_three),
+            (p3_third, floor_three),
+        ],
+    )
+    .expect("the teammate declares the floor-3 triple");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&floor_three)
+            .is_some_and(|blockers| blockers.len() == 3),
+        "the floor-3 block is recorded"
+    );
+}
+
+/// CR 506.5 + CR 702.22h: banding propagation counts in the future combined
+/// state. The Flunkies-shaped creature blocks the ground band member; CR
+/// 702.22h then counts it against the flying menace bandmate (1 < 2), and
+/// the ground-only teammate wall can never complete that floor — its block
+/// of the ground member would only be judged after landing — so the lone
+/// block is rejected at its own declaration.
+#[test]
+fn cant_block_alone_is_not_deferred_into_a_banded_menace_shortfall() {
+    let mut sc = team_board();
+    let ground_bandmate = sc
+        .add_creature(P0, "Ground Bandmate", 2, 2)
+        .with_keyword(Keyword::Banding)
+        .id();
+    let flying_menace = sc
+        .add_creature(P0, "Flying Menace Bandmate", 2, 2)
+        .flying()
+        .menace()
+        .id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let _p3_wall = sc.add_creature(P3, "P3 Ground Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (ground_bandmate, AttackTarget::Player(P2)),
+                (flying_menace, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![ground_bandmate, flying_menace]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_flunkies, ground_bandmate)])
+        .expect_err("banding leaves the menace bandmate short with no completion");
+    assert!(
+        format!("{error:?}").contains("can't block alone"),
+        "the rejection names the alone restriction: {error:?}"
     );
 }
