@@ -64,6 +64,13 @@ pub struct DraftSession {
     /// saved, like the result they wait behind; non-empty only while a result
     /// is held.
     owed: VecDeque<OwedChange>,
+    /// The bindings the settlement found this process does not serve, by
+    /// match id, each as it was found: no game here will end them, so the
+    /// host's result and its seats' replacement do not wait for one.
+    /// Process-local and never saved: each process derives it from its own
+    /// settlement. A record counts only while it is the pairing's committed
+    /// binding, and a commit that drops or replaces that binding drops it.
+    unserved_bindings: HashMap<String, MatchBinding>,
 }
 
 /// What drives a native draft session between operations. Process-local: a
@@ -590,12 +597,14 @@ pub struct SeatPublication {
 
 /// One native pod's table as the server judges and publishes it: a core
 /// (committed, or a staged candidate), the wrapper's seat claims (a non-empty
-/// token is a claim) and the record of spawned games. The one authority for a
-/// host command's admission and for every reading the host is shown of it.
+/// token is a claim), the record of spawned games, and the bindings recorded
+/// unserved. The one authority for a host command's admission and for every
+/// reading the host is shown of it.
 struct NativeTable<'a> {
     core: &'a draft_core::types::DraftSession,
     claims: &'a [String],
     bindings: &'a HashMap<String, MatchBinding>,
+    unserved: &'a HashMap<String, MatchBinding>,
 }
 
 impl NativeTable<'_> {
@@ -652,9 +661,10 @@ impl NativeTable<'_> {
 
     /// Whether a pairing of the current round that holds `seat` has a spawned
     /// game whose binding still stands: the game has not reported its result,
-    /// since the row that records a game's result drops its binding.
+    /// since the row that records a game's result drops its binding. A
+    /// binding recorded unserved has no game here to report.
     fn seat_has_unreported_game(&self, seat: usize) -> bool {
-        seat_has_unreported_game_in(self.core, self.bindings, seat)
+        seat_has_unreported_game_in(self.core, self.bindings, self.unserved, seat)
     }
 
     /// The one check of a host's table command against this table, after the
@@ -715,7 +725,8 @@ impl NativeTable<'_> {
     /// The native rules on a host's result for the pairing at `pairing`: a
     /// Competitive pod takes one only for a pairing that holds a bot seat (its
     /// human pairings' games report their own), and no pod takes one while
-    /// the pairing's game still runs.
+    /// the pairing's game still runs: its binding stands and this process has
+    /// not found it unserved.
     fn host_result_restriction(&self, pairing: usize) -> Result<(), String> {
         let Some(pairing) = self.core.pairings.get(pairing) else {
             return Ok(());
@@ -726,7 +737,7 @@ impl NativeTable<'_> {
             }
             PodPolicy::Competitive | PodPolicy::Casual => {}
         }
-        if self.bindings.contains_key(&pairing.match_id) {
+        if binding_awaits_its_game(self.bindings, self.unserved, &pairing.match_id) {
             return Err(HOST_RESULT_WAITS_FOR_THE_GAME.to_string());
         }
         Ok(())
@@ -799,15 +810,55 @@ impl NativeTable<'_> {
             host_offers: (seat == DRAFT_HOST_SEAT).then(|| self.host_offers()),
         }
     }
+
+    /// The committed binding `action` releases in its own row: a host's
+    /// result for a pairing whose binding is the one recorded unserved, so
+    /// no game here will end it. `None` for every other action.
+    fn binding_released_by(&self, action: &DraftAction) -> Option<(&str, &MatchBinding)> {
+        match action {
+            DraftAction::ReportMatchResult { match_id, .. } => self
+                .bindings
+                .get_key_value(match_id)
+                .filter(|(match_id, binding)| self.unserved.get(*match_id) == Some(*binding))
+                .map(|(match_id, binding)| (match_id.as_str(), binding)),
+            DraftAction::StartDraft
+            | DraftAction::ReplaceSeatWithBot { .. }
+            | DraftAction::AdvanceRound
+            | DraftAction::Select { .. }
+            | DraftAction::AdvanceClock
+            | DraftAction::Pick { .. }
+            | DraftAction::PickWithDraftEffect { .. }
+            | DraftAction::SubmitDeck { .. }
+            | DraftAction::SharedStackDecision { .. }
+            | DraftAction::Control { .. }
+            | DraftAction::GeneratePairings
+            | DraftAction::SetSeatConnected { .. } => None,
+        }
+    }
+}
+
+/// Whether the binding of `match_id` still awaits its game: it stands in
+/// `bindings` and is not the one recorded unserved, which no game here will
+/// end.
+fn binding_awaits_its_game(
+    bindings: &HashMap<String, MatchBinding>,
+    unserved: &HashMap<String, MatchBinding>,
+    match_id: &str,
+) -> bool {
+    bindings
+        .get(match_id)
+        .is_some_and(|binding| unserved.get(match_id) != Some(binding))
 }
 
 /// Whether a pairing of `core`'s current round that holds `seat` has a
 /// spawned game whose binding still stands in `active_matches`: the game has
 /// not reported its result, since the row that records a game's result drops
-/// its binding. Whatever the pod's status: the binding alone decides.
+/// its binding. Whatever the pod's status: the binding alone decides, and a
+/// binding recorded in `unserved` has no game here to report.
 fn seat_has_unreported_game_in(
     core: &draft_core::types::DraftSession,
     active_matches: &HashMap<String, MatchBinding>,
+    unserved: &HashMap<String, MatchBinding>,
     seat: usize,
 ) -> bool {
     let Ok(seat) = u8::try_from(seat) else {
@@ -817,7 +868,7 @@ fn seat_has_unreported_game_in(
     core.pairings.iter().any(|pairing| {
         pairing.round == core.current_round
             && pairing.players.contains(&player)
-            && active_matches.contains_key(&pairing.match_id)
+            && binding_awaits_its_game(active_matches, unserved, &pairing.match_id)
     })
 }
 
@@ -932,12 +983,14 @@ impl DraftSession {
             .map(|(seat, _)| seat)
     }
 
-    /// The committed pod's table: its core, claims and record of games.
+    /// The committed pod's table: its core, claims, record of games and the
+    /// bindings recorded unserved.
     fn table(&self) -> NativeTable<'_> {
         NativeTable {
             core: &self.session,
             claims: &self.player_tokens,
             bindings: &self.active_matches,
+            unserved: &self.unserved_bindings,
         }
     }
 
@@ -977,9 +1030,15 @@ impl DraftSession {
     /// Whether a pairing of core's current round that holds `seat` has a
     /// spawned game whose entry still stands in the record: the game has not
     /// reported its result, since the row that records a game's result drops
-    /// its entry. Whatever the pod's status: the entry alone decides.
+    /// its entry. Whatever the pod's status: the entry alone decides, and an
+    /// entry recorded unserved has no game here to report.
     pub fn seat_has_unreported_game(&self, seat: usize) -> bool {
-        seat_has_unreported_game_in(&self.session, &self.active_matches, seat)
+        seat_has_unreported_game_in(
+            &self.session,
+            &self.active_matches,
+            &self.unserved_bindings,
+            seat,
+        )
     }
 
     /// The next bot seat that owes a selection at `now_ms`, with core's own
@@ -1204,6 +1263,7 @@ impl DraftSession {
             command_streams,
             pending: None,
             owed: VecDeque::new(),
+            unserved_bindings: HashMap::new(),
         }
     }
 
@@ -1284,6 +1344,7 @@ impl DraftSession {
             core,
             claims: &self.player_tokens,
             bindings: active_matches,
+            unserved: &self.unserved_bindings,
         };
         SeatPublication {
             view: self.view_of(core, seat),
@@ -1536,6 +1597,7 @@ impl DraftSessionManager {
             command_streams,
             pending: None,
             owed: VecDeque::new(),
+            unserved_bindings: HashMap::new(),
         };
 
         self.token_to_draft
@@ -2176,6 +2238,40 @@ impl DraftSessionManager {
         owed || held
     }
 
+    /// Records that this process does not serve `binding`, the pairing
+    /// `match_id`'s binding as the settlement found it, so the host's result
+    /// and its seats' replacement no longer wait for its game. Records only
+    /// while `binding` is the pairing's committed binding. Whether the record
+    /// changed: `false` for no pod, a binding that is not the committed one,
+    /// or the same record.
+    pub fn record_unserved_binding(
+        &mut self,
+        draft_code: &str,
+        match_id: &str,
+        binding: &MatchBinding,
+    ) -> bool {
+        let Some(session) = self.sessions.get_mut(draft_code) else {
+            return false;
+        };
+        if session.active_matches.get(match_id) != Some(binding)
+            || session.unserved_bindings.get(match_id) == Some(binding)
+        {
+            return false;
+        }
+        session
+            .unserved_bindings
+            .insert(match_id.to_string(), binding.clone());
+        true
+    }
+
+    /// Clears the record of `match_id`'s binding as unserved: the settlement
+    /// found its lifetime served by this process. Whether the record changed.
+    pub fn clear_unserved_binding(&mut self, draft_code: &str, match_id: &str) -> bool {
+        self.sessions
+            .get_mut(draft_code)
+            .is_some_and(|session| session.unserved_bindings.remove(match_id).is_some())
+    }
+
     /// The one spawnable predicate of the match step: nothing is held, and
     /// the pod is in `Pairing`, or in `MatchInProgress` with a current-round
     /// pending pairing that has no binding and holds no bot seat.
@@ -2334,6 +2430,7 @@ impl DraftSessionManager {
             command_streams: vec![SeatCommandStream::default(); pod_size],
             pending: None,
             owed: VecDeque::new(),
+            unserved_bindings: HashMap::new(),
         };
         Self::staged(session)
     }
@@ -3117,6 +3214,9 @@ impl DraftSessionManager {
     /// and the reducer); its receipt is recorded in the candidate
     /// streams only, and the result is held as that seat command's, with a
     /// FIFO owner's wake cleared, until [`Self::commit_pending_result`].
+    /// A host's result for a pairing whose binding is recorded unserved
+    /// releases that binding and the pairing's lapse note in the same row,
+    /// as an owed result drops the binding it settles.
     ///
     /// The candidate streams always differ from the
     /// committed ones (they hold the new receipt), so an accepted command is
@@ -3174,8 +3274,17 @@ impl DraftSessionManager {
             }
         };
         let mut streams = session.command_streams.clone();
-        let active_matches = session.active_matches.clone();
-        let full_lapses = session.full_lapses.clone();
+        let retiring = session
+            .table()
+            .binding_released_by(&action)
+            .map(|(match_id, binding)| (match_id.to_string(), binding.clone()));
+        let (active_matches, full_lapses) = retiring_record(
+            &session.active_matches,
+            &session.full_lapses,
+            retiring
+                .as_ref()
+                .map(|(match_id, binding)| (match_id.as_str(), binding)),
+        );
         let publication = session.publication_of(&candidate, &active_matches, seat);
         let receipt = CommandReceipt {
             key,
@@ -3437,7 +3546,8 @@ impl DraftSessionManager {
     /// Makes the saved result the committed core, with its lobby metadata,
     /// record of spawned games and command streams, and returns the
     /// follow-ups its commit runs. A seat the candidate turns into a bot is
-    /// no longer attached: its wrapper flag is cleared.
+    /// no longer attached: its wrapper flag is cleared. Drops each unserved
+    /// record whose binding the commit dropped or replaced.
     pub fn commit_pending_result(&mut self, draft_code: &str) -> Result<CommittedResult, String> {
         let session = self
             .sessions
@@ -3477,6 +3587,9 @@ impl DraftSessionManager {
         session.active_matches = active_matches;
         session.full_lapses = full_lapses;
         session.command_streams = streams;
+        session
+            .unserved_bindings
+            .retain(|match_id, binding| session.active_matches.get(match_id) == Some(binding));
         Ok(CommittedResult {
             held,
             pick_timer,
@@ -3789,6 +3902,7 @@ impl HostClaimedSeats {
             command_streams: self.command_streams,
             pending: None,
             owed: VecDeque::new(),
+            unserved_bindings: HashMap::new(),
         }
     }
 }
@@ -9071,7 +9185,8 @@ mod tests {
     /// through, are exactly the host commands admission accepts: every
     /// seat's replacement, every pairing's result for each of its seats and a
     /// draw, and Advance. The walk holds a bot seat, a running game's
-    /// binding, a Competitive pairing of two humans and a pod that is over.
+    /// binding, a binding recorded unserved, a Competitive pairing of two
+    /// humans and a pod that is over.
     #[test]
     fn host_offers_are_exactly_the_host_commands_admission_accepts() {
         for policy in [PodPolicy::Competitive, PodPolicy::Casual] {
@@ -9105,6 +9220,65 @@ mod tests {
             );
             let bot_pairings = live.override_matches.len();
             assert!(bot_pairings > 0, "reach: a bot pairing is offered");
+            // A binding recorded unserved: no game here will end it, so the
+            // host's controls no longer wait for one.
+            let binding = mgr.sessions[&code].active_matches[&match_id].clone();
+            let pairing = mgr.sessions[&code]
+                .session
+                .pairings
+                .iter()
+                .find(|pairing| pairing.match_id == match_id)
+                .cloned()
+                .expect("the spawned pairing");
+            let guests: Vec<u8> = pairing
+                .players
+                .iter()
+                .map(|player| player.0)
+                .filter(|seat| usize::from(*seat) != DRAFT_HOST_SEAT)
+                .collect();
+            assert!(!guests.is_empty(), "reach: the pairing holds a guest");
+            for seat in &guests {
+                assert!(
+                    !live.replace_seats.contains(seat),
+                    "reach: a running game's seat waits for it"
+                );
+            }
+            let other = MatchBinding::Lifetime(lifetime(binding.game_code(), 99));
+            assert!(
+                !mgr.record_unserved_binding(&code, &match_id, &other),
+                "a binding that is not the committed one is not recorded"
+            );
+            assert_eq!(offers_match_admission(&mgr, &code), live);
+            assert!(mgr.record_unserved_binding(&code, &match_id, &binding));
+            assert!(
+                !mgr.record_unserved_binding(&code, &match_id, &binding),
+                "the same record changes nothing"
+            );
+            let unserved = offers_match_admission(&mgr, &code);
+            let offered = unserved
+                .override_results
+                .iter()
+                .find(|offer| offer.match_id == match_id)
+                .map(|offer| offer.winner_seats.clone());
+            match policy {
+                PodPolicy::Casual => assert_eq!(
+                    offered,
+                    Some(vec![
+                        Some(pairing.players[0].0),
+                        Some(pairing.players[1].0),
+                        None
+                    ])
+                ),
+                PodPolicy::Competitive => assert_eq!(
+                    offered, None,
+                    "a pairing of two humans takes no host result"
+                ),
+            }
+            for seat in &guests {
+                assert!(unserved.replace_seats.contains(seat), "{policy:?}");
+            }
+            assert!(mgr.clear_unserved_binding(&code, &match_id));
+            assert_eq!(offers_match_admission(&mgr, &code), live);
             // The game reports: its binding leaves the record, and a Casual
             // pod's host may now correct its result.
             mgr.sessions
@@ -9192,6 +9366,212 @@ mod tests {
         );
         fifo_op(&mut mgr, &code, DraftActor::Server, pause(), 1500);
         offers_match_admission(&mgr, &code);
+    }
+
+    /// A Casual legacy Sealed pod whose one human pairing's game was spawned,
+    /// with that pairing's lapse note: the pod, the pairing and its binding.
+    fn sealed_pod_with_a_bound_pairing(
+        mgr: &mut DraftSessionManager,
+    ) -> (String, DraftPairing, MatchBinding) {
+        use crate::persist::{FullLapseOutcome, FullSeatLapse};
+        let code = sealed_lobby_with_a_bot(mgr, PodPolicy::Casual);
+        start_sealed(mgr, &code);
+        submit_human_decks(mgr, &code);
+        mgr.ensure_pairings_generated(&code).unwrap();
+        let spawns = mgr
+            .spawn_match_games_for_round(
+                &code,
+                &mut SessionManager::new(),
+                &printing_database(),
+                &ComboTable::default(),
+                1,
+                &mut test_mint(),
+            )
+            .unwrap();
+        assert_eq!(spawns.len(), 1, "only the human pairing plays a game");
+        let session = mgr.sessions.get_mut(&code).unwrap();
+        let match_id = spawns[0].match_id.clone();
+        let binding = session.active_matches[&match_id].clone();
+        let pairing = session
+            .session
+            .pairings
+            .iter()
+            .find(|pairing| pairing.match_id == match_id)
+            .cloned()
+            .expect("the spawned pairing");
+        session.full_lapses.insert(
+            match_id,
+            FullSeatLapse {
+                lifetime: binding.lifetime().expect("a spawned lifetime").clone(),
+                outcome: FullLapseOutcome::Forfeit {
+                    present: PlayerId(1),
+                },
+            },
+        );
+        (code, pairing, binding)
+    }
+
+    /// The host's result for a pairing whose binding is recorded unserved
+    /// releases that binding and its lapse note in the result's own row, and
+    /// the commit drops the record; with no record, or with a record of an
+    /// older binding beside a newer one, the result waits for the game.
+    #[test]
+    fn a_host_result_for_an_unserved_binding_releases_it_in_its_own_row() {
+        let mut mgr = DraftSessionManager::new();
+        let (code, pairing, binding) = sealed_pod_with_a_bound_pairing(&mut mgr);
+        let match_id = pairing.match_id.clone();
+        let generation = u64::from(grant_seat(&mut mgr, &code, DRAFT_HOST_SEAT));
+        let host = mgr.sessions[&code].player_tokens[DRAFT_HOST_SEAT].clone();
+        let result = || DraftAction::ReportMatchResult {
+            match_id: match_id.clone(),
+            winner_seat: Some(pairing.players[0].0),
+        };
+        let waits = Some(HOST_RESULT_WAITS_FOR_THE_GAME.to_string());
+
+        // No record: the binding awaits its game.
+        assert_eq!(
+            mgr.stage_seat_command(
+                &code,
+                &host,
+                stream_key(generation, 1),
+                result(),
+                None,
+                1000
+            )
+            .err(),
+            waits
+        );
+        assert!(mgr.pending_row(&code).is_none());
+
+        // A record of an older binding beside a newer one lifts nothing.
+        assert!(mgr.record_unserved_binding(&code, &match_id, &binding));
+        let newer = MatchBinding::Lifetime(lifetime(binding.game_code(), 2));
+        mgr.sessions
+            .get_mut(&code)
+            .unwrap()
+            .active_matches
+            .insert(match_id.clone(), newer.clone());
+        assert_eq!(
+            mgr.stage_seat_command(
+                &code,
+                &host,
+                stream_key(generation, 2),
+                result(),
+                None,
+                1000
+            )
+            .err(),
+            waits
+        );
+        assert!(mgr.pending_row(&code).is_none());
+        assert_eq!(mgr.sessions[&code].active_matches[&match_id], newer);
+
+        // The recorded binding is the committed one again: the result stages
+        // with the binding and the note released in its own row.
+        mgr.sessions
+            .get_mut(&code)
+            .unwrap()
+            .active_matches
+            .insert(match_id.clone(), binding.clone());
+        assert!(matches!(
+            mgr.stage_seat_command(
+                &code,
+                &host,
+                stream_key(generation, 3),
+                result(),
+                None,
+                1000
+            ),
+            Ok(SeatCommandStage::Staged)
+        ));
+        let row: serde_json::Value =
+            serde_json::from_str(mgr.pending_row(&code).expect("the result is held")).unwrap();
+        assert_eq!(row["active_matches"].get(&match_id), None, "{row}");
+        assert_eq!(row["full_lapses"].get(&match_id), None, "{row}");
+        mgr.commit_pending_result(&code).unwrap();
+        let session = &mgr.sessions[&code];
+        assert!(!session.active_matches.contains_key(&match_id));
+        assert!(!session.full_lapses.contains_key(&match_id));
+        assert!(
+            session.unserved_bindings.is_empty(),
+            "the record leaves with its binding"
+        );
+        assert_eq!(
+            session
+                .session
+                .pairings
+                .iter()
+                .find(|pairing| pairing.match_id == match_id)
+                .map(|pairing| pairing.status),
+            Some(draft_core::types::PairingStatus::Complete)
+        );
+    }
+
+    /// A record counts only while it is the pairing's committed binding: a
+    /// newer binding of the same pairing waits for its game whatever is
+    /// recorded, and a committed release drops the record with its binding.
+    #[test]
+    fn an_unserved_record_counts_only_for_its_committed_binding() {
+        let mut mgr = DraftSessionManager::new();
+        let (code, pairing, binding) = sealed_pod_with_a_bound_pairing(&mut mgr);
+        let match_id = pairing.match_id.clone();
+        let guest = pairing
+            .players
+            .iter()
+            .map(|player| player.0)
+            .find(|seat| usize::from(*seat) != DRAFT_HOST_SEAT)
+            .expect("the pairing holds a guest");
+        let admitted = |mgr: &DraftSessionManager| {
+            let session = &mgr.sessions[&code];
+            (
+                admit_client_table_action(
+                    session,
+                    &DraftAction::ReportMatchResult {
+                        match_id: match_id.clone(),
+                        winner_seat: None,
+                    },
+                ),
+                admit_client_table_action(
+                    session,
+                    &DraftAction::ReplaceSeatWithBot {
+                        seat: guest,
+                        name: None,
+                    },
+                ),
+            )
+        };
+        let waiting = (
+            Err(HOST_RESULT_WAITS_FOR_THE_GAME.to_string()),
+            Err(REPLACE_WAITS_FOR_THE_SEATS_GAME.to_string()),
+        );
+        assert_eq!(admitted(&mgr), waiting, "reach: both wait for the game");
+        assert!(mgr.record_unserved_binding(&code, &match_id, &binding));
+        assert_eq!(admitted(&mgr), (Ok(()), Ok(())));
+
+        let newer = MatchBinding::Lifetime(lifetime(binding.game_code(), 2));
+        mgr.sessions
+            .get_mut(&code)
+            .unwrap()
+            .active_matches
+            .insert(match_id.clone(), newer);
+        assert_eq!(admitted(&mgr), waiting, "a newer binding awaits its game");
+
+        mgr.sessions
+            .get_mut(&code)
+            .unwrap()
+            .active_matches
+            .insert(match_id.clone(), binding.clone());
+        assert_eq!(admitted(&mgr), (Ok(()), Ok(())));
+        assert_eq!(
+            mgr.stage_binding_release(&code, &match_id, &binding),
+            Ok(FifoStaged::Pending)
+        );
+        mgr.commit_pending_result(&code).unwrap();
+        assert!(!mgr.sessions[&code].active_matches.contains_key(&match_id));
+        assert!(
+            mgr.sessions[&code].unserved_bindings.is_empty(),
+            "the record leaves with its binding"
+        );
     }
 
     /// Start admission and its publication read the same occupancy, from the

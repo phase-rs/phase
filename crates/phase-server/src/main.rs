@@ -8666,9 +8666,10 @@ impl DraftSettlement {
 /// pod): the pairing whose binding is for `key` is settled from the
 /// lifetime's durable state ([`settle_binding_locked`]), the owed change runs
 /// through the fence, and the pod's match step serves a released pairing
-/// again. A lifetime no pairing is bound to settles nothing. Clients never
-/// send `ReportMatchResult` for a server-hosted draft's game: the server
-/// reports it.
+/// again. A lifetime no pairing is bound to settles nothing. The lifetime
+/// `key` is not served at its own settlement: its route is retiring it.
+/// Clients never send `ReportMatchResult` for a server-hosted draft's game:
+/// the server reports it.
 async fn report_draft_game_over(
     scheduler: &fifo_scheduler::FifoScheduler,
     matches: &fifo_scheduler::FifoMatchContext,
@@ -8678,7 +8679,15 @@ async fn report_draft_game_over(
     let Some((draft_code, match_id)) = draft.binding_for_lifetime(key) else {
         return;
     };
-    settle_binding_locked(&mut draft, scheduler, matches, &draft_code, &match_id).await;
+    settle_binding_locked(
+        &mut draft,
+        scheduler,
+        matches,
+        &draft_code,
+        &match_id,
+        Some(key),
+    )
+    .await;
     // Through the fence, on either flow: a result an earlier held save
     // refuses stays owed and is staged right after that result commits, and a
     // change whose own save fails is held and saved by the pod's next
@@ -8708,19 +8717,24 @@ enum LifetimeVerdict {
 ///   lower draft seat number); a winner-less terminal with no note is a drawn
 ///   game. A result core takes is owed as the pairing's result; one it does
 ///   not take (a drawn Single Elimination game) leaves the pairing unplayed.
-/// - **Active**: the binding is kept, and a lapse note of the lifetime is
-///   dropped, since the restore restarted both seats' grace.
+/// - **Active** (active and served by this process): the binding is kept,
+///   and a lapse note of the lifetime is dropped, since the restore restarted
+///   both seats' grace.
 /// - **Unplayed**: a lifetime still active in storage is retired, then the
 ///   binding is released, so the match step serves the pairing again.
+/// - A binding kept with no game to end it is recorded unserved when this
+///   process does not serve its lifetime, and the readings are published.
 ///
 /// A binding an earlier build wrote names only a game code: its lifetime is
-/// the code's active one, else the code's latest terminal.
+/// the code's active one, else the code's latest terminal. `retiring` is the
+/// lifetime whose own retirement runs this settlement: it is not served here.
 async fn settle_binding_locked(
     draft: &mut DraftSessionManager,
     scheduler: &fifo_scheduler::FifoScheduler,
     matches: &fifo_scheduler::FifoMatchContext,
     draft_code: &str,
     match_id: &str,
+    retiring: Option<&server_core::FullSessionKey>,
 ) {
     use server_core::draft_session::OwedChange;
     use server_core::persist::MatchBinding;
@@ -8741,11 +8755,19 @@ async fn settle_binding_locked(
                 Ok(terminal) => terminal.map(|(key, _)| key),
                 Err(error) => {
                     warn!(draft = %draft_code, match_id, %error, "draft match terminal unreadable; binding kept");
+                    keep_unsettled_binding_locked(
+                        draft, scheduler, matches, draft_code, match_id, &binding, None, retiring,
+                    )
+                    .await;
                     return;
                 }
             },
             Err(error) => {
                 warn!(draft = %draft_code, match_id, %error, "draft match lifetime unreadable; binding kept");
+                keep_unsettled_binding_locked(
+                    draft, scheduler, matches, draft_code, match_id, &binding, None, retiring,
+                )
+                .await;
                 return;
             }
         },
@@ -8759,15 +8781,10 @@ async fn settle_binding_locked(
                     game_db.load_active_full_key(&key.game_code),
                     Ok(Some(active)) if active == *key
                 );
-                let resident = active
-                    && match lock_session(&matches.game_state, &key.game_code).await {
-                        Ok(session) => session
-                            .full_runtime
-                            .as_ref()
-                            .is_some_and(|runtime| runtime.key == *key),
-                        Err(_) => false,
-                    };
-                if resident {
+                if active
+                    && serves_bound_lifetime(&matches.game_state, &binding, Some(key), retiring)
+                        .await
+                {
                     LifetimeVerdict::Active
                 } else {
                     LifetimeVerdict::Unplayed
@@ -8775,6 +8792,17 @@ async fn settle_binding_locked(
             }
             Err(error) => {
                 warn!(draft = %draft_code, match_id, %error, "draft match terminal unreadable; binding kept");
+                keep_unsettled_binding_locked(
+                    draft,
+                    scheduler,
+                    matches,
+                    draft_code,
+                    match_id,
+                    &binding,
+                    Some(key),
+                    retiring,
+                )
+                .await;
                 return;
             }
         },
@@ -8797,6 +8825,9 @@ async fn settle_binding_locked(
                     },
                 );
             }
+            if draft.clear_unserved_binding(draft_code, match_id) {
+                fifo_scheduler::publish_draft_views_locked(draft, scheduler, draft_code).await;
+            }
             return;
         }
         LifetimeVerdict::Unplayed => None,
@@ -8811,6 +8842,17 @@ async fn settle_binding_locked(
                             ?player,
                             "game winner plays for no seat of its draft pairing; nothing reported"
                         );
+                        keep_unsettled_binding_locked(
+                            draft,
+                            scheduler,
+                            matches,
+                            draft_code,
+                            match_id,
+                            &binding,
+                            key.as_ref(),
+                            retiring,
+                        )
+                        .await;
                         return;
                     }
                 },
@@ -8818,6 +8860,17 @@ async fn settle_binding_locked(
                     Some(winner_seat) => winner_seat,
                     None => {
                         warn!(draft = %draft_code, match_id, ?outcome, "lapse note names no seat of its pairing; nothing reported");
+                        keep_unsettled_binding_locked(
+                            draft,
+                            scheduler,
+                            matches,
+                            draft_code,
+                            match_id,
+                            &binding,
+                            key.as_ref(),
+                            retiring,
+                        )
+                        .await;
                         return;
                     }
                 },
@@ -8863,6 +8916,17 @@ async fn settle_binding_locked(
                         }
                         Err(error) => {
                             warn!(draft = %draft_code, match_id, %error, "unplayed draft match lifetime not retired; binding kept");
+                            keep_unsettled_binding_locked(
+                                draft,
+                                scheduler,
+                                matches,
+                                draft_code,
+                                match_id,
+                                &binding,
+                                Some(key),
+                                retiring,
+                            )
+                            .await;
                             return;
                         }
                     }
@@ -8877,6 +8941,61 @@ async fn settle_binding_locked(
                 },
             );
         }
+    }
+}
+
+/// Whether this process serves the Full lifetime a draft pairing is bound to:
+/// a resident game session whose Full runtime carries that lifetime, or, for
+/// a binding an earlier build wrote that names only a game code (with no
+/// lifetime read), that code's resident session with a Full runtime. A
+/// lifetime whose own retirement runs the settlement (`retiring`) is not
+/// served at that settlement, whether or not its session has left the
+/// registry yet: that retirement is the game's end, and no later settlement
+/// runs for it. Read under the caller's draft guard through one game-session
+/// guard, in the declared order.
+async fn serves_bound_lifetime(
+    game_state: &SharedState,
+    binding: &server_core::persist::MatchBinding,
+    lifetime: Option<&server_core::FullSessionKey>,
+    retiring: Option<&server_core::FullSessionKey>,
+) -> bool {
+    if lifetime.is_some() && lifetime == retiring {
+        return false;
+    }
+    let code = lifetime.map_or_else(|| binding.game_code(), |key| key.game_code.as_str());
+    match lock_session(game_state, code).await {
+        Ok(session) => session.full_runtime.as_ref().is_some_and(|runtime| {
+            lifetime.is_none_or(|key| runtime.key == *key)
+                && retiring.is_none_or(|key| runtime.key != *key)
+        }),
+        Err(_) => false,
+    }
+}
+
+/// Keeps a binding the settlement found no game to end, and records whether
+/// this process serves its lifetime (`lifetime`, when one was read): a
+/// binding it does not serve is recorded unserved, so the host's controls do
+/// not wait for its game, and one it serves has any such record cleared. A
+/// change of the record publishes the pod's committed views and readings,
+/// with no save.
+#[allow(clippy::too_many_arguments)]
+async fn keep_unsettled_binding_locked(
+    draft: &mut DraftSessionManager,
+    scheduler: &fifo_scheduler::FifoScheduler,
+    matches: &fifo_scheduler::FifoMatchContext,
+    draft_code: &str,
+    match_id: &str,
+    binding: &server_core::persist::MatchBinding,
+    lifetime: Option<&server_core::FullSessionKey>,
+    retiring: Option<&server_core::FullSessionKey>,
+) {
+    let changed = if serves_bound_lifetime(&matches.game_state, binding, lifetime, retiring).await {
+        draft.clear_unserved_binding(draft_code, match_id)
+    } else {
+        draft.record_unserved_binding(draft_code, match_id, binding)
+    };
+    if changed {
+        fifo_scheduler::publish_draft_views_locked(draft, scheduler, draft_code).await;
     }
 }
 
@@ -8954,7 +9073,8 @@ async fn settle_restored_pods(
             );
         }
         for match_id in &bound {
-            settle_binding_locked(&mut draft, scheduler, matches, &draft_code, match_id).await;
+            settle_binding_locked(&mut draft, scheduler, matches, &draft_code, match_id, None)
+                .await;
         }
         if let Err(error) =
             fifo_scheduler::run_owed_locked(&mut draft, scheduler, &draft_code).await
@@ -38539,6 +38659,825 @@ mod issue_4548_full_create_tests {
             assert!(recorded["winner"].is_null());
         })
         .await;
+    }
+
+    /// The current pairing that does not hold the host's seat and the one that
+    /// does, each with its running game's code.
+    async fn guest_and_host_pairings(
+        app: &AppState,
+        code: &str,
+    ) -> (
+        (draft_core::types::DraftPairing, String),
+        (draft_core::types::DraftPairing, String),
+    ) {
+        let host = PlayerId(server_core::draft_session::DRAFT_HOST_SEAT as u8);
+        let pairings = current_pairings(app, code).await;
+        let pick = |holds_host: bool| {
+            pairings
+                .iter()
+                .find(|(pairing, _)| pairing.players.contains(&host) == holds_host)
+                .map(|(pairing, game)| {
+                    (
+                        pairing.clone(),
+                        game.clone().expect("reach: the pairing's game runs"),
+                    )
+                })
+                .expect("a current pairing")
+        };
+        (pick(false), pick(true))
+    }
+
+    /// The pairing's seat that is not the host's.
+    fn guest_seat(pairing: &draft_core::types::DraftPairing) -> u8 {
+        pairing
+            .players
+            .iter()
+            .map(|player| player.0)
+            .find(|seat| usize::from(*seat) != server_core::draft_session::DRAFT_HOST_SEAT)
+            .expect("a guest seat")
+    }
+
+    /// The winners the host is offered for `match_id`, if it is offered.
+    fn offered_winners(
+        offers: &server_core::protocol::HostOffers,
+        match_id: &str,
+    ) -> Option<Vec<Option<u8>>> {
+        offers
+            .override_results
+            .iter()
+            .find(|offer| offer.match_id == match_id)
+            .map(|offer| offer.winner_seats.clone())
+    }
+
+    /// Every winner of a Swiss pairing: either seat, or a draw.
+    fn every_swiss_winner(pairing: &draft_core::types::DraftPairing) -> Vec<Option<u8>> {
+        vec![Some(pairing.players[0].0), Some(pairing.players[1].0), None]
+    }
+
+    /// The host's seat reattached over a new socket: the seat, under its
+    /// granted generation, and the offers its reattach was answered with.
+    async fn host_reattached(
+        url: &str,
+        code: &str,
+        token: &str,
+    ) -> (FifoSeat, server_core::protocol::HostOffers) {
+        let mut sock = connect_as(url, "build-a").await;
+        let result = reconnect_result(&exchange(&mut sock, &reattach(code, token, None)).await);
+        let generation = granted(&result);
+        let DraftCommandResult::Reconnected { readings, .. } = result else {
+            unreachable!()
+        };
+        let offers = readings
+            .and_then(|readings| readings.host_offers)
+            .expect("the host's reattach carries its offers");
+        let seat = FifoSeat {
+            sock,
+            token: token.to_string(),
+            seat: server_core::draft_session::DRAFT_HOST_SEAT,
+            generation,
+            next_id: 0,
+        };
+        (seat, offers)
+    }
+
+    /// Makes every terminal `terminal_match_results` takes from now on
+    /// unreadable: its display is overwritten with text that is not JSON.
+    fn make_new_terminals_unreadable(path: &Path) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER unreadable_terminal AFTER INSERT ON terminal_match_results
+                   BEGIN UPDATE terminal_match_results SET display_json = 'unreadable'
+                     WHERE game_code = NEW.game_code AND generation = NEW.generation; END;",
+            )
+            .unwrap();
+    }
+
+    /// Makes `game`'s committed terminal unreadable: its display is not JSON.
+    fn make_terminal_unreadable(path: &Path, game: &str) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute(
+                "UPDATE terminal_match_results SET display_json = 'unreadable' WHERE game_code = ?1",
+                rusqlite::params![game],
+            )
+            .unwrap();
+    }
+
+    fn terminal_rows(path: &Path, game: &str) -> i64 {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM terminal_match_results WHERE game_code = ?1",
+                rusqlite::params![game],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn fault_terminals(path: &Path) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fault_terminal BEFORE INSERT ON terminal_match_results
+                   BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+    }
+
+    /// Rewrites the pod's row as an earlier build wrote it: bindings name
+    /// bare game codes.
+    fn rewrite_bindings_as_game_codes(app: &AppState, code: &str) {
+        let mut row = saved_json(app, code);
+        let codes: serde_json::Map<String, serde_json::Value> = row_matches(app, code)
+            .into_iter()
+            .map(|(match_id, game)| (match_id, serde_json::Value::String(game)))
+            .collect();
+        row["active_matches"] = serde_json::Value::Object(codes);
+        app.game_db
+            .save_draft_session(code, &row.to_string())
+            .unwrap();
+    }
+
+    /// How a started draft match game fails to restore at a restart.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum FailedRestore {
+        /// Its saved snapshot no longer decodes into a game of its format.
+        Decode,
+        /// Its saved snapshot is over, and the terminal its restore writes
+        /// does not commit.
+        Terminalize,
+    }
+
+    /// A 4-seat Swiss pod restarted with its round-1 games started, whose
+    /// guest pairing's game failed to restore.
+    struct FailedRestorePod {
+        url: String,
+        server: tokio::task::JoinHandle<()>,
+        dir: tempfile::TempDir,
+        app: AppState,
+        code: String,
+        host_token: String,
+        target: draft_core::types::DraftPairing,
+        game: String,
+        target_token: String,
+        other: draft_core::types::DraftPairing,
+        other_game: String,
+        /// The target game's snapshot as it was before its restore failed.
+        intact: server_core::FullPersistSnapshot,
+        _first_pod: FifoPod,
+    }
+
+    /// A `policy` pod whose guest pairing's started game fails to restore by
+    /// `cause` at a restart, restarted. With `noted`, the pairing's lapse
+    /// note (its game player 0 absent) is saved first, its terminal failing.
+    async fn pod_restarted_with_a_failed_restore(
+        policy: draft_core::types::PodPolicy,
+        cause: FailedRestore,
+        noted: bool,
+    ) -> FailedRestorePod {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        let path = db_path(&dir);
+        let mut pod = policy_pod_before_its_last_deck(&url, &app, policy).await;
+        let code = pod.code.clone();
+        app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+        let frames = submit_last_deck(&mut pod).await;
+        seat_match_starts(&mut pod, frames).await;
+        let ((target, game), (other, other_game)) = guest_and_host_pairings(&app, &code).await;
+        if noted {
+            let present = seat_index(&pod, target.players[1]);
+            attach_match(&mut pod, present).await;
+            for player in other.players {
+                let index = seat_index(&pod, player);
+                attach_match(&mut pod, index).await;
+            }
+            lapse_full_seat(&app, &game, PlayerId(0)).await;
+            fault_terminals(&path);
+            full_grace_sweep(&app).await;
+            drop_trigger(&path, "fault_terminal");
+            assert!(
+                !saved_json(&app, &code)["full_lapses"][&target.match_id].is_null(),
+                "reach: the note is saved"
+            );
+            assert!(app
+                .game_db
+                .full_terminal_display(&game, None)
+                .unwrap()
+                .is_none());
+        }
+        let intact = {
+            let mut session = lock_session(&app.sessions, &game).await.unwrap();
+            if cause == FailedRestore::Terminalize {
+                session.state.waiting_for = engine::types::game_state::WaitingFor::GameOver {
+                    winner: Some(PlayerId(1)),
+                };
+            }
+            let intact = session.full_persist_snapshot().unwrap();
+            let mut saved = intact.clone();
+            saved.mutation_revision += 1;
+            if cause == FailedRestore::Decode {
+                saved.persisted.player_count = 3;
+            }
+            assert_eq!(
+                app.game_db.save_full_session(&saved).unwrap(),
+                server_core::FullPersistDisposition::Applied
+            );
+            intact
+        };
+        if cause == FailedRestore::Terminalize {
+            fault_terminals(&path);
+        }
+        let host_token = pod.seats[0].token.clone();
+        let target_token = pod.seats[seat_index(&pod, target.players[0])].token.clone();
+        server.abort();
+        drop(app);
+        let (url, server, app) = restart(&dir).await;
+        if cause == FailedRestore::Terminalize {
+            drop_trigger(&path, "fault_terminal");
+        }
+        FailedRestorePod {
+            url,
+            server,
+            dir,
+            app,
+            code,
+            host_token,
+            target,
+            game,
+            target_token,
+            other,
+            other_game,
+            intact,
+            _first_pod: pod,
+        }
+    }
+
+    /// A started draft match game whose restore fails is not served by the
+    /// restarted process, so its pairing waits for no game: the host is
+    /// offered its result at once, and the result commits, releasing the
+    /// binding and its lapse note in the same row; the pairing this process
+    /// serves still refuses the host's controls, and the round proceeds.
+    #[tokio::test]
+    async fn a_failed_full_restore_takes_the_hosts_result_and_the_round_proceeds() {
+        for (cause, noted) in [
+            (FailedRestore::Decode, true),
+            (FailedRestore::Terminalize, false),
+        ] {
+            let FailedRestorePod {
+                url,
+                server,
+                dir: _dir,
+                app,
+                code,
+                host_token,
+                target,
+                game,
+                other,
+                other_game,
+                _first_pod,
+                ..
+            } = pod_restarted_with_a_failed_restore(
+                draft_core::types::PodPolicy::Casual,
+                cause,
+                noted,
+            )
+            .await;
+            timed(server, async {
+                // Reach: the target's game is not served, its lifetime is
+                // still the active one in storage, and the row binds it.
+                assert!(!app.sessions.lock().await.contains_game(&game), "{cause:?}");
+                assert!(app.sessions.lock().await.contains_game(&other_game));
+                assert_eq!(
+                    app.game_db.load_active_full_key(&game).unwrap(),
+                    bound_lifetime(&app, &code, &target.match_id).await
+                );
+                assert!(row_matches(&app, &code).contains_key(&target.match_id));
+                if noted {
+                    assert!(!saved_json(&app, &code)["full_lapses"][&target.match_id].is_null());
+                }
+                if cause == FailedRestore::Terminalize {
+                    assert!(app
+                        .game_db
+                        .full_terminal_display(&game, None)
+                        .unwrap()
+                        .is_none());
+                }
+
+                let (mut host, offers) = host_reattached(&url, &code, &host_token).await;
+                assert_eq!(
+                    offered_winners(&offers, &target.match_id),
+                    Some(every_swiss_winner(&target)),
+                    "{cause:?}"
+                );
+                // The pairing this process serves still waits for its game.
+                assert_eq!(offered_winners(&offers, &other.match_id), None);
+                assert!(!offers.replace_seats.contains(&guest_seat(&other)));
+                let before = saved_row(&app, &code);
+                assert_eq!(
+                    rejected(
+                        &host
+                            .act(
+                                &code,
+                                report_action(&other.match_id, Some(other.players[0].0))
+                            )
+                            .await
+                    ),
+                    server_core::draft_session::HOST_RESULT_WAITS_FOR_THE_GAME
+                );
+                assert_eq!(
+                    rejected(
+                        &host
+                            .act(
+                                &code,
+                                DraftAction::ReplaceSeatWithBot {
+                                    seat: guest_seat(&other),
+                                    name: None,
+                                },
+                            )
+                            .await
+                    ),
+                    server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME
+                );
+                assert_eq!(saved_row(&app, &code), before);
+
+                applied(
+                    &host
+                        .act(
+                            &code,
+                            report_action(&target.match_id, Some(target.players[0].0)),
+                        )
+                        .await,
+                );
+                assert_eq!(
+                    saved_pairing_json(&app, &code, &target.match_id)["winner"],
+                    serde_json::to_value(target.players[0]).unwrap()
+                );
+                assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+                assert!(saved_json(&app, &code)["full_lapses"][&target.match_id].is_null());
+
+                // The served pairing's game reports, and the round proceeds.
+                report(&app, &other_game, Some(PlayerId(0))).await;
+                assert_eq!(
+                    saved_json(&app, &code)["session"]["status"],
+                    "RoundComplete"
+                );
+                let offers = app.draft_sessions.lock().await.sessions[&code]
+                    .publication_for_seat(server_core::draft_session::DRAFT_HOST_SEAT)
+                    .readings
+                    .host_offers
+                    .expect("the host's offers");
+                assert!(offers.advance_round.is_some());
+                applied(&host.act(&code, DraftAction::AdvanceRound).await);
+                assert!(
+                    !bound_resident_games(&app, &code).await.is_empty(),
+                    "the next round's games are served"
+                );
+            })
+            .await;
+        }
+    }
+
+    /// On a Competitive pod, a pairing of two human seats whose game this
+    /// process does not serve is offered for replacement at once; the host
+    /// replaces a seat with a bot, and then records the pairing's result.
+    #[tokio::test]
+    async fn a_failed_restores_human_pairing_is_replaced_then_recorded() {
+        let FailedRestorePod {
+            url,
+            server,
+            dir: _dir,
+            app,
+            code,
+            host_token,
+            target,
+            game,
+            other,
+            _first_pod,
+            ..
+        } = pod_restarted_with_a_failed_restore(
+            draft_core::types::PodPolicy::Competitive,
+            FailedRestore::Decode,
+            false,
+        )
+        .await;
+        timed(server, async {
+            assert!(!app.sessions.lock().await.contains_game(&game), "reach");
+            let (mut host, offers) = host_reattached(&url, &code, &host_token).await;
+            for player in target.players {
+                assert!(offers.replace_seats.contains(&player.0), "{player:?}");
+            }
+            assert_eq!(offered_winners(&offers, &target.match_id), None);
+            assert!(!offers.replace_seats.contains(&guest_seat(&other)));
+            assert_eq!(
+                rejected(
+                    &host
+                        .act(
+                            &code,
+                            DraftAction::ReplaceSeatWithBot {
+                                seat: guest_seat(&other),
+                                name: None,
+                            },
+                        )
+                        .await
+                ),
+                server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME
+            );
+            // A pairing of two humans takes no host result.
+            assert_eq!(
+                rejected(
+                    &host
+                        .act(
+                            &code,
+                            report_action(&target.match_id, Some(target.players[0].0))
+                        )
+                        .await
+                ),
+                server_core::draft_session::HOST_RESULT_NEEDS_A_BOT_SEAT
+            );
+            let replaced = applied(
+                &host
+                    .act(
+                        &code,
+                        DraftAction::ReplaceSeatWithBot {
+                            seat: target.players[1].0,
+                            name: None,
+                        },
+                    )
+                    .await,
+            );
+            let offers = applied_readings(&replaced)
+                .host_offers
+                .expect("the host's offers");
+            assert!(offered_winners(&offers, &target.match_id)
+                .is_some_and(|winners| winners.contains(&Some(target.players[0].0))));
+            applied(
+                &host
+                    .act(
+                        &code,
+                        report_action(&target.match_id, Some(target.players[0].0)),
+                    )
+                    .await,
+            );
+            assert_eq!(
+                saved_pairing_json(&app, &code, &target.match_id)["winner"],
+                serde_json::to_value(target.players[0]).unwrap()
+            );
+            assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+        })
+        .await;
+    }
+
+    /// What a later restart finds of a released pairing's game.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum LaterRestore {
+        /// Its restore still fails.
+        StillFailing,
+        /// Its snapshot was repaired: the game is restored, bound to nothing.
+        Repaired,
+        /// Its restore now writes its terminal.
+        Terminalized,
+    }
+
+    /// After the host's result released a pairing whose game failed to
+    /// restore, a later restart settles nothing, whether that game's restore
+    /// still fails, restores it unbound, or terminalizes it.
+    #[tokio::test]
+    async fn a_restart_after_the_hosts_release_settles_nothing() {
+        for later in [
+            LaterRestore::StillFailing,
+            LaterRestore::Repaired,
+            LaterRestore::Terminalized,
+        ] {
+            let (cause, noted) = match later {
+                LaterRestore::StillFailing | LaterRestore::Repaired => {
+                    (FailedRestore::Decode, true)
+                }
+                LaterRestore::Terminalized => (FailedRestore::Terminalize, false),
+            };
+            let FailedRestorePod {
+                url,
+                server,
+                dir,
+                app,
+                code,
+                host_token,
+                target,
+                game,
+                target_token,
+                intact,
+                _first_pod,
+                ..
+            } = pod_restarted_with_a_failed_restore(
+                draft_core::types::PodPolicy::Casual,
+                cause,
+                noted,
+            )
+            .await;
+            let (mut host, _) = host_reattached(&url, &code, &host_token).await;
+            applied(
+                &host
+                    .act(
+                        &code,
+                        report_action(&target.match_id, Some(target.players[0].0)),
+                    )
+                    .await,
+            );
+            assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+            if later == LaterRestore::Repaired {
+                let mut repaired = intact.clone();
+                repaired.mutation_revision += 2;
+                assert_eq!(
+                    app.game_db.save_full_session(&repaired).unwrap(),
+                    server_core::FullPersistDisposition::Applied
+                );
+            }
+            // The host leaves first, so its connection mark is saved before
+            // the restart; the restart then finds every seat away.
+            drop(host);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while saved_json(&app, &code)["session"]["connected_seats"][0] != false {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the host's departure is saved");
+            let before = saved_json(&app, &code);
+            server.abort();
+            drop(app);
+            let (url, server, app) = restart(&dir).await;
+            timed(server, async {
+                assert_eq!(saved_json(&app, &code), before, "{later:?}");
+                assert_eq!(
+                    saved_pairing_json(&app, &code, &target.match_id)["winner"],
+                    serde_json::to_value(target.players[0]).unwrap()
+                );
+                assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+                match later {
+                    LaterRestore::StillFailing => {
+                        assert!(app.game_db.load_active_full_key(&game).unwrap().is_some());
+                        assert!(!app.sessions.lock().await.contains_game(&game));
+                    }
+                    LaterRestore::Repaired => {
+                        assert!(app.sessions.lock().await.contains_game(&game), "reach");
+                        report(&app, &game, Some(PlayerId(0))).await;
+                        assert_eq!(saved_json(&app, &code), before);
+                        let mut sock = connect_as(&url, "build-a").await;
+                        let frames =
+                            exchange(&mut sock, &reattach(&code, &target_token, None)).await;
+                        reconnect_result(&frames);
+                        assert!(match_starts(&frames).is_empty(), "{frames:?}");
+                    }
+                    LaterRestore::Terminalized => {
+                        assert!(app
+                            .game_db
+                            .full_terminal_display(&game, None)
+                            .unwrap()
+                            .is_some());
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    /// How a retiring draft match game's terminal is left unreadable.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum RetiringGame {
+        /// Its readable terminal commits, then is corrupted; the settlement
+        /// runs with its session still resident, as the contest driver, the
+        /// concession and the action continuation run theirs.
+        Resident,
+        /// Its abandon's terminal is unreadable once committed; the abandon
+        /// removes its session, then settles.
+        Abandon,
+    }
+
+    /// A retiring game whose terminal cannot be read is not served at its
+    /// own settlement: its pairing's binding is kept and recorded unserved,
+    /// the host's readings are published offering its result with no save,
+    /// and the result commits and releases the binding.
+    #[tokio::test]
+    async fn a_retiring_game_whose_terminal_is_unreadable_offers_the_hosts_result() {
+        for leg in [RetiringGame::Resident, RetiringGame::Abandon] {
+            let (url, server, dir, app) = spawn_fifo_server().await;
+            let path = db_path(&dir);
+            timed(server, async {
+                let mut pod = policy_pod_before_its_last_deck(
+                    &url,
+                    &app,
+                    draft_core::types::PodPolicy::Casual,
+                )
+                .await;
+                let code = pod.code.clone();
+                app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+                let frames = submit_last_deck(&mut pod).await;
+                seat_match_starts(&mut pod, frames).await;
+                let ((target, game), (other, _)) = guest_and_host_pairings(&app, &code).await;
+                attach_pairing(&mut pod, &target).await;
+                let before = match leg {
+                    RetiringGame::Resident => {
+                        let key = super::fifo_scheduler_tests::end_draft_game(
+                            &app.sessions,
+                            &app.game_db,
+                            &game,
+                            Some(PlayerId(0)),
+                        )
+                        .await;
+                        make_terminal_unreadable(&path, &game);
+                        let before = saved_row(&app, &code);
+                        pod.seats[0].drain().await;
+                        assert!(app.sessions.lock().await.contains_game(&game), "reach");
+                        report_draft_game_over(
+                            &private_scheduler(&app),
+                            &fifo_match_context(&app),
+                            &key,
+                        )
+                        .await;
+                        assert!(
+                            app.sessions.lock().await.contains_game(&game),
+                            "nothing removed it"
+                        );
+                        before
+                    }
+                    RetiringGame::Abandon => {
+                        make_new_terminals_unreadable(&path);
+                        let before = saved_row(&app, &code);
+                        pod.seats[0].drain().await;
+                        let abandoning = seat_index(&pod, target.players[0]);
+                        abandon_from(&mut pod, abandoning).await;
+                        assert!(
+                            !app.sessions.lock().await.contains_game(&game),
+                            "reach: the abandon removed its game"
+                        );
+                        before
+                    }
+                };
+                // Reach: the terminal committed and cannot be read.
+                assert_eq!(terminal_rows(&path, &game), 1, "{leg:?}");
+                assert!(app.game_db.full_terminal_display(&game, None).is_err());
+                assert!(row_matches(&app, &code).contains_key(&target.match_id));
+
+                let published = pod.seats[0].drain().await;
+                assert!(
+                    published.iter().any(|frame| matches!(
+                        frame,
+                        ServerMessage::DraftStateUpdate {
+                            readings: Some(readings),
+                            ..
+                        } if readings.host_offers.as_ref().is_some_and(|offers| {
+                            offered_winners(offers, &target.match_id)
+                                == Some(every_swiss_winner(&target))
+                        })
+                    )),
+                    "{leg:?}: {published:?}"
+                );
+                assert_eq!(saved_row(&app, &code), before, "the record is not saved");
+
+                // The pairing whose game runs still waits for it.
+                let host = &mut pod.seats[0];
+                assert_eq!(
+                    rejected(
+                        &host
+                            .act(
+                                &code,
+                                report_action(&other.match_id, Some(other.players[0].0))
+                            )
+                            .await
+                    ),
+                    server_core::draft_session::HOST_RESULT_WAITS_FOR_THE_GAME
+                );
+                assert_eq!(
+                    rejected(
+                        &host
+                            .act(
+                                &code,
+                                DraftAction::ReplaceSeatWithBot {
+                                    seat: guest_seat(&other),
+                                    name: None,
+                                },
+                            )
+                            .await
+                    ),
+                    server_core::draft_session::REPLACE_WAITS_FOR_THE_SEATS_GAME
+                );
+                applied(
+                    &host
+                        .act(
+                            &code,
+                            report_action(&target.match_id, Some(target.players[1].0)),
+                        )
+                        .await,
+                );
+                assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+                assert_eq!(
+                    saved_pairing_json(&app, &code, &target.match_id)["winner"],
+                    serde_json::to_value(target.players[1]).unwrap()
+                );
+            })
+            .await;
+        }
+    }
+
+    /// Which durable read of a bound game fails at a restart.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum UnreadableLifetime {
+        /// A lifetime binding whose terminal cannot be read.
+        Terminal,
+        /// A game-code binding whose ended game's terminal cannot be read.
+        CodeTerminal,
+        /// A game-code binding whose active lifetime cannot be read.
+        CodeLifetime,
+    }
+
+    /// A bound game whose durable state cannot be read at a restart is not
+    /// served, so its pairing takes the host's result, which releases it.
+    #[tokio::test]
+    async fn unreadable_lifetimes_take_the_hosts_result_after_a_restart() {
+        for leg in [
+            UnreadableLifetime::Terminal,
+            UnreadableLifetime::CodeTerminal,
+            UnreadableLifetime::CodeLifetime,
+        ] {
+            let (url, server, dir, app) = spawn_fifo_server().await;
+            let path = db_path(&dir);
+            let (code, host_token, target, game, other, _first_pod) = {
+                let mut pod = policy_pod_before_its_last_deck(
+                    &url,
+                    &app,
+                    draft_core::types::PodPolicy::Casual,
+                )
+                .await;
+                let code = pod.code.clone();
+                app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+                let frames = submit_last_deck(&mut pod).await;
+                seat_match_starts(&mut pod, frames).await;
+                let ((target, game), (other, _)) = guest_and_host_pairings(&app, &code).await;
+                if leg != UnreadableLifetime::CodeLifetime {
+                    // The game ends, and the process stops before it reports.
+                    super::fifo_scheduler_tests::end_draft_game(
+                        &app.sessions,
+                        &app.game_db,
+                        &game,
+                        Some(PlayerId(1)),
+                    )
+                    .await;
+                    make_terminal_unreadable(&path, &game);
+                }
+                if leg != UnreadableLifetime::Terminal {
+                    rewrite_bindings_as_game_codes(&app, &code);
+                }
+                if leg == UnreadableLifetime::CodeLifetime {
+                    rusqlite::Connection::open(&path)
+                        .unwrap()
+                        .execute(
+                            "UPDATE game_sessions SET generation = -1 WHERE game_code = ?1",
+                            rusqlite::params![game],
+                        )
+                        .unwrap();
+                }
+                let host_token = pod.seats[0].token.clone();
+                (code, host_token, target, game, other, pod)
+            };
+            server.abort();
+            drop(app);
+            let (url, server, app) = restart(&dir).await;
+            timed(server, async {
+                match leg {
+                    UnreadableLifetime::Terminal | UnreadableLifetime::CodeTerminal => {
+                        assert!(app.game_db.full_terminal_display(&game, None).is_err());
+                    }
+                    UnreadableLifetime::CodeLifetime => {
+                        assert!(app.game_db.load_active_full_key(&game).is_err());
+                    }
+                }
+                assert!(row_matches(&app, &code).contains_key(&target.match_id));
+                assert!(!app.sessions.lock().await.contains_game(&game), "{leg:?}");
+
+                let (mut host, offers) = host_reattached(&url, &code, &host_token).await;
+                assert_eq!(
+                    offered_winners(&offers, &target.match_id),
+                    Some(every_swiss_winner(&target)),
+                    "{leg:?}"
+                );
+                if leg == UnreadableLifetime::CodeLifetime {
+                    assert_eq!(
+                        offered_winners(&offers, &other.match_id),
+                        Some(every_swiss_winner(&other)),
+                        "no Full game was restored"
+                    );
+                }
+                applied(
+                    &host
+                        .act(
+                            &code,
+                            report_action(&target.match_id, Some(target.players[1].0)),
+                        )
+                        .await,
+                );
+                assert!(!row_matches(&app, &code).contains_key(&target.match_id));
+            })
+            .await;
+        }
     }
 
     /// The match starts every seat of `pod` was sent, by seat, after the
