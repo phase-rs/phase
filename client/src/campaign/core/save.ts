@@ -1,8 +1,11 @@
 import {
+  BASIC_LAND_NAMES,
+  MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
   SAVE_SCHEMA_VERSION,
   STARTING_GOLD,
 } from "../config/campaignConfig";
+import type { CampaignDeck } from "./deck";
 import { createRng } from "./rng";
 import { CampaignImportError, type CampaignSave } from "./types";
 
@@ -31,6 +34,7 @@ export function createCampaignSave({ id, name, now, seed }: NewCampaignInput): C
     rngState: createRng(seed),
     gold: STARTING_GOLD,
     inventory: {},
+    decks: [],
   };
 }
 
@@ -40,6 +44,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isCountMap(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Object.entries(value).every(([key, count]) => key.length > 0 && !key.endsWith(":foil") && isNonNegativeInt(count) && count > 0)
+  );
+}
+
+function isValidDeck(value: unknown): value is CampaignDeck {
+  if (!isRecord(value)) return false;
+  const { id, name, main, side, basics } = value;
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    typeof name === "string" &&
+    name.trim().length > 0 &&
+    isCountMap(main) &&
+    isCountMap(side) &&
+    isRecord(basics) &&
+    BASIC_LAND_NAMES.every((land) => isNonNegativeInt(basics[land]))
+  );
 }
 
 /**
@@ -62,5 +88,11 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
   if (!isRecord(value.inventory)) return fail("inventory");
   for (const [key, count] of Object.entries(value.inventory)) {
     if (key.length === 0 || !isNonNegativeInt(count)) return fail(`inventory entry ${key}`);
+  }
+  if (!Array.isArray(value.decks) || value.decks.length > MAX_DECKS_PER_SAVE) return fail("decks");
+  const deckIds = new Set<string>();
+  for (const deck of value.decks) {
+    if (!isValidDeck(deck) || deckIds.has(deck.id)) return fail("deck");
+    deckIds.add(deck.id);
   }
 }

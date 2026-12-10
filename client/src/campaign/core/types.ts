@@ -1,3 +1,4 @@
+import type { CampaignDeck } from "./deck";
 import type { Inventory } from "./inventory";
 import type { RngState } from "./rng";
 
@@ -19,6 +20,8 @@ export interface CampaignSave {
   gold: number;
   /** Cards owned: card key (`SET:number`, `:foil` suffix for foils) → copies. */
   inventory: Inventory;
+  /** Decks built from the inventory; kept apart from the app-wide "My Decks". */
+  decks: CampaignDeck[];
 }
 
 /** Lightweight row for the campaign list; avoids loading whole saves to render it. */

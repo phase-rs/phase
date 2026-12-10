@@ -2,8 +2,10 @@ import { create } from "zustand";
 
 import { exportFileName, parseImport, serializeExport } from "../core/exchange";
 import type { BoosterCard } from "../core/boosters";
+import { createDeck, type CampaignDeck } from "../core/deck";
 import { openBoosters } from "../core/openBoosters";
 import { createCampaignSave, normalizeCampaignName } from "../core/save";
+import { deleteDeck, upsertDeck } from "../core/saveDecks";
 import { CampaignImportError, type CampaignSave } from "../core/types";
 import { loadLimitedPools } from "../persistence/limitedPools";
 import {
@@ -31,6 +33,11 @@ export interface CampaignStoreState {
    * Returns the cards per booster, or `null` for an unknown campaign.
    */
   openBoosters: (id: string, setCode: string, count: number) => Promise<BoosterCard[][] | null>;
+  /** Creates an empty deck; `null` for an unknown campaign, a blank name or a full deck list. */
+  createDeck: (id: string, rawName: string) => Promise<CampaignDeck | null>;
+  /** Saves an edited deck (replaces the one with the same id). Returns whether it was stored. */
+  saveDeck: (id: string, deck: CampaignDeck) => Promise<boolean>;
+  removeDeck: (id: string, deckId: string) => Promise<void>;
   /** File name and contents for downloading a save. */
   exportSave: (id: string) => { filename: string; contents: string } | null;
 }
@@ -91,6 +98,30 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => ({
     await writeCampaignSave(opened.save);
     set((s) => ({ saves: s.saves.map((x) => (x.id === id ? opened.save : x)) }));
     return opened.boosters;
+  },
+
+  async createDeck(id, rawName) {
+    const deck = createDeck(crypto.randomUUID(), rawName);
+    if (!deck || !(await get().saveDeck(id, deck))) return null;
+    return deck;
+  },
+
+  async saveDeck(id, deck) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return false;
+    const next = upsertDeck(save, deck, new Date().toISOString());
+    if (!next) return false;
+    await writeCampaignSave(next);
+    set((s) => ({ saves: s.saves.map((x) => (x.id === id ? next : x)) }));
+    return true;
+  },
+
+  async removeDeck(id, deckId) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return;
+    const next = deleteDeck(save, deckId, new Date().toISOString());
+    await writeCampaignSave(next);
+    set((s) => ({ saves: s.saves.map((x) => (x.id === id ? next : x)) }));
   },
 
   exportSave(id) {

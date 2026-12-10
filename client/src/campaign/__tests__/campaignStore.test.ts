@@ -83,3 +83,22 @@ describe("campaign store: opening boosters", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("campaign store: decks", () => {
+  it("creates, edits, persists and removes a deck", async () => {
+    const created = (await useCampaignStore.getState().create("Decks"))!;
+    const deck = (await useCampaignStore.getState().createDeck(created.id, " Verde "))!;
+    expect(deck.name).toBe("Verde");
+    expect(await useCampaignStore.getState().createDeck(created.id, "  ")).toBeNull();
+    expect(await useCampaignStore.getState().createDeck("missing", "X")).toBeNull();
+
+    expect(await useCampaignStore.getState().saveDeck(created.id, { ...deck, name: "Verde 2" })).toBe(true);
+    useCampaignStore.setState({ saves: [], status: "idle" });
+    await useCampaignStore.getState().hydrate();
+    const [reloaded] = useCampaignStore.getState().saves;
+    expect(reloaded.decks.map((d) => d.name)).toEqual(["Verde 2"]);
+
+    await useCampaignStore.getState().removeDeck(created.id, deck.id);
+    expect(useCampaignStore.getState().saves[0].decks).toEqual([]);
+  });
+});

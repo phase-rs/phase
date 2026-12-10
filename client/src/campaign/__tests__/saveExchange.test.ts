@@ -37,6 +37,10 @@ describe("campaign save", () => {
     ["fractional gold", { ...make(), gold: 1.5 }],
     ["seed too large", { ...make(), seed: 2 ** 32 }],
     ["missing inventory", { ...make(), inventory: undefined }],
+    ["decks not an array", { ...make(), decks: {} }],
+    ["deck with foil key", { ...make(), decks: [{ id: "d", name: "D", main: { "A:1:foil": 1 }, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } }] }],
+    ["deck missing basics", { ...make(), decks: [{ id: "d", name: "D", main: {}, side: {} }] }],
+    ["duplicate deck ids", { ...make(), decks: [1, 2].map(() => ({ id: "d", name: "D", main: {}, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } })) }],
     ["negative copies", { ...make(), inventory: { "A:1": -1 } }],
   ])("rejects an invalid save (%s)", (_label, value) => {
     expect(() => assertValidSave(value)).toThrow(CampaignImportError);
@@ -44,6 +48,13 @@ describe("campaign save", () => {
 });
 
 describe("campaign migrations", () => {
+  it("upgrades a v2 save to v3 with an empty deck list", () => {
+    const { decks: _decks, ...v2 } = { ...make(), schemaVersion: 2 };
+    const out = migrateSave(v2);
+    expect(out.decks).toEqual([]);
+    expect(() => assertValidSave(out)).not.toThrow();
+  });
+
   const addField: SaveMigration = (s) => ({ ...s, extra: true });
 
   it("applies each step in order and stamps the new version", () => {

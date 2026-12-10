@@ -11,6 +11,8 @@ export type SaveMigration = (save: Record<string, unknown>) => Record<string, un
 export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
   // v1 -> v2: campaigns start owning cards (Phase 2: boosters and inventory).
   1: (save) => ({ ...save, inventory: {} }),
+  // v2 -> v3: campaign decks (Phase 3).
+  2: (save) => ({ ...save, decks: [] }),
 };
 
 /**
