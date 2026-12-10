@@ -131,12 +131,14 @@ const COPY_RETARGET_KEEP_LABEL_KEY = {
  */
 function useBoardChoiceAnchor(
   actionsRef: RefObject<HTMLDivElement | null>,
+  promptRef: RefObject<HTMLDivElement | null>,
   boardRef: RefObject<HTMLDivElement | null> | undefined,
   plate: HTMLElement | null | undefined,
   visible: boolean,
 ) {
   useLayoutEffect(() => {
     const actions = actionsRef.current;
+    const prompt = promptRef.current;
     const column = boardRef?.current;
     if (!visible || !actions || !column) return;
     let frame = 0;
@@ -148,12 +150,23 @@ function useBoardChoiceAnchor(
       const hud = plate?.getBoundingClientRect();
       const nextLeft = board.width ? Math.round(board.left) : 0;
       const nextRight = board.width ? Math.round(window.innerWidth - board.right) : 0;
-      // A plate dragged to the top edge must not push the choices off screen.
+      // A plate dragged to the top edge must not push the choices off screen
+      // or over the instruction: the row stays below the prompt's bottom edge.
+      const promptBottom = prompt?.getBoundingClientRect().bottom ?? 0;
       const nextClearance = hud?.height
-        ? Math.max(0, Math.min(Math.ceil(window.innerHeight - hud.top) + 8, window.innerHeight - actions.offsetHeight - 8))
+        ? Math.max(0, Math.min(
+          Math.ceil(window.innerHeight - hud.top) + 8,
+          window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
+        ))
         : 0;
-      if (nextLeft !== left) actions.style.left = `${nextLeft}px`;
-      if (nextRight !== right) actions.style.right = `${nextRight}px`;
+      if (nextLeft !== left) {
+        actions.style.left = `${nextLeft}px`;
+        if (prompt) prompt.style.left = `${nextLeft}px`;
+      }
+      if (nextRight !== right) {
+        actions.style.right = `${nextRight}px`;
+        if (prompt) prompt.style.right = `${nextRight}px`;
+      }
       if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
       left = nextLeft;
       right = nextRight;
@@ -165,7 +178,7 @@ function useBoardChoiceAnchor(
     };
     measure();
     return () => cancelAnimationFrame(frame);
-  }, [actionsRef, boardRef, plate, visible]);
+  }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
 
 export function TargetingOverlay({
@@ -337,7 +350,8 @@ export function TargetingOverlay({
     isCopyRetarget || isExploreChoice || isEquipTarget || isPopulateChoice || isReturnAsAuraTarget ||
     isChooseTokenHost || isChooseObjectsSinglePick || isRetargetChoice || isTapCreatureChoice || isBoardChoice);
   const actionsRef = useRef<HTMLDivElement>(null);
-  useBoardChoiceAnchor(actionsRef, boardRef, playerHud, showOverlay);
+  const promptBlockRef = useRef<HTMLDivElement | null>(null);
+  useBoardChoiceAnchor(actionsRef, promptBlockRef, boardRef, playerHud, showOverlay);
   // Offer the disclosure only when the collapsed caption actually clips. This
   // keeps short engine descriptions from presenting a control with no visible
   // effect, while measuring the live line preserves the existing truncation
@@ -424,7 +438,6 @@ export function TargetingOverlay({
   // which sees what changes without a commit, such as the viewport width
   // re-wrapping the instruction.
   const setPromptEdges = useTargetingPromptStore((s) => s.setEdges);
-  const promptBlockRef = useRef<HTMLDivElement | null>(null);
   const measurePromptEdges = useCallback(() => {
     const block = promptBlockRef.current;
     if (!block) return;

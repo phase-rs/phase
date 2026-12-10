@@ -76,7 +76,13 @@ const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceN
   const left = Math.min(...boxes.map((box) => box.left));
   const right = Math.max(...boxes.map((box) => box.right));
   const bottom = Math.max(...boxes.map((box) => box.bottom));
+  // The instruction card, not the full-width block that carries it.
+  const prompt = document.querySelector("[data-targeting-prompt] > div")!.getBoundingClientRect();
+  const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
   return {
+    promptCentered: Math.abs(prompt.left + prompt.width / 2 - (board.left + board.width / 2)) <= 2,
+    promptOnBoard: prompt.left >= board.left - 0.5 && prompt.right <= board.right + 0.5 && prompt.top >= 0,
+    clearOfPrompt: boxes.every((box) => apart(box, prompt)),
     centered: Math.abs((left + right) / 2 - (board.left + board.width / 2)) <= 3,
     abovePlate: bottom <= plate.top - 0.5,
     fullAndClickable: boxes.every((box, i) =>
@@ -93,7 +99,10 @@ const placement = (page: Page) => page.evaluate(({ actionRow, bottomHud, choiceN
   };
 }, { actionRow, bottomHud, choiceName });
 
-const placed = { centered: true, abovePlate: true, fullAndClickable: true, choiceCount: 4 };
+const placed = {
+  centered: true, abovePlate: true, fullAndClickable: true, choiceCount: 4,
+  promptCentered: true, promptOnBoard: true, clearOfPrompt: true,
+};
 
 for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 768], [768, 1024], [1366, 1024], [1024, 1366]]) {
   test(`player choices stay centered and hit-testable above the plate at ${width}x${height} with and without the log`, async ({ page }) => {
@@ -155,7 +164,7 @@ test("player choice buttons scale with the screen above 1080p", async ({ page })
   await expect.poll(() => placement(page)).toMatchObject(placed);
 });
 
-test("choices stay on screen when the plate is dragged to the top edge", async ({ page }) => {
+test("choices stay clear of the prompt and on screen when the plate is dragged to the top edge", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);
   await expect.poll(() => placement(page)).toMatchObject(placed);
@@ -167,9 +176,8 @@ test("choices stay on screen when the plate is dragged to the top edge", async (
   await page.mouse.up();
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await page.locator(bottomHud).boundingBox())!.y).toBeLessThan(40);
-  await expect.poll(() => page.locator("[data-board-choice-actions] button").evaluateAll((buttons) =>
-    buttons.length > 0 && buttons.every((button) => {
-      const box = button.getBoundingClientRect();
-      return box.top >= 0 && box.bottom <= window.innerHeight;
-    }))).toBe(true);
+  await expect.poll(async () => {
+    const { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount } = await placement(page);
+    return { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount };
+  }).toEqual({ clearOfPrompt: true, promptCentered: true, promptOnBoard: true, fullAndClickable: true, choiceCount: 4 });
 });
