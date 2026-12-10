@@ -956,12 +956,12 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
       await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
       // Light the tone under test on the bottom side, and no other.
       await page.evaluate((lit) => {
-        for (const wash of document.querySelectorAll<HTMLElement>(".state-light")) {
+        document.querySelectorAll<HTMLElement>(".state-light").forEach((wash) => {
           const on = wash.dataset.stateTone === lit;
           wash.style.transition = "none";
           wash.dataset.stateLit = on ? "true" : "false";
           if (on) wash.dataset.stateSide = "bottom";
-        }
+        });
       }, tone);
       await page.waitForTimeout(600);
       const wash = (await page.locator(`.state-light[data-state-tone="${tone}"]`).boundingBox())!;
