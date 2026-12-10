@@ -13358,6 +13358,50 @@ pub(super) fn parse_player_choice_noun(i: &str) -> OracleResult<'_, ChoiceType> 
     .parse(i)
 }
 
+/// CR 608.2d + CR 106.4: An explicitly chosen, untargeted player receives
+/// fixed mana. Lower the compact subject to the same choice and bound mana
+/// instruction as the two-sentence form.
+fn try_parse_player_of_choice_adds_mana(
+    tp: TextPair<'_>,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let (choice_type, rest) = nom_on_lower(tp.original, tp.lower, |input| {
+        terminated(parse_player_choice_noun, tag(" of your choice adds ")).parse(input)
+    })?;
+    if choice_type != ChoiceType::player() {
+        return None;
+    }
+    let mana_text = format!("add {rest}");
+    let mut effect = mana::try_parse_add_mana_effect_with_context(&mana_text, ctx)?;
+    let Effect::Mana {
+        produced:
+            ManaProduction::Fixed { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            },
+        target: target @ None,
+        ..
+    } = &mut effect
+    else {
+        return None;
+    };
+    let scope = ControllerRef::ChosenPlayer {
+        index: ctx.chosen_player_count,
+    };
+    *target = Some(ManaTargetRole::Recipient {
+        recipient: subject::chosen_player_anaphor_filter(Some(&scope))?,
+    });
+    ctx.relative_player_scope = Some(scope);
+    let mut clause = parsed_clause(Effect::Choose {
+        chooser: ControllerRef::You,
+        choice_type,
+        persist: false,
+        selection: TargetSelectionMode::Chosen,
+    });
+    clause.sub_ability = Some(Box::new(AbilityDefinition::new(AbilityKind::Spell, effect)));
+    Some(clause)
+}
+
 fn try_parse_choose_player_to_verb(
     tp: TextPair<'_>,
     ctx: &mut ParseContext,
@@ -14555,7 +14599,9 @@ fn parse_effect_clause_inner_with_damage_context(
     // chosen player via `ctx.relative_player_scope`. Checked before the
     // generic imperative `choose` dispatch (which would consume the prefix
     // and drop the trailing verb).
-    if let Some(clause) = try_parse_choose_player_to_verb(tp, ctx, damage_context) {
+    if let Some(clause) = try_parse_player_of_choice_adds_mana(tp, ctx)
+        .or_else(|| try_parse_choose_player_to_verb(tp, ctx, damage_context))
+    {
         return clause;
     }
 
