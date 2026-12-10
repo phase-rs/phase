@@ -2254,10 +2254,12 @@ fn manifold_insights_anchors_exact_distinct_cohort_and_retires_reveal() {
                 (*id, state.objects[id].incarnation)
             })
             .collect();
-        let reveal_order: Vec<_> = lands.iter().rev().copied().collect();
-        let mut randomized = reveal_order.clone();
+        // CR 608.2f: the controller orders one player's cards; the engine's default is object-id order.
+        let mut processing_order = lands.clone();
+        processing_order.sort_unstable();
+        let mut randomized = processing_order.clone();
         randomized.shuffle(state.rng.clone().draw(RandomDraw::Placement));
-        assert_ne!(randomized, reveal_order);
+        assert_ne!(randomized, processing_order);
         pick(&mut state, second, &[other]);
 
         assert!(state.active_per_player_zone_choice().is_none());
@@ -2312,14 +2314,15 @@ fn manifold_insights_bottoms_the_unchosen_nonland_after_all_opponents_pick() {
     pick(&mut state, P0, &[second]);
     prompt(&state, P1, vec![third, unchosen]);
 
-    // CR 608.2c: the fourth nonland is part of the same random placement as
-    // the lands. Compute its exact position from the seed and reveal order.
-    let reveal_remainder: Vec<_> = std::iter::once(unchosen)
-        .chain(lands.iter().rev().copied())
+    // CR 608.2c + CR 608.2f: the fourth nonland is part of the same random
+    // placement as the lands, which shuffles the engine's default object-id order.
+    let mut processing_order: Vec<_> = std::iter::once(unchosen)
+        .chain(lands.iter().copied())
         .collect();
-    let mut bottom = reveal_remainder.clone();
+    processing_order.sort_unstable();
+    let mut bottom = processing_order.clone();
     bottom.shuffle(state.rng.clone().draw(RandomDraw::Placement));
-    assert_ne!(bottom, reveal_remainder);
+    assert_ne!(bottom, processing_order);
     pick(&mut state, P1, &[third]);
 
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));

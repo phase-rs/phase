@@ -296,7 +296,7 @@ fn every_census_read_answers_on_the_blink_boards_and_a_restored_offer_as_at_the_
                 .and_then(|view| view.offered)
                 .map(|span| span.cause),
             Some(engine::game::NamingCause::TriggerTop),
-            "board A frame {frame} is an offer of the span its trigger on top named"
+            "board A frame {frame} is an offer of the span a trigger's return to the top named"
         );
         // CR 603.6a + CR 701.17a: each repetition's three entries mill each opponent three cards.
         assert_eq!(

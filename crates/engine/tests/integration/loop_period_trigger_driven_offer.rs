@@ -338,7 +338,7 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
                     .and_then(|view| view.offered)
                     .map(|span| span.cause),
                 Some(NamingCause::TriggerTop),
-                "A: the offered span is the one its trigger on top named"
+                "A: the offered span is the one a trigger's return to the top named"
             );
             assert_eq!(
                 top_trigger_source(state),
@@ -516,9 +516,10 @@ fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
     );
 }
 
-/// CR 732.2a + CR 608.1: Board A is offered for the period its base offer performs.
+/// CR 603.6a + CR 608.1 + CR 732.2a: Board A is offered at the window where Abdel Adrian's trigger
+/// is back on top, for the period its base offer performs.
 #[test]
-fn board_a_is_offered_for_its_base_period() {
+fn board_a_is_offered_at_abdels_recurrence_for_its_base_period() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };

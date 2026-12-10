@@ -38,9 +38,9 @@ fn same_up_to_rotation_accepts_a_rotation_and_rejects_a_swap() {
     let rotated: Vec<String> = [
         "Animate Dead",
         "Altar of the Brood",
-        "Animate Dead",
-        "Altar of the Brood",
         "Abdel Adrian, Gorion's Ward",
+        "Altar of the Brood",
+        "Animate Dead",
         "Altar of the Brood",
     ]
     .map(String::from)

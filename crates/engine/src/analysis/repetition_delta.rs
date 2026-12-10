@@ -3865,6 +3865,8 @@ impl AdvanceOperands for CostPaidObjectSnapshot {
             object_id,
             lki,
             incarnation,
+            resolution_read_zone: _,
+            cost_origin: _,
         } = self;
         f(Operand::Incarnation(*object_id, incarnation));
         object_id.operands(f);
@@ -4725,6 +4727,7 @@ impl AdvanceOperands for ReplacementDefinition {
             counter_replacement_subject: _,
             granting_object,
             entry_payment_max: _,
+            purpose: _,
         } = self;
         triggering_spell.operands(f);
         source_object.operands(f);
@@ -6053,6 +6056,8 @@ impl AdvanceOperands for PendingCast {
             additional_cost_queue: _,
             additional_cost_prompt: _,
             paying_additional_cost: _,
+            object_cost_origin: _,
+            deferred_discard_origin: _,
             additional_cost_source: _,
             additional_cost_payment_mode: _,
             deferred_modal_choice: _,
@@ -17009,6 +17014,8 @@ pub(crate) mod position_eq_tests {
                     object_id: niv,
                     lki: lki.clone(),
                     incarnation: 1,
+                    resolution_read_zone: None,
+                    cost_origin: Default::default(),
                 })]
         });
         let membership = edited(&|ability| {

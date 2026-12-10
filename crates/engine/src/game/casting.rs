@@ -10086,13 +10086,13 @@ pub(crate) fn restore_casting_variant_choices(
             "saved casting menu for object {object_id:?} has no legal choices"
         )));
     }
-    state.waiting_for = WaitingFor::CastingVariantChoice {
+    state.set_waiting_for(WaitingFor::CastingVariantChoice {
         player,
         object_id,
         card_id,
         payment_mode,
         options,
-    };
+    });
     Ok(())
 }
 

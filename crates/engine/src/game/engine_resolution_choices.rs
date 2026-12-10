@@ -2308,11 +2308,21 @@ fn paused_resolution_cast_needs_pipeline(
 /// continuation, dispatch the observer triggers (dies-, discarded-, etc.)
 /// produced by that move across a possible continuation pause.
 ///
-/// `event_slice_start..event_slice_end` bounds the move's own events; when
-/// `zone_changes_are_logically_owned`, its logical owner collected their zone
-/// changes. The events after it, the continuation's,
-/// are collected here too; the collector drops an occurrence already in the
-/// consumed-trigger ledger or queued by a logical zone-change owner (CR 603.2c).
+/// `event_slice_start` is never below the answer's own first event: it is the
+/// moved instruction's first event, or the answer's first event for
+/// `finish_sacrifice_answer`. A departure that settles a prompt leaves its own
+/// events below it, and departure collection owns them: a concession collects
+/// them before the answer runs, and a caller-owned departure collects them at
+/// its own boundary (CR 603.2c).
+///
+/// `event_slice_start..event_slice_end` bounds the owner's completion slice,
+/// inside which `zone_changes_are_logically_owned` may blanket-drop
+/// `ZoneChanged`.
+///
+/// Events from `event_slice_end` to the announcement custody end (the
+/// continuation drain) are collected through the shared ownership authority, as
+/// `DiscardChoice` (#4245) and `collect_search_observer_triggers` do
+/// (CR 603.2 + CR 608.2c).
 ///
 /// Returns `Some` in the B1 settled case; the post-action pipeline places the
 /// collected triggers with that boundary's one batch (CR 603.3b).
@@ -2341,11 +2351,19 @@ fn batch_or_drain_observer_triggers(
         state,
         events,
         owned,
-        // CR 603.2 + CR 603.6a: the continuation's events past the owner's range are checked once.
         |position, event| {
-            position >= event_slice_end
-                || !zone_changes_are_logically_owned
-                || !matches!(event, GameEvent::ZoneChanged { .. })
+            if position < event_slice_end {
+                !zone_changes_are_logically_owned || !matches!(event, GameEvent::ZoneChanged { .. })
+            } else {
+                // CR 603.2 + CR 603.2c + CR 608.2c: everything the continuation
+                // emitted after the owner's move (a later "You gain 2 life", a
+                // typed player-action completion, a token, a draw) is a trigger
+                // event like any other. The collector's shared ownership authority
+                // drops each occurrence an earlier collector claimed, and each
+                // `ZoneChanged` whose trigger is already queued, so the owner's
+                // blanket `ZoneChanged` drop above never widens past its own slice.
+                true
+            }
         },
     );
     if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
@@ -2361,10 +2379,23 @@ fn batch_or_drain_observer_triggers(
     ))
 }
 
-/// CR 603.2 + CR 608.2c: the range starts at the completion's sacrifice
-/// (`start`), which claimed its ordinary events, so every event from `start`,
-/// the effect's later instructions' included, is offered and the collector skips
-/// the claimed ones (CR 603.2c).
+/// CR 603.2 + CR 608.2c: the sacrifice already claimed its own occurrences when
+/// it was produced (`collect_sacrifice_answer_observers`). A continuation may
+/// re-park or splice output at positions it captured itself, so the sacrifice
+/// span's positions are not reused here (#11771).
+///
+/// `answer_start` is the answer's first event. A continuation's buffer rewrites
+/// act at positions their own work captured (`simultaneous_unless.rs`
+/// `deliver`'s `span_start`, `zone_pipeline.rs`'s parked delivery,
+/// `casting_costs.rs`'s cast-event insert); a resumed parked delivery
+/// (`resume_parked_delivery`) rewrites from the buffer's start, which on an
+/// answered action is this answer's first event. Output below `answer_start`
+/// (a departure's events when a departure settles this answer) belongs to
+/// departure collection: a concession has already collected it, and a
+/// caller-owned departure collects it at its own boundary.
+///
+/// So the scan collects exactly the answer's unclaimed occurrences
+/// (CR 603.2c + CR 608.2c).
 fn finish_sacrifice_answer(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -8434,7 +8465,7 @@ pub(super) fn handle_resolution_choice(
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
                             if let Some(outcome) =
-                                finish_sacrifice_answer(state, events, events_before_sacrifice)
+                                finish_sacrifice_answer(state, events, answer_events_start)
                             {
                                 return Ok(outcome);
                             }
@@ -8792,7 +8823,7 @@ pub(super) fn handle_resolution_choice(
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
                             if let Some(outcome) =
-                                finish_sacrifice_answer(state, events, events_before_sacrifice)
+                                finish_sacrifice_answer(state, events, answer_events_start)
                             {
                                 return Ok(outcome);
                             }
