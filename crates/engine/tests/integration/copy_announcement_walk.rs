@@ -299,12 +299,12 @@ fn frost_breath(copy: bool, first: bool) {
         assert_eq!(
             wire["state"]["waiting_for"]["data"]["target_slots"][usize::from(first)]["can_decline"],
             serde_json::json!(true),
-            "CR 115.6: Skip is offered for the current announced slot"
+            "CR 707.12 + CR 601.2c: the copy may finish announcing with the targets chosen so far"
         );
         assert!(wire["derived"].get("copy_retarget_keep_controls").is_none());
     }
     r.act(GameAction::ChooseTarget { target: None })
-        .expect("CR 115.6: declining the optional slot is accepted");
+        .expect("CR 601.2c: the chosen target count is accepted");
     assert!(
         !matches!(
             r.state().waiting_for,
