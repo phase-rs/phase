@@ -20101,8 +20101,11 @@ pub(crate) mod cannonade_flood {
             .get_face_by_name(name)
             .unwrap_or_else(|| panic!("{name} in the card data"));
         let id = crate::game::deck_loading::create_object_from_card_face(state, face, PlayerId(0));
+        // allow-raw-zone: test board setup takes a freshly created card out of its library, not a gameplay zone event.
         crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
+        // allow-raw-zone: test board setup places the created card in its starting zone, not a gameplay zone event.
         crate::game::zones::add_to_zone(state, id, zone, PlayerId(0));
+        // allow-raw-zone: keeps the planted object's zone field in step with its container.
         state.objects.get_mut(&id).expect("planted").zone = zone;
         id
     }
@@ -20154,6 +20157,7 @@ pub(crate) mod cannonade_flood {
             .copied()
             .find(|id| state.objects[id].name == "Cauldron of Essence")
             .expect("Cauldron");
+        // allow-raw-zone: test board setup removes Cauldron of Essence before the cast, not a gameplay zone event.
         crate::game::zones::move_to_zone(&mut state, cauldron, Zone::Exile, &mut Vec::new());
         plant(&mut state, "Blood Artist", Zone::Battlefield);
         let cannonade = plant(&mut state, "Fiery Cannonade", Zone::Hand);
