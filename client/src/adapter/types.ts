@@ -1133,11 +1133,29 @@ export type CollectEvidenceResume =
   | { type: "Resolution"; data: { source_id: ObjectId } }
   | { type: "ManaAbility"; data: unknown };
 
+type AdditionalCostOrigin =
+  | "Kicker"
+  | "Casualty"
+  | "Offspring"
+  | "Squad"
+  | "Replicate"
+  | "Conspire"
+  | "Bargain"
+  | "Teamwork"
+  | "Gift"
+  | "Printed"
+  | "Other";
+
 // CR 118.12 + CR 601.2b + CR 605.3b + CR 702.37e: resumption context after a `PayCost`
 // choice. The frontend treats the inner pending payload as opaque pass-through.
 export type CostResume =
   | { type: "Spell"; Spell: PendingCast }
-  | { type: "SpellCost"; Spell: PendingCast; cost: unknown; source: "Other" | "Offering" | "Emerge" }
+  | {
+      type: "SpellCost";
+      Spell: PendingCast;
+      cost: unknown;
+      source: "Other" | "Offering" | "Emerge" | { Additional: AdditionalCostOrigin };
+    }
   | { type: "Resolution" }
   | { type: "ManaAbility"; ManaAbility: unknown }
   | {
@@ -1465,6 +1483,10 @@ export interface CastingVariantChoiceOption {
    * each is its own once-each-turn permission.
    */
   library_permission?: TopOfLibraryCastLatch | null;
+  /** The exact object-attached grant elected by this option. */
+  casting_permission_index?: number | null;
+  casting_permission_source?: ObjectId | null;
+  casting_permission_source_name?: string | null;
   /**
    * CR 113.2c + CR 601.2b: the keyword instance whose alternative cost this
    * option pays (Deep Analysis' printed flashback or Lier's granted one).
@@ -1861,6 +1883,7 @@ export type CastingPermission =
   | {
       type: "PlayFromExile";
       duration: string | Record<string, unknown>;
+      graveyard_replacement?: SpellStackToGraveyardReplacement;
       provenance?: "Impulse" | "LandLookCompanion" | "GraveyardAdventure";
       /** CR 601.2f: see `ExileWithAltCost.cast_cost_modifier`. CR 305.1: a
        *  land played under this same grant is never a spell and is
@@ -4779,6 +4802,18 @@ export type TargetChoiceKind =
   | { type: "Objects"; data: { category: TargetObjectCategory } }
   | { type: "ObjectsAndPlayers"; data: { category: TargetObjectCategory } };
 
+export type CopyRetargetKeepLabel = "Remaining" | "CurrentAndContinue" | "Current";
+
+export type CopyRetargetKeepAction =
+  | (Extract<GameAction, { type: "ChooseTarget" }> & { data: { target: null } })
+  | Extract<GameAction, { type: "KeepAllCopyTargets" }>;
+
+/** A keep button and its exact reducer action, authored by the engine. */
+export interface CopyRetargetKeepControl {
+  label: CopyRetargetKeepLabel;
+  action: CopyRetargetKeepAction;
+}
+
 export interface SharedPilesView {
   /** The seat whose `Player.library` stores the shared library. */
   library?: PlayerId;
@@ -4979,6 +5014,8 @@ export interface DerivedViews {
    * this and never re-derives it from `objects` (issue #7692).
    */
   current_target_kind?: TargetChoiceKind;
+  /** Ordered keep buttons available to the viewer at the current copy-target prompt. */
+  copy_retarget_keep_controls?: CopyRetargetKeepControl[];
   /** Keyed by attacking commander's current controller (PlayerId as string). */
   commander_damage_by_attacker?: Record<string, CommanderDamageView[]>;
   /**

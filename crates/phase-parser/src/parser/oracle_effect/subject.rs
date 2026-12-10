@@ -6051,7 +6051,7 @@ fn try_split_pump_compound(
     // collapse into a single `ContinuousModification` the way a fixed "and gains
     // trample" does (which the guard above routes to `build_continuous_clause`'s
     // coalescing path). Route the choice through the same
-    // `parse_keyword_choice_grant` / `keyword_choice_branch` builders the
+    // `parse_keyword_choice` / `keyword_choice_branch` builders the
     // standalone modal grant uses (`build_keyword_choice_clause`), riding the
     // pump as a `ChooseOneOf` sub_ability keyed to the pumped creature
     // (`ParentTarget`). Non-modal remainders ("you gain 1 life") fall back to
@@ -6097,7 +6097,7 @@ fn try_split_pump_compound(
 
 /// CR 608.2d: build the modal keyword-grant half of a pump
 /// compound ("gets +1/+1 AND gains your choice of X, Y, or Z") as a `ChooseOneOf`
-/// sub_ability. Reuses the same `parse_keyword_choice_grant` /
+/// sub_ability. Reuses the same `parse_keyword_choice` /
 /// `keyword_choice_branch` builders as the standalone `build_keyword_choice_clause`,
 /// keyed to the pumped creature via `static_affected_for_application`
 /// (`ParentTarget` for a targeted application). Returns `None` for a non-modal
@@ -6111,17 +6111,17 @@ fn build_keyword_choice_sub_ability(
     // The split remainder keeps its conjugated verb ("gains ..."):
     // `deconjugate_verb` in `build_continuous_clause` only normalizes the
     // compound's leading verb ("gets"), so the second clause arrives as
-    // "gains your choice of ...". `parse_keyword_choice_grant` anchors on the
+    // "gains your choice of ...". `parse_keyword_choice` anchors on the
     // bare "gain ..." form, so deconjugate the remainder here first.
     let normalized = deconjugate_verb(remainder);
-    let (keywords, inline) = parse_keyword_choice_grant(&normalized)?;
+    let (operation, keywords, inline) = parse_keyword_choice(&normalized)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let choice_duration = duration.clone();
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
     Some((
         AbilityDefinition::new(
@@ -6214,16 +6214,34 @@ fn resolve_choice_grant_duration(
     Some(Duration::Permanent)
 }
 
-fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<Duration>)> {
+#[derive(Clone, Copy)]
+enum KeywordChoiceOperation {
+    Add,
+    Remove,
+}
+
+/// CR 608.2d + CR 613.1f: parse a resolving choice between keyword
+/// modifications. Both "gains your choice of ..." and "loses your choice of
+/// ..." offer the choice as the effect resolves; the latter is a removal in
+/// layer 6, not a read-back of a previously persisted choice.
+fn parse_keyword_choice(
+    predicate: &str,
+) -> Option<(KeywordChoiceOperation, Vec<Keyword>, Option<Duration>)> {
     let lower = predicate.to_lowercase();
 
-    // Shape 1: "gain your choice of X, Y, or Z" — an explicit keyword-grant menu
-    // of two OR MORE options (Golem Artisan: "flying, trample, or haste"). Reuse
-    // the nom-based `split_choice_list_items` splitter (shared with the counter-
-    // choice and "from among" paths) so an Oxford-comma N-ary list parses without
-    // manual byte slicing.
-    if let Ok((choice_text, _)) =
-        tag::<_, _, OracleError<'_>>("gain your choice of ").parse(lower.as_str())
+    // Shape 1: "gain/lose your choice of X, Y, or Z" — an explicit
+    // keyword-modification menu of two OR MORE options. Reuse the nom-based
+    // `split_choice_list_items` splitter (shared with the counter-choice and
+    // "from among" paths) so an Oxford-comma N-ary list parses without manual
+    // byte slicing.
+    if let Ok((choice_text, operation)) = alt((
+        value(
+            KeywordChoiceOperation::Add,
+            tag::<_, _, OracleError<'_>>("gain your choice of "),
+        ),
+        value(KeywordChoiceOperation::Remove, tag("lose your choice of ")),
+    ))
+    .parse(lower.as_str())
     {
         let (keyword_text, duration) = super::strip_trailing_duration(choice_text);
         let items = super::split_choice_list_items(keyword_text.trim())?;
@@ -6239,7 +6257,7 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         // The inline duration is returned raw; the caller resolves the
         // inline → outer → Permanent precedence via
         // `resolve_choice_grant_duration`.
-        return Some((keywords, duration));
+        return Some((operation, keywords, duration));
     }
 
     // Shape 2: "gain/have protection from X or from the color of your choice"
@@ -6272,22 +6290,30 @@ fn parse_keyword_choice_grant(predicate: &str) -> Option<(Vec<Keyword>, Option<D
         right.trim(),
     ));
     // Raw inline duration; precedence resolved by the caller (see above).
-    Some((vec![first, second], duration))
+    Some((KeywordChoiceOperation::Add, vec![first, second], duration))
 }
 
 fn keyword_choice_branch(
     keyword: Keyword,
+    operation: KeywordChoiceOperation,
     affected: TargetFilter,
     target: Option<TargetFilter>,
     duration: Option<Duration>,
 ) -> AbilityDefinition {
-    let description = format!("gain {keyword}");
+    let description = match operation {
+        KeywordChoiceOperation::Add => format!("gain {keyword}"),
+        KeywordChoiceOperation::Remove => format!("lose {keyword}"),
+    };
+    let modification = match operation {
+        KeywordChoiceOperation::Add => ContinuousModification::AddKeyword { keyword },
+        KeywordChoiceOperation::Remove => ContinuousModification::RemoveKeyword { keyword },
+    };
     let mut branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::GenericEffect {
             static_abilities: vec![StaticDefinition::continuous()
                 .affected(affected)
-                .modifications(vec![ContinuousModification::AddKeyword { keyword }])
+                .modifications(vec![modification])
                 .description(description.clone())],
             duration: duration.clone(),
             target,
@@ -6305,13 +6331,13 @@ fn build_keyword_choice_clause(
     ctx: &ParseContext,
     names_deferred: bool,
 ) -> Option<ParsedEffectClause> {
-    let (keywords, inline) = parse_keyword_choice_grant(predicate)?;
+    let (operation, keywords, inline) = parse_keyword_choice(predicate)?;
     let outer = ctx.stated_clause_duration.clone();
     let duration = resolve_choice_grant_duration(inline, outer, names_deferred);
     let affected = static_affected_for_application(application);
     let branches = keywords
         .into_iter()
-        .map(|kw| keyword_choice_branch(kw, affected.clone(), None, duration.clone()))
+        .map(|kw| keyword_choice_branch(kw, operation, affected.clone(), None, duration.clone()))
         .collect();
 
     let choose_effect = Effect::ChooseOneOf {
@@ -8436,6 +8462,7 @@ fn build_restriction_clause(
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }

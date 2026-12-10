@@ -201,6 +201,7 @@ pub(crate) fn affected_filter_uses_object_population(filter: &TargetFilter) -> b
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -475,6 +476,7 @@ pub(crate) fn affected_filter_requires_attachment_relation(filter: &TargetFilter
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -644,6 +646,7 @@ pub(crate) fn target_filter_characteristic_reads_at(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -1050,6 +1053,7 @@ pub(crate) fn entered_object_perturbs_affected_filter(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -3084,6 +3088,7 @@ fn filter_contains_input(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -4606,6 +4611,7 @@ fn absent_search_predicate_truth(filter: &TargetFilter) -> Option<bool> {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -5433,6 +5439,7 @@ pub(crate) fn face_filter_read(filter: &TargetFilter) -> FaceFilterRead {
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TriggeringSpellController
@@ -6759,6 +6766,7 @@ fn filter_verdict_is_identity_only(filter: &TargetFilter) -> bool {
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -7325,6 +7333,7 @@ fn record_threshold_reads_candidate(filter: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -7775,19 +7784,21 @@ pub(crate) fn source_subject_matches_filter(
                 source.identity.reference.incarnation,
             );
             match exit_lki {
-                Some(lki) => matches_target_filter_on_lki_snapshot(
+                Some(lki) => matches_target_filter_on_lki_snapshot_for_incarnation(
                     state,
                     source.identity.reference.object_id,
                     lki,
                     filter,
                     &context,
+                    source.identity.reference.incarnation,
                 ),
-                None => matches_target_filter_on_lki_snapshot(
+                None => matches_target_filter_on_lki_snapshot_for_incarnation(
                     state,
                     source.identity.reference.object_id,
                     &source.lki,
                     filter,
                     &context,
+                    source.identity.reference.incarnation,
                 ),
             }
         }
@@ -7881,8 +7892,90 @@ pub(crate) fn source_incarnation_matches_filter(
         return matches_target_filter(state, object_id, filter, context);
     }
     exit_lki_for_incarnation(state, object_id, incarnation).is_some_and(|lki| {
-        matches_target_filter_on_lki_snapshot(state, object_id, lki, filter, context)
+        matches_target_filter_on_lki_snapshot_for_incarnation(
+            state,
+            object_id,
+            lki,
+            filter,
+            context,
+            incarnation,
+        )
     })
+}
+
+/// CR 400.7 + CR 730.2d: token status for an LKI-snapshot read, bound to the
+/// SAME incarnation the snapshot was selected for. A merged permanent's token
+/// status is set by its topmost component (CR 730.2d), which can differ from
+/// the status the same storage id carried at an earlier departure: reading the
+/// LATEST departure row would let a later token-topped pile answer for an
+/// earlier non-token incarnation's trigger recheck (CR 400.7: an object that
+/// moves zones is a new object with no memory of its previous existence) — or
+/// mask a later token incarnation behind an earlier non-token departure. With
+/// a proven incarnation the exact departure row answers; the live object only
+/// while it is still that incarnation; a context-less terminal row is the last
+/// resort (legacy records carry no source context to bind by). With no proven
+/// incarnation (legacy `lki_cache` reads) the terminal departure row — the
+/// latest exit, matching the latest-snapshot cache — answers, falling back to
+/// the live object.
+fn lki_snapshot_token_status(
+    state: &GameState,
+    object_id: ObjectId,
+    entered_incarnation: Option<u64>,
+) -> bool {
+    // CR 400.7: the legacy sentinel proves no incarnation, so it takes the
+    // unbound path rather than searching for a row that can never exist.
+    let incarnation =
+        entered_incarnation.filter(|inc| *inc != crate::types::identifiers::LEGACY_INCARNATION);
+    if let Some(incarnation) = incarnation {
+        let identity = ObjectIncarnationRef::of(object_id, incarnation);
+        if let Some(row) =
+            crate::types::game_state::exact_battlefield_departure_row(state, identity)
+        {
+            return row.is_token;
+        }
+        if let Some(object) = state
+            .objects
+            .get(&object_id)
+            .filter(|object| object.incarnation == incarnation)
+        {
+            return object.is_token;
+        }
+        return crate::types::game_state::terminal_battlefield_departure_row(state, object_id)
+            .filter(|row| row.trigger_source_context().is_none())
+            .map(|row| row.is_token)
+            .unwrap_or(false);
+    }
+    crate::types::game_state::terminal_battlefield_departure_row(state, object_id)
+        .map(|record| record.is_token)
+        .unwrap_or_else(|| {
+            state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| object.is_token)
+        })
+}
+
+/// CR 400.7 + CR 608.2h: [`matches_target_filter_on_lki_snapshot`] for an LKI
+/// snapshot selected by a proven incarnation — the synthesized record's token
+/// status is bound to that incarnation's departure (see
+/// `lki_snapshot_token_status`), never to a later departure at the same id.
+pub(crate) fn matches_target_filter_on_lki_snapshot_for_incarnation(
+    state: &GameState,
+    object_id: ObjectId,
+    lki: &LKISnapshot,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+    incarnation: u64,
+) -> bool {
+    matches_target_filter_on_lki_snapshot_with_incarnation(
+        state,
+        object_id,
+        lki,
+        filter,
+        ctx,
+        Some(incarnation),
+        None,
+    )
 }
 
 /// CR 400.7 + CR 608.2h: Evaluate a target filter against LKI for a known
@@ -7939,10 +8032,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         // never answer this for a source that is already gone.
         attachments: lki.attachments.clone(),
         linked_exile_snapshot: vec![],
-        is_token: state
-            .objects
-            .get(&object_id)
-            .is_some_and(|object| object.is_token),
+        is_token: lki_snapshot_token_status(state, object_id, entered_incarnation),
         combat_status: Default::default(),
         // The LKI snapshot carries no block pairings; the record-side
         // current-pairing arms fail closed regardless.
@@ -8025,11 +8115,25 @@ pub fn matches_target_filter_on_cost_paid_reference(
         Some(keywords) => {
             let mut lki = lki.clone();
             lki.keywords = keywords;
-            matches_target_filter_on_lki_snapshot(state, object_id, &lki, filter, ctx)
+            matches_target_filter_on_lki_snapshot_for_incarnation(
+                state,
+                object_id,
+                &lki,
+                filter,
+                ctx,
+                snapshot.incarnation,
+            )
         }
         // Gone, or moved to a hidden zone: CR 608.2h mandates last known
         // information, which is exactly what the payment snapshot holds.
-        None => matches_target_filter_on_lki_snapshot(state, object_id, lki, filter, ctx),
+        None => matches_target_filter_on_lki_snapshot_for_incarnation(
+            state,
+            object_id,
+            lki,
+            filter,
+            ctx,
+            snapshot.incarnation,
+        ),
     }
 }
 
@@ -8830,6 +8934,11 @@ fn filter_inner_for_object(
                     .get(&object_id)
                     .is_some_and(|object| ObjectIncarnationRef::from_object(object) == *pin))
         }),
+        // CR 400.7: An object that moves from one zone to another becomes a new
+        // object, so a recorded choice matches only the exact incarnation chosen.
+        TargetFilter::ChoiceResult => matches!(held, HeldObject::Live) && ability
+            .and_then(|ability| crate::game::effects::read_choice_result(state, ability).ok())
+            .is_some_and(|members| members.contains(&ObjectIncarnationRef::of(object_id, obj.incarnation))),
         // CR 603.7: Match objects in a tracked set from the originating effect.
         // CR 608.2c: `TrackedSetId(0)` is the parser's "most recent set" sentinel.
         // Resolve it via `targeting::resolve_tracked_set_id` — the single
@@ -9648,6 +9757,10 @@ fn zone_change_filter_inner(
         // CR 201.5a: record matching does not bind the granter, so it fails closed.
         | TargetFilter::GrantingObject { .. }
         | TargetFilter::Owner
+        // CR 608.2c + CR 400.7: a recorded instruction result binds exact live
+        // incarnations through `read_choice_result`; a zone-change snapshot
+        // record is not one of them, so it declines.
+        | TargetFilter::ChoiceResult
         // CR 608.2c: resolved only by its effect handler; never matched against
         // the board.
         | TargetFilter::ChoiceAssignment { .. }
@@ -10041,6 +10154,7 @@ fn spell_record_matches_filter_unchecked(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -10453,6 +10567,7 @@ fn spell_object_matches_filter_inner_unchecked(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -10633,6 +10748,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -15323,6 +15439,7 @@ pub(crate) fn single_target_count(filter: &TargetFilter) -> Option<SingleTargetC
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -24063,6 +24180,8 @@ mod tests {
             PlayerId(0),
         );
         snapshot_ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone,
             lki: LKISnapshot {
                 name: String::new(),
@@ -29628,6 +29747,8 @@ mod tests {
             PlayerId(0),
         );
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: creature_lki.clone(),
             incarnation: 0,
@@ -29644,6 +29765,8 @@ mod tests {
 
         // Sub-case 2: `targets` empty + snapshot is a Land — no shared card type.
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: land_lki.clone(),
             incarnation: 0,
@@ -29671,6 +29794,8 @@ mod tests {
             PlayerId(0),
         );
         stale.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: creature_lki.clone(),
             incarnation: 0,
@@ -29780,6 +29905,8 @@ mod tests {
 
         // Reach: a current snapshot of the same object yields its move-time name.
         let fresh = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: target,
             lki: copied_lki.clone(),
             incarnation: current,
@@ -29792,6 +29919,8 @@ mod tests {
 
         // Stale: the object moved again since the snapshot — live name wins.
         let stale = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: target,
             lki: copied_lki.clone(),
             incarnation: current + 1,
@@ -29801,6 +29930,8 @@ mod tests {
 
         // Mismatched: the snapshot names a different object.
         let other = ability_with(Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: bears,
             lki: copied_lki,
             incarnation: state.objects[&bears].incarnation,

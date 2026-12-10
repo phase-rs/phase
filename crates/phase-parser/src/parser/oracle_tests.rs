@@ -43176,6 +43176,83 @@ fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
 }
 
 #[test]
+fn additional_cost_instead_dragon_fire_keeps_payment_amount_and_target() {
+    let text = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Dragon you control.\nDragon's Fire deals 3 damage to target creature or planeswalker. If you revealed a Dragon card or chose a Dragon as you cast this spell, Dragon's Fire deals damage equal to the power of that card or creature instead.";
+    let parsed = parse_oracle_text(text, "Dragon's Fire", &[], &["Instant".into()], &[]);
+    assert!(matches!(
+        parsed.additional_cost,
+        Some(AdditionalCost::Optional {
+            cost: AbilityCost::Behold {
+                count: 1,
+                action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
+                ..
+            },
+            printed_additional_cost_ordinal: Some(0),
+            ..
+        })
+    ));
+    let root = &parsed.abilities[0];
+    assert!(matches!(
+        root.effect.as_ref(),
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 3 },
+            ..
+        }
+    ));
+    let rider = root.sub_ability.as_ref().expect("instead rider");
+    assert!(
+        matches!(
+            rider.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTarget,
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::CostPaidObject,
+                        ..
+                    },
+                },
+                ..
+            }
+        ),
+        "{rider:?}"
+    );
+    let Some(AbilityCondition::ConditionInstead { inner }) = &rider.condition else {
+        panic!("expected an instead condition: {rider:?}");
+    };
+    assert!(matches!(
+        inner.as_ref(),
+        AbilityCondition::AdditionalCostPaid {
+            origin: Some(AdditionalCostOrigin::Printed),
+            origin_ordinal: Some(0),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn additional_cost_instead_nasty_end_checks_the_sacrificed_creature() {
+    let text = "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards. If the sacrificed creature was legendary, draw three cards instead.";
+    let parsed = parse_oracle_text(text, "Nasty End", &[], &["Instant".into()], &[]);
+    let rider = parsed.abilities[0]
+        .sub_ability
+        .as_ref()
+        .expect("instead rider");
+    let Some(AbilityCondition::ConditionInstead { inner }) = &rider.condition else {
+        panic!("expected an instead condition: {rider:?}");
+    };
+    let AbilityCondition::CostPaidObjectMatchesFilter {
+        filter: TargetFilter::Typed(filter),
+    } = inner.as_ref()
+    else {
+        panic!("expected a typed cost-paid object condition: {inner:?}");
+    };
+    assert!(filter.type_filters.contains(&TypeFilter::Creature));
+    assert!(filter.properties.contains(&FilterProp::HasSupertype {
+        value: crate::types::card_type::Supertype::Legendary,
+    }));
+}
+
+#[test]
 fn player_scoped_combat_caps_mirri_full_oracle() {
     use crate::types::ability::{
         GameRestriction, ProhibitedActivity, RestrictionExpiry, RestrictionPlayerScope,

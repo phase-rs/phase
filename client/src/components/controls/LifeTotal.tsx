@@ -122,7 +122,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     >
       {!hideLabel && <span className="text-xs text-slate-400">{t("lifeTotal.playerLabel", { seat: playerId + 1 })}</span>}
       <motion.span
-        key={life}
+        key={`life-total-${life}`}
         initial={{ scale: 1.3 }}
         animate={{ scale: 1 }}
         transition={{ duration: 0.2 }}
@@ -137,7 +137,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
           plate's text: the number's text stays the one displayed total. */}
       {pop ? (
         <span
-          key={pop.key}
+          key={`life-pop-${pop.key}`}
           aria-hidden
           data-testid="life-pop"
           data-pop={pop.amount > 0 ? `+${pop.amount}` : String(pop.amount)}

@@ -1973,12 +1973,14 @@ pub(crate) fn grant_search_found_permission_after_delivery(
     let mut ability = ResolvedAbility::new(
         Effect::GrantCastingPermission {
             permission: crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
                 granted_to: grant.grantee,
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: grant.mana_spend_permission,
                 card_filter: None,
@@ -2008,6 +2010,10 @@ pub(crate) fn grant_search_found_permission_after_delivery(
         ability.set_trigger_source_recursive(super::triggers::trigger_source_context_for_latch(
             state, source,
         ));
+    } else {
+        // CR 400.7: the recorded source left; keep its identity so the
+        // grant isn't attributed to a new object reusing the id.
+        ability.set_departure_pin_recursive(grant.source.object_id, grant.source.incarnation);
     }
     // The canonical grant resolver is the single authority for stamping
     // source/controller/grantee provenance and permission replacement.
@@ -2222,9 +2228,21 @@ fn paused_resolution_cast_needs_pipeline(
 /// continuation, dispatch the observer triggers (dies-, discarded-, etc.)
 /// produced by that move across a possible continuation pause.
 ///
-/// `event_slice_start..event_slice_end` MUST bound the move's OWN events,
-/// captured BEFORE the continuation drain so that continuation-produced events
-/// are excluded.
+/// `event_slice_start` is never below the answer's own first event: it is the
+/// moved instruction's first event, or the answer's first event for
+/// `finish_sacrifice_answer`. A departure that settles a prompt leaves its own
+/// events below it, and departure collection owns them: a concession collects
+/// them before the answer runs, and a caller-owned departure collects them at
+/// its own boundary (CR 603.2c).
+///
+/// `event_slice_start..event_slice_end` bounds the owner's completion slice,
+/// inside which `zone_changes_are_logically_owned` may blanket-drop
+/// `ZoneChanged`.
+///
+/// Events from `event_slice_end` to the announcement custody end (the
+/// continuation drain) are collected through the shared ownership authority, as
+/// `DiscardChoice` (#4245) and `collect_search_observer_triggers` do
+/// (CR 603.2 + CR 608.2c).
 ///
 /// Returns `Some` in the B1 settled case; the post-action pipeline places the
 /// collected triggers with that boundary's one batch (CR 603.3b).
@@ -2257,9 +2275,14 @@ fn batch_or_drain_observer_triggers(
             if position < event_slice_end {
                 !zone_changes_are_logically_owned || !matches!(event, GameEvent::ZoneChanged { .. })
             } else {
-                // CR 603.2 + CR 608.2c: A typed completion can publish the
-                // player action without widening its owner's move range.
-                matches!(event, GameEvent::PlayerPerformedAction { .. })
+                // CR 603.2 + CR 603.2c + CR 608.2c: everything the continuation
+                // emitted after the owner's move (a later "You gain 2 life", a
+                // typed player-action completion, a token, a draw) is a trigger
+                // event like any other. The collector's shared ownership authority
+                // drops each occurrence an earlier collector claimed, and each
+                // `ZoneChanged` whose trigger is already queued, so the owner's
+                // blanket `ZoneChanged` drop above never widens past its own slice.
+                true
             }
         },
     );
@@ -2276,15 +2299,29 @@ fn batch_or_drain_observer_triggers(
     ))
 }
 
-/// CR 603.2 + CR 608.2c: the sacrifice already claimed its ordinary events.
-/// A continuation may prepend or re-park output, so only its typed action
-/// occurrences are collected here, irrespective of the old move positions.
+/// CR 603.2 + CR 608.2c: the sacrifice already claimed its own occurrences when
+/// it was produced (`collect_sacrifice_answer_observers`). A continuation may
+/// re-park or splice output at positions it captured itself, so the sacrifice
+/// span's positions are not reused here (#11771).
+///
+/// `answer_start` is the answer's first event. A continuation's buffer rewrites
+/// act at positions their own work captured (`simultaneous_unless.rs`
+/// `deliver`'s `span_start`, `zone_pipeline.rs`'s parked delivery,
+/// `casting_costs.rs`'s cast-event insert); a resumed parked delivery
+/// (`resume_parked_delivery`) rewrites from the buffer's start, which on an
+/// answered action is this answer's first event. Output below `answer_start`
+/// (a departure's events when a departure settles this answer) belongs to
+/// departure collection: a concession has already collected it, and a
+/// caller-owned departure collects it at its own boundary.
+///
+/// So the scan collects exactly the answer's unclaimed occurrences
+/// (CR 603.2c + CR 608.2c).
 fn finish_sacrifice_answer(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-    start: usize,
+    answer_start: usize,
 ) -> Option<ResolutionChoiceOutcome> {
-    batch_or_drain_observer_triggers(state, events, start, start, false)
+    batch_or_drain_observer_triggers(state, events, answer_start, answer_start, false)
 }
 
 /// CR 603.2 + CR 603.3b + CR 701.23: after a search tutor's put/shuffle
@@ -6576,9 +6613,18 @@ pub(super) fn handle_resolution_choice(
                         // CR 608.2c: on a second prompt the kept tracked set is
                         // the UNION of both keeps (disjoint by construction:
                         // the second prompt selects from the remainder).
+                        // CR 701.20e + CR 608.2c: a single keep names its
+                        // producer action by the kept destination, so "the
+                        // exiled card" (Feral Encounter) finds a card this
+                        // keep exiled. A union of two keeps stays unstamped:
+                        // its keeps may name different destinations.
+                        let cause = prior_kept
+                            .is_empty()
+                            .then(|| effects::this_way_cause_for_zone(kept_zone))
+                            .flatten();
                         let mut set = prior_kept.clone();
                         set.extend(kept.iter().copied());
-                        (set, None)
+                        (set, cause)
                     };
                 let defer_rest_routing = state.active_ability_continuation().is_some_and(|cont| {
                     dig_continuation_needs_full_looked_at_tracked_set(&cont.chain)
@@ -8522,6 +8568,12 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // CR 603.2c + CR 608.2c: the first event this answer produces. A departure
+            // that settles this prompt (`settle_player_scope_sacrifice_after_departure`)
+            // hands in a buffer that already holds its own events. Departure collection
+            // owns them: a concession collects them before this answer, and a
+            // caller-owned departure collects them at its own boundary.
+            let answer_events_start = events.len();
             let legacy_optional_attach_empty = chosen.is_empty()
                 && matches!(effect_kind, EffectKind::Attach)
                 && !up_to
@@ -8795,7 +8847,9 @@ pub(super) fn handle_resolution_choice(
                             }
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
+                            if let Some(outcome) =
+                                finish_sacrifice_answer(state, events, answer_events_start)
+                            {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -9094,7 +9148,7 @@ pub(super) fn handle_resolution_choice(
                 EffectKind::Sacrifice => {
                     let completion = PendingPlayerScopeSacrificeCompletion {
                         effect_kind: Some(EffectKind::Sacrifice),
-                        publish_fresh_tracked_set: state.active_ability_continuation().is_some(),
+                        publish_tracked_set: state.active_ability_continuation().is_some(),
                         propagate_parent_context: true,
                         ..Default::default()
                     };
@@ -9151,7 +9205,9 @@ pub(super) fn handle_resolution_choice(
                             // ladder changes (issue #5925).
                             set_priority(state, player);
                             resume_with_error_propagation(state, events)?;
-                            if let Some(outcome) = finish_sacrifice_answer(state, events, 0) {
+                            if let Some(outcome) =
+                                finish_sacrifice_answer(state, events, answer_events_start)
+                            {
                                 return Ok(outcome);
                             }
                             return Ok(ResolutionChoiceOutcome::WaitingFor(
@@ -10244,7 +10300,10 @@ pub(super) fn handle_resolution_choice(
             // Mark the end of the battlefield-exit events produced by this
             // handler (Sacrifice / ChangeZone / BounceAll) — the slice
             // `events[events_before_effect..events_after_move]` is the exact
-            // set of dies-events whose triggers issue #423 must not lose.
+            // set of dies-events whose triggers issue #423 must not lose. The
+            // continuation drained below emits after `events_after_move`;
+            // `batch_or_drain_observer_triggers` collects that suffix too
+            // (issue #11931).
             let events_after_move = events.len();
 
             // CR 608.2c + CR 400.7: republish the resolution-local "moved this
@@ -10482,6 +10541,20 @@ pub(super) fn handle_resolution_choice(
                 return Err(EngineError::InvalidAction(
                     "NamedChoice has incoherent source authority".to_string(),
                 ));
+            }
+
+            if let Some(pending) = source
+                .as_mut()
+                .and_then(|source| source.pending_mana_ability.take())
+            {
+                let recipient = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid mana recipient".into()))?;
+                let waiting_for = mana_abilities::handle_choose_mana_recipient(
+                    state, &pending, recipient, events,
+                )?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
 
             // CR 608.2d: a chosen card name is public information; surface it for
@@ -13287,8 +13360,9 @@ pub(crate) fn run_batch_completion(
                 // class — `dig_continuation_wants_rest_pile_for_count`), every
                 // member carries the cause this completion was handed, so its
                 // `QuantityRef::FilteredTrackedSetSize { caused_by: Some(_), .. }`
-                // finds them. Every other publish (including the unchanged
-                // kept-pile default) carries `None`.
+                // finds them. A single keep's kept pile carries the cause of
+                // its kept destination (CR 701.20e); every other publish,
+                // including a two-keep union, carries `None`.
                 effects::publish_fresh_tracked_set_with_causes(
                     state,
                     published.clone(),
@@ -15908,12 +15982,14 @@ mod tests {
             AbilityKind::Spell,
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission,
                     card_filter: None,
@@ -17470,6 +17546,7 @@ mod tests {
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
                 source_id: Some(source_id),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..
