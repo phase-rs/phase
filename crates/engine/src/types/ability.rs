@@ -2302,13 +2302,12 @@ impl RevealedCardsByPlayer {
     }
 }
 
-/// CR 602.2a + CR 609.4b: The announced grant and payment characteristics of
-/// its source. Later costs can move the source or change its indexed abilities.
+/// CR 602.2a + CR 609.4b: The announced grant and its bound payment terms.
+/// Spending restrictions on source characteristics use the grant's recipient
+/// incarnation at payment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrantedActivationPaymentSnapshot {
     pub spending: crate::types::ability::GrantedActivationManaSpending,
-    pub source_types: Vec<String>,
-    pub source_subtypes: Vec<String>,
     pub ability_tag: Option<crate::types::ability::AbilityTag>,
     pub mana_color_constraint: crate::types::mana::ActivationManaColorConstraint,
 }

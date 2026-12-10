@@ -14,6 +14,7 @@ use crate::types::ability::{
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
+use crate::types::card_type::{CoreType, Supertype};
 use crate::types::casting_costs::{
     amount_is_order_relevant, ActivationCostLock, ActivationCostLockPoint, ActivationCostSnapshot,
     CostReductionAnalysis, CostReductionCoverage, CostReductionElection, CostReductionEntry,
@@ -4053,14 +4054,24 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
 }
 
 fn object_type_names(obj: &crate::game::game_object::GameObject) -> Vec<String> {
-    let mut names = obj
-        .card_types
-        .supertypes
+    mana_restriction_type_names(
+        &obj.card_types.supertypes,
+        &obj.card_types.core_types,
+        &obj.color,
+    )
+}
+
+fn mana_restriction_type_names(
+    supertypes: &[Supertype],
+    core_types: &[CoreType],
+    colors: &[ManaColor],
+) -> Vec<String> {
+    let mut names = supertypes
         .iter()
         .map(|st| st.to_string())
-        .chain(obj.card_types.core_types.iter().map(|ct| ct.to_string()))
+        .chain(core_types.iter().map(|ct| ct.to_string()))
         .collect::<Vec<_>>();
-    if obj.color.is_empty() {
+    if colors.is_empty() {
         names.push("Colorless".to_string());
     }
     names
@@ -30480,9 +30491,28 @@ pub(super) fn announced_activation_payment_context(
     snapshot: Option<&crate::types::ability::GrantedActivationPaymentSnapshot>,
 ) -> ActivationPaymentContext {
     if let Some(snapshot) = snapshot {
+        // CR 106.6 + CR 608.2h: At payment, restrictions read the recipient's
+        // current characteristics or its last known information after departure.
+        let (source_types, source_subtypes) = super::filter::read_pinned_permanent(
+            state,
+            snapshot.spending.grant.recipient,
+            |object| {
+                Some((
+                    object_type_names(object),
+                    object.card_types.subtypes.clone(),
+                ))
+            },
+            |lki| {
+                Some((
+                    mana_restriction_type_names(&lki.supertypes, &lki.card_types, &lki.colors),
+                    lki.subtypes.clone(),
+                ))
+            },
+        )
+        .unwrap_or_default();
         return ActivationPaymentContext::Ability {
-            source_types: snapshot.source_types.clone(),
-            source_subtypes: snapshot.source_subtypes.clone(),
+            source_types,
+            source_subtypes,
             ability_tag: snapshot.ability_tag,
             mana_color_constraint: snapshot.mana_color_constraint,
             granted_mana_spending: Some(snapshot.spending),
@@ -30527,8 +30557,6 @@ pub(super) fn snapshot_granted_activation_payment(
     Some(Box::new(
         crate::types::ability::GrantedActivationPaymentSnapshot {
             spending,
-            source_types: object_type_names(source),
-            source_subtypes: source.card_types.subtypes.clone(),
             ability_tag: definition.ability_tag,
             mana_color_constraint: activation_mana_color_constraint(source, Some(definition)),
         },

@@ -2435,11 +2435,13 @@ fn quicksilver_elemental_counts_each_flexible_mana_unit_once() {
         let donor = scenario
             .add_creature_from_oracle(
                 P0,
-                "Two-color pump",
+                "Jetmir's Fixer",
                 2,
                 2,
-                "{R}{G}: This creature gets +1/+1 until end of turn.",
+                "{R}{G}: This creature gets +1/+1 until end of turn. If mana from a Treasure was spent to activate this ability, put a +1/+1 counter on this creature instead.",
             )
+            .with_subtypes(vec!["Cat", "Warrior"])
+            .with_color(vec![ManaColor::Red, ManaColor::Green])
             .id();
         if wider_concession {
             scenario.add_artifact_from_oracle(
@@ -2496,6 +2498,7 @@ fn quicksilver_elemental_counts_each_flexible_mana_unit_once() {
     }
 }
 
+const MASKWOOD_NEXUS: &str = "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)";
 const GRELL_PHILOSOPHER: &str = "Aberrant Tinkering — When this creature enters and at the beginning of your upkeep, each Horror you control gains all activated abilities of target artifact an opponent controls until end of turn. You may spend blue mana as though it were mana of any color to activate those abilities.";
 const FIRE_NATION_TURRET: &str = "At the beginning of combat on your turn, up to one target creature gets +2/+0 and gains firebending 2 until end of turn.\n{R}: Put a charge counter on this artifact.\nRemove fifty charge counters from this artifact: It deals 50 damage to any target.";
 const TRANSMOGRANT_ALTAR: &str = "{B}, {T}, Sacrifice a creature: Add {C}{C}{C}.\n{2}, {T}, Sacrifice a creature: Create a 3/3 colorless Zombie artifact creature token. Activate only as a sorcery.";
@@ -2564,6 +2567,145 @@ fn cast_grell_and_target(runner: &mut GameRunner, grell: ObjectId, donor: Object
         },
     );
     runner.pass_both_players();
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
+fn grell_philosopher_rechecks_restricted_mana_after_nexus_leaves() {
+    use engine::game::scenario::P1;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let nexus = scenario
+        .add_artifact_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS)
+        .id();
+    let smokebraider = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Smokebraider",
+            1,
+            1,
+            "{T}: Add two mana in any combination of colors. Spend this mana only to cast Elemental spells or activate abilities of Elementals.",
+        )
+        .with_subtypes(vec!["Elemental", "Shaman"])
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let ironworks = scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Krark-Clan Ironworks",
+            "Sacrifice an artifact: Add {C}{C}.",
+        )
+        .id();
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let grell = grell_in_hand(&mut scenario);
+    let turret = scenario
+        .add_artifact_from_oracle(P1, "Fire Nation Turret", FIRE_NATION_TURRET)
+        .id();
+
+    scenario.add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR);
+
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Bear", "Elemental", "Horror", "Shaman", "Wizard"]
+        .map(str::to_owned)
+        .to_vec();
+    cast_grell_and_target(&mut runner, grell, turret);
+    let ability_index = ability(runner.state(), bears, false);
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: bears,
+            ability_index,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    activate(&mut runner, smokebraider, true);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseManaColor {
+            player: P0,
+            choice: engine::types::game_state::ManaChoicePrompt::AnyCombination { count: 2, .. },
+            ..
+        }
+    ));
+    act(
+        &mut runner,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::Combination(vec![ManaType::Blue, ManaType::Blue]),
+            count: 1,
+        },
+    );
+    let smokebraider_blue = runner.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .find(|unit| unit.source_id == smokebraider && unit.color == ManaType::Blue)
+        .expect("Smokebraider's blue mana");
+    assert!(!smokebraider_blue.restrictions.is_empty());
+    let restricted_blue = GameAction::SpendPoolMana {
+        pip_id: smokebraider_blue.pip_id,
+    };
+    let mut with_nexus = GameRunner::from_state(runner.state().clone());
+    act(&mut with_nexus, restricted_blue.clone());
+    act(&mut with_nexus, GameAction::PassPriority);
+    assert_eq!(with_nexus.state().stack.len(), 1);
+
+    activate(&mut runner, ironworks, true);
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, .. }
+            if choices.contains(&nexus)
+    ));
+    act(&mut runner, GameAction::SelectCards { cards: vec![nexus] });
+    assert_eq!(runner.state().objects[&nexus].zone, Zone::Graveyard);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert!(!runner.state().objects[&bears]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|ty| ty == "Elemental"));
+
+    // CR 106.6 + CR 609.4b: the concession changes which color can pay the cost.
+    // Smokebraider's restriction still requires the source to be an Elemental.
+    assert_refused(&mut runner, &restricted_blue);
+    let tap_island = land_tap(runner.state(), island).expect("Island is available during payment");
+    act(&mut runner, tap_island);
+    let unrestricted_blue = runner.state().players[P0.0 as usize]
+        .mana_pool
+        .units()
+        .find(|unit| unit.source_id == island && unit.color == ManaType::Blue)
+        .expect("Island's blue mana")
+        .pip_id;
+    act(
+        &mut runner,
+        GameAction::SpendPoolMana {
+            pip_id: unrestricted_blue,
+        },
+    );
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1);
+    let pool = &runner.state().players[P0.0 as usize].mana_pool;
+    assert!(!pool.contains_pip(unrestricted_blue));
+    assert_eq!(pool.count_where(|unit| unit.source_id == smokebraider), 2);
+    runner.pass_both_players();
+    // CR 611.2c: the Bears keep the grant after they stop being a Horror.
+    assert_eq!(
+        runner.state().objects[&bears]
+            .counters
+            .get(&CounterType::Generic("charge".into())),
+        Some(&1)
+    );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
 }
 
@@ -2800,9 +2942,10 @@ fn grell_philosopher_does_not_enroll_an_identical_grant_from_another_source() {
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_artifact_from_oracle(P0, "Maskwood Nexus", MASKWOOD_NEXUS);
     let kraj = scenario.add_creature_from_oracle(P0, "Experiment Kraj", 4, 6,
         "Experiment Kraj has all activated abilities of each other creature with a +1/+1 counter on it.\n{T}: Put a +1/+1 counter on target creature.")
-        .with_subtypes(vec!["Ooze", "Mutant", "Horror"])
+        .with_subtypes(vec!["Ooze", "Mutant"])
         .id();
     let donor = scenario.add_creature_from_oracle(P1, "Furnace Hellkite", 5, 5,
         "Affinity for artifacts (This spell costs {1} less to cast for each artifact you control.)\nFlying\n{R}: This creature gets +1/+0 until end of turn.")
@@ -2813,7 +2956,15 @@ fn grell_philosopher_does_not_enroll_an_identical_grant_from_another_source() {
     scenario.add_artifact_from_oracle(P1, "Transmogrant Altar", TRANSMOGRANT_ALTAR);
     let grell = grell_in_hand(&mut scenario);
     let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Horror", "Mutant", "Ooze", "Wizard"]
+        .map(str::to_owned)
+        .to_vec();
     cast_grell_and_target(&mut runner, grell, donor);
+    assert!(runner.state().objects[&kraj]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Horror"));
     let copies: Vec<_> = activated_ability_definitions(runner.state(), kraj)
         .into_iter()
         .filter(|(_, def)| {
