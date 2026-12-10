@@ -645,7 +645,12 @@ pub(crate) fn prevention_rider_choice_rank(
         Effect::GainLife { player, amount } => {
             if let Some(event) = effects::life::resolve_life_loss_target(state, rider, Some(player))
                 .and_then(|player| {
-                    effects::life::proposed_life_gain(state, player, quantity(amount))
+                    effects::life::proposed_life_gain(
+                        state,
+                        player,
+                        quantity(amount),
+                        Default::default(),
+                    )
                 })
             {
                 replacement::visit_proposed_event_choosers(state, &event, &mut consider);

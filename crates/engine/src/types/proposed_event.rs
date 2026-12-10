@@ -976,6 +976,11 @@ pub enum ProposedEvent {
         amount: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
+        /// CR 120.3f + CR 702.15b: set when this gain is the lifelink result of a
+        /// source's damage, so a gain parked on a CR 616.1 choice still names its
+        /// source when it settles. Unset for every gain that is not damage-caused.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     LifeLoss {
         player_id: PlayerId,
