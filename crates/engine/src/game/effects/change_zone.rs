@@ -3932,7 +3932,9 @@ pub(crate) fn submitted_owner_arrangements(
             }
             (!batch.members.is_empty()).then(|| {
                 crate::types::game_state::StagedLibraryArrangement {
-                    position: position.clone(),
+                    position: crate::types::game_state::StagedArrangementPlacement::Library(
+                        position.clone(),
+                    ),
                     batch,
                     status: crate::types::game_state::StagedArrangementStatus::Submitted,
                 }

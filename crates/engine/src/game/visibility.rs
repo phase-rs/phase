@@ -597,7 +597,7 @@ fn pins_name_hidden_source(
 /// One authority with two readers inside this module: the identity decision, and the
 /// pin-carrier target redaction, which must answer "may this viewer see that object?"
 /// the same way — a per-caller copy is what let two of the pin carriers drift apart.
-fn privately_looked_at_ids(
+pub fn privately_looked_at_ids(
     state: &GameState,
     viewer: PlayerId,
     can_view_private_for_player: &impl Fn(PlayerId) -> bool,
@@ -627,6 +627,15 @@ fn privately_looked_at_ids_for_scope(
                 (card.zone == Zone::Library && card.incarnation == identity.incarnation)
                     .then_some(card.id)
             })
+        }));
+    }
+    if let Some(arrival) = super::zone_pipeline::offered_graveyard_arrangement(state)
+        .filter(|arrival| can_view_private_for_player(arrival.owner))
+    {
+        visible.extend(arrival.members.iter().filter_map(|card| {
+            card.identity
+                .is_current(state)
+                .then_some(card.identity.object_id)
         }));
     }
     for (_, search) in state.active_library_searches.iter() {

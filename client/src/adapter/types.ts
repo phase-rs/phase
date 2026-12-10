@@ -4156,7 +4156,7 @@ export type StackResolutionOutcome =
 export type GameEvent =
   | { type: "GameStarted" }
   | { type: "LibraryPileDisclosed"; data: {
-      operation: "Partition" | "BottomOrder" | "BottomPlacement";
+      operation: "Partition" | "BottomOrder" | "GraveyardOrder" | "BottomPlacement";
       player: PlayerId;
       face_up_names: string[];
       private_cards: ObjectId[];
@@ -5052,7 +5052,9 @@ export interface DerivedViews {
    * place its name appears. Display only.
    */
   stack_revealed_cards?: Record<string, string[]>;
+  arrangement_destination?: "Graveyard";
   private_library_pile?: {
+    chooser?: { kind: "Seat"; player: PlayerId } | { kind: "Opponent" };
     faces: "FaceDownFirst";
     face_down_count: number;
     face_up_names: string[];

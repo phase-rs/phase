@@ -1297,6 +1297,8 @@ impl StackResolutionOutcome {
 pub enum LibraryPileOperation {
     Partition,
     BottomOrder,
+    /// CR 404.3: the private submission ordering approved graveyard arrivals.
+    GraveyardOrder,
     BottomPlacement,
 }
 
@@ -1325,14 +1327,18 @@ impl LibraryPileDisclosure {
 
     pub(crate) fn project_action(&self, action: &mut crate::types::actions::GameAction) {
         use crate::types::actions::GameAction;
-        match (action, self.operation) {
-            (GameAction::SubmitPilePartition { pile_a }, LibraryPileOperation::Partition) => {
-                pile_a.clone_from(&self.private_cards);
+        match self.operation {
+            LibraryPileOperation::Partition => {
+                if let GameAction::SubmitPilePartition { pile_a } = action {
+                    pile_a.clone_from(&self.private_cards);
+                }
             }
-            (GameAction::SelectCards { cards }, LibraryPileOperation::BottomOrder) => {
-                cards.clone_from(&self.private_cards);
+            LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                if let GameAction::SelectCards { cards } = action {
+                    cards.clone_from(&self.private_cards);
+                }
             }
-            _ => {}
+            LibraryPileOperation::BottomPlacement => {}
         }
     }
 }

@@ -14,6 +14,12 @@ vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
 }));
 
+let compactHeight = false;
+
+vi.mock("../../../hooks/useIsCompactHeight.ts", () => ({
+  useIsCompactHeight: () => compactHeight,
+}));
+
 function makeCreature(id: number, name: string, controller: number) {
   return buildGameObject({
     id,
@@ -50,6 +56,7 @@ function baseState(waitingFor: WaitingFor) {
 describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
   beforeEach(() => {
     dispatchMock.mockClear();
+    compactHeight = false;
     const waitingFor: WaitingFor = {
       type: "SeparatePilesPartition",
       data: {
@@ -83,15 +90,31 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
     });
   });
 
-  it("labels the two faces according to the engine assignment", () => {
+  it.each([
+    { compact: false, chooser: { kind: "Opponent" }, instruction: /An opponent will choose one/ },
+    { compact: true, chooser: { kind: "Opponent" }, instruction: /An opponent chooses one/ },
+    { compact: false, chooser: { kind: "Seat", player: 1 }, instruction: /Player 2 will choose one/ },
+    { compact: true, chooser: { kind: "Seat", player: 1 }, instruction: /Player 2 chooses one/ },
+  ] as const)("renders the engine chooser and faces ($compact, $chooser.kind)", ({
+    compact, chooser, instruction,
+  }) => {
+    compactHeight = compact;
     const waitingFor = useGameStore.getState().waitingFor!;
     useGameStore.setState({
       gameState: {
         ...baseState(waitingFor),
-        derived: { private_library_pile: { faces: "FaceDownFirst", face_down_count: 0, face_up_names: [] } },
+        derived: {
+          private_library_pile: {
+            chooser,
+            faces: "FaceDownFirst",
+            face_down_count: 0,
+            face_up_names: [],
+          },
+        },
       },
     });
     render(<CardChoiceModal />);
+    expect(screen.getByText(instruction)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("Llanowar Elves — Face up"));
     expect(screen.getByLabelText("Llanowar Elves — Face down")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));

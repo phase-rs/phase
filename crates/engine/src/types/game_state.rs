@@ -9959,6 +9959,30 @@ impl PendingBatchDeliveries {
             return Err("staged batch attempted is not the delivery cohort".to_string());
         }
 
+        if !staged.deferred_library_shuffles.is_empty()
+            && staged.stage != BatchDeliveryStage::Delivering
+        {
+            return Err("staged library shuffles require a delivery in progress".to_string());
+        }
+        let mut shuffle_sources = HashSet::new();
+        for shuffle in &staged.deferred_library_shuffles {
+            let approved = members.iter().enumerate().any(|(index, member)| {
+                let delivered =
+                    index < staged.cursor && member.state == StagedBatchMemberState::Terminal;
+                let paused = index == staged.cursor
+                    && self.paused_current.as_ref().is_some_and(|paused| {
+                        paused.member == member.identity
+                            && Some(&paused.expected_event) == member.approved_event.as_ref()
+                    });
+                (delivered || paused) && member.approved_library_shuffle() == Some(*shuffle)
+            });
+            if !approved {
+                return Err("a deferred library shuffle has no matching approved member".into());
+            }
+            if !shuffle_sources.insert(shuffle.member) {
+                return Err("a deferred library shuffle repeats its approved member".into());
+            }
+        }
         self.validate_staged_stage(staged)?;
         self.validate_staged_terminals_match_group(staged)?;
         self.validate_change_zone_population_performer(staged)?;
@@ -10001,7 +10025,10 @@ impl PendingBatchDeliveries {
                 if legacy_unarranged_sba {
                     return Ok(());
                 }
-                let groups = crate::game::zone_pipeline::staged_arrangement_groups(staged);
+                let groups = crate::game::zone_pipeline::staged_arrangement_groups(
+                    staged,
+                    self.completion.as_ref(),
+                );
                 for arrangement in &staged.arrangements {
                     let inherited = self
                         .component_delivery_parent
@@ -10644,15 +10671,9 @@ impl PendingBatchDeliveries {
                 matches!(
                     member.state,
                     StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
-                ) && matches!(
-                    member.approved_event.as_ref(),
-                    Some(ProposedEvent::ZoneChange {
-                        to: Zone::Library,
-                        library_placement: Some(position),
-                        library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
-                        ..
-                    }) if **position == arrangement.position
-                )
+                ) && arrangement
+                    .position
+                    .matches_event(member.approved_event.as_ref())
             }
         };
         if let Some(member) = staged
@@ -10690,7 +10711,11 @@ impl PendingBatchDeliveries {
     ) -> Result<(), String> {
         // CR 401.4 + CR 401.7: the same position contract the producer groups;
         // one predicate keeps a parked arrangement a savable state.
-        if !arrangement.position.is_owner_arrangeable() {
+        if arrangement
+            .position
+            .library_position()
+            .is_some_and(|position| !position.is_owner_arrangeable())
+        {
             return Err("a staged arrangement groups an unsupported library position".to_string());
         }
         if arrangement.batch.arranger.is_some() {
@@ -10729,16 +10754,9 @@ impl PendingBatchDeliveries {
                             member.state,
                             StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
                         ) && member.owner == arrangement.batch.owner
-                            && matches!(
-                                member.approved_event.as_ref(),
-                                Some(ProposedEvent::ZoneChange {
-                                    to: Zone::Library,
-                                    library_placement: Some(position),
-                                    library_shuffle:
-                                        crate::types::ability::LibraryShuffleMode::PerObject,
-                                    ..
-                                }) if **position == arrangement.position
-                            )
+                            && arrangement
+                                .position
+                                .matches_event(member.approved_event.as_ref())
                     })
                     .map(|member| member.identity)
                     .collect();
@@ -10926,6 +10944,10 @@ pub struct StagedBatchDelivery {
     /// admission to this owner's approval sweep, not inline delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replacement_destructions: Vec<(ObjectIncarnationRef, PendingZoneChangeDelivery)>,
+    /// CR 608.2f + CR 614.6: Shuffles requested during delivery, applied
+    /// after every approved sibling has delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_library_shuffles: Vec<StagedLibraryShuffle>,
     /// Derived lookup only. Cache warmth is neither persisted nor game state.
     #[serde(skip)]
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
@@ -10942,6 +10964,7 @@ impl PartialEq for StagedBatchDelivery {
             arrangement_cursor,
             population_devour_snapshot,
             replacement_destructions,
+            deferred_library_shuffles,
             destruction_member_index: _,
         } = self;
         *stage == other.stage
@@ -10952,7 +10975,22 @@ impl PartialEq for StagedBatchDelivery {
             && *arrangement_cursor == other.arrangement_cursor
             && *population_devour_snapshot == other.population_devour_snapshot
             && *replacement_destructions == other.replacement_destructions
+            && *deferred_library_shuffles == other.deferred_library_shuffles
     }
+}
+
+/// CR 608.2f + CR 614.6: A lexical capture used while delivering one
+/// staged member. The detached batch takes the captured shuffles before a pause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StagedLibraryShuffleCapture {
+    pub(crate) source: StagedLibraryShuffle,
+    pub(crate) requested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedLibraryShuffle {
+    pub member: ObjectIncarnationRef,
+    pub player: PlayerId,
 }
 
 /// The three distinct stages of one admitted batch. Consultation and
@@ -11047,6 +11085,28 @@ pub struct StagedBatchMember {
 }
 
 impl StagedBatchMember {
+    pub(crate) fn approved_library_shuffle(&self) -> Option<StagedLibraryShuffle> {
+        let event = self.approved_event.as_ref()?;
+        let ProposedEvent::ZoneChange {
+            object_id,
+            to: Zone::Library,
+            library_placement,
+            library_shuffle,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        (*object_id == self.identity.object_id
+            && !event.applied_set().is_empty()
+            && (library_placement.is_none()
+                || *library_shuffle == crate::types::ability::LibraryShuffleMode::TerminalShuffle))
+            .then_some(StagedLibraryShuffle {
+                member: self.identity,
+                player: self.owner,
+            })
+    }
+
     /// CR 701.8a + CR 614.6: only a retained outer approval supplies
     /// destruction, including the existing inner-prevention contract.
     pub(crate) fn completed_destruction(&self) -> Option<(ObjectId, Option<ObjectId>)> {
@@ -11123,17 +11183,71 @@ pub enum StagedMemberOutcome {
     Prevented,
 }
 
-/// CR 401.4: one private owner/position arrangement group derived
-/// from final approvals. `Top`, `Bottom`, and domain-gated `NthFromTop`
-/// positions are grouped. Numbered groups exclude library-origin removals and
-/// competing grouped positions in that library; other positions stay on the
-/// ordinary per-member placement path.
+/// CR 401.4 + CR 404.3: the destination whose owner orders an approved block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StagedArrangementPlacement {
+    Library(LibraryPosition),
+    Graveyard(GraveyardArrival),
+}
+
+/// Keeps the established library-position save representation intact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GraveyardArrival {
+    Graveyard,
+}
+
+impl StagedArrangementPlacement {
+    pub(crate) fn library_position(&self) -> Option<&LibraryPosition> {
+        match self {
+            Self::Library(position) => Some(position),
+            Self::Graveyard(_) => None,
+        }
+    }
+
+    pub(crate) fn matches_event(&self, event: Option<&ProposedEvent>) -> bool {
+        self.matches_destination(event)
+            && !matches!(
+                (self, event),
+                (
+                    Self::Library(_),
+                    Some(ProposedEvent::ZoneChange {
+                        library_shuffle: crate::types::ability::LibraryShuffleMode::TerminalShuffle,
+                        ..
+                    })
+                )
+            )
+    }
+
+    pub(crate) fn matches_destination(&self, event: Option<&ProposedEvent>) -> bool {
+        match self {
+            Self::Library(expected) => matches!(
+                event,
+                Some(ProposedEvent::ZoneChange {
+                    to: Zone::Library,
+                    library_placement: Some(position),
+                    ..
+                }) if **position == *expected
+            ),
+            Self::Graveyard(_) => matches!(
+                event,
+                Some(ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                })
+            ),
+        }
+    }
+}
+
+/// CR 401.4 + CR 404.3: One owner's ordered group from the final approvals.
+/// Numbered library groups exclude library-origin removals and competing
+/// fixed positions. Those members use ordinary per-member placement.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedLibraryArrangement {
-    /// `Top`, `Bottom`, or `NthFromTop` admitted by `staged_arrangement_groups`.
-    pub position: LibraryPosition,
-    /// Reused vocabulary: `owner` is the library owner, `arranger: None`
-    /// means CR 401.4 owner arranging, and `members` holds the final order for
+    pub position: StagedArrangementPlacement,
+    /// CR 401.4 + CR 404.3: `owner` owns the arriving cards and arranges
+    /// them. `members` holds the final order for
     /// `Derived`/`Submitted` and the offered order for `Offered`/`Awaiting`.
     pub batch: MassLibraryOrderBatch,
     pub status: StagedArrangementStatus,
@@ -34045,6 +34159,10 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<ReplacementDestructionConsult>,
+    /// CR 608.2f + CR 614.6: Active staged deliveries capture shuffles that
+    /// would retire a later member's approved library occurrence.
+    #[serde(skip)]
+    pub(crate) staged_library_shuffle_captures: Vec<StagedLibraryShuffleCapture>,
     /// CR 614.12a + CR 707.9 + CR 603.2: the park. Entry occurrences whose
     /// collection is deferred, written by every producer that pauses an entry:
     /// an as-enters continuation's bracket, a mid-entry choice's capture
@@ -46484,6 +46602,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
+            staged_library_shuffle_captures: Vec::new(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
             pending_token_battlefield_entry: None,
@@ -50804,6 +50923,7 @@ impl GameState {
             // object or incarnation id, so it is out of this class.
             staged_population_parent: _,
             replacement_destructions: _,
+            staged_library_shuffle_captures: _,
             pending_token_battlefield_entry: _,
             layers_dirty: _,
             layers_read_current_step: _,
@@ -52453,6 +52573,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         replacement_may_cost_paused: _,
         staged_population_parent: _,
         replacement_destructions: _,
+        staged_library_shuffle_captures: _,
         deferred_entry_events: _,
         unsettled_entry_batch_events: _,
         pending_token_battlefield_entry: _,
@@ -73939,6 +74060,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 population_devour_snapshot: None,
                 asking: None,
                 replacement_destructions: Vec::new(),
+                deferred_library_shuffles: Vec::new(),
                 destruction_member_index: None,
             }),
             pre_entry_battlefield: None,

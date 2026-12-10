@@ -15,12 +15,19 @@ use std::collections::HashSet;
 ///
 /// CR 701.24a: the ordinary path samples a clone of the current ChaCha20 stream
 /// to determine the final order. The real stream and library are changed only
-/// by [`apply_resolved_library_shuffle`].
+/// by [`apply_resolved_library_shuffle`]. A staged delivery may hold the
+/// shuffle until its approved sibling moves settle (CR 608.2f + CR 614.6).
 pub fn resolve_and_apply_library_shuffle(
     state: &mut GameState,
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), ResolvedLibraryShuffleReplayInvariantError> {
+    if let Some(capture) = state.staged_library_shuffle_captures.last_mut() {
+        if capture.source.player == player {
+            capture.requested = true;
+            return Ok(());
+        }
+    }
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 

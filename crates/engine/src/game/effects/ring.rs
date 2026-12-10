@@ -23,6 +23,8 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let controller = ability.controller;
+    // CR 609.3 + CR 800.4a: A remaining instruction cannot tempt a player
+    // who has left the game.
     if !crate::game::players::is_alive(state, controller) {
         return Ok(());
     }

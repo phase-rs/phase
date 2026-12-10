@@ -12,7 +12,7 @@ use crate::types::events::{GameEvent, LibraryPileDisclosure, LibraryPileOperatio
 use crate::types::game_state::{
     BatchCompletion, GameState, LibraryPlacementContinuation, PendingBatchDeliveries,
     PileElectionPurpose, PileLook, PileResolutionContext, PileResult, PileSide,
-    PrivateLibraryPiles, WaitingFor,
+    PrivateLibraryPiles, StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -261,6 +261,21 @@ fn bottom_order_disclosure(state: &GameState, order: &[ObjectId]) -> LibraryPile
     }
 }
 
+/// CR 404.3: The prospective graveyard order is private until delivery.
+pub(crate) fn graveyard_order_disclosure(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+) -> LibraryPileDisclosure {
+    LibraryPileDisclosure {
+        operation: LibraryPileOperation::GraveyardOrder,
+        player,
+        face_up_names: Vec::new(),
+        private_cards: cards.to_vec(),
+        audience: private_view_audience(state, player),
+    }
+}
+
 pub(crate) fn submitted_disclosure(
     state: &GameState,
     action: &GameAction,
@@ -286,6 +301,10 @@ pub(crate) fn submitted_disclosure(
             if frame.bottom_hand.is_some() =>
         {
             Some(bottom_order_disclosure(state, cards))
+        }
+        (WaitingFor::DigRestSplitChoice { .. }, GameAction::SelectCards { cards }) => {
+            let arrangement = zone_pipeline::offered_graveyard_arrangement(state)?;
+            Some(graveyard_order_disclosure(state, arrangement.owner, cards))
         }
         _ => None,
     }
@@ -636,7 +655,22 @@ pub(crate) fn validate_restored_authority(state: &GameState) -> Result<(), Strin
     let source = frame.context.source_id;
     let seat_exists = |seat| state.players.iter().any(|player| player.id == seat);
     let card_ids = || frame.cards.iter().map(|card| card.object_id);
-    if !is_private_source(frame.source)
+    let PileSource::RevealedFromLibraryTop {
+        count,
+        disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+    } = frame.source
+    else {
+        return Err(invalid());
+    };
+    if !seat_exists(library_owner)
+        || frame.cards.len() > count as usize
+        || (owner.is_none()
+            && frame.cards.iter().any(|card| {
+                !state.library_of(library_owner).contains(&card.object_id)
+                    || !state.objects.get(&card.object_id).is_some_and(|object| {
+                        object.zone == Zone::Library && object.incarnation == card.incarnation
+                    })
+            }))
         || controller != library_owner
         || !seat_exists(controller)
         || frame.cards.is_empty()
@@ -693,6 +727,12 @@ pub(crate) fn validate_restored_authority(state: &GameState) -> Result<(), Strin
     }
 
     if let Some(owner) = owner {
+        if owner.staged.as_ref().is_some_and(|staged| {
+            staged.stage == crate::types::game_state::BatchDeliveryStage::Arranging
+        }) && zone_pipeline::staged_arrangement_prompt(owner).as_ref() != Some(waiting)
+        {
+            return Err(invalid());
+        }
         return if frame.bottom_hand.is_none()
             && frame.substitute_for.is_none()
             && frame.bound_chooser.is_some()
@@ -852,6 +892,23 @@ pub(crate) fn finish(state: &mut GameState, events: &mut Vec<GameEvent>) {
         .private_library_piles
         .take()
         .expect("private library pile completion owns a frame");
+    // CR 109.5 + CR 800.4a: the departed library owner's cards leave with
+    // them. If the spell survives, its live controller receives the rider.
+    if !players::is_alive(state, frame.context.library_owner) {
+        let source = frame.context.source_id;
+        super::super::rebind_parked_ability_to_live_controller(state, |state| {
+            let entry = state.resolving_stack_entry.as_ref()?;
+            if entry.id != source || !matches!(entry.kind, StackEntryKind::Spell { .. }) {
+                return None;
+            }
+            let chain = state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut();
+            (chain.source_id == source).then_some(chain)
+        });
+    }
     let still_in_library = frame.face_up.into_iter().filter(|identity| {
         state
             .objects
@@ -887,7 +944,8 @@ pub(crate) fn finish(state: &mut GameState, events: &mut Vec<GameEvent>) {
     crate::game::engine_resolution_choices::finish_with_continuation(state, priority, events);
 }
 
-/// CR 800.4a + CR 800.4g: The controller's departure empties the piles.
+/// CR 800.4a + CR 800.4g: The library owner's cards leave with that player.
+/// A surviving spell can finish its remaining instructions under its live controller.
 /// Only a role already assigned to a specific player is eligible for substitution.
 pub(crate) fn reconcile_departure(
     state: &mut GameState,

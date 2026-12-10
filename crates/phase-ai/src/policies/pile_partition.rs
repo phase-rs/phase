@@ -83,14 +83,35 @@ pub(crate) fn choose_private_library_pile(
     if *player != chooser {
         return None;
     }
+    let frame = state.private_library_piles.as_ref()?;
+    let recipient = frame.context.controller;
+    let known = engine::game::visibility::privately_looked_at_ids(state, chooser, &|looker| {
+        looker == chooser
+    });
     const UNKNOWN_CARD_VALUE: f64 = 1.5;
-    let face_down = current.pile_a.len() as f64 * UNKNOWN_CARD_VALUE;
+    let face_down: f64 = current
+        .pile_a
+        .iter()
+        .map(|&id| {
+            if known.contains(&id) {
+                intrinsic_value(state, id)
+            } else {
+                UNKNOWN_CARD_VALUE
+            }
+        })
+        .sum();
     let face_up: f64 = current
         .pile_b
         .iter()
         .map(|&id| intrinsic_value(state, id))
         .sum();
-    let pile = if face_up > face_down {
+    let opposing_recipient = engine::game::players::is_opponent(state, chooser, recipient);
+    let prefer_face_up = if opposing_recipient {
+        face_up < face_down
+    } else {
+        face_up > face_down
+    };
+    let pile = if prefer_face_up {
         PileSide::B
     } else {
         PileSide::A

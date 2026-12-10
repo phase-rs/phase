@@ -1168,7 +1168,9 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                     " separated the cards into piles of {count} face down and {} face up",
                     disclosure.face_up_names.len(),
                 ),
-                LibraryPileOperation::BottomOrder => format!(" ordered {count} cards"),
+                LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                    format!(" ordered {count} cards")
+                }
                 LibraryPileOperation::BottomPlacement => {
                     format!(" put {count} cards on the bottom of their library")
                 }

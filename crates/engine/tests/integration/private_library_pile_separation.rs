@@ -9,12 +9,13 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
     filter_events_for_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
 };
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::{EffectKind, PileSource, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    GameState, PersistedGameState, PileElectionPurpose, PileSide, StackEntryKind, WaitingFor,
+    GameState, LibraryPlacementContinuation, PersistedGameState, PileElectionPurpose, PileSide,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -77,10 +78,30 @@ fn choose(runner: &mut GameRunner, chooser: PlayerId, pile: PileSide) -> Vec<Gam
         runner.state().waiting_for,
         WaitingFor::SeparatePilesChoice { player, .. } if player == chooser
     ));
-    runner
+    let mut events = runner
         .act(GameAction::ChoosePile { pile })
         .expect("pile choice accepted")
-        .events
+        .events;
+    while let Some(cards) = staged_order(runner) {
+        events.extend(
+            runner
+                .act(GameAction::SelectCards { cards })
+                .unwrap()
+                .events,
+        );
+    }
+    events
+}
+
+fn staged_order(runner: &GameRunner) -> Option<Vec<ObjectId>> {
+    match &runner.state().waiting_for {
+        WaitingFor::DigRestSplitChoice {
+            cards,
+            completion: Some(LibraryPlacementContinuation::ApprovedBatch { .. }),
+            ..
+        } => Some(cards.clone()),
+        _ => None,
+    }
 }
 
 fn assert_zones(runner: &GameRunner, cards: &[ObjectId], zone: Zone) {
@@ -319,8 +340,12 @@ fn historical_private_pile_partition_keeps_its_original_look_audience() {
     // The disposition has a separate audience: P3 now controls the owner,
     // and sees the hand arrivals while the original looker's controller doesn't.
     runner.state_mut().active_player = P0;
-    let deliveries = runner
+    runner
         .act(GameAction::ChoosePile { pile: PileSide::A })
+        .unwrap();
+    let order = staged_order(&runner).expect("the two graveyard arrivals must be ordered");
+    let deliveries = runner
+        .act(GameAction::SelectCards { cards: order })
         .unwrap();
     let log_json = serde_json::to_string(&deliveries.log_entries).unwrap();
     assert!(!log_json.contains("Library card 0"));
@@ -353,6 +378,115 @@ fn historical_private_pile_partition_keeps_its_original_look_audience() {
             2,
             "graveyard arrivals are public"
         );
+    }
+}
+
+#[test]
+fn fortunes_favor_replacement_shuffle_keeps_approved_sibling_moves() {
+    for colossus_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, fixture());
+        let names = if colossus_first {
+            ["Darksteel Colossus", "Island"]
+        } else {
+            ["Island", "Darksteel Colossus"]
+        };
+        let first = scenario.add_real_card(P0, names[0], Zone::Library, fixture());
+        let second = scenario.add_real_card(P0, names[1], Zone::Library, fixture());
+        let hidden = seed(&mut scenario, 2);
+        let (colossus, island) = if colossus_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(colossus < island, colossus_first);
+        mana(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(P1).resolve();
+        let cards = runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        partition(&mut runner, P1, &cards, &hidden);
+        let events = runner
+            .act(GameAction::ChoosePile { pile: PileSide::A })
+            .unwrap()
+            .events;
+        assert!(
+            staged_order(&runner).is_none(),
+            "only Island still goes to the graveyard"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::PlayerPerformedAction {
+                player_id: P0,
+                action: engine::types::events::PlayerActionKind::ShuffledLibrary,
+                ..
+            }
+        )));
+        assert_zones(&runner, &[colossus], Zone::Library);
+        assert_zones(&runner, &[island], Zone::Graveyard);
+        assert_zones(&runner, &hidden, Zone::Hand);
+        finished(&runner);
+    }
+}
+
+#[test]
+fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, fixture());
+    let cards = seed(&mut scenario, 4);
+    mana(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(spell).target_player(P1).resolve();
+    let hidden = &cards[..2];
+    partition(&mut runner, P1, &cards, hidden);
+    runner
+        .act(GameAction::ChoosePile { pile: PileSide::B })
+        .unwrap();
+    let order = staged_order(&runner).expect("two approved arrivals need an order");
+    assert_eq!(order.len(), 2);
+    assert!(hidden.iter().all(|card| order.contains(card)));
+    assert_zones(&runner, &cards, Zone::Library);
+
+    let state = runner.state();
+    let arranger = filter_state_for_viewer(state, P0);
+    let bystander = filter_state_for_viewer(state, P2);
+    for id in hidden {
+        assert_eq!(arranger.objects[id].name, state.objects[id].name);
+        assert_eq!(bystander.objects[id].name, HIDDEN_CARD_NAME);
+    }
+    assert_eq!(
+        derive_filtered_views(state, &arranger, Some(P0)).arrangement_destination,
+        Some(Zone::Graveyard),
+    );
+    for reverse in [false, true] {
+        let mut runner = restore_pile_save(state, reverse);
+        let mut chosen = order.clone();
+        if reverse {
+            chosen.reverse();
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            runner
+                .state()
+                .graveyard_of(P0)
+                .iter()
+                .copied()
+                .filter(|id| hidden.contains(id))
+                .collect::<Vec<_>>(),
+            chosen,
+        );
+        assert_zones(&runner, &cards[2..], Zone::Hand);
+        finished(&runner);
     }
 }
 
@@ -416,15 +550,40 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
         .unwrap();
     use serde_json::{json, Value};
 
+    let mut stale_frame = runner.state().private_library_piles.clone().unwrap();
+    stale_frame.cards[0].incarnation += 1;
+    stale_frame
+        .look
+        .as_mut()
+        .unwrap()
+        .cards
+        .clone_from(&stale_frame.cards);
     assert_rejected_pile_saves(
         runner.state(),
         &[
             ("/private_library_piles", Value::Null),
             ("/waiting_for/data/player", json!(P2)),
             ("/waiting_for/data/eligible", json!(&cards[..3])),
+            ("/private_library_piles", json!(stale_frame)),
             ("/private_library_piles/look/cards", json!([])),
         ],
     );
+    let mut over_count = runner.state().clone();
+    let frame = over_count.private_library_piles.as_mut().unwrap();
+    let PileSource::RevealedFromLibraryTop { count, .. } = &mut frame.source else {
+        panic!("Ransom looks at the top of the library");
+    };
+    *count = 3;
+    let WaitingFor::SeparatePilesPartition { pile_source, .. } = &mut over_count.waiting_for else {
+        panic!("the partition prompt must still be live");
+    };
+    *pile_source = frame.source;
+    let save = serde_json::to_value(PersistedGameState::Raw(Box::new(over_count))).unwrap();
+    assert!(serde_json::from_value::<PersistedGameState>(save)
+        .unwrap_err()
+        .to_string()
+        .contains("private library pile resolution authority"));
+
     for trusted in [false, true] {
         let mut restored = restore_pile_save(runner.state(), trusted);
         partition(&mut restored, P3, &cards, &cards[..2]);
@@ -493,6 +652,40 @@ fn riddles_elects_a_chooser_then_preserves_the_partition_when_the_chooser_leaves
 }
 
 #[test]
+fn stack_pile_publication_sorts_names_independently_of_object_ids() {
+    for names in [["Island", "Mountain"], ["Mountain", "Island"]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "Riddles in the Dark", Zone::Hand, fixture());
+        let first = scenario.add_real_card(P0, names[0], Zone::Library, fixture());
+        let second = scenario.add_real_card(P0, names[1], Zone::Library, fixture());
+        assert!(first < second);
+        mana(&mut scenario);
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        let cards = runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        partition(&mut runner, P0, &cards, &[]);
+        let state = runner.state();
+        let projected = filter_state_for_viewer(state, P1);
+        let views = derive_filtered_views(state, &projected, Some(P1));
+        assert_eq!(
+            views
+                .stack_revealed_cards
+                .values()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["Island", "Mountain"],
+        );
+    }
+}
+
+#[test]
 fn face_up_pile_reveals_names_without_positions_even_when_the_chooser_election_ends() {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -550,13 +743,12 @@ fn face_up_pile_reveals_names_without_positions_even_when_the_chooser_election_e
                 assert_eq!(projected.objects[id].name, HIDDEN_CARD_NAME);
             }
             let views = derive_filtered_views(state, &projected, Some(P1));
-            let mut names: Vec<_> = views
+            let names: Vec<_> = views
                 .stack_revealed_cards
                 .values()
                 .flatten()
                 .map(String::as_str)
                 .collect();
-            names.sort();
             assert_eq!(names, expected_names);
             (
                 serde_json::to_value(projected).unwrap(),
@@ -821,6 +1013,8 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
         (false, 0, PileSide::A),
         (true, 0, PileSide::A),
         (true, 4, PileSide::B),
+        (true, 2, PileSide::A),
+        (true, 2, PileSide::B),
         (true, 1, PileSide::A),
         (true, 3, PileSide::B),
         (false, 3, PileSide::A),
@@ -867,6 +1061,10 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
             .iter()
             .copied()
             .filter(|card| bottom.contains(&card.object_id))
+            .collect();
+        let old_bottom: Vec<_> = bottom
+            .iter()
+            .map(|id| ObjectIncarnationRef::of(*id, runner.state().objects[id].incarnation))
             .collect();
         choose(&mut runner, P1, hand_side);
         if let [single] = bottom {
@@ -968,6 +1166,9 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
                 first_authorized_replay = Some(authorized_replay.action);
             }
         }
+        if face_down_count == 2 {
+            assert_retired_pile_reveals(runner.state(), &old_bottom);
+        }
         assert_retired_pile_reveals(runner.state(), &old_face_up_bottom);
         assert_zones(&runner, hand, Zone::Hand);
         let bottom = runner
@@ -988,7 +1189,8 @@ fn restores_a_legacy_fact_or_fiction_pile_choice() {
     // Captured from upstream/main 681529a720, immediately after the opponent
     // submitted the first three of five revealed cards as pile A.
     let saved = include_str!("../fixtures/fact_or_fiction_pile_choice_681529a.json");
-    let mut runner = GameRunner::from_state(serde_json::from_str(saved).unwrap());
+    let persisted: PersistedGameState = serde_json::from_str(saved).unwrap();
+    let mut runner = GameRunner::from_state(persisted.into_game_state().unwrap());
     assert!(runner.state().private_library_piles.is_none());
     let WaitingFor::SeparatePilesChoice {
         current,
@@ -1088,6 +1290,97 @@ fn sauron_replaces_a_bound_separator_and_moves_the_look_grant() {
 }
 
 #[test]
+fn stolen_ransom_tempts_the_live_controller_when_the_library_owner_leaves() {
+    use engine::types::game_state::CastPaymentMode;
+
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let ransom = scenario.add_real_card(P0, "Sauron's Ransom", Zone::Hand, fixture());
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, fixture());
+    let p0_library = seed(&mut scenario, 4);
+    let p1_library = [
+        scenario.add_card_to_library_top(P1, "First"),
+        scenario.add_card_to_library_top(P1, "Second"),
+        scenario.add_card_to_library_top(P1, "Third"),
+        scenario.add_card_to_library_top(P1, "Fourth"),
+    ];
+    mana(&mut scenario);
+    scenario.with_mana_pool(
+        P1,
+        [ManaType::Blue, ManaType::Colorless]
+            .into_iter()
+            .flat_map(|color| (0..7).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![])))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+    let _ = runner.cast(ransom).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    let card_id = runner.state().objects[&commandeer].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: commandeer,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(ransom)),
+                    })
+                    .unwrap();
+            }
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .unwrap();
+            }
+            WaitingFor::SeparatePilesChooseOpponent { player: P1, .. } => break,
+            other => panic!("unexpected prompt resolving the stolen Ransom: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::SeparatePilesChooseOpponent { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::ChoosePileOpponent { opponent: P2 })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::SeparatePilesPartition { player: P2, .. }
+    ));
+    let outcome = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(runner.state().library_of(P1).is_empty());
+    assert_zones(&runner, &p1_library, Zone::Exile);
+    assert_eq!(
+        runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        p0_library,
+    );
+    assert_eq!(runner.state().ring_level.get(&P0), Some(&1));
+    assert_eq!(
+        outcome
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::RingTemptsYou { .. }))
+            .count(),
+        1,
+    );
+    finished(&runner);
+}
+
+#[test]
 fn departed_ransom_controller_drops_its_look_and_is_never_tempted() {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -1169,12 +1462,12 @@ fn curator_allows_either_empty_pile_after_its_trigger_source_leaves() {
         ));
         assert_eq!(trigger.source_id, curator);
         assert_eq!(trigger.controller, P0);
-        engine::game::zones::move_to_zone(
+        use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
+        assert!(!move_object_for_test(
             runner.state_mut(),
-            curator,
-            Zone::Exile,
+            ZoneMoveRequest::effect(curator, Zone::Exile, curator),
             &mut Vec::new(),
-        );
+        ));
         assert_zones(&runner, &[curator], Zone::Exile);
         runner.resolve_top();
         let pile_a = if all_face_down { cards.as_slice() } else { &[] };

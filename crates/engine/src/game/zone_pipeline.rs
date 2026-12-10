@@ -20,17 +20,18 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     BatchCompletion, BatchDeliveryStage, ChangeZoneArrangementPlan, EnteringAuraAuthority,
-    ExileLinkKind, GameState, HeldDecisionPrompt, HeldReplacementDecision,
+    ExileLinkKind, GameState, GraveyardArrival, HeldDecisionPrompt, HeldReplacementDecision,
     LibraryPlacementContinuation, LiminalEntrant, LiminalEntry, LiminalEntryKind,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MassLibraryOrderBatch,
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
     PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest, PendingComponentDeliveryParent,
     PendingCounterPostAction, PendingLiminalEntryResume, PendingReplacement,
     PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementDestructionConsult,
-    ReplacementSubtreeBoundary, StagedArrangementStatus, StagedBatchDelivery, StagedBatchMember,
-    StagedBatchMemberState, StagedDestroyOperation, StagedDestroyOuterApproval,
-    StagedLibraryArrangement, StagedMemberOperation, StagedMemberOutcome, WaitingFor,
-    ZoneChangeAnnouncement, ZoneDeliveryExileTracking, ZoneMoveCompletion,
+    ReplacementSubtreeBoundary, StagedArrangementPlacement, StagedArrangementStatus,
+    StagedBatchDelivery, StagedBatchMember, StagedBatchMemberState, StagedDestroyOperation,
+    StagedDestroyOuterApproval, StagedLibraryArrangement, StagedMemberOperation,
+    StagedMemberOutcome, WaitingFor, ZoneChangeAnnouncement, ZoneDeliveryExileTracking,
+    ZoneMoveCompletion,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -3051,7 +3052,7 @@ fn component_arrangement_admission(
         arrangements.iter().any(|arrangement| {
             arrangement.status == StagedArrangementStatus::Submitted
                 && arrangement.batch.owner == object.owner
-                && Some(&arrangement.position) == req.placement.as_ref()
+                && arrangement.position.library_position() == req.placement.as_ref()
                 && arrangement.batch.members.iter().any(|member| {
                     member.identity == ObjectIncarnationRef::from_object(object)
                         && member.origin == object.zone
@@ -3104,6 +3105,7 @@ fn new_staged_batch(
         arrangement_cursor: 0,
         population_devour_snapshot: None,
         replacement_destructions: Vec::new(),
+        deferred_library_shuffles: Vec::new(),
         destruction_member_index: None,
     }
 }
@@ -4540,6 +4542,19 @@ pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<()
         let Some(staged) = owner.staged.as_ref() else {
             continue;
         };
+        for shuffle in &staged.deferred_library_shuffles {
+            if !state
+                .players
+                .iter()
+                .any(|player| player.id == shuffle.player)
+                || state
+                    .objects
+                    .get(&shuffle.member.object_id)
+                    .is_some_and(|object| object.owner != shuffle.player)
+            {
+                return Err("a deferred library shuffle names another seat".into());
+            }
+        }
         if staged.asking.is_some() && !published {
             return Err("the asking staged member has no published decision".to_string());
         }
@@ -5609,11 +5624,14 @@ fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDe
     true
 }
 
-/// CR 401.4: final approvals sharing an owner and fixed position form one group.
+/// CR 401.4 + CR 404.3: Final approvals sharing an owner and destination
+/// form an arrangement group. The graveyard choice is enabled for pile dispositions.
 pub(crate) fn staged_arrangement_groups(
     staged: &StagedBatchDelivery,
-) -> Vec<((PlayerId, LibraryPosition), Vec<usize>)> {
-    let mut groups: Vec<((PlayerId, LibraryPosition), Vec<usize>)> = Vec::new();
+    completion: Option<&BatchCompletion>,
+) -> Vec<((PlayerId, StagedArrangementPlacement), Vec<usize>)> {
+    let arrange_graveyard = matches!(completion, Some(BatchCompletion::PrivateLibraryPiles));
+    let mut groups: Vec<((PlayerId, StagedArrangementPlacement), Vec<usize>)> = Vec::new();
     for (index, member) in staged.members.iter().enumerate() {
         if !matches!(
             member.state,
@@ -5624,21 +5642,24 @@ pub(crate) fn staged_arrangement_groups(
         // CR 701.24a: a terminal-shuffle move's position is transient, since the
         // chained `Shuffle` randomizes the library; only a per-object
         // placement is an arrangement.
-        let Some(ProposedEvent::ZoneChange {
-            to: Zone::Library,
-            library_placement: Some(position),
-            library_shuffle: LibraryShuffleMode::PerObject,
-            ..
-        }) = member.approved_event.as_ref()
-        else {
-            continue;
+        let position = match member.approved_event.as_ref() {
+            Some(ProposedEvent::ZoneChange {
+                to: Zone::Library,
+                library_placement: Some(position),
+                library_shuffle: LibraryShuffleMode::PerObject,
+                ..
+            }) if position.is_owner_arrangeable() => {
+                StagedArrangementPlacement::Library((**position).clone())
+            }
+            Some(ProposedEvent::ZoneChange {
+                to: Zone::Graveyard,
+                ..
+            }) if arrange_graveyard => {
+                StagedArrangementPlacement::Graveyard(GraveyardArrival::Graveyard)
+            }
+            _ => continue,
         };
-        // CR 401.4 + CR 401.7: one position contract, shared with checked
-        // persistence; only a statically positioned arrival is arrangeable.
-        if !position.is_owner_arrangeable() {
-            continue;
-        }
-        let key = (member.owner, (**position).clone());
+        let key = (member.owner, position);
         match groups.iter_mut().find(|(existing, _)| *existing == key) {
             Some((_, indices)) => indices.push(index),
             None => groups.push((key, vec![index])),
@@ -5646,7 +5667,10 @@ pub(crate) fn staged_arrangement_groups(
     }
     // Numbered blocks need a stable base: library-origin removals or a second
     // position in this library keep the ordinary per-member placement route.
-    groups.retain(|((owner, position), _)| {
+    groups.retain(|((owner, placement), indices)| {
+        let Some(position) = placement.library_position() else {
+            return indices.len() >= 2;
+        };
         !matches!(
             position,
             LibraryPosition::NthFromTop { .. } | LibraryPosition::BeneathTop { .. }
@@ -5690,7 +5714,7 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
     let Some(staged) = owner.staged.as_mut() else {
         return;
     };
-    let groups = staged_arrangement_groups(staged);
+    let groups = staged_arrangement_groups(staged, owner.completion.as_ref());
     // CR 401.4 + CR 730.3a: outer seeds lose redirected members only after
     // consultation. A linked child preserves the parent's full physical ranks.
     let mut arrangements = std::mem::take(&mut staged.arrangements);
@@ -5708,14 +5732,9 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
                             member.state,
                             StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
                         )
-                        && matches!(
-                            member.approved_event.as_ref(),
-                            Some(ProposedEvent::ZoneChange {
-                                to: Zone::Library,
-                                library_placement: Some(position),
-                                ..
-                            }) if **position == arrangement.position
-                        )
+                        && arrangement
+                            .position
+                            .matches_event(member.approved_event.as_ref())
                 })
             });
         }
@@ -5749,7 +5768,8 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
             )
         });
         let needs_prompt = announced.len() >= 2
-            && (component_group
+            && (position.library_position().is_none()
+                || component_group
                 || arrange_physical_arrivals
                 || announced
                     .iter()
@@ -5761,10 +5781,12 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
         let ordered: Vec<&StagedBatchMember> = if needs_prompt {
             announced.clone()
         } else if matches!(
-            position,
-            LibraryPosition::Top
-                | LibraryPosition::NthFromTop { .. }
-                | LibraryPosition::BeneathTop { .. }
+            position.library_position(),
+            Some(
+                LibraryPosition::Top
+                    | LibraryPosition::NthFromTop { .. }
+                    | LibraryPosition::BeneathTop { .. }
+            )
         ) {
             announced.iter().rev().copied().collect()
         } else {
@@ -5814,8 +5836,8 @@ fn begin_staged_arrangement(state: &GameState, owner: &mut PendingBatchDeliverie
     });
     staged.arrangements = arrangements;
     staged.arrangement_cursor = 0;
-    // The shared cursor restarts for delivery: every member has been consulted,
-    // so `Delivering` walks the original announcement order from index 0.
+    // Every member has been consulted. Delivery starts at index 0 after
+    // any owner-supplied graveyard orders have been applied.
     staged.cursor = 0;
     staged.stage = if staged
         .arrangements
@@ -5860,13 +5882,26 @@ fn publish_next_staged_arrangement(
         .iter()
         .position(|arrangement| arrangement.status == StagedArrangementStatus::Awaiting);
     let Some(index) = index else {
+        apply_staged_graveyard_order(staged);
         staged.stage = BatchDeliveryStage::Delivering;
         owner.paused_current = None;
         return None;
     };
     staged.arrangement_cursor = index;
-    let arrangement = &mut staged.arrangements[index];
-    arrangement.status = StagedArrangementStatus::Offered;
+    staged.arrangements[index].status = StagedArrangementStatus::Offered;
+    state.waiting_for = staged_arrangement_prompt(owner)
+        .expect("the offered staged group owns an arrangement prompt");
+    Some(StagedStop::Arranging)
+}
+
+pub(crate) fn staged_arrangement_prompt(owner: &PendingBatchDeliveries) -> Option<WaitingFor> {
+    let staged = owner.staged.as_ref()?;
+    let arrangement = staged.arrangements.get(staged.arrangement_cursor)?;
+    if staged.stage != BatchDeliveryStage::Arranging
+        || arrangement.status != StagedArrangementStatus::Offered
+    {
+        return None;
+    }
     let library_owner = arrangement.batch.owner;
     let cards: Vec<ObjectId> = arrangement
         .batch
@@ -5877,8 +5912,8 @@ fn publish_next_staged_arrangement(
     // OrderOnly's shared UI labels the block "top"; both top and numbered
     // blocks are submitted in their final top-down order.
     let top_count = if matches!(
-        arrangement.position,
-        LibraryPosition::Top | LibraryPosition::NthFromTop { .. }
+        arrangement.position.library_position(),
+        Some(LibraryPosition::Top | LibraryPosition::NthFromTop { .. })
     ) {
         cards.len()
     } else {
@@ -5894,7 +5929,7 @@ fn publish_next_staged_arrangement(
             _ => None,
         })
         .or(owner.source_id);
-    state.waiting_for = WaitingFor::new_dig_rest_split_for_batch(
+    Some(WaitingFor::new_dig_rest_split_for_batch(
         library_owner,
         library_owner,
         cards,
@@ -5902,11 +5937,61 @@ fn publish_next_staged_arrangement(
         DigRestSplitScope::OrderOnly,
         source_id,
         owner.logical_zone_change_group.logical_group_id,
-    );
-    Some(StagedStop::Arranging)
+    ))
 }
 
-/// CR 401.4: deliver every approved member in announcement order,
+/// CR 404.3: Only the live arranger may inspect the exact approved
+/// graveyard arrivals while they are still in hidden zones.
+pub(crate) fn offered_graveyard_arrangement(state: &GameState) -> Option<&MassLibraryOrderBatch> {
+    let WaitingFor::DigRestSplitChoice {
+        completion: Some(LibraryPlacementContinuation::ApprovedBatch { logical_group_id }),
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let owner = state.active_batch_delivery()?;
+    if owner.logical_zone_change_group.logical_group_id != *logical_group_id {
+        return None;
+    }
+    let staged = owner.staged.as_ref()?;
+    let arrangement = staged.arrangements.get(staged.arrangement_cursor)?;
+    (arrangement.status == StagedArrangementStatus::Offered
+        && arrangement.position.library_position().is_none())
+    .then_some(&arrangement.batch)
+}
+
+/// CR 404.3: The staged owner delivers the approved graveyard arrivals in
+/// their owner's submitted order, using only that group's original slots.
+fn apply_staged_graveyard_order(staged: &mut StagedBatchDelivery) {
+    for arrangement in &staged.arrangements {
+        if arrangement.position.library_position().is_some()
+            || arrangement.status != StagedArrangementStatus::Submitted
+        {
+            continue;
+        }
+        let mut slots = Vec::with_capacity(arrangement.batch.members.len());
+        let mut members = Vec::with_capacity(arrangement.batch.members.len());
+        for ordered in &arrangement.batch.members {
+            if let Some((slot, member)) = staged
+                .members
+                .iter()
+                .enumerate()
+                .find(|(_, member)| member.identity == ordered.identity)
+            {
+                slots.push(slot);
+                members.push(member.clone());
+            }
+        }
+        slots.sort_unstable();
+        for (slot, mut member) in slots.into_iter().zip(members) {
+            member.announcement_index = slot as u32;
+            staged.members[slot] = member;
+        }
+    }
+}
+
+/// CR 401.4 + CR 404.3: Deliver the approved members in staged order,
 /// using the tail-insertion slot for grouped fixed library positions.
 fn deliver_staged_members(
     state: &mut GameState,
@@ -5948,6 +6033,27 @@ fn deliver_staged_members(
             approved_departures.contains(&identity)
         });
     }
+    let last_library_members: HashMap<_, _> = owner
+        .staged
+        .iter()
+        .flat_map(|staged| &staged.members)
+        .filter(|member| {
+            member.state == StagedBatchMemberState::Approved
+                && matches!(
+                    member.approved_event,
+                    Some(ProposedEvent::ZoneChange {
+                        from: Zone::Library,
+                        ..
+                    })
+                )
+        })
+        .map(|member| {
+            (
+                state.zone_storage_seat(Zone::Library, member.owner),
+                member.announcement_index as usize,
+            )
+        })
+        .collect();
     let mut entrants = SimultaneousEntrants::of(&owner.logical_zone_change_group);
     loop {
         let Some(member) = owner
@@ -5956,6 +6062,14 @@ fn deliver_staged_members(
             .and_then(|staged| staged.members.get(staged.cursor))
             .cloned()
         else {
+            if let Some(staged) = &mut owner.staged {
+                for shuffle in std::mem::take(&mut staged.deferred_library_shuffles) {
+                    let player = shuffle.player;
+                    if crate::game::players::is_alive(state, player) {
+                        shuffle_library(state, player, events);
+                    }
+                }
+            }
             return StagedStop::Delivered;
         };
         let cursor = member.announcement_index as usize;
@@ -6056,7 +6170,29 @@ fn deliver_staged_members(
             approved_post_replacement,
             inherited_arrangements,
         });
-        match entrants.deliver_member(state, member.identity.object_id, |state| {
+        // CR 608.2f + CR 614.6: A sibling's shuffle must not retire
+        // approved occurrences before their part of the simultaneous move.
+        // Capture both the delivery shuffle and any explicit replacement rider.
+        let capture = member.approved_library_shuffle().filter(|source| {
+            let holder = state.zone_storage_seat(Zone::Library, source.player);
+            last_library_members
+                .get(&holder)
+                .is_some_and(|&last| last > cursor)
+                || owner.staged.iter().any(|staged| {
+                    staged.deferred_library_shuffles.iter().any(|shuffle| {
+                        state.zone_storage_seat(Zone::Library, shuffle.player) == holder
+                    })
+                })
+        });
+        if let Some(source) = capture {
+            state.staged_library_shuffle_captures.push(
+                crate::types::game_state::StagedLibraryShuffleCapture {
+                    source,
+                    requested: false,
+                },
+            );
+        }
+        let delivery = entrants.deliver_member(state, member.identity.object_id, |state| {
             deliver_replaced_zone_change_with_aura_host(
                 state,
                 member.identity.object_id,
@@ -6074,7 +6210,22 @@ fn deliver_staged_members(
                 delivery_owner,
                 events,
             )
-        }) {
+        });
+        if capture.is_some() {
+            let capture = state
+                .staged_library_shuffle_captures
+                .pop()
+                .expect("the staged member owns its shuffle capture");
+            if capture.requested {
+                owner
+                    .staged
+                    .as_mut()
+                    .expect("staged delivery owns pending shuffles")
+                    .deferred_library_shuffles
+                    .push(capture.source);
+            }
+        }
+        match delivery {
             AuraAwareZoneDelivery::Completed(completion) => {
                 mark_staged_member_terminal(state, owner, cursor, completion, events);
                 // CR 614.13a: retire this completed member's eligibility frame.
@@ -6198,7 +6349,7 @@ fn staged_arrangement_slot(
     };
     let arrangement = staged.arrangements.iter().find(|arrangement| {
         arrangement.batch.owner == member.owner
-            && arrangement.position == **position
+            && arrangement.position.library_position() == Some(position.as_ref())
             && arrangement
                 .batch
                 .members
@@ -6238,7 +6389,7 @@ fn staged_arrangement_slot(
             };
             delivered.then_some((rank, position))
         });
-    match &arrangement.position {
+    match position.as_ref() {
         LibraryPosition::NthFromTop { .. } => {
             // Numbered blocks require a stable contiguous base. Top/Bottom
             // may legally interleave present arrivals with library-origin
@@ -6265,7 +6416,7 @@ fn staged_arrangement_slot(
         len_after_removal,
         present.map(|(rank, _)| rank),
         rank,
-        &arrangement.position,
+        position,
     ))
 }
 
@@ -7010,6 +7161,13 @@ pub(crate) fn submit_staged_batch_arrangement(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
     let run_start = events.len();
+    let private_order = offered_graveyard_arrangement(state).map(|arrivals| {
+        crate::game::effects::separate_piles::private_library::graveyard_order_disclosure(
+            state,
+            arrivals.owner,
+            arrangement,
+        )
+    });
     if scope != DigRestSplitScope::OrderOnly {
         return Err("batch-owned arrangement must be answered by the library owner".to_string());
     }
@@ -7104,6 +7262,9 @@ pub(crate) fn submit_staged_batch_arrangement(
             return Err(message);
         }
     };
+    if let Some(disclosure) = private_order {
+        events.push(GameEvent::LibraryPileDisclosed(Box::new(disclosure)));
+    }
     {
         let staged = owner.staged.as_mut().expect("validated staged payload");
         let group = staged
@@ -7114,6 +7275,7 @@ pub(crate) fn submit_staged_batch_arrangement(
         group.status = StagedArrangementStatus::Submitted;
         staged.arrangement_cursor = index + 1;
         if !has_next {
+            apply_staged_graveyard_order(staged);
             staged.stage = BatchDeliveryStage::Delivering;
         }
     }
@@ -7158,6 +7320,9 @@ pub(crate) fn prune_staged_member_for_player_left(
     if staged.asking == Some(identity) {
         staged.asking = None;
     }
+    staged
+        .deferred_library_shuffles
+        .retain(|shuffle| shuffle.member != identity);
     let owner = &mut staged.members[index];
     owner.approved_post_replacement = None;
     owner.state = StagedBatchMemberState::Abandoned;
@@ -18369,6 +18534,7 @@ mod staged_batch_tests {
             population_devour_snapshot: None,
             asking: None,
             replacement_destructions: Vec::new(),
+            deferred_library_shuffles: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -18392,6 +18558,154 @@ mod staged_batch_tests {
             pre_entry_battlefield: None,
         });
         group_id
+    }
+
+    #[test]
+    fn deferred_library_shuffle_checked_restore_rejects_unrelated_seat_and_duplicate() {
+        use crate::game::scenario::GameRunner;
+        use crate::types::ability::TypedFilter;
+        use crate::types::actions::GameAction;
+        use crate::types::card_type::CoreType;
+        use crate::types::events::PlayerActionKind;
+        use crate::types::game_state::PersistedGameState;
+        use crate::types::proposed_event::ReplacementId;
+
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let source = effect_source(&mut state);
+        let returning = graveyard_card(&mut state, 1);
+        let aura = library_card(&mut state, 2);
+        let sibling = library_card(&mut state, 3);
+        let object = state.objects.get_mut(&aura).unwrap();
+        object.card_types.core_types.push(CoreType::Enchantment);
+        object.card_types.subtypes.push("Aura".into());
+        object.base_card_types = object.card_types.clone();
+        object.keywords.push(Keyword::Enchant(TargetFilter::Typed(
+            TypedFilter::creature(),
+        )));
+        object.base_keywords = object.keywords.clone();
+        for card in [4, 5] {
+            let host = create_object(
+                &mut state,
+                CardId(card),
+                player,
+                format!("Host {card}"),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&host).unwrap();
+            object.card_types.core_types.push(CoreType::Creature);
+            object.base_card_types = object.card_types.clone();
+            object.power = Some(1);
+            object.toughness = Some(1);
+        }
+
+        let mut replaced =
+            ProposedEvent::zone_change(returning, Zone::Graveyard, Zone::Library, Some(source));
+        replaced.mark_applied(ReplacementId {
+            source: returning,
+            index: 0,
+        });
+        let members = [
+            (returning, Zone::Graveyard, replaced),
+            (
+                aura,
+                Zone::Battlefield,
+                ProposedEvent::zone_change(aura, Zone::Library, Zone::Battlefield, Some(source)),
+            ),
+            (
+                sibling,
+                Zone::Hand,
+                ProposedEvent::zone_change(sibling, Zone::Library, Zone::Hand, Some(source)),
+            ),
+        ]
+        .map(|(id, destination, event)| {
+            staged_member(
+                &state,
+                id,
+                Some(event),
+                StagedBatchMemberState::Approved,
+                destination,
+                None,
+            )
+        });
+        let group =
+            push_approved_staged(&mut state, members.into(), BatchDeliveryStage::Delivering);
+        let mut owner = take_owner(&mut state, group);
+        owner.staged.as_mut().unwrap().cursor = 0;
+        let mut events = Vec::new();
+        assert!(matches!(
+            run_staged_batch(&mut state, &mut owner, &mut events, 0),
+            StagedStop::Paused
+        ));
+        put_owner(&mut state, owner);
+        let WaitingFor::ReturnAsAuraTarget { legal_targets, .. } = &state.waiting_for else {
+            panic!("expected the Aura to park the delivery");
+        };
+        let target = legal_targets[0].clone();
+        assert_eq!(state.objects[&sibling].zone, Zone::Library);
+        let queue = &state
+            .active_batch_delivery()
+            .unwrap()
+            .staged
+            .as_ref()
+            .unwrap()
+            .deferred_library_shuffles;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].player, player);
+        assert_eq!(queue[0].member.object_id, returning);
+        let save = serde_json::to_value(PersistedGameState::Raw(Box::new(state))).unwrap();
+
+        let restore = |wire| {
+            serde_json::from_value::<PersistedGameState>(wire)
+                .map_err(|error| error.to_string())?
+                .into_game_state()
+                .map_err(|error| error.to_string())
+        };
+        for (unrelated, expected) in [
+            (true, "no matching approved member"),
+            (false, "repeats its approved member"),
+        ] {
+            let mut wire = save.clone();
+            let frame = wire["resolution_frames"]["frames"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|frame| frame["type"] == "BatchDelivery")
+                .unwrap();
+            let queue = frame["data"]["staged"]["deferred_library_shuffles"]
+                .as_array_mut()
+                .unwrap();
+            let mut injected = queue[0].clone();
+            if unrelated {
+                injected["player"] = serde_json::to_value(PlayerId(1)).unwrap();
+            }
+            queue.push(injected);
+            let error = restore(wire).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+        let mut runner = GameRunner::from_state(restore(save).expect("valid parked shuffle"));
+        let events = runner
+            .act(GameAction::ChooseTarget {
+                target: Some(target),
+            })
+            .unwrap()
+            .events;
+        assert_eq!(runner.state().objects[&sibling].zone, Zone::Hand);
+        assert!(runner.state().active_batch_delivery().is_none());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::PlayerPerformedAction {
+                        player_id,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    } if *player_id == player
+                ))
+                .count(),
+            1
+        );
     }
 
     /// CR 800.4a: surviving batch deliveries settle from their own
@@ -18579,7 +18893,9 @@ mod staged_batch_tests {
             })
             .collect();
         let seed = StagedLibraryArrangement {
-            position: LibraryPosition::Bottom,
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::Bottom,
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -19239,7 +19555,7 @@ mod staged_batch_tests {
                     .unwrap()
                     .arrangements
                     .iter()
-                    .map(|group| group.position.clone())
+                    .filter_map(|group| group.position.library_position().cloned())
                     .collect::<Vec<_>>(),
                 expected_positions
             );
@@ -19679,6 +19995,7 @@ mod staged_batch_tests {
             population_devour_snapshot: None,
             asking,
             replacement_destructions: Vec::new(),
+            deferred_library_shuffles: Vec::new(),
             destruction_member_index: None,
         };
         state.push_batch_delivery(PendingBatchDeliveries {
@@ -20442,7 +20759,9 @@ mod staged_batch_tests {
             .as_mut()
             .unwrap()
             .arrangements
-            .retain(|arrangement| arrangement.position != LibraryPosition::Bottom);
+            .retain(|arrangement| {
+                arrangement.position.library_position() != Some(&LibraryPosition::Bottom)
+            });
         assert_eq!(
             missing.validate_staged().unwrap_err(),
             "a positioned staged approval has no arrangement group",
@@ -20461,7 +20780,7 @@ mod staged_batch_tests {
             let owner = state.active_batch_delivery_mut().unwrap();
             let staged = owner.staged.as_mut().unwrap();
             staged.arrangements.push(StagedLibraryArrangement {
-                position,
+                position: crate::types::game_state::StagedArrangementPlacement::Library(position),
                 batch: MassLibraryOrderBatch {
                     owner: PlayerId(0),
                     arranger: None,
@@ -20592,7 +20911,7 @@ mod staged_batch_tests {
                 let staged = owner.staged.as_mut().unwrap();
                 if both_top {
                     let mut wrong = staged.arrangements[0].clone();
-                    wrong.position = LibraryPosition::Bottom;
+                    wrong.position = StagedArrangementPlacement::Library(LibraryPosition::Bottom);
                     wrong
                         .batch
                         .members
@@ -20626,7 +20945,9 @@ mod staged_batch_tests {
             .expect("ungrouped library-origin numbered placement is valid");
         let staged = owner.staged.as_mut().unwrap();
         staged.arrangements.push(StagedLibraryArrangement {
-            position: LibraryPosition::NthFromTop { n: 2 },
+            position: crate::types::game_state::StagedArrangementPlacement::Library(
+                LibraryPosition::NthFromTop { n: 2 },
+            ),
             batch: MassLibraryOrderBatch {
                 owner: PlayerId(0),
                 arranger: None,
@@ -20993,7 +21314,9 @@ mod staged_batch_tests {
             staged.stage = BatchDeliveryStage::Delivering;
             staged.cursor = 0;
             staged.arrangements = vec![StagedLibraryArrangement {
-                position: LibraryPosition::Bottom,
+                position: crate::types::game_state::StagedArrangementPlacement::Library(
+                    LibraryPosition::Bottom,
+                ),
                 batch: MassLibraryOrderBatch {
                     owner: PlayerId(0),
                     arranger: None,

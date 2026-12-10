@@ -3600,10 +3600,14 @@ pub(crate) fn retire_reordered_library_reveals(state: &mut GameState, cards: &[O
         else {
             continue;
         };
-        let in_live_pile = state
-            .private_library_piles
-            .as_ref()
-            .is_some_and(|frame| frame.face_up.contains(&occurrence));
+        let in_live_pile = state.private_library_piles.as_ref().is_some_and(|frame| {
+            // CR 701.20e: The reorder rule applies to privately looked-at cards too.
+            frame.face_up.contains(&occurrence)
+                || frame
+                    .look
+                    .as_ref()
+                    .is_some_and(|look| look.cards.contains(&occurrence))
+        });
         let is_revealed = in_live_pile
             || state.revealed_cards.contains(&object_id)
             || state.public_revealed_cards.contains(&object_id)

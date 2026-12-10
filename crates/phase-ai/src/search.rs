@@ -18196,72 +18196,92 @@ mod tests {
         );
     }
 
-    #[test]
-    fn private_library_pile_choice_is_independent_of_hidden_cards() {
-        use engine::types::ability::{LibraryTopDisclosure, PileSource};
-        use engine::types::game_state::{PileResult, PileSide};
-
-        let mut state = GameState::new_two_player(42);
-        let hidden = create_object(&mut state, CardId(600), P0, "Hidden".into(), Zone::Library);
-        let revealed = create_object(
-            &mut state,
-            CardId(601),
-            P0,
-            "Revealed".into(),
-            Zone::Library,
-        );
-        let cost = |generic| ManaCost::Cost {
-            shards: Vec::new(),
-            generic,
-        };
-        state.objects.get_mut(&revealed).unwrap().mana_cost = cost(6);
-        state.waiting_for = WaitingFor::SeparatePilesChoice {
-            player: P0,
-            pending: Default::default(),
-            current: PileResult {
-                subject: P1,
-                pile_a: [hidden].into_iter().collect(),
-                pile_b: [revealed].into_iter().collect(),
-            },
-            chosen_pile_effect: Box::new(AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp)),
-            unchosen_pile_effect: None,
-            source_id: ObjectId(0),
-            pile_source: PileSource::RevealedFromLibraryTop {
-                count: 2,
-                disclosure: LibraryTopDisclosure::LookedAtBySeparator,
-            },
-        };
+    fn assert_private_library_pile_choice(
+        spell_name: &str,
+        hidden_card: Option<&str>,
+        chooser: PlayerId,
+        expected: engine::types::game_state::PileSide,
+    ) {
         let mut config = create_config(AiDifficulty::VeryHard, Platform::Native);
         config.search.determinization_samples = 2;
-        for (name, generic) in [("Cheap secret", 1), ("Expensive secret", 20)] {
-            let mut world = state.clone();
-            let hidden_card = world.objects.get_mut(&hidden).unwrap();
-            hidden_card.name = name.into();
-            hidden_card.mana_cost = cost(generic);
-            assert_eq!(
-                choose_action(
-                    &world,
-                    P0,
-                    &config,
-                    &mut rand::rngs::StdRng::seed_from_u64(42)
-                ),
-                Some(GameAction::ChoosePile { pile: PileSide::B }),
-            );
-            assert_eq!(
-                score_candidates(&world, P0, &config),
-                [(GameAction::ChoosePile { pile: PileSide::B }, 1.0)],
-            );
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, spell_name, Zone::Hand, db);
+        let pile_a: Vec<_> = hidden_card
+            .map(|name| scenario.add_real_card(P0, name, Zone::Library, db))
+            .into_iter()
+            .collect();
+        for _ in pile_a.len()..4 {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
         }
-        state.objects.get_mut(&revealed).unwrap().mana_cost = cost(1);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Blue, ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .flat_map(|color| {
+                    (0..4).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                })
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let cast = runner.cast(spell);
+        if spell_name == "Fortune's Favor" {
+            cast.target_player(P1).resolve();
+        } else {
+            cast.resolve();
+        }
+        runner
+            .act(GameAction::SubmitPilePartition {
+                pile_a: pile_a.clone(),
+            })
+            .unwrap();
+        let state = runner.state();
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::SeparatePilesChoice { player, current, .. }
+                if *player == chooser && current.pile_a.len() == pile_a.len()
+                    && current.pile_b.len() == 4 - pile_a.len()
+        ));
+        let answer = GameAction::ChoosePile { pile: expected };
         assert_eq!(
             choose_action(
-                &state,
-                P0,
+                state,
+                chooser,
                 &config,
-                &mut rand::rngs::StdRng::seed_from_u64(42)
+                &mut rand::rngs::StdRng::seed_from_u64(42),
             ),
-            Some(GameAction::ChoosePile { pile: PileSide::A }),
+            Some(answer.clone()),
+            "{spell_name}, hidden card {hidden_card:?}",
         );
+        assert_eq!(
+            score_candidates(state, chooser, &config),
+            [(answer, 1.0)],
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+    }
+
+    #[test]
+    fn private_library_pile_choice_is_independent_of_hidden_cards() {
+        use engine::types::game_state::PileSide;
+
+        for secret in ["Mountain", "Darksteel Colossus"] {
+            assert_private_library_pile_choice("Fortune's Favor", Some(secret), P0, PileSide::B);
+            assert_private_library_pile_choice(
+                "Riddles in the Dark",
+                Some(secret),
+                P1,
+                PileSide::A,
+            );
+        }
+    }
+
+    #[test]
+    fn private_library_pile_choice_with_empty_face_down_pile_respects_recipient() {
+        use engine::types::game_state::PileSide;
+
+        assert_private_library_pile_choice("Riddles in the Dark", None, P1, PileSide::A);
+        assert_private_library_pile_choice("Fortune's Favor", None, P0, PileSide::B);
     }
 
     /// CR 601.2d + CR 704.5g: `WaitingFor::DistributeAmong` is settled
