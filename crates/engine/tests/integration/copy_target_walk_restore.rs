@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use engine::game::derived_views::ClientGameStateRef;
+use engine::game::derived_views::{ClientGameStateRef, CopyRetargetKeepControl, DerivedViews};
 use engine::game::effects::paradigm::{arm_paradigm, enqueue_offer_if_any};
 use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -176,11 +176,30 @@ fn copy_targets(state: &GameState, copy_id: ObjectId) -> Vec<TargetRef> {
         .clone()
 }
 
-fn keep_controls(state: &GameState, viewer: Option<PlayerId>) -> Option<Value> {
-    serde_json::to_value(ClientGameStateRef::wrap(state, viewer)).expect("client view serializes")
-        ["derived"]
-        .get("copy_retarget_keep_controls")
-        .cloned()
+fn assert_keep_controls(
+    state: &GameState,
+    viewer: Option<PlayerId>,
+    expected: Option<Value>,
+) -> Vec<CopyRetargetKeepControl> {
+    let wire = serde_json::to_value(ClientGameStateRef::wrap(state, viewer))
+        .expect("client view serializes");
+    assert_eq!(
+        wire["derived"].get("copy_retarget_keep_controls"),
+        expected.as_ref()
+    );
+
+    let derived: DerivedViews =
+        serde_json::from_value(wire["derived"].clone()).expect("client derived views decode");
+    let controls = derived.copy_retarget_keep_controls;
+    if let Some(expected) = expected {
+        assert_eq!(
+            serde_json::to_value(&controls).expect("decoded keep controls serialize"),
+            expected
+        );
+    } else {
+        assert!(controls.is_empty());
+    }
+    controls
 }
 
 fn keep_both_rows() -> Value {
@@ -188,10 +207,6 @@ fn keep_both_rows() -> Value {
         {"label": "Remaining", "action": {"type": "KeepAllCopyTargets"}},
         {"label": "CurrentAndContinue", "action": {"type": "ChooseTarget", "data": {"target": null}}}
     ])
-}
-
-fn keep_action(row: &Value) -> GameAction {
-    serde_json::from_value(row["action"].clone()).expect("the wire row is a game action")
 }
 
 fn assert_copy_slot(state: &GameState, copy_id: ObjectId, slot: usize, target: &TargetRef) {
@@ -220,12 +235,9 @@ fn copy_retarget_keep_controls_follow_the_hex_walk() {
         ..
     } = hex_board();
     assert_copy_slot(runner.state(), copy_id, 0, &announced[0]);
-    assert_eq!(
-        keep_controls(runner.state(), Some(P0)),
-        Some(keep_both_rows())
-    );
-    assert_eq!(keep_controls(runner.state(), Some(P1)), None);
-    assert_eq!(keep_controls(runner.state(), None), None);
+    assert_keep_controls(runner.state(), Some(P0), Some(keep_both_rows()));
+    assert_keep_controls(runner.state(), Some(P1), None);
+    assert_keep_controls(runner.state(), None, None);
 
     runner
         .act(GameAction::ChooseTarget {
@@ -233,17 +245,19 @@ fn copy_retarget_keep_controls_follow_the_hex_walk() {
         })
         .expect("choose X3 instead of X1");
     assert_copy_slot(runner.state(), copy_id, 1, &announced[1]);
-    let controls = keep_controls(runner.state(), Some(P0)).expect("can keep X2");
-    assert_eq!(
-        controls,
-        json!([
+    let controls = assert_keep_controls(
+        runner.state(),
+        Some(P0),
+        Some(json!([
             {"label": "CurrentAndContinue", "action": {"type": "ChooseTarget", "data": {"target": null}}}
-        ])
+        ])),
     );
-    runner.act(keep_action(&controls[0])).expect("keep X2");
+    runner
+        .act(GameAction::from(controls[0].action))
+        .expect("keep X2");
 
     assert_copy_slot(runner.state(), copy_id, 2, &announced[2]);
-    assert_eq!(keep_controls(runner.state(), Some(P0)), None);
+    assert_keep_controls(runner.state(), Some(P0), None);
     let g = TargetRef::Object(g);
     runner
         .act(GameAction::ChooseTarget {
@@ -253,23 +267,22 @@ fn copy_retarget_keep_controls_follow_the_hex_walk() {
 
     for (slot, target) in announced.iter().enumerate().take(5).skip(3) {
         assert_copy_slot(runner.state(), copy_id, slot, target);
-        let controls = keep_controls(runner.state(), Some(P0)).expect("can keep either way");
-        assert_eq!(controls, keep_both_rows());
+        let controls = assert_keep_controls(runner.state(), Some(P0), Some(keep_both_rows()));
         runner
-            .act(keep_action(&controls[1]))
+            .act(GameAction::from(controls[1].action))
             .expect("keep this slot");
     }
 
     assert_copy_slot(runner.state(), copy_id, 5, &announced[5]);
-    let controls = keep_controls(runner.state(), Some(P0)).expect("can keep X6");
-    assert_eq!(
-        controls,
-        json!([
+    let controls = assert_keep_controls(
+        runner.state(),
+        Some(P0),
+        Some(json!([
             {"label": "Current", "action": {"type": "ChooseTarget", "data": {"target": null}}}
-        ])
+        ])),
     );
     runner
-        .act(keep_action(&controls[0]))
+        .act(GameAction::from(controls[0].action))
         .expect("keep X6 and finish");
     let mut expected = announced.clone();
     expected[0] = announced[2].clone();
@@ -279,7 +292,7 @@ fn copy_retarget_keep_controls_follow_the_hex_walk() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
-    assert_eq!(keep_controls(runner.state(), Some(P0)), None);
+    assert_keep_controls(runner.state(), Some(P0), None);
 }
 
 /// CR 707.10c: keeping the remaining positions preserves the earlier replacement.
@@ -300,22 +313,23 @@ fn copy_retarget_keep_controls_restore_the_bulk_choice_after_a_replacement() {
         .expect("replace X1 with G");
     assert_copy_slot(runner.state(), copy_id, 1, &announced[1]);
     let expected_rows = keep_both_rows();
-    assert_eq!(
-        keep_controls(runner.state(), Some(P0)),
-        Some(expected_rows.clone())
-    );
+    assert_keep_controls(runner.state(), Some(P0), Some(expected_rows.clone()));
 
-    let mut saved = save(runner.state());
-    assert!(walk_wire(&mut saved)
+    let saved = save(runner.state());
+    let waiting_for = &saved["state"]["waiting_for"];
+    assert_eq!(waiting_for["type"], "CopyRetarget");
+    assert_eq!(waiting_for["data"]["current_slot"], 1);
+    assert_eq!(waiting_for["data"]["copy_id"], json!(copy_id));
+    assert!(waiting_for["data"]
         .get("copy_retarget_keep_controls")
         .is_none());
+    assert!(saved.get("derived").is_none());
     let restored = try_restore(saved).expect("checked restore of the parked copy");
     assert_copy_slot(&restored, copy_id, 1, &announced[1]);
-    let controls = keep_controls(&restored, Some(P0)).expect("the restored player can keep");
-    assert_eq!(controls, expected_rows);
+    let controls = assert_keep_controls(&restored, Some(P0), Some(expected_rows));
     let mut resumed = GameRunner::from_state(restored);
     resumed
-        .act(keep_action(&controls[0]))
+        .act(GameAction::from(controls[0].action))
         .expect("keep X2 through X6");
     announced[0] = g;
     assert_eq!(copy_targets(resumed.state(), copy_id), announced);
@@ -339,12 +353,11 @@ fn copy_retarget_keep_controls_follow_the_authorized_submitter() {
             ..
         }
     ));
-    assert_eq!(keep_controls(&state, Some(P0)), None);
-    assert_eq!(keep_controls(&state, None), None);
-    let controls = keep_controls(&state, Some(P1)).expect("turn controller receives the rows");
-    assert_eq!(controls, keep_both_rows());
+    assert_keep_controls(&state, Some(P0), None);
+    assert_keep_controls(&state, None, None);
+    let controls = assert_keep_controls(&state, Some(P1), Some(keep_both_rows()));
 
-    let action = keep_action(&controls[0]);
+    let action = GameAction::from(controls[0].action);
     assert!(matches!(
         apply(&mut state, P0, action.clone()),
         Err(EngineError::WrongPlayer)
