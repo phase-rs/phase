@@ -316,7 +316,7 @@ fn time_reversal_last_seat_commander_accept_exiles_the_spell_last() {
 }
 
 /// CR 903.9b + CR 608.2c: several pauses across seats, hand and graveyard
-/// origins, and mixed answers; the after-scope untap still runs last.
+/// origins, and mixed answers; the after-scope untap still runs.
 #[test]
 fn time_spiral_four_players_mixed_commander_answers_complete() {
     let mut scenario = commander_game(4);
