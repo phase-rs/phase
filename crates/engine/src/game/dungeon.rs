@@ -719,6 +719,7 @@ pub fn room_effects(
             let grant = simple(
                 Effect::GrantCastingPermission {
                     permission: CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration: Duration::UntilEndOfTurn,
@@ -728,6 +729,7 @@ pub fn room_effects(
                         frequency: crate::types::statics::CastFrequency::Unlimited,
                         source_id: None,
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission: None,
                         card_filter: None,

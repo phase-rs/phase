@@ -5717,6 +5717,9 @@ pub enum CastingPermission {
         /// `grant_permission::resolve`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// Display name captured when the grant is created, for sources that leave the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
         /// Controller of the ability that exiled this card and attached this
         /// permission. Evelyn-class statics use this as provenance, then find
         /// a currently-live static permission source at play/cast time.
@@ -5728,6 +5731,10 @@ pub enum CastingPermission {
         /// card rather than creating a global player permission.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mana_spend_permission: Option<ManaSpendPermission>,
+        /// CR 614.1a: Redirects the cast spell's move from the stack to a
+        /// graveyard when this grant authorizes the cast.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        graveyard_replacement: Option<SpellStackToGraveyardReplacement>,
         /// CR 601.2a: Optional card-type/quality filter restricting WHICH of the
         /// granted-permission objects may actually be cast. `None` (the common
         /// case — Light Up the Stage, Reckless Impulse) authorizes any exiled
@@ -5915,6 +5922,25 @@ pub struct PermissionLifetime<'a> {
 }
 
 impl CastingPermission {
+    /// CR 614.1a: The stack-to-graveyard redirect carried by this cast authority.
+    pub fn graveyard_replacement(&self) -> Option<&SpellStackToGraveyardReplacement> {
+        match self {
+            Self::ExileWithAltCost {
+                graveyard_replacement,
+                ..
+            }
+            | Self::PlayFromExile {
+                graveyard_replacement,
+                ..
+            } => graveyard_replacement.as_ref(),
+            Self::AdventureCreature
+            | Self::ExileWithAltAbilityCost { .. }
+            | Self::WarpExile { .. }
+            | Self::Plotted { .. }
+            | Self::Foretold { .. } => None,
+        }
+    }
+
     /// CR 611.2a: read this permission's stated lifetime and the provenance
     /// needed to evaluate it.
     ///
@@ -36225,21 +36251,21 @@ impl Effect {
             //
             // CR 605.1a scopes the criterion to "ITS cost and effect" — whose
             // resolution the movement happens in, not whether a field mentions a
-            // library. `SpellStackToGraveyardReplacement` has FOUR carriers and
-            // only this one is read, deliberately:
+            // library. This classification reads the redirect on the counter itself:
             //  - `Counter.countered_spell_zone` IS read. CR 608.2c cites "Counter
             //    target spell. If that spell is countered this way, put it on top
             //    of its owner's library instead of into its owner's graveyard"
             //    AS ITS OWN WORKED EXAMPLE of instructions this ability follows.
             //    CR 701.6a puts the countered spell into the graveyard during this
             //    resolution, and the rider redirects that same event.
-            //  - `FreeCastFromZones.graveyard_replacement` and
-            //    `CastingPermission::ExileWithAltCost.graveyard_replacement` are
-            //    NOT read. Each replaces the CAST SPELL'S OWN LATER RESOLUTION at
-            //    its CR 608.2n graveyard step ("as the final part of an instant or
-            //    sorcery spell's resolution"). The cast itself is not later — what
-            //    is later is the cast spell's own resolution, which belongs to a
-            //    different object. So the rider is not this ability's own effect,
+            //  - `FreeCastFromZones` and the `ExileWithAltCost` and `PlayFromExile`
+            //    cast grants carry redirects for the CAST SPELL'S OWN LATER MOVE from
+            //    the stack to a graveyard: its CR 608.2n graveyard step ("as the final
+            //    part of an instant or sorcery spell's resolution") or a CR 701.6a
+            //    counter ("A countered spell is put into its owner's graveyard"). The
+            //    cast itself is not later — what is later is that move of the cast
+            //    spell, which belongs to a different object. So the rider is not this
+            //    ability's own effect,
             //    hence not a self-replacement effect under CR 614.15, hence
             //    excluded by CR 605.1a's closing sentence.
             //
@@ -36479,11 +36505,12 @@ impl Effect {
             // `permission`. Three distinct limbs license this false, and they must
             // not be collapsed into one sentence — the subtree is not homogeneous:
             //
-            //  (A) RULES, covering only the two `graveyard_replacement` fields
-            //      (`CastingPermission::ExileWithAltCost` and
-            //      `ResolutionCastSuccessAction::FreeCastOfferRemaining`): each is a
-            //      rider on the CAST SPELL'S OWN LATER RESOLUTION at its CR 608.2n
-            //      graveyard step, so per CR 614.15 it is not a self-replacement
+            //  (A) RULES, covering the `graveyard_replacement` fields on
+            //      `CastingPermission::PlayFromExile`, `CastingPermission::ExileWithAltCost` and
+            //      `ResolutionCastSuccessAction::FreeCastOfferRemaining`. Each is a
+            //      rider on the CAST SPELL'S OWN LATER MOVE from the stack to a
+            //      graveyard (its CR 608.2n graveyard step, or a CR 701.6a counter),
+            //      so per CR 614.15 it is not a self-replacement
             //      effect of this ability and CR 605.1a's closing sentence excludes
             //      it. THIS LIMB DOES NOT REACH THE OTHER TWO VARIANTS.
             //
@@ -40413,6 +40440,50 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
     }
 }
 
+/// CR 115.10a + CR 605.1a + CR 608.2d: Choosing the recipient of fixed mana
+/// production (Victory Chimes, Valleymaker) creates no target requirement.
+/// The recipient is chosen as the mana ability resolves.
+pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if !matches!(
+        &*ability.effect,
+        Effect::Choose {
+            chooser: ControllerRef::You,
+            choice_type: ChoiceType::Player {
+                distinctness: PlayerChoiceDistinctness::Independent,
+            },
+            persist: false,
+            selection: TargetSelectionMode::Chosen,
+        }
+    ) || ability.player_scope.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+        || ability.else_ability.is_some()
+    {
+        return None;
+    }
+    let production = ability.sub_ability.as_deref()?;
+    let Effect::Mana {
+        produced:
+            ManaProduction::Fixed { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            },
+        target: Some(ManaTargetRole::Recipient { recipient }),
+        ..
+    } = &*production.effect
+    else {
+        return None;
+    };
+    (recipient.chosen_player_index() == Some(0)
+        && production.condition.is_none()
+        && !production.optional
+        && production.multi_target.is_none()
+        && production.player_scope.is_none()
+        && production.sub_ability.is_none()
+        && production.else_ability.is_none())
+    .then_some(production)
+}
+
 /// CR 605.1a, criteria (1)-(3) ONLY — no target (CR 115.6), the ability adds
 /// mana (`Effect::Mana`, or a pool doubling per CR 701.10f — see
 /// [`Effect::adds_mana_on_resolution`]), and it's not a loyalty ability
@@ -40432,14 +40503,19 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
 ///
 /// CR 605.3b: Mana abilities produce mana and resolve immediately without using
 /// the stack.
-/// CR 605.1a: A mana ability cannot have targets. `Effect::Mana` carries a
-/// `ManaTargetRole` naming its recipient and/or count-source player targets;
-/// any declared role means the ability targets and must use the stack. The
-/// `multi_target` mechanism is checked alongside it.
+/// CR 605.1a: A mana ability cannot have targets. A root `Effect::Mana` carries
+/// a `ManaTargetRole` naming its recipient and/or count-source player targets;
+/// this classifier conservatively treats any declared role there as a target,
+/// so the ability uses the stack. The `multi_target` mechanism is checked
+/// alongside it. CR 115.10a: a recipient bound to a player chosen as the
+/// ability resolves (Victory Chimes, Valleymaker; see
+/// [`chosen_player_mana_production`]) is not a target, so that branch stays a
+/// mana ability.
 pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
-    // CR 605.1a: A mana ability "doesn't require a target." Read the ROLE's
-    // declared filters: ANY declared role — recipient or count source — means
-    // the ability names a target and therefore uses the stack (Jeska's Will
+    // CR 605.1a: A mana ability "doesn't require a target." For a root
+    // `Effect::Mana`, read the ROLE's declared filters: this classifier treats
+    // ANY declared role — recipient or count source — as a target, so the
+    // ability uses the stack (Jeska's Will
     // mode 1: "Add {R} for each card in target opponent's hand").
     // `declared_filters`, not `surfaced_filters`: a context-ref recipient still
     // makes this not-a-mana-ability under today's behavior, and this change
@@ -40479,6 +40555,8 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
         effect if effect.adds_mana_on_resolution() => {
             extract_target_filter_from_effect(effect).is_some()
         }
+        // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
@@ -47261,6 +47339,14 @@ impl AdditionalTokenSpec {
     }
 }
 
+/// Identifies a runtime-installed replacement with its own lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplacementPurpose {
+    /// CR 400.7h + CR 614.1a: Redirect a spell cast through a grant when it
+    /// would move from the stack to a graveyard.
+    CastGrantedGraveyardRedirect,
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -47305,6 +47391,8 @@ pub struct ReplacementDefinition {
     /// migrated because they never recorded the recipient incarnation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggering_spell: Option<ObjectIncarnationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<ReplacementPurpose>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -47700,6 +47788,7 @@ impl ReplacementDefinition {
             choice_authority: ReplacementChoiceAuthority::AffectedPlayer,
             valid_card: None,
             triggering_spell: None,
+            purpose: None,
             description: None,
             condition: None,
             destination_zone: None,
@@ -55210,6 +55299,27 @@ mod tests {
             serde_json::json!("Cast"),
             "Cast must remain explicit because it narrows a legacy PlayFromExile grant"
         );
+    }
+
+    #[test]
+    fn play_from_exile_graveyard_redirect_serde() {
+        let legacy = serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0,
+        });
+        let permission: CastingPermission = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(permission.graveyard_replacement(), None);
+        assert_eq!(serde_json::to_value(permission).unwrap(), legacy);
+
+        let mut wire = legacy;
+        let destination = SpellStackToGraveyardReplacement::Library {
+            position: LibraryPosition::Bottom,
+        };
+        wire["graveyard_replacement"] = serde_json::to_value(&destination).unwrap();
+        let permission: CastingPermission = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(permission.graveyard_replacement(), Some(&destination));
+        assert_eq!(serde_json::to_value(permission).unwrap(), wire);
     }
 
     /// CR 106.1 + CR 202.2c: the dynamic-color `AnyCombinationOfObjectColors`

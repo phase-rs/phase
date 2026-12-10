@@ -1628,6 +1628,10 @@ pub struct NamedChoiceSource {
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TriggerSourceContext>,
+    /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
+    /// activation, when this prompt chooses the player who receives the mana.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
 }
 
 impl NamedChoiceSource {
@@ -1639,6 +1643,7 @@ impl NamedChoiceSource {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
             context: Some(context),
+            pending_mana_ability: None,
         }
     }
 
@@ -16348,6 +16353,14 @@ impl WaitingFor {
                 context: ManaChoiceContext::ManaAbility(pending),
                 ..
             } => visit_pending_mana_ability_events(pending, f),
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability: Some(pending),
+                        ..
+                    }),
+                ..
+            } => visit_pending_mana_ability_events(pending, f),
             WaitingFor::PayCost {
                 resume: CostResume::ManaAbility { mana_ability },
                 ..
@@ -17888,12 +17901,39 @@ pub(crate) struct ManaColorChoiceResume {
     pub context: ManaChoiceContext,
 }
 
+/// The paid activation and the recipient options captured before trigger settlement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManaRecipientChoiceResume {
+    pub pending: PendingManaAbility,
+    pub options: Vec<String>,
+    pub source_context: TriggerSourceContext,
+}
+
+impl ManaRecipientChoiceResume {
+    pub(crate) fn into_prompt(self) -> WaitingFor {
+        let mut source = NamedChoiceSource::from_trigger_source(
+            self.source_context,
+            NamedChoiceSourceBinding::ResolutionContext,
+        );
+        let player = self.pending.player;
+        source.pending_mana_ability = Some(Box::new(self.pending));
+        WaitingFor::NamedChoice {
+            decision_subject_id: None,
+            player,
+            choice_type: ChoiceType::player(),
+            options: self.options,
+            source: Some(source),
+            persist_player: None,
+            free_entry: None,
+        }
+    }
+}
+
 /// CR 605.4a: What resumes once every accepted triggered-mana occurrence in one
 /// completed mana frame has reached a terminal disposition.
 ///
-/// Exactly one of the three shapes a completed frame can own. `Parent` is a
-/// nested child returning to its suspended cursor; `Root` is the completed root
-/// frame's own resume root; `ColorChoice` is the already-built prompt above.
+/// A child returns to its suspended cursor. A root resumes its caller or
+/// restores the choice prompt already built for its own resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub(crate) enum ManaTriggerFixedPointResume {
@@ -17911,6 +17951,8 @@ pub(crate) enum ManaTriggerFixedPointResume {
     },
     /// The root frame's already-built `ChooseManaColor` wait.
     ColorChoice(Box<ManaColorChoiceResume>),
+    /// The root frame's already-built choice of mana recipient.
+    RecipientChoice(Box<ManaRecipientChoiceResume>),
 }
 
 /// CR 605.4a: Which existing interaction the current accepted triggered-mana
@@ -18212,6 +18254,15 @@ pub struct CastingVariantChoiceOption {
     /// alternative cost of their own (CR 118.9a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_permission: Option<TopOfLibraryCastLatch>,
+    /// CR 601.2a: the exact object-attached grant elected by this option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_index: Option<CastingPermissionIndex>,
+    /// The granting object's identity, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_source: Option<ObjectId>,
+    /// Engine-provided label for an object-attached grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
@@ -25736,6 +25787,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
+        crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25757,6 +25809,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
+            crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
+                &mut checkpoint.state,
+            );
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -30752,6 +30807,9 @@ impl WaitingFor {
     /// CR 602.2: the begun mana-ability activation this prompt belongs to.
     pub(crate) fn continued_mana_ability(&self) -> Option<&PendingManaAbility> {
         match self {
+            WaitingFor::NamedChoice { source, .. } => source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref()),
             WaitingFor::ChooseManaColor { context, .. } => match context {
                 ManaChoiceContext::ManaAbility(pending) => Some(pending),
                 ManaChoiceContext::ResolvingEffect(_) => None,
@@ -30858,7 +30916,6 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
             | WaitingFor::ChooseDrawStepOrder { .. }
-            | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
             | WaitingFor::DamageSourceChoice { .. }
@@ -38130,6 +38187,9 @@ fn visit_mana_trigger_fixed_point_resume_chains<'a>(
         ManaTriggerFixedPointResume::ColorChoice(choice) => {
             visit_mana_choice_context_chains(&choice.context, f)
         }
+        ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+            visit_pending_mana_ability_chains(&choice.pending, f)
+        }
     }
 }
 
@@ -38516,6 +38576,14 @@ fn visit_waiting_for_chains<'a>(
         WaitingFor::ChooseManaColor { context, .. } => {
             visit_mana_choice_context_chains(context, f)?
         }
+        WaitingFor::NamedChoice { source, .. } => {
+            if let Some(pending) = source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref())
+            {
+                visit_pending_mana_ability_chains(pending, f)?;
+            }
+        }
         WaitingFor::DigRestSplitChoice { completion, .. } => {
             // Only the dig-route arm carries a `BatchCompletion` chain; a
             // batch-owned arrangement's completion lives on its staged batch
@@ -38612,7 +38680,6 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
         | WaitingFor::ChooseDrawStepOrder { .. }
-        | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -51342,6 +51409,9 @@ impl GameState {
                     }
                     ManaChoiceContext::ResolvingEffect(..) => {}
                 },
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    visit_pending_mana_ability_events(&mut choice.pending, f);
+                }
             }
         }
         // CR 608.2c + CR 608.2h: a staged resolution payment's captured trigger
@@ -75045,6 +75115,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost: None,
             authority: None,
             library_permission: None,
+            casting_permission_index: None,
+            casting_permission_source: None,
+            casting_permission_source_name: None,
             alternative_cost_keyword: Some(keyword.clone()),
         };
         let mut json = serde_json::to_value(&option).expect("serialize option");
@@ -75081,6 +75154,49 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .remove("alternative_cost_keyword");
         let legacy: PendingCast = serde_json::from_value(json).expect("deserialize legacy pending");
         assert_eq!(legacy.alternative_cost_keyword, None);
+    }
+
+    #[test]
+    fn play_grant_attribution_and_graveyard_replacement_survive_save_serde() {
+        use crate::types::ability::{CastingPermission, SpellStackToGraveyardReplacement};
+
+        let mut state = GameState::new_two_player(42);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Flame Jab".to_string(),
+            Zone::Graveyard,
+        );
+        let mut grant: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("decode a play grant with default metadata");
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            source_name,
+            ..
+        } = &mut grant
+        else {
+            panic!("expected a PlayFromExile grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Exile);
+        *source_name = Some("Mission Briefing".to_string());
+        state
+            .objects
+            .get_mut(&card)
+            .unwrap()
+            .casting_permissions
+            .push(grant.clone());
+
+        let save = serde_json::to_vec(&PersistedGameState::capture(state)).expect("serialize save");
+        let restored: PersistedGameState = serde_json::from_slice(&save).expect("deserialize save");
+        assert_eq!(
+            restored.into_game_state_unchecked().objects[&card].casting_permissions,
+            [grant]
+        );
     }
 
     #[test]

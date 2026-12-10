@@ -1973,12 +1973,14 @@ pub(crate) fn grant_search_found_permission_after_delivery(
     let mut ability = ResolvedAbility::new(
         Effect::GrantCastingPermission {
             permission: crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
                 granted_to: grant.grantee,
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: grant.mana_spend_permission,
                 card_filter: None,
@@ -2008,6 +2010,10 @@ pub(crate) fn grant_search_found_permission_after_delivery(
         ability.set_trigger_source_recursive(super::triggers::trigger_source_context_for_latch(
             state, source,
         ));
+    } else {
+        // CR 400.7: the recorded source left; keep its identity so the
+        // grant isn't attributed to a new object reusing the id.
+        ability.set_departure_pin_recursive(grant.source.object_id, grant.source.incarnation);
     }
     // The canonical grant resolver is the single authority for stamping
     // source/controller/grantee provenance and permission replacement.
@@ -10528,6 +10534,20 @@ pub(super) fn handle_resolution_choice(
                 ));
             }
 
+            if let Some(pending) = source
+                .as_mut()
+                .and_then(|source| source.pending_mana_ability.take())
+            {
+                let recipient = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid mana recipient".into()))?;
+                let waiting_for = mana_abilities::handle_choose_mana_recipient(
+                    state, &pending, recipient, events,
+                )?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+            }
+
             // CR 608.2d: a chosen card name is public information; surface it for
             // every naming (resolving instruction or as-enters choice) so the log
             // shows what was named.
@@ -15937,12 +15957,14 @@ mod tests {
             AbilityKind::Spell,
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission,
                     card_filter: None,
@@ -17499,6 +17521,7 @@ mod tests {
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
                 source_id: Some(source_id),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..

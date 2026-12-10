@@ -1411,6 +1411,7 @@ impl Serialize for ClientGameStateRef<'_> {
 fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::Value> {
     let mut projected_state = crate::game::visibility::project_paid_cast_cleanup_authority(state);
     crate::game::visibility::redact_waiting_for_iteration_members(&mut projected_state.waiting_for);
+    crate::game::visibility::redact_mana_recipient_prompt_authority(&mut projected_state);
     if let Some(pending) = projected_state.pending_replacement.as_mut() {
         pending.redact_terminal_spell_report();
     }
@@ -8870,6 +8871,7 @@ mod tests {
             obj.face_down = true;
             obj.casting_permissions
                 .push(CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: PlayFromExileProvenance::Impulse,
                     mode: CardPlayMode::Play,
                     duration: Duration::Permanent,
@@ -8877,6 +8879,7 @@ mod tests {
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,

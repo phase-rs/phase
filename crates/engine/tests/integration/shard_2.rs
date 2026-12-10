@@ -248,6 +248,7 @@ mod cast_cost_exile_links;
 mod cast_decline_branch_is_not_a_graveyard_rider;
 mod cast_during_resolution_pipeline;
 mod cast_grant_mana_rider_conjunct;
+mod cast_this_way_riders;
 mod cast_undo_sparse_record;
 mod cast_using_source_mana;
 mod caught_in_a_parallel_universe_departure;
