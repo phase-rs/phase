@@ -62674,8 +62674,9 @@ fn parse_effect_chain_each_other_player_defaults_sacrifice_to_scoped_player() {
     match &*ability.effect {
         Effect::Sacrifice { target, .. } => match target {
             TargetFilter::Typed(tf) => {
-                // TODO: The sacrifice target controller should be ScopedPlayer when player_scope is AllExcept.
-                // Currently returns None because "of their choice" is stripped before target parsing.
+                // CR 701.21a: the filter carries no controller because the actor
+                // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+                // sacrifice resolver still limits each player to permanents they control.
                 assert_eq!(tf.controller, None);
             }
             other => panic!("expected Typed Sacrifice target, got {other:?}"),
