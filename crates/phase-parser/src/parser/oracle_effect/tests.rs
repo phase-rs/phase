@@ -775,7 +775,7 @@ fn goat_post_extraction_body_anchors_each_other_player_scope() {
 
 /// CR 102.3 + CR 119.3 + CR 608.2c: "each other player" means every player
 /// except the controller (teammates included in team games). This is distinct
-/// from "each opponent" which excludes teammates per CR 102.2.
+/// from "each opponent", which excludes teammates per CR 102.3.
 #[test]
 fn each_other_player_scopes_to_all_except_controller() {
     let def = parse_effect_chain("each other player loses 1 life", AbilityKind::Spell);
