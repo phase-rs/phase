@@ -4778,6 +4778,15 @@ impl DistributionCoverage {
     }
 }
 
+/// The total of a submitted division's portions, or `None` if it exceeds
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
+/// a crafted portion cannot wrap the total onto the required amount in a
+/// build without overflow checks.
+pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    amounts.into_iter().try_fold(0u32, u32::checked_add)
+}
+
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
 /// division, shared by both `DistributionScope`s. Each entry names a distinct
 /// legal recipient and receives at least one, the portions sum to the whole
@@ -4790,9 +4799,7 @@ pub(crate) fn validate_distribution(
     legal: &[TargetRef],
     coverage: DistributionCoverage,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let actual_total = distribution
-        .iter()
-        .try_fold(0u32, |sum, (_, amount)| sum.checked_add(*amount))
+    let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
     if actual_total != total {
         return Err(EffectError::InvalidParam(format!(
@@ -8579,6 +8586,7 @@ pub(crate) fn filter_selects_players(filter: &TargetFilter) -> bool {
         // objects a choice was recorded for (or, per object, the player it was
         // recorded with); the handler that acts on those objects reads it. It
         // is a context reference, not a declared player role.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -29815,6 +29823,8 @@ mod tests {
         let gone_id = ObjectId(77);
         let mut ability = make_simple_ability(vec![], ObjectId(0));
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),

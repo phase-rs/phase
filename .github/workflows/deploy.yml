@@ -417,15 +417,24 @@ jobs:
         uses: ./.github/actions/mtgjson-cache-key
 
       - name: Restore locale card-art maps
-        # Caches the OUTPUT (five small JSON maps), not the ~169 MB AllSetFiles
-        # input the generator downloads to build them. Folding that input into
-        # the `data/mtgjson` entry is not an option: that cache is saved far
-        # earlier (it is complete before this step runs) and GitHub caches are
-        # immutable, so a later hit could never contain it — and the extracted
-        # set files would add ~1 GB to an entry shared with release.yml.
+        # Caches the generator's intermediate — the seven oracle-stamped whole
+        # maps and the fallback marker in data/scryfall-locale-images (the
+        # generator's MAP_DIR) — not the ~169 MB AllSetFiles input it downloads
+        # to build them, and not the published per-oracle shards, which the
+        # generator re-projects from the maps in seconds on a hit. Folding that
+        # input into the `data/mtgjson` entry is not an
+        # option: that cache is saved far earlier (it is complete before this
+        # step runs) and GitHub caches are immutable, so a later hit could never
+        # contain it — and the extracted set files would add ~1 GB to an entry
+        # shared with release.yml.
         #
         # Same `mtgjson-` prefix as the draft-pools pair (so /clear-caches
-        # mtgjson sweeps it) and the same published-data suffix. The generator's
+        # mtgjson sweeps it) and the same published-data suffix. The hashes of
+        # the scripts that determine the output join the key: LOCALE_MAP lives
+        # in the generator, so a locale added there must rebuild, and the
+        # fallback pass stamps every entry (the shards are not cached, so the
+        # projector does not join the key); the data-version suffix alone cannot
+        # see a source change.
         # The v2 schema name prevents an old ID-only cache entry from reaching a
         # client that expects exact face URLs. The Scryfall bulk cache rolls
         # daily, so its day belongs in this output cache key too: exact face
@@ -436,17 +445,20 @@ jobs:
         id: locale-images-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: client/public/scryfall-images.v2.*.json
+          path: data/scryfall-locale-images
           key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py') }}
 
       # Separate from the Scryfall step: this reads MTGJSON set files, not the
       # Scryfall bulk exports, so it is not covered by the data/scryfall cache.
       #
-      # The generator no-ops when all five maps are already present, so a cache
-      # hit skips the AllSetFiles download entirely. It gates on the files
-      # themselves rather than `cache-hit` (same reasoning as "Generate draft
-      # pools"): a poisoned or partial entry reports a hit with nothing on disk,
-      # and regenerating on an absent file lets the cache self-heal.
+      # The generator skips or re-projects when the seven stamped maps and the
+      # marker in data/scryfall-locale-images are present, so a cache hit skips
+      # the AllSetFiles download entirely and rebuilds only the shards.
+      # It gates on the files themselves rather than `cache-hit` (same reasoning
+      # as "Generate draft pools"): a poisoned or partial entry reports a hit
+      # with nothing on disk, and an absent file regenerates on this run; a bad
+      # cached entry is not re-saved, so it persists until the key changes
+      # (daily, or with any keyed script).
       - name: Generate locale card-art maps
         run: ./scripts/gen-scryfall-locale-images.sh
 
@@ -456,7 +468,7 @@ jobs:
         if: ${{ steps.locale-images-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: client/public/scryfall-images.v2.*.json
+          path: data/scryfall-locale-images
           key: mtgjson-locale-images-v2-${{ steps.mtgjson-key.outputs.suffix }}-${{ steps.cache-keys.outputs.day }}-${{ hashFiles('scripts/gen-scryfall-locale-images.sh', 'scripts/lib/localized-image-fallback.py') }}
 
       - name: Save Scryfall bulk data
@@ -493,8 +505,9 @@ jobs:
 
       - name: Upload data to R2 (staging)
         # data-files.json is the single source of truth for every shared JSON the
-        # frontend fetches — it drives this loop, the verify step, and the dist
-        # strip in build-pages.
+        # frontend fetches — this step uploads its entries through
+        # scripts/lib/upload-data-files.sh, and it drives the verify step and
+        # the dist strip in build-pages.
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -525,25 +538,11 @@ jobs:
           brotli -q 9 -c client/public/draft-pools.json > "$BRDIR/draft-pools.br"
           npx wrangler r2 object put "phase-rs-data/staging/$DRAFT_POOLS_FILENAME" --file "$BRDIR/draft-pools.br" --remote --content-type application/json --content-encoding br --cache-control "public, max-age=31536000, immutable"
 
-          # Mutable shared JSONs. Loop over the manifest.
-          is_best_effort() {
-            case " $BEST_EFFORT_DATA_FILES " in
-              *" $1 "*) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-          while IFS= read -r f; do
-            if [ ! -f "client/public/$f" ]; then
-              if is_best_effort "$f"; then
-                echo "::warning::Best-effort data file client/public/$f was not generated; skipping upload"
-                continue
-              fi
-              echo "::error::Expected data file client/public/$f was not generated"
-              exit 1
-            fi
-            brotli -q 9 -c "client/public/$f" > "$BRDIR/$f.br"
-            npx wrangler r2 object put "phase-rs-data/staging/$f" --file "$BRDIR/$f.br" --remote --content-type application/json --content-encoding br --cache-control "public, max-age=60, must-revalidate"
-          done < <(jq -r '.[]' data-files.json)
+          # Mutable shared JSONs: every manifest entry, uploaded bounded-parallel
+          # by the helper release.yml also calls (see its header for the time
+          # budget and fail-closed contract). The two `npx wrangler` puts above
+          # run first, so npx's cache is populated before the parallel puts.
+          bash scripts/lib/upload-data-files.sh data-files.json client/public "phase-rs-data/staging" "$BRDIR" npx wrangler
 
           # Badges are not in the manifest and their consumer is unaudited here;
           # left uncompressed (tiny files) to keep this change scoped.
@@ -783,7 +782,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry-1.outputs.page_url || steps.deploy-retry-2.outputs.page_url || steps.deploy-retry-3.outputs.page_url }}
     outputs:
       pages_artifact_id: ${{ steps.upload-pages.outputs.artifact_id }}
     steps:
@@ -926,8 +925,49 @@ jobs:
         with:
           path: client/dist
 
+      # deploy-pages looks up the artifact by listing this run's artifacts once,
+      # with no retry (true through v5.0.1), and that listing can lag a just-
+      # finalized upload by seconds to about a minute. On 2026-12-08 and
+      # 2026-12-09 it ran ~250 ms after the upload, listed every artifact but
+      # github-pages, and failed the staging deploy. Polling the REST API first
+      # does not help: it shows the artifact while the runtime listing that
+      # deploy-pages reads still does not. Retry only the deploy, after a pause
+      # (an immediate retry reads the same stale listing), never the upload: a
+      # second upload fails the lookup with two github-pages artifacts.
+      # Upstream: https://github.com/actions/deploy-pages/issues/451. Remove the
+      # retries once https://github.com/actions/deploy-pages/pull/455 ships.
       - name: Deploy to GitHub Pages
         id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 1
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 5
+
+      - name: Deploy to GitHub Pages (retry 1)
+        id: deploy-retry-1
+        if: steps.deploy.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 2
+        if: steps.deploy-retry-1.outcome == 'failure'
+        run: sleep 20
+
+      - name: Deploy to GitHub Pages (retry 2)
+        id: deploy-retry-2
+        if: steps.deploy-retry-1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Pause before deploy retry 3
+        if: steps.deploy-retry-2.outcome == 'failure'
+        run: sleep 60
+
+      - name: Deploy to GitHub Pages (retry 3)
+        id: deploy-retry-3
+        if: steps.deploy-retry-2.outcome == 'failure'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
 
   # ── Preview web image (needs the deployed Pages bundle) ────────────────────

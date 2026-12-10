@@ -125,6 +125,13 @@ const SWEEP_MULTIPLIER = 1 + Math.exp(
   / Math.sqrt(4 * PERMANENT_SPRING.stiffness * PERMANENT_SPRING.mass - PERMANENT_SPRING.damping ** 2),
 );
 
+/** Keep the edge tween inside the spring sweep already reserved by the rows.
+ * The same angular bound also covers independently rotating attachments.
+ */
+export function permanentTapOvershoot(angle: number): number {
+  return Math.min(5, angle * (SWEEP_MULTIPLIER - 1));
+}
+
 /** Extremal vertical projection of a rightward attachment-center offset.
  * Untap overshoots past zero; deep trees can also sweep past 180 degrees.
  */

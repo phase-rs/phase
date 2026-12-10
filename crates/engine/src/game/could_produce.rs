@@ -10,10 +10,12 @@
 //!
 //! Every reader of that phrase goes through here: the cost referent of
 //! Squandered Resources ("the sacrificed land could produce"), the Reflecting
-//! Pool class ("a land you control could produce", mana *types*) and the Exotic
-//! Orchard class ("a land an opponent controls could produce", mana *colors* —
-//! per the Orchard / Fellwar Stone rulings, never colorless). The module owns
-//! four decisions:
+//! Pool / Plaza of Harmony class ("a land / Gate you control could produce",
+//! mana *types*) and the Exotic Orchard / Gond Gate / Harvester Druid / Star
+//! Compass class ("a land an opponent controls / a Gate you control / a land
+//! you control / a basic land you control could produce", mana *colors* — per
+//! the Orchard / Fellwar Stone / Star Compass rulings, never colorless). The
+//! module owns four decisions:
 //!
 //! - **Which mana instructions would run** ([`hypothetical_productions`]). Every
 //!   ability in the permanent's layered `abilities` is read — tap or not, mana
@@ -130,34 +132,24 @@ use crate::types::card_type::CoreType;
 use crate::types::events::ManaTapState;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
-use crate::types::mana::{ManaColor, ManaType, ManaTypeSet};
+use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaType, ManaTypeSet};
 use crate::types::player::PlayerId;
-
-/// CR 106.1b vs CR 105.1: whether a clause asks for mana *types* (Reflecting
-/// Pool, Squandered Resources — colorless included) or mana *colors* (Exotic
-/// Orchard, Fellwar Stone — colorless excluded, per their rulings).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CouldProduceMeasure {
-    Types,
-    Colors,
-}
 
 /// Which permanents a could-produce clause surveys. Resolved to concrete ids
 /// once per solve: membership never depends on what anything could produce, so
 /// it is fixed during the fixed-point iteration.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum CouldProducePopulation<'a> {
-    /// "a land you control" etc. — `land_filter` evaluated with a
-    /// `FilterContext` anchored to the clause's controller and source
-    /// (CR 109.5), over the battlefield.
+    /// "a land you control", "a basic land you control", "a Gate you
+    /// control", "a land an opponent controls" — `land_filter` evaluated with
+    /// a `FilterContext` anchored to the clause's controller and source
+    /// (CR 109.5), over the battlefield's lands. CR 702.26b: a phased-out
+    /// land is excluded by `matches_target_filter`.
     Matching {
         land_filter: &'a TargetFilter,
         controller: PlayerId,
         source: ObjectId,
     },
-    /// "a land an opponent controls" — lands on the battlefield controlled by an
-    /// opponent of `controller`.
-    OpponentLands { controller: PlayerId },
     /// CR 608.2k + CR 602.2b + CR 601.2h: a not-yet-paid cost referent ("the
     /// sacrificed land") ranges over the cost's legal choices —
     /// `mana_abilities::sacrifice_cost_choice`, the same candidate authority the
@@ -174,8 +166,8 @@ enum ProductionReading {
     /// An option set independent of other permanents, already read for the
     /// hypothetical resolving node that carries it ([`production_reading`]).
     Direct(Vec<ManaType>),
-    /// An option set that IS a could-produce census (`AnyTypeProduceableBy`,
-    /// `OpponentLandColors`), over a population fixed when it was read.
+    /// An option set that IS a could-produce census (`AnyProduceableBy`), over
+    /// a population fixed when it was read.
     Referential {
         population: Vec<ObjectId>,
         measure: CouldProduceMeasure,
@@ -220,11 +212,13 @@ pub(crate) fn census(
     let union = members.iter().fold(ManaTypeSet::EMPTY, |union, member| {
         union.union(solution.set_of(*member))
     });
-    project(union, measure).iter().collect()
+    measure.project(union).iter().collect()
 }
 
-/// CR 106.7 + CR 608.2k + CR 608.2h: the option set of an "any type that
-/// [`land_filter`] could produce" clause of `source`, controlled by `controller`.
+/// CR 106.7 + CR 105.1 + CR 608.2k + CR 608.2h: the option set of an "any
+/// type / color that [`land_filter`] could produce" clause of `source`,
+/// controlled by `controller`, projected by `measure` (a *colors* clause never
+/// offers colorless).
 ///
 /// The cost-referent form ("the sacrificed land") names no population: its
 /// answer is the referent's could-produce set as it last existed, captured into
@@ -234,8 +228,9 @@ pub(crate) fn census(
 /// resolving ability (source enumeration, display) there is no referent yet, so
 /// no option set (CR 106.5). Every other filter is a census of the matching
 /// lands.
-pub(crate) fn types_for_clause(
+pub(crate) fn options_for_clause(
     state: &GameState,
+    measure: CouldProduceMeasure,
     land_filter: &TargetFilter,
     controller: PlayerId,
     source: ObjectId,
@@ -244,7 +239,19 @@ pub(crate) fn types_for_clause(
     match land_filter {
         TargetFilter::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
-            .map(|snapshot| snapshot.lki.produceable_mana_types.clone())
+            .map(|snapshot| {
+                measure
+                    .project(
+                        snapshot
+                            .lki
+                            .produceable_mana_types
+                            .iter()
+                            .copied()
+                            .collect(),
+                    )
+                    .iter()
+                    .collect()
+            })
             .unwrap_or_default(),
         _ => census(
             state,
@@ -253,17 +260,8 @@ pub(crate) fn types_for_clause(
                 controller,
                 source,
             },
-            CouldProduceMeasure::Types,
+            measure,
         ),
-    }
-}
-
-/// CR 105.1 + the Orchard / Fellwar Stone ruling: a *colors* clause never
-/// offers colorless, even when a surveyed land could produce it.
-fn project(types: ManaTypeSet, measure: CouldProduceMeasure) -> ManaTypeSet {
-    match measure {
-        CouldProduceMeasure::Types => types,
-        CouldProduceMeasure::Colors => types.colors(),
     }
 }
 
@@ -291,23 +289,6 @@ fn population_members(state: &GameState, population: CouldProducePopulation<'_>)
                     });
                     is_land
                         && matches_target_filter(state, *object_id, land_filter, &filter_context)
-                })
-                .collect()
-        }
-        CouldProducePopulation::OpponentLands { controller } => {
-            let opponents = super::players::opponents(state, controller);
-            // CR 702.26b + CR 702.26d: a phased-out land stays on the battlefield
-            // under its controller but is treated as though it doesn't exist, so
-            // it anchors nothing. The `Matching` arm gets this from
-            // `matches_target_filter`; this arm reads the phased-in list.
-            state
-                .battlefield_phased_in_ids()
-                .into_iter()
-                .filter(|object_id| {
-                    state.objects.get(object_id).is_some_and(|object| {
-                        opponents.contains(&object.controller)
-                            && object.card_types.core_types.contains(&CoreType::Land)
-                    })
                 })
                 .collect()
         }
@@ -449,7 +430,7 @@ fn solve(state: &GameState, roots: &[ObjectId]) -> Solution {
                     .fold(ManaTypeSet::EMPTY, |union, member| {
                         union.union(sets[*member])
                     });
-                for mana_type in project(union, read.measure).iter() {
+                for mana_type in read.measure.project(union).iter() {
                     next = next.union(produced_types(
                         node.object_id,
                         read.controller,
@@ -1422,7 +1403,8 @@ fn production_reading(
         // choices of `cost_owner`'s cost. For a triggered ability that is its
         // execute definition's own cost, so the population is empty unless that
         // definition carries a sacrifice cost.
-        ManaProduction::AnyTypeProduceableBy {
+        ManaProduction::AnyProduceableBy {
+            measure,
             land_filter: TargetFilter::CostPaidObject,
             ..
         } => ProductionReading::Referential {
@@ -1434,29 +1416,22 @@ fn production_reading(
                     ability: frame.cost_owner,
                 },
             ),
-            measure: CouldProduceMeasure::Types,
+            measure: *measure,
         },
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-            ProductionReading::Referential {
-                population: population_members(
-                    state,
-                    CouldProducePopulation::Matching {
-                        land_filter,
-                        controller: node.controller,
-                        source: node.source_id,
-                    },
-                ),
-                measure: CouldProduceMeasure::Types,
-            }
-        }
-        ManaProduction::OpponentLandColors { .. } => ProductionReading::Referential {
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => ProductionReading::Referential {
             population: population_members(
                 state,
-                CouldProducePopulation::OpponentLands {
+                CouldProducePopulation::Matching {
+                    land_filter,
                     controller: node.controller,
+                    source: node.source_id,
                 },
             ),
-            measure: CouldProduceMeasure::Colors,
+            measure: *measure,
         },
         // CR 202.2c + CR 106.5: the colors of the object `scope` binds, read by
         // the runtime resolver against the node's targets. An object no earlier
@@ -1617,14 +1592,19 @@ mod tests {
     }
 
     fn reflecting_pool_production(land_filter: TargetFilter) -> ManaProduction {
-        ManaProduction::AnyTypeProduceableBy {
+        ManaProduction::AnyProduceableBy {
             count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Types,
             land_filter,
         }
     }
 
     fn lands_you_control() -> TargetFilter {
         TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You))
+    }
+
+    fn lands_an_opponent_controls() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent))
     }
 
     fn add_object(
@@ -1836,8 +1816,10 @@ mod tests {
             &mut state,
             P0_ID,
             "Exotic Orchard",
-            vec![tap_mana_ability(ManaProduction::OpponentLandColors {
+            vec![tap_mana_ability(ManaProduction::AnyProduceableBy {
                 count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Colors,
+                land_filter: lands_an_opponent_controls(),
             })],
         );
         let forest = add_land(
@@ -1964,7 +1946,11 @@ mod tests {
         assert_eq!(
             census(
                 &state,
-                CouldProducePopulation::OpponentLands { controller: P0_ID },
+                CouldProducePopulation::Matching {
+                    land_filter: &lands_an_opponent_controls(),
+                    controller: P0_ID,
+                    source: dual,
+                },
                 CouldProduceMeasure::Colors,
             ),
             vec![ManaType::White, ManaType::Blue]
@@ -2769,7 +2755,11 @@ mod tests {
             assert_eq!(
                 census(
                     runner.state(),
-                    CouldProducePopulation::OpponentLands { controller: P1 },
+                    CouldProducePopulation::Matching {
+                        land_filter: &lands_an_opponent_controls(),
+                        controller: P1,
+                        source: seeker,
+                    },
                     CouldProduceMeasure::Colors,
                 ),
                 expected,

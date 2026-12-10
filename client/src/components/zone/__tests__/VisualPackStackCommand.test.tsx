@@ -38,7 +38,9 @@ vi.mock("../../../hooks/useResolvedCommandZoneDisplay.ts", () => ({
   useResolvedCommandZoneDisplay: () => imageMock.mode,
 }));
 
-vi.mock("../../../hooks/usePlayerId.ts", () => ({
+vi.mock("../../../hooks/usePlayerId.ts", async (importOriginal) => ({
+  // The command zone's glow pause reads the real semantic-actor helper.
+  waitingPlayer: (await importOriginal<typeof import("../../../hooks/usePlayerId.ts")>()).waitingPlayer,
   getPlayerId: () => 0,
   useCanActForWaitingState: () => true,
   usePlayerId: () => 0,

@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
@@ -39,6 +40,11 @@ interface GameBoardProps {
     playerId: PlayerId,
     launcher: HTMLButtonElement,
   ) => void;
+  /** The page's background layer that the table wash is painted into, so the
+   *  wash sits behind the hand, the slim bar and every control (the board row
+   *  itself stacks above the hand row). Absent — a bare board in a test or a
+   *  replay — keeps the wash inline in the board. */
+  tableWashHost?: HTMLElement | null;
 }
 
 export const GameBoard = memo(function GameBoard({
@@ -47,6 +53,7 @@ export const GameBoard = memo(function GameBoard({
   playerHud,
   onKickPlayer,
   onViewZone = () => {},
+  tableWashHost = null,
 }: GameBoardProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -191,6 +198,7 @@ export const GameBoard = memo(function GameBoard({
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
+        showActivationRings: stateDisplay.priorityPauseLit,
         undoableTapObjectIds,
         validAttackerIds,
         validTargetObjectIds,
@@ -205,11 +213,12 @@ export const GameBoard = memo(function GameBoard({
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
+      showActivationRings: stateDisplay.priorityPauseLit,
       undoableTapObjectIds,
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, waitingFor]);
+  }, [canActForWaitingState, gameState, legalActionsByObject, stateDisplay.priorityPauseLit, waitingFor]);
 
   if (!gameState) {
     return (
@@ -224,19 +233,26 @@ export const GameBoard = memo(function GameBoard({
   // 3+ player game into the 1v1 inline-pill layout and cram the multi-tab
   // OpponentHud rail into PlayerArea's small `hud` slot.
   const is1v1 = isOneOnOne(gameState);
+  // The table wash shows who the game is waiting on. It is decoration only, and
+  // an ordinary priority window waits for the shared pause. When the page hands
+  // over its backdrop it is painted there, behind the hand row and the docked
+  // bar; a bare board (tests, replay) keeps it inline.
+  const tableWash = (
+    // Clipped to the board at the top and sides only: the wash fades out a little
+    // below the board's bottom edge, under the hand.
+    <div aria-hidden className="pointer-events-none absolute inset-0 z-0 [clip-path:inset(0_0_-120px_0)]">
+      <StateLight
+        act={stateDisplay.act}
+        side={stateDisplay.light.side}
+        tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
+      />
+    </div>
+  );
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* The table wash shows who the game is waiting on. It is decoration
-            only, and an ordinary priority window waits for the shared pause. */}
-        <div aria-hidden className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-          <StateLight
-            act={stateDisplay.act}
-            side={stateDisplay.light.side}
-            tone={stateDisplay.priorityPauseLit && stateDisplay.act !== "none" ? stateDisplay.light.tone : null}
-          />
-        </div>
+        {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
         {/* Opponent area */}
@@ -257,20 +273,22 @@ export const GameBoard = memo(function GameBoard({
           )
         ) : splitBoardActive ? (
           <div
-            className="flex min-h-0 basis-[60%] flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            // Dense split columns keep the unscaled header height so wrapped creature rows fit.
             style={{ "--split-chrome-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
           >
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
+                data-split-seats
                 data-dense-split={opponents.length > 3 ? "" : undefined}
-                // Dense split columns retain main's header/rail height rather
-                // than consume wrapped creature rows. Column count is sizing
-                // input, independent of measured cards: no feedback loop.
                 style={{
                   gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
-                  "--split-chrome-scale": opponents.length > 3 ? 1 : "var(--screen-scale)",
-                } as React.CSSProperties}
+                  // One explicit full-height row: an implicit auto row relies on
+                  // `align-content` stretching to fill the band, which leaves empty
+                  // bands above and below the panes at large viewports.
+                  gridTemplateRows: "minmax(0, 1fr)",
+                }}
               >
                 {opponents.map((opponentId) => (
                   <OpponentSeatPane
@@ -292,7 +310,13 @@ export const GameBoard = memo(function GameBoard({
             )}
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div
+            data-focused-opponent=""
+            className="relative flex min-h-0 flex-1 flex-col"
+            // A basis of twice the tabs' extra height buys the opponent exactly the
+            // height after the split that a larger nameplate would have taken.
+            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+          >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —
                 repositioning it stores under the "multiplayer" slot, distinct

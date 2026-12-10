@@ -2,6 +2,7 @@ import type {
   AutoPassMode,
   GameState,
   PlayerId,
+  TurnOwner,
   WaitingFor,
 } from "../adapter/types.ts";
 import { waitingPlayer } from "../hooks/usePlayerId.ts";
@@ -290,6 +291,18 @@ export interface StateDisplay {
   autoPass: AutoPassKind;
   spectating: boolean;
   /**
+   * Whose turn it is, resolved once against the rendered perspective.
+   * `"beforeGame"` is no published turn view: the pregame procedure (CR 103.5,
+   * CR 103.8), or a payload that carries none. `"none"` is a published view with
+   * no owner, a turn whose active player left (CR 800.4j).
+   */
+  turn: "beforeGame" | "none" | "mine" | "theirs";
+  turnTone: "emerald" | "rose" | "neutral";
+  /** CR 805.4a: the engine-published turn owner, or `null` when none is published. */
+  turnOwner: TurnOwner | null;
+  /** Every seat the engine says shares the turn; a singleton when individual. */
+  turnSeats: PlayerId[];
+  /**
    * The seat whose ordinary priority window the shared pause measures, or
    * `null` when the pending prompt is not such a window. Independent of how
    * that window is presented: arming a local auto-pass recolours the light to
@@ -369,6 +382,7 @@ export function stateDisplayFor({
     && canActLocal
     && waitingFor?.type === "Priority";
   const autoKind = spectating || passTurnHeld ? "none" : autoPassKind(autoPass);
+  const turnDisplay = turnDisplayFor(gameState, perspective, spectating);
   // The engine's published bindings name every unpassed owner on a shared-team
   // priority window; `waitingFor` names only the parked representative. Prefer
   // the live authority whenever it published one.
@@ -478,6 +492,7 @@ export function stateDisplayFor({
     light,
     autoPass: autoKind,
     spectating,
+    ...turnDisplay,
     // The underlying wait, not the presentation: an armed auto-pass changes
     // `light` but leaves the seat the table is waiting on.
     prioritySeat: priorityWaitSeat(waitingFor),
@@ -485,6 +500,49 @@ export function stateDisplayFor({
     priorityPauseLit: true,
     mine,
   };
+}
+
+type TurnDisplay = Pick<StateDisplay, "turn" | "turnTone" | "turnOwner" | "turnSeats">;
+
+/**
+ * Whose turn it is, from the engine's published `derived.turn` (CR 805.4a) and
+ * the rendered perspective. With no view, or a view with no owner, no seat is
+ * marked: the client never names a turn from `active_player`.
+ */
+function turnDisplayFor(
+  gameState: GameState | null,
+  perspective: PlayerId,
+  spectating: boolean,
+): TurnDisplay {
+  const view = gameState?.derived?.turn;
+  const turnOwner = view?.owner ?? null;
+  if (turnOwner === null) {
+    return { turn: view ? "none" : "beforeGame", turnTone: "neutral", turnOwner, turnSeats: [] };
+  }
+  const turnSeats = turnOwner.type === "Team" ? turnOwner.data : [turnOwner.data];
+  const mine = !spectating && turnSeats.includes(perspective);
+  return {
+    turn: mine ? "mine" : "theirs",
+    turnTone: mine ? "emerald" : "rose",
+    turnOwner,
+    turnSeats,
+  };
+}
+
+/**
+ * The turn mark one seat's plate carries, or `null` when the seat does not own
+ * the turn. CR 805.4a: every seat of a shared turn carries it (both teammates),
+ * and a teammate's turn reads emerald like the viewer's own; an opponent's is
+ * rose. A spectator has no side, so the bottom seat is emerald and every other
+ * seat rose.
+ */
+export function seatTurnTone(
+  display: Pick<StateDisplay, "turn" | "turnSeats" | "spectating" | "perspective">,
+  seat: PlayerId,
+): "emerald" | "rose" | null {
+  if (!display.turnSeats.includes(seat)) return null;
+  if (display.spectating) return seat === display.perspective ? "emerald" : "rose";
+  return display.turn === "mine" ? "emerald" : "rose";
 }
 
 /**

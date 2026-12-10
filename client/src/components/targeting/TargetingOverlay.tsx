@@ -20,7 +20,7 @@ import {
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
 import { renderDescription } from "../../utils/description.ts";
-import type { GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
+import type { CopyRetargetKeepLabel, GameEvent, GameObject, TargetChoiceKind, TargetObjectCategory } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
 
@@ -118,6 +118,12 @@ export const TARGET_NOUN_SLUG: Record<TargetObjectCategory, TargetNounSlug> = {
   Object: "target",
 };
 
+const COPY_RETARGET_KEEP_LABEL_KEY = {
+  Remaining: "targeting.keepRemainingCopyTargets",
+  CurrentAndContinue: "targeting.keepCurrentTargetAndContinue",
+  Current: "targeting.keepCurrentTarget",
+} as const satisfies Record<CopyRetargetKeepLabel, string>;
+
 /**
  * Where the board-choice buttons go: this overlay is portaled over the whole
  * window, but they belong over the board column (a docked log narrows it) and
@@ -178,6 +184,7 @@ export function TargetingOverlay({
   const stack = useGameStore((s) => s.gameState?.stack);
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
   const targetKind = useGameStore((s) => s.gameState?.derived?.current_target_kind);
+  const copyRetargetKeepControls = useGameStore((s) => s.gameState?.derived?.copy_retarget_keep_controls);
   const legalActions = useGameStore((s) => s.legalActions);
   const allowsCancelCast = useGameStore((s) => s.gameState?.allows_cancel_cast);
   const selectedCardIds = useUiStore((s) => s.selectedCardIds);
@@ -186,11 +193,6 @@ export function TargetingOverlay({
   const isTargetSelection = waitingFor?.type === "TargetSelection" || waitingFor?.type === "TriggerTargetSelection";
   const isCopyTargetChoice = waitingFor?.type === "CopyTargetChoice";
   const isCopyRetarget = waitingFor?.type === "CopyRetarget";
-  // CR 707.10c: both keep permissions are engine-derived (keeping still has a
-  // legal completion); the overlay only renders them.
-  const canKeepCurrentTargets = isCopyRetarget && waitingFor.data.can_keep_rest === true;
-  const canKeepCurrentTarget = isCopyRetarget
-    && waitingFor.data.target_slots[waitingFor.data.current_slot ?? 0]?.can_keep === true;
   const isExploreChoice = waitingFor?.type === "ExploreChoice";
   const isEquipTarget = waitingFor?.type === "EquipTarget";
   // CR 701.36a: Populate — choose a creature token you control to copy.
@@ -870,31 +872,19 @@ export function TargetingOverlay({
               {boardChoiceSkipLabel(boardChoice, t)}
             </button>
           )}
-          {canKeepCurrentTargets && (
+          {isCopyRetarget && copyRetargetKeepControls?.map((control) => (
             <button
-              onClick={() =>
-                dispatch({
-                  type: "KeepAllCopyTargets",
-                })
-              }
-              className="pointer-events-auto rounded-lg bg-emerald-700 px-6 py-2 font-semibold text-white shadow-lg transition hover:bg-emerald-600"
+              key={control.label}
+              onClick={() => dispatch(control.action)}
+              className={`pointer-events-auto rounded-lg px-6 py-2 font-semibold text-white shadow-lg transition ${
+                control.action.type === "KeepAllCopyTargets"
+                  ? "bg-emerald-700 hover:bg-emerald-600"
+                  : "bg-emerald-800 hover:bg-emerald-700"
+              }`}
             >
-              {t("targeting.keepCurrentTargets")}
+              {t(COPY_RETARGET_KEEP_LABEL_KEY[control.label])}
             </button>
-          )}
-          {canKeepCurrentTarget && (
-            <button
-              onClick={() =>
-                dispatch({
-                  type: "ChooseTarget",
-                  data: { target: null },
-                })
-              }
-              className="pointer-events-auto rounded-lg bg-emerald-800 px-6 py-2 font-semibold text-white shadow-lg transition hover:bg-emerald-700"
-            >
-              {t("targeting.keepCurrentTarget")}
-            </button>
-          )}
+          ))}
           {(isOptionalCurrentSlot || canSkipObjectChoice) && (
             <button
               onClick={handleSkip}

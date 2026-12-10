@@ -502,11 +502,12 @@
     "creaturesLeft_one": "{{count}} creature left",
     "creaturesLeft_few": "{{count}} creatures left",
     "creaturesLeft_many": "{{count}} creatures left",
-    "creaturesLeft_other": "{{count}} creatures left"
+    "creaturesLeft_other": "{{count}} creatures left",
+    "surplus": "{{life}} life, {{surplus}} above the starting total"
   },
   "phaseStop": {
     "untapLabel": "Untap step",
-    "untapDescription": "Your tapped permanents untap here.",
+    "untapDescription": "Your permanents untap. No player receives priority.",
     "upkeepLabel": "Upkeep step",
     "upkeepDescription": "Upkeep triggers and recurring costs happen here.",
     "drawLabel": "Draw step",
@@ -528,7 +529,7 @@
     "endLabel": "End step",
     "endDescription": "End-step triggers and end-of-turn actions happen here.",
     "cleanupLabel": "Cleanup step",
-    "cleanupDescription": "Damage wears off and maximum hand size is checked.",
+    "cleanupDescription": "Stop only if a trigger or state-based action gives players priority during cleanup.",
     "tooltipStopSet": "Stop set: click to remove this auto-pass stop.",
     "tooltipNoStop": "No stop set: click to pause auto-pass here.",
     "scopeAllTurns": "Stops on every turn.",
@@ -1009,8 +1010,9 @@
     "confirmTap": "Confirm Tap ({{selected}}/{{count}})",
     "confirmSacrifice": "Sacrifice ({{selected}}/{{count}})",
     "skipSacrifice": "Skip Sacrifice",
-    "keepCurrentTargets": "Keep Current Targets",
+    "keepRemainingCopyTargets": "Keep All Remaining Targets",
     "keepCurrentTarget": "Keep This Target",
+    "keepCurrentTargetAndContinue": "Keep This Target and Continue",
     "skip": "Skip",
     "opponentChoice": "(opponent's choice)"
   },
@@ -3184,7 +3186,6 @@
     "more": "+{{n}} more"
   },
   "priorityControl": {
-    "info": "What the priority modes do",
     "label": "Priority control",
     "FullControl": "Full control",
     "Standard": "Normal",
@@ -3195,6 +3196,24 @@
       "Standard": "Stops when you can act and at your phase stops.",
       "SkipLowUseWindows": "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
       "AutoPass": "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Bar details",
+    "moreAria": "Show more bar details"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Before turn 1",
+      "named": "{{player}}'s turn",
+      "noOwner": "Turn continues (no active player)",
+      "teamNamed": "{{team}}'s turn",
+      "theirs": "Opponent's turn",
+      "yourTeam": "Your team's turn",
+      "yours": "Your turn"
+    },
+    "status": {
+      "openingHands": "Opening hands"
     }
   }
 }

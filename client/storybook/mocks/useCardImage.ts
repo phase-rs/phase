@@ -87,6 +87,3 @@ export const useCardBackImage: typeof RealModule.useCardBackImage = () => {
   const src = useContext(StoryCardBack);
   return { src, isLoading: false, source: src === null ? null : { kind: "remote", src } };
 };
-
-/** Localised art is a preference-store concern the catalog does not exercise. */
-export const useLocaleArt: typeof RealModule.useLocaleArt = () => "en";
