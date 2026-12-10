@@ -148,8 +148,8 @@ const pressable = (page: Page, selector: string) =>
 
 async function expectTouchSized(page: Page, selector: string) {
   const size = await pressable(page, selector);
-  expect(size.width, `${selector} width`).toBeGreaterThanOrEqual(44);
-  expect(size.height, `${selector} height`).toBeGreaterThanOrEqual(44);
+  expect(size.width).toBeGreaterThanOrEqual(44);
+  expect(size.height).toBeGreaterThanOrEqual(44);
 }
 
 test.describe("iPad landscape, touch targets", () => {
@@ -185,6 +185,7 @@ test.describe("iPad portrait, touch targets", () => {
     const dialog = '[role="dialog"]';
     // The drawer slides up: measure the controls once they have stopped moving.
     const earlier = page.locator(`${dialog} button[aria-label="Move Forest earlier"]`);
+    await expect(earlier).toBeVisible();
     let last = "";
     await expect.poll(async () => {
       const box = JSON.stringify(await earlier.boundingBox());
