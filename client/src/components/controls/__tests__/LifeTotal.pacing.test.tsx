@@ -125,7 +125,7 @@ function playCombatBatch(
   events: GameEvent[],
   newLife: number,
   source: "rendered" | "missing" = "rendered",
-  { frameMs = 1, spectator = false, hud = false } = {},
+  { frameMs = 1, spectator = false } = {},
 ) {
   // Keep the DOM slam's frame clock separate from the step timeout clock.
   vi.spyOn(performance, "now").mockImplementation(() => Date.now());
@@ -148,9 +148,7 @@ function playCombatBatch(
       <div key={object.id} data-object-id={object.id} data-testid={`strike-${object.id}`} />,
     )}
     <AnimationOverlay containerRef={{ current: null }} />
-    {hud
-      ? <div data-player-hud={0}><LifeTotal playerId={0} pop /></div>
-      : <LifeTotal playerId={0} />}
+    <LifeTotal playerId={0} />
     {spectator && <LifeTotal playerId={2} />}
   </>);
   let playback!: Promise<void>;
@@ -159,7 +157,7 @@ function playCombatBatch(
   return { steps, playback };
 }
 
-function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1, hud = false) {
+function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1) {
   // Phantom Monster is a 3/3 Illusion with printed text "Flying".
   const attacker = gameObjectFactory.withId(11).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
@@ -174,13 +172,13 @@ function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1,
     { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[11, 3]], total_damage: 3 } },
   ];
   return {
-    ...playCombatBatch([attacker], events, 17, source, { frameMs, hud }),
+    ...playCombatBatch([attacker], events, 17, source, { frameMs }),
     impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs,
   };
 }
 
 /** Two unblocked Phantom Monsters (3/3, "Flying") hit the local seat, 20 to 14. */
-function playTwoMonsters(frameMs: number, hud = false) {
+function playTwoMonsters(frameMs: number) {
   const monsters = [11, 13].map((id) => gameObjectFactory.withId(id).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
       keywords: ["Flying"], base_keywords: ["Flying"], card_types: { subtypes: ["Illusion"] },
@@ -194,7 +192,7 @@ function playTwoMonsters(frameMs: number, hud = false) {
       player_id: 0, source_amounts: [[11, 3], [13, 3]], total_damage: 6,
     } },
   ];
-  return playCombatBatch(monsters, events, 14, "rendered", { frameMs, spectator: true, hud });
+  return playCombatBatch(monsters, events, 14, "rendered", { frameMs, spectator: true });
 }
 
 describe("LifeTotal effects pacing", () => {
@@ -589,6 +587,18 @@ describe("LifeTotal effects pacing", () => {
     expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
   });
 
+  it("keeps a landed flash's fade at its landing pace when the effects slider moves", () => {
+    usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0.5 } });
+    render(<LifeTotal playerId={0} />);
+    lifeChange();
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 2 },
+    }));
+    act(() => vi.advanceTimersByTime(201));
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+    expect(lifeTotal().style.transitionDuration).toBe("200ms");
+  });
+
   it("cuts a flash already fading out when Effects becomes 0", () => {
     render(<LifeTotal playerId={0} />);
     lifeChange();
@@ -696,84 +706,25 @@ describe("LifeTotal effects pacing", () => {
     await playback;
   });
 
-  describe("the HUD readout's floating amount", () => {
-    const pops = () => [...document.querySelectorAll<HTMLElement>("[data-testid=life-pop]")];
-    const floats = (amount: string) => screen.queryAllByText(amount).length;
-    const firstContact = Math.ceil(COMBAT_STRIKE_BANDS.medium.flightMs / 16) * 16;
+  it("brings back no old flash when Effects goes 2, 0, 2 around the second contact", async () => {
+    const setEffects = (effects: number) => act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects, combat: 0.1 },
+    }));
+    setEffects(1);
+    const { playback } = playTwoMonsters(16);
+    setEffects(2); // after the batch is timed, so the second contact falls inside the first flash
+    act(() => vi.advanceTimersByTime(Math.ceil(COMBAT_STRIKE_BANDS.medium.flightMs / 16) * 16));
+    expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
 
-    it.each([
-      { effects: 0.5, duration: "450ms" },
-      { effects: 1, duration: "900ms" },
-      { effects: 2, duration: "1800ms" },
-    ])("rises for its scaled duration at Effects $effects, with no second number", async ({ effects, duration }) => {
-      usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects } });
-      const { playback } = playTwoMonsters(16, true);
-      act(() => vi.advanceTimersByTime(firstContact));
-      expect(pops().map((pop) => pop.dataset.pop)).toEqual(["-3"]);
-      expect(pops()[0].style.animationDuration).toBe(duration);
-      expect(floats("-3")).toBe(0);
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      await playback;
-    });
-
-    const expectStillAmount = (amount: string) => {
-      expect(pops().map((pop) => [pop.dataset.pop, pop.style.animationName, pop.style.opacity]))
-        .toEqual([[amount, "none", "1"]]);
-      // Beside the total, not over it.
-      expect([pops()[0].style.left, pops()[0].style.right]).toEqual(["100%", "auto"]);
-      expect(floats(amount)).toBe(0);
-    };
-
-    it("shows a combat hit's amount once and still at Effects 0, for 900 ms", async () => {
-      usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
-      const { playback } = playCombatHit("rendered", 16, true);
-      act(() => vi.advanceTimersByTime(firstContact));
-      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(false);
-      expectStillAmount("-3");
-      act(() => vi.advanceTimersByTime(899));
-      expectStillAmount("-3");
-      act(() => vi.advanceTimersByTime(1));
-      expect(pops()).toEqual([]);
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      await playback;
-    });
-
-    it("shows Healing Salve's gain once and still at Effects 0", async () => {
-      usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
-      // Healing Salve: "Choose one — • Target player gains 3 life. • ..."
-      const { playback } = playCombatBatch([], [
-        { type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: { total: 23 } } },
-      ], 23, "missing", { hud: true });
-      expectStillAmount("+3");
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      await playback;
-      expect(pops()).toEqual([]);
-      expect(lifeTotal("23").classList.contains("bg-green-500/30")).toBe(false);
-    });
-
-    it("brings back neither an old flash nor an old amount when Effects goes 2, 0, 2 around the second contact", async () => {
-      const setEffects = (effects: number) => act(() => usePreferencesStore.setState({
-        pacingMultipliers: { ...preferences.pacingMultipliers, effects, combat: 0.1 },
-      }));
-      setEffects(1);
-      const { playback } = playTwoMonsters(16, true);
-      setEffects(2); // after the batch is timed, so the second contact falls inside the first flash
-      act(() => vi.advanceTimersByTime(firstContact));
-      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(true);
-      expect(pops()).toHaveLength(1);
-
-      setEffects(0);
-      act(() => vi.advanceTimersByTime(160)); // into the second hit's step, which then presents
-      act(() => vi.advanceTimersByTime(440));
-      // The second hit landed at Effects 0; the first flash's 800 ms are not up.
-      expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
-      expectStillAmount("-3"); // the second hit's
-      setEffects(2);
-      expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
-      expectStillAmount("-3");
-      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-      await playback;
-    });
+    setEffects(0);
+    act(() => vi.advanceTimersByTime(160)); // into the second hit's step, which then presents
+    act(() => vi.advanceTimersByTime(440));
+    // The second hit landed at Effects 0; the first flash's 800 ms are not up.
+    expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
+    setEffects(2);
+    expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await playback;
   });
 
   it("drops the next number pop but keeps its colour cue when reduced motion is enabled while mounted", () => {

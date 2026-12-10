@@ -18,11 +18,6 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
-/** How long a change amount shows on the HUD (`.life-pop`), before pace. */
-const POP_MS = 900;
-/** The amount at instant effects: beside the total, where it covers nothing. */
-const STILL_POP = { animationName: "none", opacity: 1, left: "100%", right: "auto", top: 0, marginLeft: "0.25rem" } as const;
-
 interface LifeTotalProps {
   playerId: number;
   size?: "sm" | "default" | "lg";
@@ -52,11 +47,11 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   // Mock-up `.pop`: the engine's change amount floats up from the number.
   // Display only: it is the event's own amount, never a second life total.
-  // `riseMs` is null at instant effects: the amount shows still, then goes.
-  const [pop, setPop] = useState<{ amount: number; key: number; riseMs: number | null } | null>(null);
-  const popTimerRef = useRef<number | undefined>(undefined);
+  const [pop, setPop] = useState<{ amount: number; key: number } | null>(null);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const flashTimerRef = useRef<number | undefined>(undefined);
+  // The pace the last flash landed at: its fade-out keeps it.
+  const [flashPace, setFlashPace] = useState<number | null>(null);
   const lastFlashedEffectRef = useRef<StepEffect | null>(null);
 
   const effectMultiplier = usePreferencesStore((s) => s.pacingMultipliers.effects);
@@ -68,20 +63,16 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   const effectPaceRef = useRef(effectPace);
   effectPaceRef.current = effectPace;
 
-  useEffect(() => () => {
-    clearTimeout(flashTimerRef.current);
-    clearTimeout(popTimerRef.current);
-  }, []);
+  useEffect(() => () => clearTimeout(flashTimerRef.current), []);
 
-  // Instant effects end a running flash and amount, so slowing effects again
-  // cannot bring either back.
+  // Instant effects end a running flash, so slowing effects again cannot bring
+  // it back.
   const instantEffects = effectPace <= 0;
   useEffect(() => {
     if (!instantEffects) return;
     clearTimeout(flashTimerRef.current);
-    clearTimeout(popTimerRef.current);
     setFlashColor(null);
-    setPop(null);
+    setFlashPace(null);
   }, [instantEffects]);
 
   // Engine-supplied totals are the sole authority for the displayed number —
@@ -110,17 +101,12 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
         const landedPace = effectPaceRef.current;
         if (landedPace > 0) {
           setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
+          setFlashPace(landedPace);
           clearTimeout(flashTimerRef.current);
           flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400 * landedPace);
         }
         if (popsAmount && !reducedMotion && lifeEvent.data.amount !== 0 && lifePopOwnsStep(activeStep.effects, playerId)) {
-          setPop((previous) => ({
-            amount: lifeEvent.data.amount,
-            key: (previous?.key ?? 0) + 1,
-            riseMs: landedPace > 0 ? POP_MS * landedPace : null,
-          }));
-          clearTimeout(popTimerRef.current);
-          if (landedPace <= 0) popTimerRef.current = window.setTimeout(() => setPop(null), POP_MS);
+          setPop((previous) => ({ amount: lifeEvent.data.amount, key: (previous?.key ?? 0) + 1 }));
         }
       });
     }
@@ -175,7 +161,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
         title={surplusLabel ?? title}
         aria-label={surplusLabel ?? title}
         style={{
-          transitionDuration: `${400 * effectPace}ms`,
+          transitionDuration: `${400 * (flashPace ?? effectPace)}ms`,
           // A shorter duration would not stop a fade already running.
           ...(instantEffects ? { transitionProperty: "none" } : {}),
           ...(numberColor ? { color: numberColor } : {}),
@@ -192,7 +178,6 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
           aria-hidden
           data-testid="life-pop"
           data-pop={pop.amount > 0 ? `+${pop.amount}` : String(pop.amount)}
-          style={pop.riseMs === null ? STILL_POP : { animationDuration: `${pop.riseMs}ms` }}
           className={`life-pop ${pop.amount < 0 ? "life-pop-loss" : "life-pop-gain"}`}
         />
       ) : null}
