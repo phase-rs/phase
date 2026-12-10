@@ -930,7 +930,6 @@ face = [
   { key = "hermit druid avatar", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, put a land card from your library chosen at random onto the battlefield."] },
   { key = "hero's uncle", class = "target_wrong", clauses = ["When Hero's Uncle dies, you may search your library for a legendary team-up creature, reveal it, put it into your hand, then shuffle."] },
   { key = "heroism", class = "wrong_object", clauses = ["For each attacking red creature, prevent all combat damage that would be dealt by that creature this turn unless its controller pays {2}{R}."] },
-  { key = "hex magic", class = "wrong_object", clauses = ["Exile all the cards from your hand,"] },
   { key = "hidden ancients", class = "wrong_object", clauses = ["it becomes a 5/5 Treefolk creature."] },
   { key = "hidden retreat", class = "wrong_object", clauses = ["Prevent all damage that would be dealt by target instant or sorcery spell this turn."] },
   { key = "hidden stag", class = "missing_effect", clauses = ["Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.", "Whenever you play a land, if this permanent is a creature, it becomes an enchantment."] },

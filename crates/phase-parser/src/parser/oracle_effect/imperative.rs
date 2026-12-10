@@ -82,12 +82,13 @@ use crate::types::zones::Zone;
 
 use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
-    match_mass_union_separator, parse_anaphoric_target_ref, parse_declared_damage_source_target,
-    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
-    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
-    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
-    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
+    match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
+    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
+    parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
+    parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
+    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
+    TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -14052,6 +14053,23 @@ pub(super) fn try_parse_exile_all_but_edge<'a>(
     ))
 }
 
+/// CR 400.1 + CR 406.2 + CR 608.2c: the definite article inside the mass
+/// quantifier "all the cards <from|in> <zone>" (Hex Magic and Serum Powder:
+/// "all the cards from your hand"; Mirror of Fate: "all the cards from your
+/// library"). A zone phrase directly qualifying "cards" fixes the population,
+/// so read under the rules of English the article refers back to nothing;
+/// consuming it hands the shared target grammar the same operand as the
+/// article-free "all cards <from|in> <zone>". Every other "the cards …"
+/// ("revealed this way", "exiled with ~", "from among them") is left for the
+/// target grammar's anaphor arms.
+fn parse_mass_zone_population_article(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        terminated(tag("the "), peek(parse_cards_zone_phrase_head)),
+    )
+    .parse(input)
+}
+
 pub(super) fn parse_exile_ast(
     text: &str,
     lower: &str,
@@ -14180,7 +14198,15 @@ pub(super) fn parse_exile_ast(
     }
 
     if let Some((_, rest)) = nom_on_lower(text, lower, |input| {
-        value((), alt((tag("exile all "), tag("exile each ")))).parse(input)
+        alt((
+            // CR 608.2c: "all the cards from <zone>" — see `parse_mass_zone_population_article`.
+            value(
+                (),
+                (tag("exile all "), opt(parse_mass_zone_population_article)),
+            ),
+            value((), tag("exile each ")),
+        ))
+        .parse(input)
     }) {
         let rest_lower = &lower[lower.len() - rest.len()..];
         // CR 201.2a + CR 400.1 + CR 701.13a + CR 608.2c: "exile all cards with that
@@ -33178,6 +33204,174 @@ mod tests {
             ),
             "expected ScopedPlayer ExileTop, got {each:?}"
         );
+    }
+
+    /// CR 400.1 + CR 406.2 + CR 608.2c: "exile all the cards <from|in> <zone>"
+    /// (Hex Magic, Serum Powder: "from your hand"; Mirror of Fate: "from your
+    /// library") lowers exactly as the article-free "exile all cards <from|in>
+    /// <zone>", and both name every card in the controller's zone. The article
+    /// is English usage, not a back-reference to an earlier object.
+    #[test]
+    fn exile_all_the_cards_zone_population_matches_article_free_form() {
+        for (article, article_free, zone, from) in [
+            (
+                "exile all the cards from your hand.",
+                "exile all cards from your hand.",
+                Zone::Hand,
+                true,
+            ),
+            (
+                "exile all the cards in your hand.",
+                "exile all cards in your hand.",
+                Zone::Hand,
+                false,
+            ),
+            (
+                "exile all the cards from your library.",
+                "exile all cards from your library.",
+                Zone::Library,
+                true,
+            ),
+        ] {
+            let free = parse_exile_ast(article_free, article_free, &mut ParseContext::default())
+                .unwrap_or_else(|| panic!("{article_free:?} should parse"));
+            let ZoneCounterImperativeAst::Exile {
+                origin,
+                target,
+                all,
+                ..
+            } = &free
+            else {
+                panic!("{article_free:?}: expected a mass Exile, got {free:?}");
+            };
+            assert!(*all, "{article_free:?}: expected all == true");
+            let TargetFilter::Typed(typed) = target else {
+                panic!("{article_free:?}: expected a typed zone population, got {target:?}");
+            };
+            assert_eq!(
+                typed.controller,
+                Some(ControllerRef::You),
+                "{article_free:?}"
+            );
+            assert_eq!(target.extract_zones(), vec![zone], "{article_free:?}");
+            if from {
+                assert_eq!(*origin, Some(zone), "{article_free:?}");
+            }
+
+            let with_article = parse_exile_ast(article, article, &mut ParseContext::default())
+                .unwrap_or_else(|| panic!("{article:?} should parse"));
+            assert_eq!(with_article, free, "{article:?} vs {article_free:?}");
+        }
+    }
+
+    /// CR 608.2c: the article after the mass quantifier is admitted only before a
+    /// plural "cards" that a zone phrase qualifies. Every other "the cards …" stays
+    /// for the target grammar's anaphor arms.
+    #[test]
+    fn mass_zone_population_article_admits_only_zone_populations() {
+        for (text, remainder) in [
+            ("the cards from your hand", "cards from your hand"),
+            ("the cards in your hand", "cards in your hand"),
+            ("the cards from your library", "cards from your library"),
+        ] {
+            assert_eq!(
+                parse_mass_zone_population_article(text),
+                Ok((remainder, ())),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "the cards revealed this way",
+            "the cards exiled with ~",
+            "the cards from among them",
+            "the cards in the chosen pile",
+            "the cards from the top of your library",
+            "the card from your hand",
+            "cards from your hand",
+        ] {
+            assert!(
+                parse_mass_zone_population_article(text).is_err(),
+                "{text:?} must stay an anaphor"
+            );
+        }
+    }
+
+    /// SHAPE. CR 406.2 + CR 608.2c + CR 121.2: Hex Magic's full chain matches the
+    /// article-free whole-hand chain (Invasion of Kaldheim's sentence) node by
+    /// node: exile the controller's hand, draw the moved count, grant play
+    /// permission over the cards exiled this way.
+    #[test]
+    fn hex_magic_chain_matches_article_free_whole_hand_chain() {
+        use crate::parser::oracle_effect::parse_effect_chain;
+
+        fn chain(def: &AbilityDefinition) -> Vec<&Effect> {
+            std::iter::successors(Some(def), |d| d.sub_ability.as_deref())
+                .map(|d| d.effect.as_ref())
+                .collect()
+        }
+
+        let hex = parse_effect_chain(
+            "Exile all the cards from your hand, then draw that many cards. Until the end of your next turn, you may play cards exiled this way.",
+            AbilityKind::Spell,
+        );
+        let free = parse_effect_chain(
+            "Exile all cards from your hand, then draw that many cards. Until the end of your next turn, you may play cards exiled this way.",
+            AbilityKind::Spell,
+        );
+        let hex_chain = chain(&hex);
+        let free_chain = chain(&free);
+        assert!(
+            !hex_chain
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Hex Magic chain must be fully parsed: {hex:?}"
+        );
+        assert_eq!(hex_chain.len(), 3, "{hex:?}");
+
+        let Effect::ChangeZoneAll {
+            origin,
+            destination,
+            target,
+            ..
+        } = hex_chain[0]
+        else {
+            panic!("expected ChangeZoneAll root, got {:?}", hex_chain[0]);
+        };
+        assert_eq!(*origin, Some(Zone::Hand));
+        assert_eq!(*destination, Zone::Exile);
+        let TargetFilter::Typed(typed) = target else {
+            panic!("expected a typed whole-hand target, got {target:?}");
+        };
+        assert_eq!(typed.controller, Some(ControllerRef::You));
+        assert!(typed
+            .properties
+            .contains(&FilterProp::InZone { zone: Zone::Hand }));
+        assert!(
+            matches!(
+                hex_chain[1],
+                Effect::Draw {
+                    count: QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount
+                    },
+                    ..
+                }
+            ),
+            "expected Draw that many, got {:?}",
+            hex_chain[1]
+        );
+        assert!(
+            matches!(
+                hex_chain[2],
+                Effect::GrantCastingPermission {
+                    target: TargetFilter::TrackedSet { .. },
+                    ..
+                }
+            ),
+            "expected play grant over the tracked set, got {:?}",
+            hex_chain[2]
+        );
+
+        assert_eq!(hex_chain, free_chain);
     }
 
     /// CR 609.7 + CR 615.2: A source-scoped prevent ("prevent all damage target
