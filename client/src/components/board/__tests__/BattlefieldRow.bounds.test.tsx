@@ -199,6 +199,27 @@ describe("BattlefieldRow fixed grid that wraps beside an open pile", () => {
   });
 });
 
+describe("BattlefieldRow fixed grid with an open pile that just fits its line", () => {
+  // Four faces of 100px and three 4px gaps are 412px. With every tilt's room they are past 420px, and the pile would wrap inside itself,
+  // though each piece keeps its line: the six other cards stand three to a line either way.
+  it("keeps the pile on one line when a separate card taps", () => {
+    size(1920, 1080);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(420);
+    const names = ["Savannah Lions", "Grizzly Bears", "Isamaru, Hound of Konda", "Serra Angel", "Hill Giant"];
+    const built = [...[201, 202, 203, 204].map((id) => creature("Llanowar Elves", id, 1, 1).build()), ...names.map((name, i) => creature(name, 101 + i).build()), creature("Gray Ogre", 120).tapped().build()];
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const { container, getByRole } = render(<div><BattlefieldRow groups={buildPlayerBattlefieldView(state, 0, false).creatures} rowType="creatures" fixedSize /></div>);
+    fireEvent.click(getByRole("button", { name: /^Expand Llanowar Elves/ }));
+    const reserved = Array.from(container.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.style.marginInline !== "" || card.style.marginLeft !== "");
+    // Only the tapped card takes its tilt's room.
+    expect(reserved.map((card) => card.dataset.permanentCard)).toEqual(["120"]);
+  });
+});
+
 describe("BattlefieldRow fixed grid with an open pile", () => {
   it("keeps the cards on a single line where they are when a card beside an open pile taps and every tilt fits", () => {
     size(1920, 1080);

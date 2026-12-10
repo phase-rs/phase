@@ -231,13 +231,26 @@ describe("useFitSeatZoom", () => {
 
     const lift = (pointerId: number) => window.dispatchEvent(new Touch("pointerup", { pointerId }));
 
-    it("lets go of the picture when a finger lifts off it before the rows have settled back", async () => {
-      const { hold, touch } = await setup();
+    it("gives the first touch its click when another pointer lifts off the picture before the rows have settled back", async () => {
+      const { hold, seen, touch } = await setup();
       touch("pointerdown", 1);
       touch("pointerdown", 2);
       lift(2);
-      await pass(5000);
-      expect(hold(), "the lift before the replay began stopped the cleanup").toBeNull();
+      await pass(60);
+      touch("pointerup", 1);
+      touch("click", 1);
+      // The pointer that left is called off on the control, so no long press goes on counting.
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointercancel:2", "pointerup:1", "click:1"]);
+      expect(hold(), "the lift before the replay began stranded the picture").toBeNull();
+    });
+
+    it("lets go of the picture once its only touch is cancelled past it", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      window.dispatchEvent(new Touch("pointercancel", { pointerId: 1 }));
+      await pass(300);
+      expect(hold()).toBeNull();
     });
 
     it("lets go of a finger whose lift was lost once the other has lifted", async () => {
@@ -300,6 +313,8 @@ describe("useFitSeatZoom", () => {
       return new DOMRect(0, 0, 200, 200);
     });
     const largestFit = 200.25 / 230;
+    // The search from 0.85 (what a tilted corner is worth at most) to full size halves seven times.
+    const step = 0.15 / 2 ** 7;
     useGameStore.setState({ gameState: state(false) });
     const { container } = render(<Pane />);
     const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;
@@ -308,9 +323,9 @@ describe("useFitSeatZoom", () => {
     act(() => useGameStore.setState({ gameState: state(true) }));
     expect(container.querySelector('[data-battlefield-row="creatures"] [data-permanent-card="7"]')).not.toBeNull();
     await pass(5000);
-    // Fitted, not clipped (past the largest zoom that fits) and not undersized (below the 0.85 a tilted corner is worth).
+    // The largest size that fits, to the search's precision: not clipped, and no smaller than the card needs.
     expect(Number(zoom()), "still clipped").toBeLessThanOrEqual(largestFit);
-    expect(Number(zoom()), "shrunk more than the card needs").toBeGreaterThanOrEqual(0.85);
+    expect(Number(zoom()), "shrunk more than the card needs").toBeGreaterThan(largestFit - step - 1e-9);
     const small = zoom();
     await pass(5000);
     expect(zoom()).toBe(small);

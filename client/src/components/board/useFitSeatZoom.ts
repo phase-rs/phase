@@ -140,35 +140,54 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       busy = false;
       schedule("relax");
     };
-    // Each finger (or the mouse) is a gesture of its own: what its press landed on, and whether it has been let go. The copy stays up
-    // until every gesture has ended, so a second touch can neither end the first nor lose its own tap.
-    const gestures = new Map<number, { pressed: Element | null; released: boolean }>();
+    // Each finger (or the mouse) is a gesture of its own: what its press landed on, whether it has been let go, and whether that was
+    // past the copy before its press could be replayed. The copy stays up until every gesture has ended, so a second touch can
+    // neither end the first nor lose its own tap.
+    const gestures = new Map<number, { pressed: Element | null; released: boolean; lost: boolean }>();
     let lastPointer = 0;
     // Whether the rows have settled back and the queued gestures have been replayed.
     let settled = false;
-    // An event without a pointer id (a mouse event) belongs to a gesture already released if there is one, else to the latest press.
+    // A click that names no gesture (a mouse event has no pointer id) belongs to one already released if there is one, else to the
+    // latest press.
     const pointerOf = (event: Event) => {
       const id = (event as PointerEvent).pointerId;
-      if (typeof id === "number") return id;
+      if (typeof id === "number" && (event.type.startsWith("pointer") || gestures.has(id))) return id;
       return [...gestures].find(([, gesture]) => gesture.released)?.[0] ?? lastPointer;
     };
     // One timer ends the copy, and only once the replay has begun: when every gesture is released the click that follows is still
     // to come (a short grace), otherwise a release may have been lost (a long watchdog). Any press or release starts it over.
     const rearm = () => {
       window.clearTimeout(endTimer);
-      if (!settled || gestures.size === 0) return;
+      if (!settled) return;
+      if (gestures.size === 0) {
+        abandon();
+        return;
+      }
       const released = [...gestures.values()].every((gesture) => gesture.released);
       endTimer = window.setTimeout(abandon, released ? 100 : SETTLE_MS * 4);
     };
-    const afterRelease = rearm;
+    // A control whose press ended somewhere else is told so, or its long press would go on counting.
+    const cancelPress = (id: number, pressed: Element | null) => {
+      pressed?.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: id }));
+    };
     // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
     const onWindowEnd = (event: PointerEvent) => {
       const id = pointerOf(event);
       const gesture = gestures.get(id);
       if (!gesture) return;
-      if (event.type === "pointercancel") gestures.delete(id);
-      else gesture.released = true;
-      afterRelease();
+      // Nothing is pressed yet: the press is still queued, and is cancelled once it has been replayed.
+      if (!settled) {
+        gesture.lost = true;
+        return;
+      }
+      const at = event.target instanceof Element && content.contains(event.target) ? event.target : null;
+      const own = at && gesture.pressed && (at.contains(gesture.pressed) || gesture.pressed.contains(at));
+      if (own && event.type === "pointerup") gesture.released = true;
+      else {
+        gestures.delete(id);
+        if (!own) cancelPress(id, gesture.pressed);
+      }
+      rearm();
     };
     // Tab moves focus to a control that must be the one on screen; an activation key goes to the focused control, likewise.
     const onKey = (event: KeyboardEvent) => {
@@ -235,19 +254,23 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         held.style.display = "flex";
         const under = hit && !held.contains(hit) ? hit : null;
         const gesture = gestures.get(id);
-        // The end of a gesture is owed to where its press landed, wherever the finger is by then.
-        const target = event.type === "pointercancel" ? gesture?.pressed ?? under : under ?? (event.type === "pointerup" ? gesture?.pressed ?? null : null);
+        // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
+        const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
+        const target = follows ? gesture?.pressed ?? under : under ?? (event.type === "pointerup" ? gesture?.pressed ?? null : null);
         if (event.type === "pointerdown" && gesture) gesture.pressed = under;
         if (target) {
           if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
           target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
         }
+        // What was pressed may have ended the trial itself.
+        if (cover !== held) return;
         if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") {
           gestures.delete(id);
-          if (gestures.size === 0) abandon();
+          rearm();
         } else if (event.type === "pointerup") {
           if (gesture) gesture.released = true;
-          afterRelease();
+          if (target && gesture?.pressed && !gesture.pressed.contains(target) && !target.contains(gesture.pressed)) cancelPress(id, gesture.pressed);
+          rearm();
         }
       };
       const route = (event: Event) => {
@@ -257,7 +280,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
         if (event.type === "pointerdown") {
           lastPointer = id;
-          gestures.set(id, { pressed: null, released: false });
+          gestures.set(id, { pressed: null, released: false, lost: false });
           if (settled) {
             // Another finger: the copy stays for it too.
             rearm();
@@ -267,9 +290,14 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             // The rows may have begun to solve for the trial size: give them a moment to settle back.
             settleTimer = window.setTimeout(() => {
               settled = true;
-              for (const queued of queue.splice(0)) replay(queued.event, queued.id);
-              // A gesture that never ends (a lost release) is let go.
-              if (cover === held) rearm();
+              for (const queued of queue.splice(0)) if (cover === held) replay(queued.event, queued.id);
+              if (cover !== held) return;
+              for (const [id, gesture] of [...gestures]) {
+                if (!gesture.lost) continue;
+                gestures.delete(id);
+                cancelPress(id, gesture.pressed);
+              }
+              rearm();
             }, 50);
           }
         }

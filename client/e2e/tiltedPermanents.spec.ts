@@ -1151,6 +1151,53 @@ test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no ca
   expect(tapped.filter(([, x], index) => Math.abs((x as number) - (untapped[index][1] as number)) > 1)).toEqual([]);
 });
 
+// An open pile wraps inside itself when it is wider than its line. At 380px four cards fit a line upright but not with every tilt's
+// room, so the row closes its gaps and the pile keeps its line; at 552px every piece keeps its line with that room, so nothing moves.
+test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped grid keeps every line", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadSandbox(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13, tappedCreatures: [], extras: { group: "expanded" } });
+  const grid = page.getByTestId("player-area-0").locator("[data-card-swing-clip]");
+  const cards = () => grid.locator("[data-permanent-card]").evaluateAll((all) => all.map((card) => {
+    const box = card.getBoundingClientRect();
+    const scroll = card.closest("[data-card-swing-clip]")!;
+    return { id: Number(card.getAttribute("data-permanent-card")), pile: [104, 105, 106, 110].includes(Number(card.getAttribute("data-permanent-card"))), x: box.x + box.width / 2, y: box.y + box.height / 2 + scroll.scrollTop };
+  }));
+  const tap = async (id: number, command: TapCommand) => {
+    await grid.evaluate((scroll, target) => {
+      const card = scroll.querySelector(`[data-permanent-card="${target}"]`)!.getBoundingClientRect();
+      const view = scroll.getBoundingClientRect();
+      scroll.scrollTop += card.y + card.height / 2 - view.y - view.height / 2;
+    }, id);
+    await tapThroughMenu(page, id, command);
+  };
+  for (const [inner, roomy, tapped] of [[380, false, 4], [552, true, 5]] as const) {
+    await grid.evaluate((scroll, width) => {
+      (scroll as HTMLElement).style.width = `${width + scroll.getBoundingClientRect().width - scroll.clientWidth + 8}px`;
+    }, inner);
+    await page.waitForTimeout(1000);
+    const before = await cards();
+    const pile = before.filter((card) => card.pile);
+    expect(pile.length, "the open pile").toBe(4);
+    const lines = (of: typeof before) => of.map((card) => Math.round(card.y));
+    expect(new Set(lines(pile)).size, "the pile fits its line upright").toBe(1);
+    expect(new Set(lines(before)).size, "the grid wraps").toBeGreaterThan(2);
+    await tap(viewerCreature(tapped), "Tap");
+    await page.waitForTimeout(2500);
+    await expect(grid.locator("[data-tap-angle]")).toHaveCount(1);
+    const after = await cards();
+    expect(after.map((card) => card.id)).toEqual(before.map((card) => card.id));
+    expect(new Set(lines(after.filter((card) => card.pile))).size, `the pile keeps its line at ${inner}px`).toBe(1);
+    const lineOf = (of: typeof before) => of.map((card) => [...new Set(lines(of))].findIndex((y) => Math.abs(y - card.y) < 10));
+    if (!roomy) {
+      await tap(viewerCreature(tapped), "Untap");
+      await page.waitForTimeout(2500);
+      continue;
+    }
+    expect(lineOf(after), "every card keeps its line").toEqual(lineOf(before));
+    expect(after.filter((card, i) => Math.abs(card.x - before[i].x) > 1).map((card) => card.id), "no card moves").toEqual([]);
+  }
+});
+
 // A seat is only redrawn when the board gives it a reason: a tap on your own land changes no opponent's seat and no zoom, in any frame.
 for (const [width, height, seats] of [[768, 1024, 6], [1024, 768, 8]] as const) {
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
@@ -1299,5 +1346,81 @@ test.describe("narrow split board", () => {
     await page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(0);
+  });
+
+  test("a second pointer during a refit neither takes the first touch's tap nor strands the copy", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", extras: { group: "staggered", commander: true } });
+    await page.waitForTimeout(3000);
+    const area = page.getByTestId("player-area-1");
+    const hold = area.locator(":scope > [data-seat-hold]");
+    const launcher = area.locator(":scope > [data-tap-through] [data-command-dock] > button, :scope > .flex-col [data-command-dock] > button");
+    const title = (await launcher.getAttribute("title"))!;
+    const client = await page.context().newCDPSession(page);
+    type Point = { x: number; y: number; id: number };
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", touchPoints: Point[]) => client.send("Input.dispatchTouchEvent", { type, touchPoints });
+    await launcher.evaluate((button) => {
+      const seen: string[] = [];
+      (window as unknown as { seen: string[] }).seen = seen;
+      for (const type of ["click", "pointercancel"]) button.addEventListener(type, () => seen.push(type));
+    });
+    let width = 768;
+    // A refit held open, and where its copy shows the launcher and another place of the seat.
+    const refit = async () => {
+      await page.evaluate(() => {
+        const real = window.requestAnimationFrame.bind(window);
+        (window as unknown as { seen: string[] }).seen.length = 0;
+        window.requestAnimationFrame = (frame) => (document.querySelector('[data-testid="player-area-1"] > [data-seat-hold]') ? 0 : real(frame));
+        (window as unknown as { frames_: () => void }).frames_ = () => {
+          window.requestAnimationFrame = real;
+        };
+      });
+      width = width === 768 ? 772 : 768;
+      await page.setViewportSize({ width, height: 1024 });
+      await expect(hold).toHaveCount(1);
+      const at = (await hold.locator(`button[title="${title}"]`).boundingBox())!;
+      // A place of the copy with no card or control under it, so that press opens nothing of its own.
+      const other = await area.evaluate((seat) => {
+        const copy = seat.querySelector("[data-seat-hold]")!;
+        const taken = Array.from(seat.querySelectorAll("[data-permanent-card], button"), (node) => node.getBoundingClientRect());
+        const box = copy.getBoundingClientRect();
+        for (let y = box.top + 6; y < box.bottom; y += 6) for (let x = box.left + 6; x < box.right; x += 6) {
+          if (copy.contains(document.elementFromPoint(x, y)) && !taken.some((rect) => x > rect.left - 8 && x < rect.right + 8 && y > rect.top - 8 && y < rect.bottom + 8)) return { x, y };
+        }
+        throw new Error("no empty place on the copy");
+      });
+      return { first: { x: at.x + at.width / 2, y: at.y + at.height / 2, id: 1 }, second: { ...other, id: 2 } };
+    };
+    const frames = () => page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
+    const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+
+    // A cancelled first touch leaves the drawer closed, whatever the second did.
+    let points = await refit();
+    await touch("touchStart", [points.first]);
+    await touch("touchStart", [points.first, points.second]);
+    await touch("touchCancel", []);
+    await frames();
+    await expect(hold).toHaveCount(0);
+    expect((await seen()).filter((type) => type === "click")).toEqual([]);
+    await expect(launcher).not.toHaveAttribute("aria-expanded", "true");
+    await page.waitForTimeout(4000);
+
+    // A mouse pressed on the copy and let go past it, while the press of the first touch is still to be replayed (a wait of 50ms,
+    // stretched here so the mouse is always within it).
+    points = await refit();
+    await page.evaluate(() => {
+      const real = window.setTimeout.bind(window) as (run: TimerHandler, ms?: number) => number;
+      window.setTimeout = ((run: TimerHandler, ms?: number) => real(run, ms === 50 ? 600 : ms)) as typeof window.setTimeout;
+    });
+    await touch("touchStart", [points.first]);
+    await page.mouse.move(points.second.x, points.second.y);
+    await page.mouse.down();
+    await page.mouse.move(width / 2, 1000);
+    await page.mouse.up();
+    await touch("touchEnd", []);
+    await frames();
+    await expect(hold).toHaveCount(0);
+    await expect(launcher).toHaveAttribute("aria-expanded", "true");
+    expect((await seen()).filter((type) => type === "click"), "the drawer opens once").toEqual(["click"]);
   });
 });
