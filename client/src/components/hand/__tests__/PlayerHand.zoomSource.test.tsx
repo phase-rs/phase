@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore, type MobileHandGesture } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -331,7 +332,7 @@ describe("PlayerHand zoom source with the real preview", () => {
 
   it("keeps a closing zoom on the card it was opened for when the game is replaced under it", async () => {
     setHand(2);
-    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").build());
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").withCost(["White", "White"], 3).build());
     const { container } = render(
       <>
         <PlayerHand />
@@ -339,18 +340,50 @@ describe("PlayerHand zoom source with the real preview", () => {
       </>,
     );
     const zoomedName = () => container.querySelector("[data-card-preview] img")?.getAttribute("alt");
+    const zoomedPips = () =>
+      container.querySelector("[data-card-preview] [data-mana-cost-backdrop]")?.parentElement?.children.length;
     hoverCard(container, 402);
     await waitFor(() => expect(zoomedName()).toBe("Serra Angel"));
+    const pipsBefore = zoomedPips();
+    expect(pipsBefore).toBeGreaterThan(0);
 
-    // The same id now belongs to another card. Whatever is still on screen while the
-    // zoom closes must be the card it was opened for, never the new game's card.
+    // The same id now belongs to another card, with another cost. Whatever is still on
+    // screen while the zoom closes must be the card it was opened for, never the new one.
     const replacement = structuredClone(useGameStore.getState().gameState!);
-    replacement.objects[402].name = "Counterspell";
+    replacement.objects[402] = gameObjectFactory.withId(402).inHand().named("Counterspell").withCost(["Blue"], 0).build();
     act(() => useGameStore.setState({ gameSessionGeneration: session() + 1, gameState: replacement }));
     expect(zoomedName()).toBe("Serra Angel");
+    expect(zoomedPips()).toBe(pipsBefore);
 
     await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("a replaced game cancels a hover that is still waiting out its delay", () => {
+    vi.useFakeTimers();
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: true, media: query })) as unknown as typeof window.matchMedia;
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    try {
+      setHand(2);
+      render(<GameCardPreview />);
+      // Two replacements with nothing open, then a hover queued before the second one.
+      act(() => useGameStore.setState({ gameSessionGeneration: session() + 1 }));
+      act(() => useUiStore.getState().inspectObject(402, undefined, "hover", "cursor", "playerHand"));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      act(() => useGameStore.setState({ gameSessionGeneration: session() + 1 }));
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      // Looking again in the new game is a fresh inspection.
+      act(() => useUiStore.getState().inspectObject(402, undefined, "hover", "cursor", "playerHand"));
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().inspectedObjectId).toBe(402);
+    } finally {
+      window.matchMedia = matchMedia;
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+      vi.useRealTimers();
+    }
   });
 
   it("leaves a live touch gesture alone when the game is replaced", () => {

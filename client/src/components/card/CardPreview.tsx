@@ -100,6 +100,10 @@ interface CardPreviewProps {
    *  Explicitly carrying the identity keeps an exiting animation pinned to its
    *  original object while a rapid hover/scrub starts the next preview. */
   objectId?: number | null;
+  /** The game `objectId` belongs to (`gameSessionGeneration`). A zoom that is
+   *  still closing after the game was replaced keeps this, so it stops reading the
+   *  replacement game's object for that id. Leave unset outside a live game. */
+  objectGeneration?: number;
   backFaceName?: string | null;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -164,6 +168,7 @@ function previewRestingPose(left: number | undefined, duration: number) {
 export function CardPreview({
   cardName,
   objectId,
+  objectGeneration,
   backFaceName,
   faceIndex,
   position,
@@ -304,6 +309,7 @@ export function CardPreview({
           key={previewKey}
           cardName={cardName}
           objectId={objectId}
+          objectGeneration={objectGeneration}
           backFaceName={backFaceName ?? null}
           faceIndex={faceIndex}
           position={position}
@@ -324,6 +330,7 @@ export function CardPreview({
 function CardPreviewInner({
   cardName,
   objectId,
+  objectGeneration,
   backFaceName: backFaceNameProp,
   faceIndex,
   position,
@@ -338,6 +345,7 @@ function CardPreviewInner({
 }: {
   cardName: string;
   objectId?: number | null;
+  objectGeneration?: number;
   backFaceName: string | null;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -353,11 +361,15 @@ function CardPreviewInner({
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
-  const sleeve = useObjectBack(previewObjectId);
+  // Past a replaced game the id names whatever the new game put there.
+  const inObjectsGame = useGameStore(
+    (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
+  );
+  const sleeve = useObjectBack(inObjectsGame ? previewObjectId : null);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
   const obj = useGameStore((s) =>
-    previewObjectId != null ? s.gameState?.objects[previewObjectId] ?? null : null,
+    previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] ?? null : null,
   );
   // Catalog previews may inherit legacy inspection metadata, but not owner art.
   const ownerLookup = objectId !== undefined && obj ? cardImageLookup(obj) : undefined;

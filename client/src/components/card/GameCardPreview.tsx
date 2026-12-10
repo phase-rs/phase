@@ -51,9 +51,14 @@ export function GameCardPreview() {
     inspectionRef.current = { objectId: inspectedObjectId, generation: sessionGeneration };
   }
   const inspectionReplaced = inspectionRef.current.generation !== sessionGeneration && !touchGestureLive;
+  // Every replacement also clears the store, which cancels a hover still waiting
+  // out its delay, whether or not anything was open.
+  const lastGenerationRef = useRef(sessionGeneration);
   useEffect(() => {
-    if (inspectionReplaced) dismissPreview();
-  }, [inspectionReplaced, dismissPreview]);
+    if (lastGenerationRef.current === sessionGeneration) return;
+    lastGenerationRef.current = sessionGeneration;
+    if (useUiStore.getState().mobileHandGesture == null) dismissPreview();
+  }, [sessionGeneration, dismissPreview]);
   const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
@@ -116,6 +121,7 @@ export function GameCardPreview() {
     <CardPreview
       cardName={previewSuppressed ? null : resolvedCardName}
       objectId={inspectedObj?.id ?? null}
+      objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
       handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
