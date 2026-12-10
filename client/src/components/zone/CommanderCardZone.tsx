@@ -226,8 +226,9 @@ function CommanderCard({
     onRelease: stopManaPaymentPreview,
     onCancel: stopManaPaymentPreview,
   });
-  const roseEdge = ownCommander && !(canCast || canNinjutsu)
-    && (gesture.armed || gesture.refusing || refusalRose);
+  const roseEdge = ownCommander && (
+    gesture.refusing || (!(canCast || canNinjutsu) && (gesture.armed || refusalRose))
+  );
 
   return (
     <motion.button
@@ -333,7 +334,7 @@ function CommanderCard({
       )}
 
       {/* Actionable glow ring — castable or commander-ninjutsu available */}
-      {(canCast || canNinjutsu) && priorityPauseLit && (
+      {(canCast || canNinjutsu) && priorityPauseLit && !gesture.refusing && (
         <div className={`absolute inset-0 rounded-lg ${CASTABLE_AFFORDANCE_ACTIVE}`} />
       )}
 

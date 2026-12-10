@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { UNPLAYABLE_GLIDE_MS } from "../../../animation/unplayableCard.ts";
+import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore, isCardGestureHeld } from "../../../stores/uiStore.ts";
 import { useHandScrubPreview } from "../useHandScrubPreview.ts";
@@ -31,7 +33,7 @@ function ScrubHarness({
   enabled?: boolean;
   isPlayable?: (objectId: number) => boolean;
   canReleaseToCast?: (objectId: number) => boolean;
-  onReleaseToCast?: (objectId: number) => Promise<unknown> | void;
+  onReleaseToCast?: (objectId: number) => Promise<DispatchOutcome | null | void> | void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const { handlers, consumeClick } = useHandScrubPreview(ref, enabled, {
@@ -54,6 +56,19 @@ function ScrubHarness({
       <div data-testid="zone-wing" data-zone-fan-card />
     </div>
   );
+}
+
+function liftHeldCard(clientX = 40, pointerId = 8) {
+  const hand = screen.getByTestId("hand");
+  hand.getBoundingClientRect = () => rect(0, 200);
+  screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
+  screen.getByTestId("card-12").getBoundingClientRect = () => rect(70, 170);
+  const contact = { button: 0, clientX, isPrimary: true, pointerId, pointerType: "touch" };
+  fireEvent.pointerDown(hand, { ...contact, clientY: 100 });
+  act(() => vi.advanceTimersByTime(400));
+  const aboveLine = { ...contact, clientY: 10 };
+  fireEvent.pointerMove(hand, aboveLine);
+  return () => fireEvent.pointerUp(hand, aboveLine);
 }
 
 afterEach(() => {
@@ -596,8 +611,8 @@ describe("useHandScrubPreview", () => {
 
   it("holds the pose and auto-pass until the cast submission settles", async () => {
     vi.useFakeTimers();
-    let settle!: () => void;
-    const submission = new Promise<void>((resolve) => {
+    let settle!: (outcome: DispatchOutcome) => void;
+    const submission = new Promise<DispatchOutcome>((resolve) => {
       settle = resolve;
     });
     const onReleaseToCast = vi.fn(() => submission);
@@ -631,12 +646,57 @@ describe("useHandScrubPreview", () => {
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
 
     await act(async () => {
-      settle();
+      settle({ status: "applied" });
       await submission;
       await Promise.resolve();
     });
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
+  it.each(["unoffered", "ineligible", "refused"] as const)(
+    "keeps a %s release above the play line through the refusal glide",
+    async (reason) => {
+      vi.useFakeTimers();
+      const onReleaseToCast = vi.fn(async (): Promise<DispatchOutcome> => ({
+        status: "refused",
+        error: new Error("Action rejected"),
+      }));
+      render(
+        <ScrubHarness
+          onOpen={vi.fn()}
+          isPlayable={() => reason !== "unoffered"}
+          canReleaseToCast={() => reason === "refused"}
+          onReleaseToCast={onReleaseToCast}
+        />,
+      );
+
+      const release = liftHeldCard();
+      await act(async () => { release(); });
+      expect(onReleaseToCast).toHaveBeenCalledTimes(reason === "refused" ? 1 : 0);
+      expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+      expect(useUiStore.getState().mobileHandGesture).toMatchObject({
+        objectId: 11, phase: "drag", castReady: false, refused: true,
+      });
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 1));
+      expect(useUiStore.getState().mobileHandGesture?.refused).toBe(true);
+      act(() => vi.advanceTimersByTime(1));
+      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    },
+  );
+
+  it("does not let the refusal glide clear a newer held pose", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={vi.fn()} />);
+    liftHeldCard()();
+    expect(useUiStore.getState().mobileHandGesture?.refused).toBe(true);
+
+    const release = liftHeldCard(120, 9);
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    release();
   });
 
   it("cancels a held scrub when a second contact lands outside the hand", () => {

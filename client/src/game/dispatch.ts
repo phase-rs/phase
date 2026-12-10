@@ -55,7 +55,7 @@ import {
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
-import { useUiStore } from "../stores/uiStore";
+import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
@@ -508,9 +508,11 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
   const store = useGameStore.getState();
   // A press deciding this window may be queued behind an older automatic pass:
   // the pass gives way, or it would take the press's decision first.
+  // A lifted card likewise owns the decision until its release or cancellation.
   if (
     automated &&
     (isAutomaticPassHeld() ||
+      isCardGestureHeld(useUiStore.getState()) ||
       !store.autoPassRecommended ||
       actor !== getPlayerId() ||
       holdsFullControl(usePreferencesStore.getState()))

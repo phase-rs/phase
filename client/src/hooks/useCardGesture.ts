@@ -122,6 +122,7 @@ interface CardGesture {
   readonly owner: string;
   /** The primary pointer that started the gesture; a second one cancels it. */
   readonly pointerId: number | null;
+  submitting: boolean;
   /** The return or shake animation, while it is still running. */
   returnAnimation: { stop?: () => void } | null;
 }
@@ -180,6 +181,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const stateRef = useRef<CardGestureState>(CARD_GESTURE_IDLE);
   /** A pointer gesture is live between its lift and its drag end. */
   const liveRef = useRef(false);
+  const staleEndsRef = useRef(0);
   // Motion opens its pan session on pointerdown, before a card has lifted.
   const pressRef = useRef<CardPress | null>(null);
   /**
@@ -264,13 +266,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       return;
     }
     setRefusing(true);
-    const shake = playUnplayableShake(element, false);
+    const still = motionOff();
+    const shake = playUnplayableShake(element, still);
     gesture.returnAnimation = shake;
     void shake.promise.then(() => {
       if (gestureRef.current !== gesture || gesture.returnAnimation !== shake) return;
       apply({ type: "cancel" });
       const glide = animate(element, { x: 0, y: optionsRef.current.restY() }, {
-        duration: UNPLAYABLE_GLIDE_MS / 1000,
+        duration: still ? 0 : UNPLAYABLE_GLIDE_MS / 1000,
         ease: UNPLAYABLE_GLIDE_EASE,
       });
       gesture.returnAnimation = glide as unknown as { stop?: () => void };
@@ -281,7 +284,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       };
       void Promise.resolve(glide).then(settle, settle);
     });
-  }, [animate, apply, endHold, finish, returnToRest, scope]);
+  }, [animate, apply, endHold, finish, motionOff, returnToRest, scope]);
 
   /**
    * Cancel from any source the surface cannot see. The card goes home and its
@@ -317,17 +320,23 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   }, []);
 
   const settlePlay = useCallback(async (gesture: CardGesture) => {
+    gesture.submitting = true;
     apply({ type: "release" });
     let outcome: DispatchOutcome | null;
     try {
       outcome = await optionsRef.current.commitPlay();
     } catch (error) {
       outcome = { status: "refused", error };
+    } finally {
+      gesture.submitting = false;
     }
     if (!mountedRef.current) return;
+    if (outcome?.status === "refused") {
+      refuseToRest(gesture);
+      return;
+    }
     if (outcome?.status !== "applied") {
-      // Refused, superseded, or waiting on the player's choice: the card is
-      // still in its zone, so it comes home.
+      // Superseded or waiting on the player's choice: return without refusal feedback.
       returnToRest(gesture);
       return;
     }
@@ -338,7 +347,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (mountedRef.current && presentRef.current) returnToRest(gesture);
       else finish(gesture);
     });
-  }, [apply, endHold, finish, returnToRest]);
+  }, [apply, endHold, finish, refuseToRest, returnToRest]);
 
   const onDragStart = useCallback(
     (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
@@ -346,9 +355,11 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       // A newer pointer owns this card from now on. A return the previous
       // gesture still runs would pull the pose out from under this drag.
       const previous = gestureRef.current;
+      const supersededLift = liveRef.current;
       const gesture: CardGesture = {
         owner: newCardGestureHoldOwner(),
         pointerId: pointerIdOf(event),
+        submitting: false,
         returnAnimation: null,
       };
       gestureRef.current = gesture;
@@ -360,9 +371,17 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       // never sees the board unheld between the two. A previous submission that
       // is still settling keeps its own hold until its outcome arrives.
       acquireHold(gesture.owner);
-      if (previous !== null && previous.returnAnimation !== null) {
+      if (previous !== null && !previous.submitting) {
         stopReturn(previous);
         endHold(previous.owner);
+      }
+      if (supersededLift) {
+        // The old press ended, but Motion still owes us its deferred drag end.
+        // A cancelled drag has already cleared `liveRef` and is not counted.
+        staleEndsRef.current += 1;
+        clearPlaySurface.current();
+        apply({ type: "cancel" });
+        optionsRef.current.onCancel?.();
       }
       apply({ type: "lift" });
       optionsRef.current.onLift?.();
@@ -396,6 +415,10 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
 
   const onDragEnd = useCallback(
     (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+      if (staleEndsRef.current > 0) {
+        staleEndsRef.current -= 1;
+        return;
+      }
       const gesture = gestureRef.current;
       if (!liveRef.current || gesture === null) return;
       if (isGestureCancelEvent(event)) {
@@ -466,6 +489,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       const lifted = liveRef.current;
       const pressed = pressRef.current?.down;
       liveRef.current = false;
+      staleEndsRef.current = 0;
       pressRef.current = null;
       gestureRef.current = null;
       if (lifted || pressed) dragControls.cancel();

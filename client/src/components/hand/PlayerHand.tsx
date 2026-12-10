@@ -24,6 +24,7 @@ import { previewAutomaticManaPayment } from "../../game/manaPaymentPreview.ts";
 import type { CardPrinting, GameObject, ManaCost, ObjectAction, ObjectId, PrintedRef, Zone } from "../../adapter/types.ts";
 import {
   collectObjectActions,
+  isPlayOrCastAction,
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
 import { HAND_PLAY_THRESHOLD_PX, decideCardRelease, type CardRelease } from "../../game/cardGesture/release.ts";
@@ -212,11 +213,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     s.legalActions.some((a) => a.type === "CompanionToHand"),
   );
 
-  /**
-   * The card's own next step for a release: one engine action, the existing
-   * choice modal, or nothing. Shared by the click/double-click path and the
-   * drag gesture so both submit exactly the same action.
-   */
+  /** The card's available next step, shared by tap and release. */
   const planPlay = useCallback(
     (objectId: number): PlayPlan | null => {
       if (!hasPriority || !objects) return null;
@@ -261,6 +258,11 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
         return null;
       }
+      if (!isPlayOrCastAction(plan.action)) {
+        // A dispatch plan has exactly one offer; non-casts need explicit choice on release.
+        setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: [plan.action] });
+        return null;
+      }
       return dispatchActionWithOutcome(plan.action);
     },
     [planPlay, inspectObject, setPendingAbilityChoice],
@@ -282,9 +284,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   } = useHandScrubPreview(handContainerRef, isMobile, {
     isPlayable: isMobileHandCardPlayable,
     canReleaseToCast: canReleaseMobileHandCardToCast,
-    // The held overlay is the mobile card's only pose. The submission owns it:
-    // the hook keeps the pose and the auto-pass hold until this settles, then
-    // dismisses in every outcome (there is no fan-card pose to spring home).
+    // The hook owns the held pose until settlement, including a refusal glide.
     onReleaseToCast: (objectId: number) => commitPlay(objectId),
   });
 
@@ -661,12 +661,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           <PopoverMenu
             ariaLabel={t("hand.organizeLabel")}
             menuWidthPx={220}
-            triggerClassName="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white touch-tablet:before:absolute touch-tablet:before:-inset-y-[10px] touch-tablet:before:-left-5 touch-tablet:before:right-0 touch-tablet:before:content-['']"
+            triggerClassName="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-black/35 text-gray-400 transition-colors hover:bg-white/15 hover:text-white pointer-coarse:before:absolute pointer-coarse:before:-inset-y-[10px] pointer-coarse:before:-left-5 pointer-coarse:before:right-0 pointer-coarse:before:content-['']"
           >
             {() => (
               <div className="flex flex-col gap-2 px-3 py-2">
                 <CardOrganizerToolbar
-                  className="flex flex-col gap-2 text-xs text-slate-300 touch-tablet:[&_select]:min-h-11 touch-tablet:[&_select]:min-w-11"
+                  className="flex flex-col gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
                   sort={handSort}
                   onSortChange={setHandSort}
                   filter={handFilter}
@@ -1132,7 +1132,7 @@ const HandCard = memo(function HandCard({
       onDrag(objectId, info);
     },
   });
-  const roseEdge = !isPlayable && (gesture.armed || gesture.refusing || refusalRose);
+  const roseEdge = gesture.refusing || (!isPlayable && (gesture.armed || refusalRose));
 
   // `rotation`, `arcOffset` and `marginLeft` come from the parent's whole-row
   // `fanGeometry` (sized by hand + wing count) so the hand stays continuous with
@@ -1232,7 +1232,7 @@ const HandCard = memo(function HandCard({
       )}
       <motion.div
         ref={nudgeRef}
-        className={`relative rounded-lg transition-shadow duration-150 ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative rounded-lg transition-shadow duration-150 ${roseEdge ? UNPLAYABLE_ROSE_EDGE : glowClass} ${isSelected && !choosing && !gesture.refusing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
       >
         <AbilityChoiceRing objectId={objectId} />
@@ -1404,7 +1404,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onRelease: onDragStop,
     onCancel: onDragStop,
   });
-  const roseEdge = !hasPriority && (gesture.armed || gesture.refusing || refusalRose);
+  const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
 
   return (
     <motion.div
@@ -1473,7 +1473,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       <div
         ref={nudgeRef}
         className={`relative overflow-hidden rounded-lg transition-shadow duration-150 ${
-          isSelected ? "ring-2 ring-cyan-400" : ""
+          isSelected && !gesture.refusing ? "ring-2 ring-cyan-400" : ""
         } ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
       >
         <CardImage
@@ -1492,7 +1492,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
       </div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
-      <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing ? "" : theme.ring}`} />
+      <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing || gesture.refusing ? "" : theme.ring}`} />
       <AbilityChoiceRing objectId={objectId} />
       {/* @container overlay sized to the card so the pips scale in cqi with
           --hand-card-w (see the hand-card render above). */}

@@ -99,6 +99,7 @@ export interface MobileHandGesture {
   offsetY: number;
   playable: boolean;
   castReady: boolean;
+  refused?: boolean;
 }
 
 // Guard against spurious mouseleave events caused by Framer Motion layout

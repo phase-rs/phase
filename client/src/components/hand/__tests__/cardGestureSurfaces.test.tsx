@@ -8,7 +8,7 @@
  * the adapter (`buildEngineAdapterMock`). Assertions read that adapter, so a
  * gesture that sends twice or sends on a cancel is observable.
  */
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { PanInfo } from "framer-motion";
 import { createElement, forwardRef, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -119,7 +119,8 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
   useLocalizedCardName: (name: string | null) => name,
 }));
 
-import type { CompanionInfo, GameAction, GameState } from "../../../adapter/types.ts";
+import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
+import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { useGameStore, nextGameSessionGeneration } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -193,6 +194,27 @@ function castSpell(objectId: number): GameAction {
 
 let adapter = buildEngineAdapterMock();
 
+async function expectRefusalRose(card: Element) {
+  let endGlide!: () => void;
+  const glide = new Promise<void>((resolve) => { endGlide = resolve; });
+  dragDouble.animate.mockReturnValueOnce(glide);
+  Object.defineProperty(card, "animate", {
+    configurable: true,
+    value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+  });
+  dragDouble.scope.current = card;
+  adapter.submitAction.mockRejectedValueOnce(new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected", true));
+  try {
+    drive(card, { x: 0, y: -120 });
+    await waitFor(() => expect(dragDouble.animate).toHaveBeenCalledOnce());
+    expect(adapter.submitAction).toHaveBeenCalledOnce();
+    expect([...card.querySelectorAll("[class]")].some((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE))).toBe(true);
+  } finally {
+    endGlide();
+    await settle();
+  }
+}
+
 function seed(overrides: {
   state?: GameState;
   legalActions?: GameAction[];
@@ -202,7 +224,7 @@ function seed(overrides: {
   adapter = buildEngineAdapterMock(gameState);
   // The submitted action must be the one the surface chose: no payment-mode
   // rewrite in the assertion path.
-  usePreferencesStore.setState({ spellPaymentMode: "auto", handSort: "none" });
+  usePreferencesStore.setState({ spellPaymentMode: "auto", handSort: "none", confirmActivations: false });
   useGameStore.setState({
     gameMode: "local",
     adapter,
@@ -252,20 +274,51 @@ afterEach(() => {
 });
 
 describe("hand card surface", () => {
-  function setup({ disabled = false, offered = true } = {}): Element {
-    const handCard = gameObjectFactory.withId(HAND_CARD).inHand().named("Hand Card").build();
+  const forest = gameObjectFactory.land().withId(HAND_CARD).inHand().named("Forest").build();
+
+  function setup({
+    disabled = false,
+    offered = true,
+    card = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Shock").build(),
+    action = castSpell(HAND_CARD),
+    phase = "PreCombatMain",
+    battlefield = [],
+  }: {
+    disabled?: boolean;
+    offered?: boolean;
+    card?: GameObject;
+    action?: GameAction;
+    phase?: GameState["phase"];
+    battlefield?: GameObject[];
+  } = {}): Element {
     const state = gameStateFactory
       .withPlayers({ id: 0, hand: [HAND_CARD], graveyard: [] }, 1)
-      .withObjects(handCard)
+      .withObjects(card, ...battlefield)
+      .inPhase(phase)
       .build();
     seed({
       state,
-      legalActions: offered ? [castSpell(HAND_CARD)] : [],
-      legalActionsByObject: offered ? { [String(HAND_CARD)]: [castSpell(HAND_CARD)] } : {},
+      legalActions: offered ? [action] : [],
+      legalActionsByObject: offered ? { [String(HAND_CARD)]: [action] } : {},
     });
     const { container } = render(<PlayerHand interactionDisabled={disabled} />);
     return container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
   }
+
+  it("gives the compact hand organizer and both selects 44px targets on coarse pointers", () => {
+    setup({ card: forest, offered: false });
+    const trigger = screen.queryByRole("button", { name: "Organize hand" });
+    expect(trigger).toHaveClass("h-6", "w-6", "pointer-coarse:before:-inset-y-[10px]", "pointer-coarse:before:-left-5");
+    expect(trigger?.className).not.toContain("touch-tablet:");
+    fireEvent.click(trigger!);
+    const selects = screen.queryAllByRole("combobox");
+    expect(selects).toHaveLength(2);
+    for (const select of selects) {
+      expect(select.parentElement?.parentElement).toHaveClass(
+        "pointer-coarse:[&_select]:min-h-11", "pointer-coarse:[&_select]:min-w-11",
+      );
+    }
+  });
 
   function setupFan() {
     const cards = [HAND_CARD, 303, 304];
@@ -354,6 +407,32 @@ describe("hand card surface", () => {
     expect(adapter.submitAction).toHaveBeenCalledWith(castSpell(HAND_CARD), 0);
   });
 
+  it("opens the chooser rather than activating a lone ninjutsu offer on release", async () => {
+    const ninja = gameObjectFactory.creature().withId(HAND_CARD).inHand().named("Ninja of the Deep Hours").build();
+    const attacker = gameObjectFactory.creature(1, 1).withId(401).named("Flying Men").build();
+    const action: GameAction = {
+      type: "ActivateNinjutsu",
+      data: { ninjutsu_object_id: ninja.id, creature_to_return: attacker.id },
+    };
+    const card = setup({ card: ninja, action, phase: "DeclareBlockers", battlefield: [attacker] });
+    drive(card, { x: 0, y: -120 });
+    await settle();
+    expect(useUiStore.getState().pendingAbilityChoice).toMatchObject({ objectId: HAND_CARD, actions: [action] });
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+  });
+
+  it("plays a Forest directly on release", async () => {
+    const action: GameAction = { type: "PlayLand", data: { object_id: HAND_CARD, card_id: HAND_CARD } };
+    const card = setup({ card: forest, action });
+    drive(card, { x: 0, y: -120 });
+    await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(action, 0));
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+  });
+
+  it("shows a refused play's rose edge while the hand card is still offered", async () => {
+    await expectRefusalRose(setup());
+  });
+
   it("shakes an unoffered card flicked past the line, then glides it home, sending nothing", async () => {
     const card = setup({ offered: false });
     const shake = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
@@ -397,8 +476,8 @@ describe("hand card surface", () => {
 
 describe("wing card surface", () => {
   function setup({ disabled = false } = {}): Element {
-    const wing = gameObjectFactory.withId(WING_CARD).inGraveyard().named("Encore Card").build();
-    const handCard = gameObjectFactory.withId(HAND_CARD).inHand().named("Hand Card").build();
+    const wing = gameObjectFactory.instant().withId(WING_CARD).inGraveyard().named("Think Twice").build();
+    const handCard = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Shock").build();
     const state = gameStateFactory
       .withPlayers({ id: 0, hand: [HAND_CARD], graveyard: [WING_CARD] }, 1)
       .withObjects(wing, handCard)
@@ -443,6 +522,10 @@ describe("wing card surface", () => {
     expect(adapter.submitAction).toHaveBeenCalledWith(castSpell(WING_CARD), 0);
   });
 
+  it("shows a refused play's rose edge while the wing card is still offered", async () => {
+    await expectRefusalRose(setup());
+  });
+
   it("sends nothing while the board choice overlay is up", async () => {
     const wing = setup({ disabled: true });
     drive(wing, { x: 0, y: -80 });
@@ -463,7 +546,7 @@ describe("wing card surface", () => {
 
 describe("companion surface", () => {
   const companion: CompanionInfo = {
-    card: { card: { name: "Alpha" }, count: 1 },
+    card: { card: { name: "Lurrus of the Dream-Den" }, count: 1 },
     used: false,
   };
 
@@ -504,7 +587,7 @@ describe("companion surface", () => {
     const state = gameStateFactory.withPlayers({ id: 0, companion }, 1).build();
     seed({ state, legalActions: [{ type: "CompanionToHand" }] });
     const { container } = render(<PlayerHand />);
-    const card = container.querySelector('img[alt="Alpha"]')!;
+    const card = container.querySelector('img[alt="Lurrus of the Dream-Den"]')!;
     const hand = container.querySelector("[data-player-hand]")!;
     let target: Element = card;
     Object.defineProperty(hand, "setPointerCapture", { value: () => { target = hand; } });
@@ -539,6 +622,10 @@ describe("companion surface", () => {
     expect(adapter.submitAction).toHaveBeenCalledWith({ type: "CompanionToHand" }, 0);
   });
 
+  it("shows the rose edge when the offered companion action is refused", async () => {
+    await expectRefusalRose(setup());
+  });
+
   it("does not activate twice when the synthetic click follows the flick", async () => {
     const card = setup();
     drive(card, { x: 0, y: -80 });
@@ -564,7 +651,7 @@ describe("companion surface", () => {
 
 describe("commander surface", () => {
   function setup({ overlay = false } = {}): Element {
-    const commander = buildCommanderGameObject({ id: COMMANDER_ID, owner: 0, controller: 0 });
+    const commander = buildCommanderGameObject({ id: COMMANDER_ID, owner: 0, controller: 0, name: "Jenara, Asura of War" });
     const state = gameStateFactory
       .withPlayers(0, 1)
       .withObjects(commander)
@@ -618,6 +705,10 @@ describe("commander surface", () => {
     drive(card, { x: 0, y: -80 });
     await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledTimes(1));
     expect(adapter.submitAction).toHaveBeenCalledWith(castSpell(COMMANDER_ID), 0);
+  });
+
+  it("shows a refused play's rose edge while the commander is still offered", async () => {
+    await expectRefusalRose(setup());
   });
 
   it("sends nothing while the board choice overlay is up", async () => {

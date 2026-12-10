@@ -9,7 +9,7 @@ import {
   useVelocity,
 } from "framer-motion";
 
-import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { UNPLAYABLE_GLIDE_EASE, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import type { GameObject } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -89,14 +89,17 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
 
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, object.mana_cost);
   const { sourceOrigin } = gesture;
-  const highlightClass = gesture.castReady
-    ? "ring-2 ring-amber-300 shadow-[0_0_22px_6px_rgba(251,191,36,0.72)]"
-    : gesture.playable
-      ? "ring-2 ring-cyan-400 shadow-[0_0_16px_4px_rgba(34,211,238,0.6)]"
-      // A card with no engine offer, held past the play line, will not be cast.
-      : gesture.offsetY < HAND_PLAY_THRESHOLD_PX
-        ? UNPLAYABLE_ROSE_EDGE
-        : "";
+  // A refused release replaces the offered glow for the entire return.
+  const roseEdge = gesture.refused || (!gesture.playable && gesture.offsetY < HAND_PLAY_THRESHOLD_PX);
+  const highlightClass = roseEdge
+    ? UNPLAYABLE_ROSE_EDGE
+    : gesture.castReady
+      ? "ring-2 ring-amber-300 shadow-[0_0_22px_6px_rgba(251,191,36,0.72)]"
+      : gesture.playable ? "ring-2 ring-cyan-400 shadow-[0_0_16px_4px_rgba(34,211,238,0.6)]" : "";
+  const glide = {
+    duration: gesture.refused && dynamicMotionEnabled ? UNPLAYABLE_GLIDE_MS / 1000 : 0,
+    ease: UNPLAYABLE_GLIDE_EASE,
+  };
 
   return createPortal(
     <motion.div
@@ -119,14 +122,21 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
             }
           : false
       }
-      animate={{ opacity: 1, scale: 1 }}
+      animate={{
+        opacity: 1,
+        scale: 1,
+        x: gesture.refused ? -gesture.offsetX : 0,
+        y: gesture.refused ? -gesture.offsetY : 0,
+      }}
       transition={{
         duration: (shouldReduceMotion ? 0.06 : 0.12) * animationSpeedMultiplier,
         ease: [0.22, 1, 0.36, 1],
+        x: glide,
+        y: glide,
       }}
       data-mobile-held-card
       data-mobile-held-card-motion={dynamicMotionEnabled ? "velocity" : undefined}
-      data-mobile-held-card-state={gesture.castReady ? "cast-ready" : gesture.playable ? "playable" : "held"}
+      data-mobile-held-card-state={gesture.refused ? "refused" : gesture.castReady ? "cast-ready" : gesture.playable ? "playable" : "held"}
     >
       <CardImage
         cardName={object.name}

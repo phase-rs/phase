@@ -234,6 +234,36 @@ describe("hosted Pass turn", () => {
     expect(isAutomaticPassHeld()).toBe(false);
   });
 
+  it.each([true, false])("a card lift blocks a queued pass only if automated (automated=%s)", async (automated) => {
+    const { adapter, socket } = await host();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const view = recommendedPassView("t.0.1", 0);
+    const recommended = { auto_pass_recommended: true, viewer_interaction: view };
+    useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
+
+    const preference = dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } },
+      adapter, useGameStore.getState().gameSessionGeneration, 0);
+    await flush();
+    const pass = dispatchAction({ type: "PassPriority" }, 0, { automated });
+    await flush();
+    expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action"]);
+    useUiStore.getState().acquireCardGestureHold("test", { hidesPreview: true });
+    try {
+      acknowledge(socket, offered, 2, [], recommended);
+      await preference;
+      await flush();
+      const frames = submissions(socket);
+      // Acknowledge even an unexpected send so the regression fails on the
+      // submission assertion, not on an unresolved promise.
+      if (frames.some((frame) => frame.type === "Interaction")) acknowledge(socket, offered, 3, [], recommended);
+      expect(frames.map((frame) => frame.type)).toEqual(automated ? ["Action"] : ["Action", "Interaction"]);
+      await pass;
+      expect(isDispatchIdle()).toBe(true);
+    } finally {
+      useUiStore.getState().releaseCardGestureHold("test");
+    }
+  });
+
   it("F3: a bound Pass turn presents Lightning Bolt damage once before committing its board", async () => {
     const { socket, submit, selfUpdates } = await host();
     vi.useFakeTimers();

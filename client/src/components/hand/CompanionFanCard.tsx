@@ -85,7 +85,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     }),
     commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
   });
-  const roseEdge = !canActivate && (gesture.armed || gesture.refusing || refusalRose);
+  const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
 
   return (
     <motion.div
@@ -141,7 +141,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         {t("zone.companion")}
       </div>
       {/* Activatable glow ring (sibling of the clipped image so it isn't cropped). */}
-      {canActivate && (
+      {canActivate && !gesture.refusing && (
         <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
       )}
     </motion.div>

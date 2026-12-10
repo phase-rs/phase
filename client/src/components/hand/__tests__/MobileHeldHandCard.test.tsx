@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { MobileHandGesture } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
@@ -47,6 +48,13 @@ describe("MobileHeldHandCard", () => {
     expect(heldCard?.style.top).toBe("490px");
     expect(heldCard?.style.width).toBe("120px");
     expect(heldCard?.style.height).toBe("168px");
+  });
+
+  it("shows the rose edge instead of the offered glow when the engine refuses the play", () => {
+    render(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: true }} object={object} />);
+    const heldCard = document.querySelector("[data-mobile-held-card]");
+    expect(heldCard).toHaveClass(UNPLAYABLE_ROSE_EDGE);
+    expect(heldCard).not.toHaveClass("ring-cyan-400");
   });
 
   it("paints independently in the held portal and retires the proof on cancel", () => {

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 
+import { UNPLAYABLE_GLIDE_MS } from "../../animation/unplayableCard.ts";
+import type { DispatchOutcome } from "../../game/dispatch.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
@@ -55,7 +57,7 @@ export function useHandScrubPreview(
     canReleaseToCast?: (objectId: number) => boolean;
     /** Returns the submission's settlement when one is sent: the held pose and
      *  the auto-pass hold stay live until it resolves. */
-    onReleaseToCast?: (objectId: number) => Promise<unknown> | void;
+    onReleaseToCast?: (objectId: number) => Promise<DispatchOutcome | null | void> | void;
   } = {},
 ) {
   const { isPlayable, canReleaseToCast, onReleaseToCast } = options;
@@ -79,11 +81,9 @@ export function useHandScrubPreview(
     width: 0,
   });
   const draggingCardRef = useRef(false);
-  const castReadyRef = useRef(false);
   const suppressClickRef = useRef(false);
   const suppressResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  /** Identifies the gesture that opened the held pose, so a superseded
-   *  submission cannot clear a newer gesture's hold when it settles. */
+  /** Only the current gesture may update or clear the held pose after release. */
   const gestureGenerationRef = useRef(0);
   /** The owner id of the gesture currently on the hand, if any. */
   const holdOwnerRef = useRef<string | null>(null);
@@ -119,7 +119,6 @@ export function useHandScrubPreview(
     activeCardRef.current?.removeAttribute("data-hand-touch-active");
     activeCardRef.current = null;
     activeObjectIdRef.current = null;
-    castReadyRef.current = false;
     draggingCardRef.current = false;
   }, []);
 
@@ -165,14 +164,10 @@ export function useHandScrubPreview(
       const bounds = container.getBoundingClientRect();
       const playable = isPlayable?.(objectId) ?? false;
       const offsetY = Math.min(0, y - startRef.current.y);
-      const castReady = Boolean(
-        phase === "drag"
-        && playable
-        && canReleaseToCast?.(objectId)
+      const abovePlayLine = phase === "drag"
         && offsetY < HAND_PLAY_THRESHOLD_PX
-        && y < bounds.top,
-      );
-      castReadyRef.current = castReady;
+        && y < bounds.top;
+      const castReady = abovePlayLine && playable && (canReleaseToCast?.(objectId) ?? false);
       setMobileHandGesture({
         objectId,
         phase,
@@ -182,18 +177,20 @@ export function useHandScrubPreview(
         playable,
         castReady,
       });
+      return abovePlayLine;
     },
     [canReleaseToCast, containerRef, isPlayable, setMobileHandGesture],
   );
 
-  const finishScrub = useCallback((allowCast: boolean, suppressClick = true) => {
+  const finishScrub = useCallback((releasedAbovePlayLine: boolean, suppressClick = true) => {
     const wasScrubbing = scrubbingRef.current;
-    const castObjectId =
-      allowCast && castReadyRef.current ? activeObjectIdRef.current : null;
     const generation = ++gestureGenerationRef.current;
     const owner = holdOwnerRef.current;
     // Read before the preview is dismissed: dismissal also drops the gesture.
     const heldGesture = useUiStore.getState().mobileHandGesture;
+    const castObjectId = releasedAbovePlayLine && heldGesture?.castReady
+      ? heldGesture.objectId
+      : null;
     clearHoldTimer();
     scrubbingRef.current = false;
     const pointerId = pointerIdRef.current;
@@ -219,9 +216,20 @@ export function useHandScrubPreview(
         );
       }
     }
-    if (castObjectId == null) {
+    const settle = (refused: boolean) => {
       releaseHold(owner);
-      setMobileHandGesture(null);
+      if (gestureGenerationRef.current !== generation) return;
+      if (!refused || heldGesture?.phase !== "drag") {
+        setMobileHandGesture(null);
+        return;
+      }
+      setMobileHandGesture({ ...heldGesture, castReady: false, refused: true });
+      setTimeout(() => {
+        if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
+      }, UNPLAYABLE_GLIDE_MS);
+    };
+    if (castObjectId == null) {
+      settle(releasedAbovePlayLine);
       return;
     }
     // The submission owns the held pose and the auto-pass hold until it
@@ -230,15 +238,14 @@ export function useHandScrubPreview(
     // must not release.
     const pending = onReleaseToCast?.(castObjectId);
     if (!(pending instanceof Promise)) {
-      releaseHold(owner);
-      setMobileHandGesture(null);
+      settle(false);
       return;
     }
     setMobileHandGesture(heldGesture);
-    void pending.finally(() => {
-      releaseHold(owner);
-      if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
-    });
+    void pending.then(
+      (outcome) => settle(!!outcome && outcome.status === "refused"),
+      () => settle(true),
+    );
   }, [clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview, onReleaseToCast, releaseHold, setMobileHandGesture]);
 
   /** Cancel without a cast: a hidden tab, undo, session or prompt change must
@@ -249,6 +256,7 @@ export function useHandScrubPreview(
 
   useEffect(() => {
     return () => {
+      gestureGenerationRef.current += 1;
       clearHoldTimer();
       clearActiveCard();
       clearClickSuppression();
@@ -429,10 +437,9 @@ export function useHandScrubPreview(
       // cast boundary always disarms release-to-cast, even when no final
       // pointermove was emitted.
       const objectId = activeObjectIdRef.current;
-      if (scrubbingRef.current && draggingCardRef.current && objectId != null) {
-        updateGesture(objectId, event.clientX, event.clientY, "drag");
-      }
-      finishScrub(true);
+      const releasedAbovePlayLine = scrubbingRef.current && draggingCardRef.current
+        && objectId != null && updateGesture(objectId, event.clientX, event.clientY, "drag") === true;
+      finishScrub(releasedAbovePlayLine);
     },
     [finishScrub, updateGesture],
   );

@@ -76,6 +76,7 @@ function setup(overrides: {
     ({ disabled }: { disabled: boolean }) => useCardGesture({
       source: "hand",
       draggable: true,
+      playable: true,
       disabled,
       restY: () => 0,
       decide: ({ offset }) => decideCardRelease({
@@ -138,6 +139,34 @@ describe("useCardGesture", () => {
     expect(useUiStore.getState().isDragging).toBe(false);
   });
 
+  it("ignores the previous press's deferred end without leaking its hold", async () => {
+    const { result, onRelease } = setup();
+    const firstOffset = pan({ x: 90, y: -10 });
+    const secondOffset = pan({ x: 100, y: -10 });
+    // Motion defers onDragEnd; the window has already seen A's pointerup.
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(1));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), firstOffset);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      result.current.surface.onPointerDownCapture(press(2));
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 2), secondOffset);
+    });
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), firstOffset));
+    expect(onRelease).not.toHaveBeenCalled();
+    expect(animation.animate).not.toHaveBeenCalled();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 2), secondOffset);
+    });
+    await flush();
+    expect(onRelease).toHaveBeenCalledOnce();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("Idle");
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
   it("submits exactly one action on a flick and holds the pose until it settles", async () => {
     const settlement = deferred<{ status: "applied" }>();
     const { result, rerender, commitPlay } = setup({ outcome: () => settlement.promise });
@@ -185,15 +214,23 @@ describe("useCardGesture", () => {
     expect(useUiStore.getState().isDragging).toBe(false);
   });
 
-  it("runs the owned return for a refused submission", async () => {
-    const { result, commitPlay } = setup({
-      outcome: async () => ({ status: "refused", error: new Error("nope") }),
-    });
+  it.each([
+    [{ status: "refused", error: new Error("nope") }, true],
+    [{ status: "superseded", cause: "queue-dropped" }, false],
+  ] as const)("returns an offered card after %j (refusal feedback=%s)", async (outcome, refusing) => {
+    const glide = deferred<undefined>();
+    animation.animate.mockReturnValueOnce(glide.promise);
+    const { result, commitPlay } = setup({ outcome: async () => outcome });
     act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
     act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
-    expect(commitPlay).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(useUiStore.getState().isDragging).toBe(false));
+    expect(commitPlay).toHaveBeenCalledOnce();
+    await flush();
+    expect(result.current.refusing).toBe(refusing);
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    glide.resolve(undefined);
+    await flush();
+    expect(result.current.refusing).toBe(false);
   });
 
   it("never acts on pointercancel", () => {
@@ -436,6 +473,7 @@ describe("useCardGesture", () => {
     });
     await flush();
     expect(result.current.phase).toBe("Armed");
+    expect(result.current.refusing).toBe(false);
     expect(animation.animate).not.toHaveBeenCalled();
     expect(useUiStore.getState().isDragging).toBe(true);
 

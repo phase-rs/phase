@@ -240,7 +240,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                     </button>
                   </div>
                   <CardOrganizerToolbar
-                    className="flex flex-wrap items-center gap-2 text-xs text-slate-300 touch-tablet:[&_select]:min-h-11 touch-tablet:[&_select]:min-w-11"
+                    className="flex flex-wrap items-center gap-2 text-xs text-slate-300 pointer-coarse:[&_select]:min-h-11 pointer-coarse:[&_select]:min-w-11"
                     sort={organizer.sort}
                     onSortChange={organizer.setSort}
                     filter={organizer.filter}
