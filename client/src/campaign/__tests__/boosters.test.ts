@@ -152,3 +152,11 @@ describe("openBoosters", () => {
     expect(inv).toEqual({ "A:1": 1 });
   });
 });
+
+describe("indexPoolsByCode", () => {
+  it("re-keys the file's lowercase keys by canonical uppercase code", async () => {
+    const { indexPoolsByCode } = await import("../persistence/limitedPools");
+    const pool = testPool({ code: "TST" });
+    expect(Object.keys(indexPoolsByCode({ tst: pool }))).toEqual(["TST"]);
+  });
+});
