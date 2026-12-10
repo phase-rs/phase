@@ -939,7 +939,8 @@ for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2
       widths.set(name, (await page.locator("[data-player-bar-layout]").boundingBox())!.width);
     }
     const all = [...widths.values()];
-    expect(Math.max(...all) - Math.min(...all), `the bar's width by state: ${JSON.stringify([...widths])}`).toBeLessThanOrEqual(1);
+    test.info().annotations.push({ type: "bar width by state", description: JSON.stringify([...widths]) });
+    expect(Math.max(...all) - Math.min(...all)).toBeLessThanOrEqual(1);
   });
 }
 
@@ -952,8 +953,8 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
     await page.waitForTimeout(600);
     const wash = (await page.locator('.state-light[data-state-lit="true"]').boundingBox())!;
     const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-    expect(Math.abs(wash.y + wash.height - height), "the wash's bottom edge against the screen's").toBeLessThanOrEqual(1);
-    expect(wash.y, "the fade still reaches up into the board").toBeLessThan(board.y + board.height);
+    expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
+    expect(wash.y).toBeLessThan(board.y + board.height);
   });
 }
 
@@ -971,11 +972,17 @@ for (const [width, height, touch] of [
     const read = await page.evaluate(() => {
       const bar = document.querySelector("[data-player-bar-layout]")!;
       const frame = bar.parentElement!;
-      const slot = frame.parentElement!;
+      // The room the frame can take: ask for far more and let its max-width
+      // answer, so the reading does not depend on what the bar holds.
+      const own = frame.style.width;
+      frame.style.width = "100000px";
+      const room = frame.getBoundingClientRect().width;
+      frame.style.width = own;
       const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
-      return { scale, bar: bar.getBoundingClientRect().width, slot: slot.getBoundingClientRect().width };
+      return { scale, bar: bar.getBoundingClientRect().width, slot: room };
     });
     const expected = Math.min(800 * read.scale, read.slot);
-    expect(Math.abs(read.bar - expected), `bar ${read.bar}px, scale ${read.scale}, slot ${read.slot}px, expected ${expected}px`).toBeLessThanOrEqual(1);
+    test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
+    expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
   });
 });
