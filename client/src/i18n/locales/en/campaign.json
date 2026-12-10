@@ -55,7 +55,8 @@
       "result": "Booster {{number}}",
       "foil": "foil",
       "completion": "{{owned}} of {{total}} cards of this edition"
-    }
+    },
+    "backToCampaign": "Back to campaign"
   },
   "rarity": {
     "common": "Common",
@@ -64,5 +65,69 @@
     "mythic": "Mythic",
     "special": "Special",
     "bonus": "Bonus"
+  },
+  "collection": {
+    "title": "Collection",
+    "open": "View collection",
+    "show": "Show",
+    "rarity": "Rarity",
+    "allRarities": "All rarities",
+    "ownership": {
+      "all": "All cards",
+      "owned": "Owned",
+      "missing": "Missing"
+    },
+    "search": "Search by name",
+    "searchPlaceholder": "Card name",
+    "empty": "No cards match these filters.",
+    "foilCount": "{{count}} foil"
+  },
+  "deck": {
+    "heading": "Decks",
+    "none": "You have no decks yet.",
+    "newName": "New deck name",
+    "create": "Create deck",
+    "createError": "Could not create the deck. Check the name and the deck limit.",
+    "title": "Deck",
+    "notFound": "Deck not found.",
+    "name": "Deck name",
+    "mainCount": "Main deck: {{count}} cards (minimum {{min}})",
+    "sideCount": "Sideboard: {{count}}/{{max}}",
+    "issuesLabel": "Deck problems",
+    "yourCards": "Your cards",
+    "noCards": "No owned cards match. Open boosters to get more.",
+    "addMain": "Main",
+    "addSide": "Side",
+    "main": "Main deck",
+    "side": "Sideboard",
+    "zoneEmpty": "Empty.",
+    "toSide": "To sideboard",
+    "toMain": "To main",
+    "removeOne": "Remove one {{name}}",
+    "basics": "Basic lands ({{count}})",
+    "suggest": "Suggest lands",
+    "suggestUnavailable": "Card color data is not available.",
+    "moreOf": "One more {{name}}",
+    "lessOf": "One less {{name}}",
+    "land": {
+      "Plains": "Plains",
+      "Island": "Island",
+      "Swamp": "Swamp",
+      "Mountain": "Mountain",
+      "Forest": "Forest"
+    },
+    "refusal": {
+      "unknown-card": "That card is not in the card catalog.",
+      "not-owned": "You have no more free copies of that card.",
+      "copy-limit": "A deck can hold at most 4 copies of the same card.",
+      "sideboard-full": "The sideboard is full."
+    },
+    "issue": {
+      "unknownCard": "{{name}} is not in the card catalog.",
+      "notOwned": "{{name}}: the deck uses {{used}} but you own {{owned}}.",
+      "copyLimit": "{{name}}: {{count}} copies (limit is 4).",
+      "sideboardTooBig": "Sideboard has {{count}} cards (limit {{max}}).",
+      "tooFew": "Main deck has {{count}} cards; it needs at least {{min}} to play."
+    }
   }
 }

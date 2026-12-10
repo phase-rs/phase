@@ -136,3 +136,30 @@ describe("suggestBasics", () => {
     expect(b).toMatchObject({ Plains: 6, Island: 6, Swamp: 5 });
   });
 });
+
+import { buildCatalog, collectionRows, ownedCards } from "../core/collection";
+import { testPool } from "./fixtures";
+
+describe("collection views", () => {
+  const pool = testPool();
+  pool.prints = [
+    ...pool.sheets.common.cards,
+    ...pool.sheets.rare.cards,
+  ].map((c) => ({ name: c.name, set_code: c.set_code, collector_number: c.collector_number, rarity: c.rarity, booster_eligible: true }));
+
+  it("builds a catalog and lists owned printings by name, foil apart", () => {
+    const catalog = buildCatalog({ TST: pool });
+    expect(Object.keys(catalog)).toHaveLength(pool.prints.length);
+    const owned = ownedCards({ "TST:2": 2, "TST:2:foil": 1, "TST:1": 1, "XX:9": 4 }, catalog);
+    expect(owned.map((c) => [c.name, c.normal, c.foil])).toEqual([["C1", 1, 0], ["C2", 2, 1]]);
+  });
+
+  it("filters an edition by ownership, rarity and text, in collector order", () => {
+    const inv = { "TST:2": 1, "TST:20": 1 };
+    const all = collectionRows(pool, inv, { ownership: "all", rarity: "all", text: "" });
+    expect(all.map((r) => r.collectorNumber)).toEqual(["1", "2", "3", "4", "5", "6", "20", "21", "22"]);
+    expect(collectionRows(pool, inv, { ownership: "owned", rarity: "all", text: "" }).map((r) => r.name)).toEqual(["C2", "R1"]);
+    expect(collectionRows(pool, inv, { ownership: "missing", rarity: "rare", text: "" }).map((r) => r.name)).toEqual(["R2"]);
+    expect(collectionRows(pool, inv, { ownership: "all", rarity: "all", text: " c3 " }).map((r) => r.name)).toEqual(["C3"]);
+  });
+});

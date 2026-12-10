@@ -7,7 +7,8 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 
 - **Fase 1 (Fundação): feita.** Config única, RNG com seed, save com validação e migrações, importar/exportar, IndexedDB, tela `/campaign`.
 - **Fase 2 (Cartas e boosters): feita, parcial.** Booster fiel ao `PackGenerator` do motor, cartas elegíveis, inventário (save v2), tela `/campaign/:id` para abrir boosters.
-- **Fases 3 a 8: não começadas.**
+- **Fase 3 (Coleção e decks): feita.** Save v3 com `decks`, regras de deck, tela da coleção (`/campaign/:id/collection`) e editor (`/campaign/:id/decks/:deckId`). Verificada no navegador com dados reais.
+- **Fases 4 a 8: não começadas.**
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -31,10 +32,13 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 | `core/boosters.ts` | `generateBooster`: variante → folha → sorteio com pesos → reforço. |
 | `core/eligibility.ts` | Cartas elegíveis e completude da edição. |
 | `core/inventory.ts`, `core/openBoosters.ts` | Inventário e abertura de boosters no save. |
+| `core/deck.ts` | Deck da campanha: limites (4 cópias por nome, side 15), validação contra o inventário, sugerir terrenos. |
+| `core/saveDecks.ts`, `core/collection.ts` | Criar/apagar deck no save; catálogo de cartas, cartas que o jogador tem, filtros da coleção. |
+| `persistence/cardFacts.ts` | Custo de mana/terreno por nome (vem do `scryfall-data.json` gerado). |
 | `persistence/campaignDb.ts` | IndexedDB (migra e valida ao ler). |
 | `persistence/limitedPools.ts` | Carrega `draft-pools.json` uma vez. |
 | `store/campaignStore.ts` | Zustand: único lugar que lê relógio, sorteia seed e grava. |
-| `client/src/pages/CampaignListPage.tsx`, `CampaignDetailPage.tsx` | Telas. |
+| `client/src/pages/Campaign{List,Detail,Collection,Deck}Page.tsx` | Telas. |
 | `client/src/i18n/locales/{en,pt}/campaign.json` | Textos. |
 
 Regra de ouro: `core/` não importa React nem relógio; data/hora entram como parâmetro.
@@ -43,13 +47,23 @@ Regra de ouro: `core/` não importa React nem relógio; data/hora entram como pa
 
 1. **God pack** e **kit inicial**: dependem da especificação (seção 7 do prompt original), que **não está no repositório**. Peça o texto ao dono antes de implementar. Não invente números.
 2. **Ligar os pesos do Wildcard** quando a especificação definir como o Wildcard funciona.
-3. **Filtro de molduras alternativas** nas cartas elegíveis (arte estendida, showcase): precisa do `scryfall-printings.json`. Hoje só tira terrenos básicos e repetições.
-4. **Relatório `docs/campanha-elegiveis.md`** (edição → total, por raridade, cartas impossíveis de obter). Precisa de dados reais: `client/public/draft-pools.json` é gerado (gitignored) por `crates/draft-core/src/bin/draft_pool_gen.rs` e `scripts/fetch-draft-sets.sh` (precisa de `data/mtgjson/SetList.json` via `./scripts/gen-card-data.sh`). O MTGJSON é acessível pela rede da sessão.
-5. **Nunca testei a tela no navegador de verdade** (só testes automáticos). Gere o `draft-pools.json`, rode o app e confira `/campaign` e `/campaign/:id`.
+3. **Filtro de molduras alternativas** nas cartas elegíveis (arte estendida, showcase): precisa do `scryfall-printings.json` (gerado por script; não existe no repositório).
+4. ~~Relatório de elegíveis~~: feito em `docs/campanha-elegiveis.md` (177 edições, 46.843 cartas). **Limite dos dados:** `draft-pools.json` só tem cartas que saem em booster, então "impossível de obter" dá 0 e não prova que a edição é completável (promos, decks pré-montados e cartas de Commander não aparecem). Decidir com o dono se "completar a edição" = só cartas de booster. Regenerar: ver cabeçalho do relatório.
+5. ~~Tela no navegador~~: verificada. Achou e corrigiu 3 bugs (chaves minúsculas do `draft-pools.json`, gravação que perdia cliques rápidos, função guardada em `useState`).
+
+## Suposições da Fase 3 (confirmar com o dono; todas em `config/campaignConfig.ts`)
+
+- `DECK_MIN_SIZE = 40` e `SUGGESTED_LAND_COUNT = 17` (padrão de Limitado).
+- Terrenos básicos são grátis e ilimitados no deck (não ficam na coleção). Limite de 4 cópias vale por **nome da carta** (somando impressões e main + side).
+- "Sugerir terrenos" fica desativado sem `scryfall-data.json` (precisa de custo de mana); com ele, distribui os terrenos por símbolos de mana (híbrido divide o peso). Só testado com dado simulado, não com o arquivo real.
+- A tela ainda mostra cartas só em texto (sem imagem); imagens ficam para o polimento (Fase 8).
+
+## Como gerar os dados para testar no navegador
+
+`./scripts/fetch-draft-sets.sh` (precisa de `data/mtgjson/SetList.json`: `curl -o data/mtgjson/SetList.json https://mtgjson.com/api/v5/SetList.json`), depois `cargo build --release -p draft-core --bin draft-pool-gen` e `./target/release/draft-pool-gen data/mtgjson/sets client/public/draft-pools.json`. O app inteiro pede os `.wasm` do motor (`src/wasm/`); sem `wasm-pack` dá para ver as telas da campanha apontando `@wasm/engine` e `@wasm/draft` para um stub num config temporário do Vite.
 
 ## Próximas fases (resumo; detalhes no plano)
 
-3. **Coleção e decks:** tela da coleção por edição, editor de deck (máx. 4 cópias, sideboard 15), sugerir terrenos. Decks da campanha ficam **dentro do save**, só com cartas do inventário (não misturar com "Meus Decks").
 4. **Loja e economia:** ouro, loja, loja do dia, Wildcards, reciclagem, edição completa.
 5. **Partida rápida:** dificuldade + multiplicador de ouro (×0,8/0,9/1,0/1,1/1,2), deck selado do inimigo, integração com o motor (molde: `JumpstartPage.tsx`), fim de partida, abandono, histórico. **Risco:** pode exigir que o motor Rust exponha turnos/vida/mágicas conjuradas (então: bump de protocolo via `node scripts/protocol-versions.mjs bump game --reason "..."`).
 6. Objetivos e espólios. 7. Campeonatos. 8. Missões, estatísticas, treino, Limitado Expandido, polimento.
@@ -64,7 +78,7 @@ pnpm exec tsc -b --noEmit
 pnpm exec eslint src/campaign src/pages/Campaign*.tsx
 ```
 
-Estado na hora do handoff: 53 testes da campanha passando, `tsc` e `eslint` limpos, 270 testes de idioma passando.
+Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` e `eslint` limpos.
 
 ## Regras do repositório que pegam a campanha
 

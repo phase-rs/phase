@@ -9,9 +9,9 @@ import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import type { BoosterCard } from "../campaign/core/boosters";
 import { editionCompletion, eligibleCards } from "../campaign/core/eligibility";
 import { totalCards } from "../campaign/core/inventory";
-import type { LimitedSetPool } from "../campaign/core/limitedPool";
-import { boosterEditions, loadLimitedPools, type EditionSummary } from "../campaign/persistence/limitedPools";
+import { boosterEditions, type EditionSummary } from "../campaign/persistence/limitedPools";
 import { useCampaignStore } from "../campaign/store/campaignStore";
+import { useLimitedPools } from "../campaign/useLimitedPools";
 
 const RARITY_TEXT: Record<BoosterCard["rarity"], string> = {
   common: "text-white/70",
@@ -31,27 +31,16 @@ export function CampaignDetailPage() {
 
   const status = useCampaignStore((s) => s.status);
   const save = useCampaignStore((s) => s.saves.find((x) => x.id === id));
-  const [pools, setPools] = useState<Record<string, LimitedSetPool> | null>(null);
-  const [poolsFailed, setPoolsFailed] = useState(false);
+  const { pools, failed: poolsFailed } = useLimitedPools();
   const [edition, setEdition] = useState("");
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(false);
   const [opened, setOpened] = useState<BoosterCard[][]>([]);
+  const [deckName, setDeckName] = useState("");
+  const [deckError, setDeckError] = useState(false);
 
   useEffect(() => {
     if (useCampaignStore.getState().status === "idle") void useCampaignStore.getState().hydrate();
-    let cancelled = false;
-    loadLimitedPools().then(
-      (loaded) => {
-        if (!cancelled) setPools(loaded);
-      },
-      () => {
-        if (!cancelled) setPoolsFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   const editions: EditionSummary[] = useMemo(() => (pools ? boosterEditions(pools) : []), [pools]);
@@ -73,6 +62,17 @@ export function CampaignDetailPage() {
     } finally {
       setOpening(false);
     }
+  }
+
+  async function createDeck() {
+    setDeckError(false);
+    const deck = await useCampaignStore.getState().createDeck(id, deckName);
+    if (!deck) {
+      setDeckError(true);
+      return;
+    }
+    setDeckName("");
+    navigate(`/campaign/${id}/decks/${deck.id}`);
   }
 
   const missing = status === "ready" && !save;
@@ -98,6 +98,53 @@ export function CampaignDetailPage() {
             </MenuPanel>
           ) : (
             <div className="flex flex-col gap-5">
+              <MenuPanel>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-semibold text-white">{t("collection.title")}</h2>
+                  <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
+                    {t("collection.open")}
+                  </button>
+                </div>
+              </MenuPanel>
+
+              <MenuPanel>
+                <h2 className="mb-3 text-base font-semibold text-white">{t("deck.heading")}</h2>
+                {save && save.decks.length === 0 && <p className="mb-3 text-sm text-white/55">{t("deck.none")}</p>}
+                <ul className="mb-3 flex flex-col divide-y divide-white/6">
+                  {save?.decks.map((deck) => (
+                    <li key={deck.id} className="flex items-center gap-2 py-2 text-sm">
+                      <span className="min-w-0 flex-1 truncate text-white">{deck.name}</span>
+                      <button type="button" onClick={() => navigate(`/campaign/${id}/decks/${deck.id}`)} className={menuButtonClass({ tone: "emerald", size: "xs" })}>
+                        {t("actions.open")}
+                      </button>
+                      <button type="button" onClick={() => void useCampaignStore.getState().removeDeck(id, deck.id)} className={menuButtonClass({ tone: "red", size: "xs" })}>
+                        {t("actions.delete")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <form
+                  className="flex flex-wrap gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void createDeck();
+                  }}
+                >
+                  <input
+                    value={deckName}
+                    onChange={(e) => setDeckName(e.target.value)}
+                    maxLength={40}
+                    aria-label={t("deck.newName")}
+                    placeholder={t("deck.newName")}
+                    className="min-h-11 min-w-48 flex-1 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  />
+                  <button type="submit" className={menuButtonClass({ tone: "emerald", size: "sm" })}>
+                    {t("deck.create")}
+                  </button>
+                </form>
+                {deckError && <p role="alert" className="mt-2 text-sm text-red-200">{t("deck.createError")}</p>}
+              </MenuPanel>
+
               <MenuPanel>
                 <h2 className="mb-3 text-base font-semibold text-white">{t("detail.boosters.heading")}</h2>
                 {poolsFailed ? (

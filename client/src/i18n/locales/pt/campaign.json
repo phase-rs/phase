@@ -55,7 +55,8 @@
       "result": "Booster {{number}}",
       "foil": "foil",
       "completion": "{{owned}} de {{total}} cartas desta edição"
-    }
+    },
+    "backToCampaign": "Voltar à campanha"
   },
   "rarity": {
     "common": "Comum",
@@ -64,5 +65,69 @@
     "mythic": "Mítica",
     "special": "Especial",
     "bonus": "Bônus"
+  },
+  "collection": {
+    "title": "Coleção",
+    "open": "Ver coleção",
+    "show": "Mostrar",
+    "rarity": "Raridade",
+    "allRarities": "Todas as raridades",
+    "ownership": {
+      "all": "Todas as cartas",
+      "owned": "Que tenho",
+      "missing": "Que faltam"
+    },
+    "search": "Buscar pelo nome",
+    "searchPlaceholder": "Nome da carta",
+    "empty": "Nenhuma carta com esses filtros.",
+    "foilCount": "{{count}} foil"
+  },
+  "deck": {
+    "heading": "Decks",
+    "none": "Você ainda não tem decks.",
+    "newName": "Nome do novo deck",
+    "create": "Criar deck",
+    "createError": "Não foi possível criar o deck. Confira o nome e o limite de decks.",
+    "title": "Deck",
+    "notFound": "Deck não encontrado.",
+    "name": "Nome do deck",
+    "mainCount": "Deck principal: {{count}} cartas (mínimo {{min}})",
+    "sideCount": "Sideboard: {{count}}/{{max}}",
+    "issuesLabel": "Problemas do deck",
+    "yourCards": "Suas cartas",
+    "noCards": "Nenhuma carta sua combina com a busca. Abra boosters para ganhar mais.",
+    "addMain": "Principal",
+    "addSide": "Side",
+    "main": "Deck principal",
+    "side": "Sideboard",
+    "zoneEmpty": "Vazio.",
+    "toSide": "Para o side",
+    "toMain": "Para o principal",
+    "removeOne": "Tirar uma {{name}}",
+    "basics": "Terrenos básicos ({{count}})",
+    "suggest": "Sugerir terrenos",
+    "suggestUnavailable": "Os dados de cor das cartas não estão disponíveis.",
+    "moreOf": "Mais uma {{name}}",
+    "lessOf": "Menos uma {{name}}",
+    "land": {
+      "Plains": "Planície",
+      "Island": "Ilha",
+      "Swamp": "Pântano",
+      "Mountain": "Montanha",
+      "Forest": "Floresta"
+    },
+    "refusal": {
+      "unknown-card": "Essa carta não está no catálogo.",
+      "not-owned": "Você não tem mais cópias livres dessa carta.",
+      "copy-limit": "Um deck pode ter no máximo 4 cópias da mesma carta.",
+      "sideboard-full": "O sideboard está cheio."
+    },
+    "issue": {
+      "unknownCard": "{{name}} não está no catálogo.",
+      "notOwned": "{{name}}: o deck usa {{used}}, mas você tem {{owned}}.",
+      "copyLimit": "{{name}}: {{count}} cópias (o limite é 4).",
+      "sideboardTooBig": "O sideboard tem {{count}} cartas (limite {{max}}).",
+      "tooFew": "O deck principal tem {{count}} cartas; precisa de pelo menos {{min}} para jogar."
+    }
   }
 }

@@ -46,7 +46,24 @@ function newSeed(): number {
   return crypto.getRandomValues(new Uint32Array(1))[0];
 }
 
-export const useCampaignStore = create<CampaignStoreState>((set, get) => ({
+export const useCampaignStore = create<CampaignStoreState>((set, get) => {
+  /**
+   * Shows `next` right away and persists it. In-memory state moves first so
+   * rapid edits (two clicks before the write finishes) build on each other
+   * instead of on a stale save; a failed write puts `previous` back.
+   */
+  async function commitSave(previous: CampaignSave, next: CampaignSave): Promise<void> {
+    const replace = (save: CampaignSave) => set((s) => ({ saves: s.saves.map((x) => (x.id === save.id ? save : x)) }));
+    replace(next);
+    try {
+      await writeCampaignSave(next);
+    } catch (cause) {
+      replace(previous);
+      throw cause;
+    }
+  }
+
+  return {
   saves: [],
   status: "idle",
 
@@ -111,17 +128,14 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => ({
     if (!save) return false;
     const next = upsertDeck(save, deck, new Date().toISOString());
     if (!next) return false;
-    await writeCampaignSave(next);
-    set((s) => ({ saves: s.saves.map((x) => (x.id === id ? next : x)) }));
+    await commitSave(save, next);
     return true;
   },
 
   async removeDeck(id, deckId) {
     const save = get().saves.find((s) => s.id === id);
     if (!save) return;
-    const next = deleteDeck(save, deckId, new Date().toISOString());
-    await writeCampaignSave(next);
-    set((s) => ({ saves: s.saves.map((x) => (x.id === id ? next : x)) }));
+    await commitSave(save, deleteDeck(save, deckId, new Date().toISOString()));
   },
 
   exportSave(id) {
@@ -132,6 +146,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => ({
       contents: serializeExport(save, new Date().toISOString()),
     };
   },
-}));
+};
+});
 
 export { CampaignImportError };
