@@ -4666,27 +4666,61 @@ fn validate_blockers_core(
             // cannot be added to a full attacker) and companions against
             // still-unblocked attackers both count correctly.
             let can_still_add = remaining_defenders.iter().any(|defender| {
+                // Mirror the production landing (declare_blockers_for_player)
+                // so counts the core reads — declared_blocker_count via
+                // blocker_to_attacker — match the real future state.
                 let mut future = state.clone();
                 if let Some(combat) = &mut future.combat {
                     for &(blocker, attacker) in assignments {
-                        combat
-                            .blocker_assignments
-                            .entry(attacker)
-                            .or_default()
-                            .push(blocker);
+                        let combined = combat.blocker_assignments.entry(attacker).or_default();
+                        if !combined.contains(&blocker) {
+                            combined.push(blocker);
+                        }
+                        let blocked_attackers =
+                            combat.blocker_to_attacker.entry(blocker).or_default();
+                        if !blocked_attackers.contains(&attacker) {
+                            blocked_attackers.push(attacker);
+                        }
+                        if let Some(info) = combat
+                            .attackers
+                            .iter_mut()
+                            .find(|a| a.object_id == attacker)
+                        {
+                            info.blocked = true;
+                        }
                     }
                     if !combat.blockers_declared_by.contains(&player) {
                         combat.blockers_declared_by.push(player);
                     }
                 }
-                get_valid_block_targets_for_player(&future, *defender)
+                let valid = get_valid_block_targets_for_player(&future, *defender);
+                let mut pairs: Vec<(ObjectId, ObjectId)> = valid
                     .iter()
-                    .any(|(blocker, targets)| {
-                        targets.iter().any(|attacker| {
-                            validate_blockers_core(&future, *defender, &[(*blocker, *attacker)])
-                                .is_ok()
-                        })
+                    .flat_map(|(blocker, targets)| {
+                        targets.iter().map(move |attacker| (*blocker, *attacker))
                     })
+                    .collect();
+                pairs.sort_unstable();
+                pairs.dedup();
+                // Companion candidates: single blockers, plus two-pair
+                // declarations (two blockers on one attacker — a menace pair
+                // completion — or one multi-block creature on two attackers).
+                // Bounded at 512 validated candidates per defender.
+                let mut candidates: Vec<Vec<(ObjectId, ObjectId)>> =
+                    pairs.iter().map(|pair| vec![*pair]).collect();
+                for i in 0..pairs.len() {
+                    for j in (i + 1)..pairs.len() {
+                        let (first_blocker, first_attacker) = pairs[i];
+                        let (second_blocker, second_attacker) = pairs[j];
+                        if first_attacker == second_attacker || first_blocker == second_blocker {
+                            candidates.push(vec![pairs[i], pairs[j]]);
+                        }
+                    }
+                }
+                candidates
+                    .iter()
+                    .take(512)
+                    .any(|candidate| validate_blockers_core(&future, *defender, candidate).is_ok())
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));

@@ -538,7 +538,7 @@ fn multi_block_teammate_can_complete_two_menace_shortfalls() {
         P3,
         &[(p3_avatar, menace_one), (p3_avatar, menace_two)],
     )
-    .expect("one multi-block creature blocks both menace attackers");
+    .expect("the Avatar teammate can complete both floors with one creature");
     let combat = runner.state().combat.as_ref().expect("combat state");
     for attacker in [menace_one, menace_two] {
         assert!(
@@ -634,5 +634,98 @@ fn cant_block_alone_defers_to_companion_against_another_attacker() {
             .get(&ground_attacker)
             .is_some_and(|blockers| blockers.contains(&p3_blocker)),
         "the companion block is recorded"
+    );
+}
+
+/// CR 506.5 + CR 509.1c: no deferral past a combat-wide blocker cap ("no
+/// more than one creature can block each combat" — the block half of Silent
+/// Arbiter). The Flunkies-shaped blocker already fills the cap, so a
+/// companion would be illegal and the lone block is rejected at once.
+#[test]
+fn cant_block_alone_is_not_deferred_past_a_combat_wide_blocker_cap() {
+    let mut sc = team_board();
+    let attacker = sc.add_creature(P0, "Host Bear", 2, 2).id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let _p3_capped = sc
+        .add_creature(P3, "P3 Arbiter Wall", 0, 4)
+        .with_static_definition(StaticDefinition::new(StaticMode::MaxBlockersEachCombat {
+            max: 1,
+        }))
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(attacker, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_flunkies, attacker)])
+        .expect_err("the combat-wide cap leaves no legal companion");
+    assert!(
+        format!("{error:?}").contains("can't block alone"),
+        "the rejection names the alone restriction: {error:?}"
+    );
+}
+
+/// CR 506.5 + CR 702.111b: the companion may need to be declared as a pair —
+/// two creatures completing a menace block together. Single-blocker
+/// hypotheticals all fail (one wall alone is a partial menace block; the
+/// tiger attacker is already full), so only the pair keeps the first
+/// defender's Flunkies-shaped declaration alive.
+#[test]
+fn cant_block_alone_defers_to_a_menace_pair_completion() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature(P0, "Host Tiger", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
+            max: 1,
+        }))
+        .id();
+    let menace = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let p3_first = sc.add_creature(P3, "P3 Wall One", 0, 4).id();
+    let p3_second = sc.add_creature(P3, "P3 Wall Two", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (menace, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, tiger)])
+        .expect("the menace pair completion keeps the lone block alive");
+    declare_blockers_as(&mut runner, P3, &[(p3_first, menace), (p3_second, menace)])
+        .expect("the teammate declares the menace pair");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&menace)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the menace pair is recorded"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&tiger)
+            .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
+        "the Flunkies-shaped block stands"
     );
 }
