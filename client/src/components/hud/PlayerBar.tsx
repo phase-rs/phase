@@ -29,6 +29,12 @@ import {
 } from "./HudPlate.tsx";
 import type { TurnStepText } from "./turnStepText.ts";
 
+/** The bar's width, unscaled. It is one size in every game state: mana, badges
+ *  and the turn owner fill the room inside it and never widen it. It holds the
+ *  ten phase tiles and a plate's usual trailing content; where the slot is
+ *  narrower, the bar takes the slot, as before, and degrades inside it. */
+export const PLAYER_BAR_WIDTH_PX = 800;
+
 /** How much of the bar its measured width can hold. `full` shows the ten
  *  phase tiles and the trailing plate content inline; `compact` gives the
  *  tiles' room back to the trailing content and keeps only the current step;
@@ -368,6 +374,7 @@ export function PlayerBar({
     <div
       ref={frameRef}
       className="relative inline-flex min-w-0 max-w-full justify-center"
+      style={{ width: `${PLAYER_BAR_WIDTH_PX}px` }}
     >
       <div
         data-hud-plate=""
@@ -375,7 +382,7 @@ export function PlayerBar({
         // The tone colours the border and text; the fill stays near-solid dark
         // on every turn, because hand cards run behind the bar and bright card
         // art shows through the mock-up's 90% glass, let alone a tinted 72%.
-        className={`relative flex h-[54px] min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] ${tight ? "pr-[2px] touch-tablet:pr-[8px]" : "pr-[8px]"} transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
+        className={`relative flex h-[54px] w-full min-w-0 max-w-full items-center rounded-[10px] border py-0 pl-[6px] ${tight ? "pr-[2px] touch-tablet:pr-[8px]" : "pr-[8px]"} transition-[border-color,background-color,box-shadow] duration-150 ${HUD_TONE_CLASSES[tone]}${activeChrome} !bg-slate-950/97`}
       >
         <span className="pointer-events-none absolute -top-2 right-2 z-20 flex">{nextUp}</span>
         {underAttack && (

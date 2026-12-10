@@ -905,3 +905,54 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   }).toEqual([]);
   for (const control of controls) await control.click({ trial: true });
 });
+
+// One bar, one width. Mana in the pool, a poison badge, whose turn it is and
+// what the step is must not widen or narrow it: they fill the room inside it.
+const pooled = (count: number) => Array.from({ length: count }, (_, index) => ({
+  color: index % 2 ? "Blue" : "Green", source_id: 1, pip_id: index + 1, snow: false, restrictions: [],
+}));
+const withSeat0 = (state: ReturnType<typeof stateWithHand>, change: Record<string, unknown>) => ({
+  ...state,
+  players: state.players.map((player, seat) => (seat === 0 ? { ...player, ...change } : player)),
+});
+const widthStates: [string, (state: ReturnType<typeof stateWithHand>) => unknown][] = [
+  ["my main", (state) => state],
+  ["the opponent's turn", (state) => ({ ...state, active_player: 1, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } })],
+  ["my end step", (state) => ({ ...state, phase: "End" })],
+  ["1 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(1) } })],
+  ["3 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(3) } })],
+  ["7 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(7) } })],
+  ["3 poison counters", (state) => withSeat0(state, { poison_counters: 3 })],
+];
+for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test(`the bar keeps one width in every game state at ${width}x${height}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await load(page, width, height, "closed");
+    const widths = new Map<string, number>();
+    for (const [name, make] of widthStates) {
+      await page.goto("/");
+      await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+      await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+      await page.getByRole("button", { name: "Load", exact: true }).click();
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+      await page.waitForTimeout(800);
+      widths.set(name, (await page.locator("[data-player-bar-layout]").boundingBox())!.width);
+    }
+    const all = [...widths.values()];
+    expect(Math.max(...all) - Math.min(...all), `the bar's width by state: ${JSON.stringify([...widths])}`).toBeLessThanOrEqual(1);
+  });
+}
+
+// The wash that shows who the table waits on starts at the true bottom of the
+// screen, under the hand and the bar, not at the board's edge.
+for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test(`the table wash starts at the bottom of the screen at ${width}x${height}`, async ({ page }) => {
+    await load(page, width, height, "closed");
+    await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
+    await page.waitForTimeout(600);
+    const wash = (await page.locator('.state-light[data-state-lit="true"]').boundingBox())!;
+    const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+    expect(Math.abs(wash.y + wash.height - height), "the wash's bottom edge against the screen's").toBeLessThanOrEqual(1);
+    expect(wash.y, "the fade still reaches up into the board").toBeLessThan(board.y + board.height);
+  });
+}
