@@ -32505,7 +32505,6 @@ pub enum LibraryTopDisclosure {
     #[default]
     Revealed,
     /// CR 701.20e: Only the separator looks at the cards.
-    /// Runtime currently rejects this disclosure before exposing any cards.
     LookedAtBySeparator,
 }
 
