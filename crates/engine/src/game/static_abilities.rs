@@ -1414,8 +1414,8 @@ pub(crate) fn object_has_active_cant_phase_in(state: &GameState, object_id: Obje
 /// payments that have no spell object in context (effects, activations without
 /// an activation-source filter) and as the base case of the spell-scoped and
 /// activation-source-scoped checks. Spell-filtered statics (Vizier of the
-/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron /
-/// Joiner Adept) are NOT consulted here; see
+/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron)
+/// are NOT consulted here; see
 /// [`player_mana_spend_permission_for_spell_object`] and
 /// [`player_mana_spend_permission_for_activation_source`].
 pub fn player_board_wide_mana_spend_permission(
@@ -1450,7 +1450,7 @@ pub fn player_board_wide_mana_spend_permission(
 /// activation-source-filtered
 /// `StaticMode::SpendManaAsAnyColor { activation_source_filter: Some(filter) }`
 /// controlled by `player_id` whose filter `source_id` matches (Agatha's Soul
-/// Cauldron / Joiner Adept: "you may spend mana as though it were mana of any
+/// Cauldron: "you may spend mana as though it were mana of any
 /// color to activate abilities of creatures you control").
 ///
 /// The filtered concession is re-derived against the activating permanent at

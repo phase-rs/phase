@@ -21879,11 +21879,8 @@ fn plan_auto_tap_rows_in_order(
                 to_tap.push(option);
                 continue;
             }
-            // CR 106.3 + CR 106.4: consume one unit for the selected scarce shard,
-            // then allocate the rest of this activation exactly once. Reserve
-            // the selected shard first so an earlier hybrid cannot steal it.
-            let mut units = option_units_for_context(&option, payment_context, output_projection);
-            let Some(unit) = auto_tap_matching_unit(&units, &needs[idx]) else {
+            let units = option_units_for_context(&option, payment_context, output_projection);
+            if auto_tap_matching_unit(&units, &needs[idx]).is_none() {
                 // CR 601.2h: a plan cannot credit a source without a payable
                 // unit. Preserve the normal fallback without activating it.
                 if *two_generic_fallback {
@@ -21893,33 +21890,33 @@ fn plan_auto_tap_rows_in_order(
                 }
                 assigned[idx] = true;
                 continue;
-            };
-            assigned[idx] = true;
-            units.remove(unit);
-            used_sources.insert(option.object_id);
-            // CR 106.3: an exhausted activation has no further units to assign.
-            if !units.is_empty() {
-                let mut remaining: Vec<_> = (0..needs.len()).filter(|&i| !assigned[i]).collect();
-                remaining.sort_by_key(|&i| {
-                    auto_tap_need_priority(
-                        available,
-                        &used_sources,
-                        &needs[i],
-                        output_projection,
-                        payment_context,
-                    )
-                });
-                for index in remaining {
-                    if units.is_empty() {
-                        break;
-                    }
-                    if let Some(unit) = auto_tap_matching_unit(&units, &needs[index]) {
-                        units.remove(unit);
-                        assigned[index] = true;
-                    }
-                }
             }
-            combination_surplus += units.len();
+            used_sources.insert(option.object_id);
+            if units.len() == 1 {
+                assigned[idx] = true;
+                to_tap.push(option);
+                continue;
+            }
+            // Keep the selected scarce shard covered, but let a later shard
+            // move it to a different unit of this activation.
+            let mut remaining: Vec<_> = (0..needs.len())
+                .filter(|&i| i != idx && !assigned[i])
+                .collect();
+            remaining.sort_by_key(|&i| {
+                auto_tap_need_priority(
+                    available,
+                    &used_sources,
+                    &needs[i],
+                    output_projection,
+                    payment_context,
+                )
+            });
+            let covered =
+                match_auto_tap_output(&units, needs, std::iter::once(idx).chain(remaining));
+            combination_surplus += units.len() - covered.len();
+            for index in covered {
+                assigned[index] = true;
+            }
             to_tap.push(option);
         } else if *two_generic_fallback {
             remaining_generic += 2;
@@ -22634,9 +22631,8 @@ fn assign_combination_sources(
             continue;
         }
 
-        // Score each candidate combo by the number of still-unfilled shards
-        // it can satisfy. A combo's colors are consumed in sequence against
-        // unmet needs: the same color unit can only satisfy one shard.
+        // Score each candidate by how many outstanding shards its complete
+        // output can cover.
         let mut best_score = 0usize;
         let mut best_combo: Option<(&ManaSourceOption, Vec<usize>)> = None;
         for cand in &candidates {
@@ -22669,50 +22665,69 @@ fn assign_combination_sources(
     surplus
 }
 
-/// Simulate applying a combination's mana to still-unfilled shard needs.
-/// Returns `(count_of_shards_covered, indices_of_covered_needs)` — each unit
-/// of mana in the combination may cover at most one shard. Preference is
-/// first-match in need order, mirroring Phase 1's MCV behaviour at a coarser
-/// grain (Phase 1 already re-orders per-shard scarcity, so here a naive
-/// first-fit is sufficient for the filter-land class).
+/// Score only non-generic coverage for the pre-pass and source ranking.
 fn score_combination(
     combo: &[AutoTapUnit],
     needs: &[AutoTapNeed],
     assigned: &[bool],
 ) -> (usize, Vec<usize>) {
-    let mut locally_consumed: Vec<bool> = assigned.to_vec();
-    let mut covered = Vec::new();
-    // CR 107.4h: spend non-snow units first so a same-color snow unit remains
-    // available for a later snow requirement, including separate Aura output.
-    let mut units = std::borrow::Cow::Borrowed(combo);
-    if combo.iter().any(|unit| unit.supertype.is_some()) {
-        units.to_mut().sort_by_key(|unit| unit.supertype.is_some());
-    }
-    for unit in units.iter() {
-        for (i, (acceptable, _, requires_two_or_more_color_source, _, required_supertype)) in
-            needs.iter().enumerate()
-        {
-            if locally_consumed[i] {
+    let outstanding = needs.iter().enumerate().filter_map(
+        |(index, (acceptable, _, requires_multicolor, _, supertype))| {
+            (!assigned[index]
+                && (!acceptable.is_empty() || *requires_multicolor || supertype.is_some()))
+            .then_some(index)
+        },
+    );
+    let covered = match_auto_tap_output(combo, needs, outstanding);
+    (covered.len(), covered)
+}
+
+/// CR 106.3 + CR 609.4b: each unit can fund one shard. An augmenting path can
+/// move an earlier shard to another eligible unit while keeping it covered.
+fn match_auto_tap_output(
+    units: &[AutoTapUnit],
+    needs: &[AutoTapNeed],
+    outstanding: impl IntoIterator<Item = usize>,
+) -> Vec<usize> {
+    fn assign(
+        index: usize,
+        units: &[AutoTapUnit],
+        needs: &[AutoTapNeed],
+        owners: &mut [Option<usize>],
+        visited: &mut [bool],
+    ) -> bool {
+        let (acceptable, _, requires_multicolor, _, supertype) = &needs[index];
+        for (slot, unit) in units.iter().enumerate() {
+            if visited[slot] || !unit.satisfies(acceptable, *requires_multicolor, *supertype) {
                 continue;
             }
-            // CR 106.3 + CR 106.7 + CR 118.10: credit a qualified producer's
-            // unit once, preserving the existing non-generic coverage rule.
-            if (!acceptable.is_empty()
-                || required_supertype.is_some()
-                || *requires_two_or_more_color_source)
-                && unit.satisfies(
-                    acceptable,
-                    *requires_two_or_more_color_source,
-                    *required_supertype,
-                )
-            {
-                locally_consumed[i] = true;
-                covered.push(i);
+            visited[slot] = true;
+            if owners[slot].is_none_or(|other| assign(other, units, needs, owners, visited)) {
+                owners[slot] = Some(index);
+                return true;
+            }
+        }
+        false
+    }
+
+    // CR 107.4h: prefer using non-snow units for ordinary shards.
+    let mut units = std::borrow::Cow::Borrowed(units);
+    if units.iter().any(|unit| unit.supertype.is_some()) {
+        units.to_mut().sort_by_key(|unit| unit.supertype.is_some());
+    }
+    let mut owners = vec![None; units.len()];
+    let mut visited = vec![false; units.len()];
+    let mut covered = Vec::new();
+    for index in outstanding {
+        visited.fill(false);
+        if assign(index, &units, needs, &mut owners, &mut visited) {
+            covered.push(index);
+            if covered.len() == units.len() {
                 break;
             }
         }
     }
-    (covered.len(), covered)
+    covered
 }
 
 /// Compute the maximum legal value of X the caster can choose for a pending cast.

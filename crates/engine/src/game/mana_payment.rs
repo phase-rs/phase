@@ -3127,6 +3127,81 @@ fn pay_cost_with_demand_and_choices_from(
                     }
                 }
             }
+            // CR 107.4e + CR 118.3a: either half can spend the pinned units.
+            ShardRequirement::TwoGenericHybrid(color)
+                if !failed_states.required_pins.is_empty() =>
+            {
+                let suffix = PaymentContinuation {
+                    next_position: position + 1,
+                    quality_demand,
+                    ..continuation
+                };
+                let remaining_life =
+                    max_life_payments.map(|limit| limit.saturating_sub(life_payments.len()));
+                let key = failed_states.key(
+                    suffix,
+                    pool,
+                    (color, color),
+                    pins,
+                    choice_cursor,
+                    &preferred_hybrid_colors,
+                    remaining_life,
+                    spell,
+                    mana_spend_permission,
+                    life_colors,
+                );
+                if failed_states.failed.contains(&key) {
+                    return Err(PaymentError::InsufficientMana);
+                }
+                let mut finish = |(mut branch, first, second)| {
+                    let (suffix_spent, suffix_life) = pay_cost_with_demand_and_choices_from(
+                        &mut branch,
+                        suffix,
+                        hand_demand,
+                        spell,
+                        mana_spend_permission,
+                        phyrexian_choices,
+                        life_colors,
+                        pins,
+                        choice_cursor,
+                        preferred_hybrid_colors.clone(),
+                        remaining_life,
+                        failed_states,
+                    )
+                    .ok()?;
+                    Some((branch, first, second, suffix_spent, suffix_life))
+                };
+                let paid = filtered_single_payments(
+                    pool,
+                    color,
+                    mana_spend_permission.unwrap_or_default(),
+                    spell,
+                    pins,
+                    quality_demand,
+                )
+                .map(|(branch, unit)| (branch, unit, None))
+                .find_map(&mut finish)
+                .or_else(|| {
+                    generic_unit_payment_branches(pool, spell, pins).find_map(|(branch, first)| {
+                        generic_unit_payment_branches(&branch, spell, pins).find_map(
+                            |(branch, second)| finish((branch, first.clone(), Some(second))),
+                        )
+                    })
+                });
+                let Some((branch, first, second, suffix_spent, suffix_life)) = paid else {
+                    failed_states.failed.insert(key);
+                    return Err(PaymentError::InsufficientMana);
+                };
+                spent.push(first);
+                spent.extend(second);
+                spent.extend(suffix_spent);
+                life_payments.extend(suffix_life);
+                if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
+                    return Err(PaymentError::InsufficientMana);
+                }
+                *pool = branch;
+                return Ok((spent, life_payments));
+            }
             // CR 107.4e: Monocolored hybrid {2/C} — pay 1 colored or 2 generic.
             ShardRequirement::TwoGenericHybrid(color) => {
                 if let Some(unit) = spend_for_required_type(
@@ -4772,6 +4847,32 @@ fn filtered_single_payments<'a>(
     let preferred =
         spend_for_required_type(&mut branch, required, spell, Some(policy), pins, quality)
             .map(|unit| (branch, unit));
+    payment_unit_branches(pool, pins, preferred, move |shape| {
+        policy.accepts(shape.color, required)
+            && !shape.is_convoke_payment()
+            && spell_permits_unit(spell, shape)
+    })
+}
+
+fn generic_unit_payment_branches<'a>(
+    pool: &'a ManaPool,
+    spell: Option<&'a PaymentContext<'a>>,
+    pins: &'a [ManaPipId],
+) -> impl Iterator<Item = (ManaPool, ManaUnit)> + 'a {
+    let mut branch = pool.clone();
+    let preferred =
+        spend_generic_eligible(&mut branch, spell, None, pins).map(|unit| (branch, unit));
+    payment_unit_branches(pool, pins, preferred, move |shape| {
+        spell_permits_unit(spell, shape)
+    })
+}
+
+fn payment_unit_branches<'a>(
+    pool: &'a ManaPool,
+    pins: &'a [ManaPipId],
+    preferred: Option<(ManaPool, ManaUnit)>,
+    eligible: impl Fn(&ManaShape) -> bool + 'a,
+) -> impl Iterator<Item = (ManaPool, ManaUnit)> + 'a {
     let mut tried = preferred
         .as_ref()
         .map(|(_, unit)| {
@@ -4784,10 +4885,7 @@ fn filtered_single_payments<'a>(
         .into_iter()
         .chain(pool.slotted_units().filter_map(move |(slot, unit)| {
             let (shape, pip) = unit.into_shape_and_pip();
-            if !policy.accepts(shape.color, required)
-                || shape.is_convoke_payment()
-                || !spell_permits_unit(spell, &shape)
-            {
+            if !eligible(&shape) {
                 return None;
             }
             let class = (PaymentClass::from(&shape), pins.contains(&pip));

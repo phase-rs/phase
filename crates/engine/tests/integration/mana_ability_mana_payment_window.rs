@@ -2538,11 +2538,7 @@ struct QuicksilverFixer {
     goldhound: Option<ObjectId>,
 }
 
-fn quicksilver_fixer(include_goldhound: bool) -> QuicksilverFixer {
-    use engine::game::casting::activated_ability_definitions;
-
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
+fn add_quicksilver_fixer(scenario: &mut GameScenario) -> (ObjectId, ObjectId) {
     let elemental = scenario
         .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
         .id();
@@ -2557,24 +2553,41 @@ fn quicksilver_fixer(include_goldhound: bool) -> QuicksilverFixer {
         .with_subtypes(vec!["Cat", "Warrior"])
         .with_color(vec![ManaColor::Red, ManaColor::Green])
         .id();
+    (elemental, fixer)
+}
+
+fn copy_quicksilver_ability(
+    runner: &mut GameRunner,
+    elemental: ObjectId,
+    target: ObjectId,
+) -> usize {
+    use engine::game::casting::activated_ability_definitions;
+
+    let copy_index = ability(runner.state(), elemental, false);
+    runner
+        .activate(elemental, copy_index)
+        .target_object(target)
+        .resolve();
+    assert_eq!(pool_total(runner.state()), 0);
+    activated_ability_definitions(runner.state(), elemental)
+        .into_iter()
+        .find(|(index, definition)| {
+            *index != copy_index && definition.kind == AbilityKind::Activated
+        })
+        .expect("the target's ability was granted")
+        .0
+}
+
+fn quicksilver_fixer(include_goldhound: bool) -> QuicksilverFixer {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let (elemental, fixer) = add_quicksilver_fixer(&mut scenario);
     let island = scenario.add_basic_land(P0, ManaColor::Blue);
     let mountain = scenario.add_basic_land(P0, ManaColor::Red);
     let goldhound = include_goldhound.then(|| add_goldhound(&mut scenario));
     let mut runner = scenario.build();
     add_test_mana(&mut runner, P0, elemental, &[ManaType::Blue]);
-    let copy_index = ability(runner.state(), elemental, false);
-    runner
-        .activate(elemental, copy_index)
-        .target_object(fixer)
-        .resolve();
-    assert_eq!(pool_total(runner.state()), 0);
-    let acquired = activated_ability_definitions(runner.state(), elemental)
-        .into_iter()
-        .find(|(index, definition)| {
-            *index != copy_index && definition.kind == AbilityKind::Activated
-        })
-        .expect("Fixer's ability was granted")
-        .0;
+    let acquired = copy_quicksilver_ability(&mut runner, elemental, fixer);
     QuicksilverFixer {
         runner,
         elemental,
@@ -2676,6 +2689,119 @@ fn quicksilver_elemental_manual_payment_keeps_the_pinned_treasure() {
         Some(&1)
     );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
+fn quicksilver_elemental_auto_uses_both_boilerworks_units() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let (elemental, fixer) = add_quicksilver_fixer(&mut scenario);
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let boilerworks = scenario
+        .add_land_from_oracle(
+            P0,
+            "Izzet Boilerworks",
+            "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {U}{R}.",
+        )
+        .id();
+    let goldhound = add_goldhound(&mut scenario);
+    let mut runner = scenario.build();
+    let tap_island = land_tap(runner.state(), island).expect("Island can produce blue");
+    act(&mut runner, tap_island);
+    let acquired = copy_quicksilver_ability(&mut runner, elemental, fixer);
+    assert!(runner.state().objects[&island].tapped);
+    assert!(!runner.state().objects[&boilerworks].tapped);
+    assert!(!runner.state().objects[&goldhound].tapped);
+
+    let activation = GameAction::ActivateAbility {
+        source_id: elemental,
+        ability_index: acquired,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    assert!(legal_actions(runner.state()).contains(&activation));
+    act(&mut runner, activation);
+    assert!(runner.state().objects[&boilerworks].tapped);
+    assert!(runner.state().battlefield.contains(&goldhound));
+    assert!(!runner.state().objects[&goldhound].tapped);
+    assert_eq!(pool_total(runner.state()), 0);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&elemental].power, Some(4));
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
+fn quicksilver_elemental_manual_spends_pinned_pair_on_tazri_hybrid() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elemental = scenario
+        .add_creature_from_oracle(P0, "Quicksilver Elemental", 3, 4, QUICKSILVER_ELEMENTAL)
+        .id();
+    let tazri = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Tazri, Beacon of Unity",
+            4,
+            6,
+            "This spell costs {1} less to cast for each creature in your party.\n{2/U}{2/B}{2/R}{2/G}: Look at the top six cards of your library. You may reveal up to two Cleric, Rogue, Warrior, Wizard, and/or Ally cards from among them and put them into your hand. Put the rest on the bottom of your library in a random order.",
+        )
+        .id();
+    let copy_island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let islands: [_; 4] = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Blue));
+    let ring = scenario
+        .add_artifact_from_oracle(P0, "Sol Ring", "{T}: Add {C}{C}.")
+        .id();
+    let mut runner = scenario.build();
+
+    let tap_island = land_tap(runner.state(), copy_island).expect("Island can produce blue");
+    act(&mut runner, tap_island);
+    let acquired = copy_quicksilver_ability(&mut runner, elemental, tazri);
+    for island in islands {
+        let tap = land_tap(runner.state(), island).expect("Island can produce blue");
+        act(&mut runner, tap);
+    }
+    activate(&mut runner, ring, true);
+    assert_eq!(
+        pool(runner.state()),
+        vec![(ManaType::Blue, 4), (ManaType::Colorless, 2)]
+    );
+    let pins: Vec<_> = runner.state().players[0]
+        .mana_pool
+        .units()
+        .filter(|unit| unit.source_id == ring)
+        .map(|unit| unit.pip_id)
+        .collect();
+    assert_eq!(pins.len(), 2);
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: elemental,
+            ability_index: acquired,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    for &pip_id in &pins {
+        act(&mut runner, GameAction::SpendPoolMana { pip_id });
+    }
+    assert_eq!(
+        runner
+            .state()
+            .pending_cast
+            .as_ref()
+            .expect("the activation is awaiting payment")
+            .pinned_pool_units,
+        pins,
+    );
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(pins
+        .iter()
+        .all(|&pip| !runner.state().players[0].mana_pool.contains_pip(pip)));
+    assert_eq!(pool(runner.state()), vec![(ManaType::Blue, 1)]);
 }
 
 const MASKWOOD_NEXUS: &str = "Creatures you control are every creature type. The same is true for creature spells you control and creature cards you own that aren't on the battlefield.\n{3}, {T}: Create a 2/2 blue Shapeshifter creature token with changeling. (It is every creature type.)";
