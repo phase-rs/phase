@@ -31012,6 +31012,7 @@ fn oubliette_host_bound_parse_structure() {
                 *condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 }
             );
             match effect.effect.as_ref() {

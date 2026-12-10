@@ -2890,10 +2890,10 @@ fn fmt_delayed_condition(cond: &DelayedTriggerCondition) -> String {
         }
         DelayedTriggerCondition::WhenLeavesPlay { .. } => "when leaves play".into(),
         DelayedTriggerCondition::WhenDies { .. } => "when dies".into(),
-        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter } => {
+        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. } => {
             format!("when {} leaves play", fmt_target(filter))
         }
-        DelayedTriggerCondition::WhenEntersBattlefield { filter } => {
+        DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => {
             format!("when {} enters", fmt_target(filter))
         }
         DelayedTriggerCondition::WhenDiesOrExiled { .. } => "when dies or exiled".into(),

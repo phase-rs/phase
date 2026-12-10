@@ -7220,15 +7220,24 @@ fn try_parse_inline_delayed_trigger(
         effect_text = body;
         condition
     } else {
+        // CR 603.7b + CR 514.2: a stated "this turn" duration ends the trigger at
+        // the creating turn's cleanup; without one it waits for its event on any turn.
+        let lifetime = if parse_delayed_this_turn_head(tp).is_some() {
+            DelayedTriggerLifetime::ThisTurn
+        } else {
+            DelayedTriggerLifetime::Persistent
+        };
         match scan_delayed_condition_kind(condition_text) {
             Some(DelayedConditionKind::Dies | DelayedConditionKind::PutIntoGraveyard) => {
                 DelayedTriggerCondition::WhenDies {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::LeavesPlay) => {
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::EntersBattlefield) => {
@@ -7240,6 +7249,7 @@ fn try_parse_inline_delayed_trigger(
                 }
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             None => return None,
@@ -7262,10 +7272,10 @@ fn try_parse_inline_delayed_trigger(
             .valid_card
             .as_ref()
             .map(|_| TargetFilter::ParentTarget),
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter.clone()),
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => Some(filter.clone()),
         _ => None,
     };
     // CR 603.7c: For a self-referential disjunctive trigger, route the inner
@@ -9426,6 +9436,8 @@ fn try_parse_earthbend_clause(tp: TextPair<'_>, ctx: &ParseContext) -> Option<Pa
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                // CR 603.7b: "When it dies or is exiled" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_effect,
             None,
@@ -21777,6 +21789,8 @@ fn build_aura_attach_clause(
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "When ~ leaves the battlefield" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             sacrifice,
             None,

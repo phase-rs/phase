@@ -50,6 +50,7 @@ mod delayed_return_owner_upkeep_and_incarnation;
 mod delayed_trigger_binds_added_combat;
 mod delayed_trigger_continuation;
 mod delayed_trigger_occurrence_fanout;
+mod delayed_zone_change_this_turn_expiry;
 mod demilich_helbrute_graveyard_exile_cost;
 mod demon_of_fates_design;
 mod departed_active_player_priority;
