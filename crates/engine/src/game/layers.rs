@@ -175,7 +175,7 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
 /// 5. the source is off the battlefield and is a member of the zone it claims
 ///    (a `Zone::Stack` object needs a real spell entry);
-/// 6. for a CDA, the source is face up in a public zone.
+/// 6. for a CDA, the source is a face-up card in the graveyard or a face-up spell on the stack.
 ///
 /// Admission (`static_functions_in_zone`) already happened when the effect was
 /// gathered, and the effect's condition is evaluated by the ordinary apply path.
@@ -198,10 +198,10 @@ fn declared_zone_self_static_candidate(
     }
     if effect.characteristic_defining {
         // CR 208.2a + CR 604.3 + CR 613.4a: P/T CDAs function in all zones.
-        // This eager projection is limited to public zones (CR 400.2):
-        // graveyard, face-up exile, command, and face-up spells on the stack.
+        // This eager projection is limited to face-up cards in the graveyard
+        // and face-up spells on the stack, both public zones (CR 400.2).
         // CR 406.3a: Face-down exiled cards have no characteristics.
-        if source.face_down || !zone.is_public() {
+        if source.face_down || !matches!(zone, Zone::Graveyard | Zone::Stack) {
             return None;
         }
         if zone == Zone::Stack {

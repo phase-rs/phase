@@ -485,34 +485,6 @@ fn characteristic_view_for_object(
     }
 }
 
-/// Whether every branch of the population requires a positive move-result
-/// reference. A negated reference does not make its complement historical.
-fn is_move_result_population(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::ExiledBySource | TargetFilter::LastZoneChanged => true,
-        TargetFilter::And { filters } => filters.iter().any(is_move_result_population),
-        TargetFilter::Or { filters } => {
-            !filters.is_empty() && filters.iter().all(is_move_result_population)
-        }
-        _ => false,
-    }
-}
-
-/// CR 608.2h + CR 400.7: a move-result population names the departing
-/// object. Storage ids survive a move, but the destination has a new incarnation.
-fn move_result_characteristic_view(
-    state: &GameState,
-    id: ObjectId,
-) -> Option<CharacteristicView<'_>> {
-    let departure = state.lki_by_incarnation.get(&id).and_then(|history| {
-        let incarnation = state.objects.get(&id)?.incarnation.checked_sub(1)?;
-        history.get(&incarnation)
-    });
-    departure
-        .map(CharacteristicView::Lki)
-        .or_else(|| characteristic_view_for_object(state, id))
-}
-
 /// CR 608.2h + CR 400.7: which authority reads one tracked-set member's
 /// characteristics (and its member-filter match). The producing occurrence
 /// binds the read: a stamped origin selects its departure record, never any
@@ -726,14 +698,8 @@ fn visit_characteristic_leaf<'s>(
             // parked resume path with no ability in scope — fails
             // closed at resolution (see its arm below and
             // `med1_refused_member_filters_fail_closed_at_resolution`).
-            let reads_departure =
-                !state.lki_by_incarnation.is_empty() && is_move_result_population(filter);
             for obj_id in object_count_matching_ids(state, filter, filter_ctx, ctx.source) {
-                let view = if reads_departure {
-                    move_result_characteristic_view(state, obj_id)
-                } else {
-                    characteristic_view_for_object(state, obj_id)
-                };
+                let view = characteristic_view_for_object(state, obj_id);
                 if let Some(view) = view {
                     visit(CharacteristicMember::Object(obj_id), view, false);
                 }

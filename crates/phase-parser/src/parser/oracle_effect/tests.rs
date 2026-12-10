@@ -119761,13 +119761,16 @@ fn chosen_set_revision_eerie() {
         zone: Zone::Graveyard,
         zone_owner: ZoneOwner::Controller,
         candidate_source: ZoneChoiceCandidateSource::Direct,
+        filter: Some(TargetFilter::Typed(filter)),
         up_to: true,
         constraint: Some(ChooseFromZoneConstraint::SharesQualities {
             qualities,
             relation: SharedQualityRelation::DoesNotShare,
         }),
         ..
-    } if qualities == &[SharedQuality::Name]));
+    } if qualities == &[SharedQuality::Name]
+        && filter.controller.is_none()
+        && filter.properties.contains(&FilterProp::Owned { controller: ControllerRef::You })));
     assert!(matches!(
         ability.sub_ability.as_deref().unwrap().effect.as_ref(),
         Effect::ChangeZone {

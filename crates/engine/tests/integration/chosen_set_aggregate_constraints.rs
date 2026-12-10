@@ -159,7 +159,7 @@ fn reunion_prunes_over_cap_prefix_without_opposing_graveyard_negatives() {
 }
 
 #[test]
-fn oversimplify_reads_departure_power_even_when_exile_has_live_cda_power() {
+fn oversimplify_adds_no_counters_for_tarmogoyf_after_black_suns_zenith() {
     let mut setup = scenario(&[
         (ManaType::Black, 2),
         (ManaType::Green, 1),
@@ -211,9 +211,8 @@ fn oversimplify_reads_departure_power_even_when_exile_has_live_cda_power() {
         )));
     }
     assert_zone(&runner, goyf, Zone::Exile);
-    assert!(runner.state().objects[&goyf]
-        .power
-        .is_some_and(|power| power > 0));
+    let creature = &runner.state().objects[&goyf];
+    assert_eq!(creature.power, creature.base_power);
     assert_complete(&runner);
 }
 
@@ -356,7 +355,7 @@ fn courier_exile_does_not_materialize_face_down_pt_cda() {
 }
 
 #[test]
-fn face_up_exile_keeps_pt_cda_live() {
+fn face_up_exile_does_not_materialize_pt_cda() {
     let mut setup = scenario(&[(ManaType::White, 4)]);
     grave(&mut setup, "Forest");
     let goyf = setup.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, fixture());
@@ -368,12 +367,20 @@ fn face_up_exile_keeps_pt_cda_live() {
     assert_zone(&runner, goyf, Zone::Exile);
     assert!(!runner.state().objects[&goyf].face_down);
     let object = &runner.state().objects[&goyf];
-    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    assert_eq!(
+        (object.power, object.toughness),
+        (object.base_power, object.base_toughness)
+    );
+    assert!(!runner.state().attribution.contains_key(&goyf));
     // Patch Up can return zero cards and adds sorcery to the graveyard.
     runner.cast(patch_up).resolve();
     assert_zone(&runner, patch_up, Zone::Graveyard);
     let object = &runner.state().objects[&goyf];
-    assert_eq!((object.power, object.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (object.power, object.toughness),
+        (object.base_power, object.base_toughness)
+    );
+    assert!(!runner.state().attribution.contains_key(&goyf));
     assert_complete(&runner);
 }
 
