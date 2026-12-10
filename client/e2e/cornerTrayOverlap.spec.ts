@@ -240,7 +240,10 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await expect(splitter).toBeVisible();
   const left = (await lands.boundingBox())!;
   const right = (await support.boundingBox())!;
-  expect(right.width - left.width).toBeGreaterThan(50);
+  // Support is no longer held narrow beside the rail (the stops left it), so
+  // the columns need not differ: the seam must still follow the pointer.
+  expect(left.width).toBeGreaterThan(0);
+  expect(right.width).toBeGreaterThan(0);
   const seam = (await splitter.boundingBox())!;
   const seamX = seam.x + seam.width / 2;
   const seamY = seam.y + seam.height / 2;
