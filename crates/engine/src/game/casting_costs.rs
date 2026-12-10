@@ -20878,14 +20878,23 @@ fn auto_tap_mana_sources_inner(
         residual_plans.borrow_mut().push((candidate.clone(), plan));
         covers_cost
     };
-    // CR 107.4e + CR 107.4h: pool allocations are scratch continuations;
+    // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
-    let ambiguous_hybrid = matches!(cost, ManaCost::Cost { shards, .. }
-        if shards.iter().any(|shard| matches!(mana_payment::shard_to_mana_type(*shard),
-            mana_payment::ShardRequirement::Hybrid(..)
-            | mana_payment::ShardRequirement::HybridPhyrexian(..)
-            | mana_payment::ShardRequirement::ColorlessHybrid(..))));
-    let residual = if ambiguous_hybrid && pool_residual != *cost {
+    let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
+        shards.iter().any(|&shard| {
+            use mana_payment::ShardRequirement;
+            let requirement = mana_payment::shard_to_mana_type(shard);
+            matches!(
+                requirement,
+                ShardRequirement::Hybrid(..)
+                    | ShardRequirement::HybridPhyrexian(..)
+                    | ShardRequirement::ColorlessHybrid(..)
+            ) || mana_payment::filtered_single_policy(&requirement, mana_spend_permission).is_some()
+        })
+    } else {
+        false
+    };
+    let residual = if alternate_pool_assignment && pool_residual != *cost {
         #[cfg(test)]
         PHASE_ONE_RESIDUAL_PLAN_WORK.with_borrow_mut(|counts| {
             if let (Some(counts), Some(invocation)) = (counts, invocation) {

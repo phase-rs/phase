@@ -1277,8 +1277,15 @@ pub(crate) fn reduce_cost_by_pool_with_fundability(
         && (mana_spend_permission.is_none()
             || mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs))
         && shards.iter().any(|&shard| {
-            let colors = hybrid_halves(shard_to_mana_type(shard));
-            colors.is_some_and(|(a, b)| {
+            let requirement = shard_to_mana_type(shard);
+            if let Some((color, policy)) =
+                filtered_single_policy(&requirement, mana_spend_permission)
+            {
+                return pool.count_where(|unit| {
+                    policy.accepts(unit.color, color) && spell_permits_unit(spell, unit)
+                }) > 0;
+            }
+            hybrid_halves(requirement).is_some_and(|(a, b)| {
                 pool.count_where(|unit| {
                     is_eligible_color_unit(unit, a, spell) || is_eligible_color_unit(unit, b, spell)
                 }) > 0
@@ -1434,12 +1441,13 @@ struct FailedPaymentKey {
 
 /// One immutable-context proof only; successful branches are never cached.
 #[derive(Default)]
-struct FailedPaymentStates {
+struct FailedPaymentStates<'a> {
+    required_pins: &'a [ManaPipId],
     classes: Option<PaymentClasses>,
     failed: HashSet<FailedPaymentKey>,
 }
 
-impl FailedPaymentStates {
+impl FailedPaymentStates<'_> {
     #[allow(clippy::too_many_arguments)]
     fn key(
         &mut self,
@@ -2361,7 +2369,59 @@ fn reduce_cost_by_pool_from(
                 return preferred_residual.clone();
             }
         }
-        let paid = match shard_to_mana_type(shard) {
+        let requirement = shard_to_mana_type(shard);
+        if let Some(((color, policy), accepts)) = fundable.and_then(|accepts| {
+            filtered_single_policy(&requirement, mana_spend_permission)
+                .map(|payment| (payment, accepts))
+        }) {
+            // CR 601.2g + CR 609.4b: a source may pay this shard while a
+            // flexible floating unit pays a later requirement.
+            let mut preferred_residual = None;
+            for (branch, _) in
+                filtered_single_payments(&scratch, color, policy, spell, &[], quality_demand)
+            {
+                let residual = reduce_cost_by_pool_from(
+                    &branch,
+                    remaining_payment,
+                    spell,
+                    mana_spend_permission,
+                    demand,
+                    &residual_shards,
+                    fundable,
+                    memo,
+                );
+                if accepts(&residual) {
+                    if let Some((memo, key)) = memo.as_mut().zip(key) {
+                        memo.results.insert(key, residual.clone());
+                    }
+                    return residual;
+                }
+                preferred_residual.get_or_insert(residual);
+            }
+            if let Some(preferred_residual) = preferred_residual {
+                residual_shards[idx] = Some(shard);
+                let deferred = reduce_cost_by_pool_from(
+                    &scratch,
+                    remaining_payment,
+                    spell,
+                    mana_spend_permission,
+                    demand,
+                    &residual_shards,
+                    fundable,
+                    memo,
+                );
+                let residual = if accepts(&deferred) {
+                    deferred
+                } else {
+                    preferred_residual
+                };
+                if let Some((memo, key)) = memo.as_mut().zip(key) {
+                    memo.results.insert(key, residual.clone());
+                }
+                return residual;
+            }
+        }
+        let paid = match requirement {
             // CR 107.4a + CR 107.4f + CR 609.4b: Use the exact type or a permitted substitute.
             // Phyrexian's life-payment option lives in the real payment path — at the planner
             // layer we only check mana coverage; life-only payments leave the shard in the
@@ -2753,7 +2813,7 @@ pub(crate) fn select_mana_payment_with_life_budget(
     // continuation before a color choice is committed.
     // CR 601.2h: Partial payments are not allowed. Spend from scratch pools so a
     // failed attempt never leaks a partial payment into the caller's real pool.
-    let pay = |demand, pins| {
+    let pay = |demand, pins, required_pins| {
         pay_cost_with_demand_and_choices_once(
             &mut pool.clone(),
             cost,
@@ -2764,21 +2824,43 @@ pub(crate) fn select_mana_payment_with_life_budget(
             life_colors,
             pins,
             max_life_payments,
+            required_pins,
         )
     };
-    let pay_with_pins = |pins| match pay(hand_demand, pins) {
-        Err(PaymentError::InsufficientMana) if hand_demand.is_some() => pay(None, pins),
+    let pay_with_pins = |pins, required_pins| match pay(hand_demand, pins, required_pins) {
+        Err(PaymentError::InsufficientMana) if hand_demand.is_some() => {
+            pay(None, pins, required_pins)
+        }
         result => result,
     };
-    match pay_with_pins(pins) {
-        // CR 118.3a + CR 609.4b: Try the player's preferred units first, but
-        // allow a flexible pin to move to an eligible later shard.
-        Err(PaymentError::InsufficientMana)
-            if !pins.is_empty()
-                && mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) =>
-        {
-            pay_with_pins(&[])
+    let preferred = pay_with_pins(pins, &[]);
+    if pins.is_empty() || !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) {
+        return preferred;
+    }
+
+    // CR 118.3a + CR 609.4b: the player pins physical units. Search for a
+    // complete assignment of those units before falling back to other mana.
+    let eligible_pins: Vec<_> = pins
+        .iter()
+        .copied()
+        .filter(|&pip| {
+            pool.shape_of_pip(pip)
+                .is_some_and(|unit| spell_permits_unit(spell, unit))
+        })
+        .collect();
+    if !eligible_pins.is_empty()
+        && !preferred.as_ref().is_ok_and(|(spent, _)| {
+            eligible_pins
+                .iter()
+                .all(|pip| spent.iter().any(|unit| unit.pip_id == *pip))
+        })
+    {
+        if let Ok(payment) = pay_with_pins(pins, &eligible_pins) {
+            return Ok(payment);
         }
+    }
+    match preferred {
+        Err(PaymentError::InsufficientMana) => pay_with_pins(&[], &[]),
         result => result,
     }
 }
@@ -2794,6 +2876,7 @@ fn pay_cost_with_demand_and_choices_once(
     life_colors: crate::types::mana::LifePaymentColors,
     pins: &[ManaPipId],
     max_life_payments: Option<usize>,
+    required_pins: &[ManaPipId],
 ) -> Result<(Vec<ManaUnit>, Vec<LifePayment>), PaymentError> {
     match cost {
         ManaCost::NoCost
@@ -2835,7 +2918,10 @@ fn pay_cost_with_demand_and_choices_once(
                 0,
                 Vec::new(),
                 max_life_payments,
-                &mut FailedPaymentStates::default(),
+                &mut FailedPaymentStates {
+                    required_pins,
+                    ..FailedPaymentStates::default()
+                },
             )
         }
     }
@@ -2871,6 +2957,49 @@ fn pay_cost_with_demand_and_choices_from(
     for (position, &idx) in order.iter().enumerate().skip(next_position) {
         match effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors) {
             ShardRequirement::Single(mt) => {
+                if let Some((color, policy)) = filtered_single_policy(
+                    &ShardRequirement::Single(mt),
+                    mana_spend_permission.filter(|_| !failed_states.required_pins.is_empty()),
+                ) {
+                    let suffix = PaymentContinuation {
+                        next_position: position + 1,
+                        quality_demand,
+                        ..continuation
+                    };
+                    let remaining_life =
+                        max_life_payments.map(|limit| limit.saturating_sub(life_payments.len()));
+                    let (branch, unit, suffix_spent, suffix_life) =
+                        filtered_single_payments(pool, color, policy, spell, pins, quality_demand)
+                            .find_map(|(mut branch, unit)| {
+                                let (suffix_spent, suffix_life) =
+                                    pay_cost_with_demand_and_choices_from(
+                                        &mut branch,
+                                        suffix,
+                                        hand_demand,
+                                        spell,
+                                        mana_spend_permission,
+                                        phyrexian_choices,
+                                        life_colors,
+                                        pins,
+                                        choice_cursor,
+                                        preferred_hybrid_colors.clone(),
+                                        remaining_life,
+                                        failed_states,
+                                    )
+                                    .ok()?;
+                                Some((branch, unit, suffix_spent, suffix_life))
+                            })
+                            .ok_or(PaymentError::InsufficientMana)?;
+                    spent.push(unit);
+                    spent.extend(suffix_spent);
+                    life_payments.extend(suffix_life);
+                    if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
+                        return Err(PaymentError::InsufficientMana);
+                    }
+                    *pool = branch;
+                    return Ok((spent, life_payments));
+                }
+
                 let unit = spend_for_required_type(
                     pool,
                     mt,
@@ -3394,7 +3523,12 @@ fn pay_cost_with_demand_and_choices_from(
         spent.push(unit);
     }
 
-    if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
+    if max_life_payments.is_some_and(|limit| life_payments.len() > limit)
+        || failed_states
+            .required_pins
+            .iter()
+            .any(|&pip| pool.contains_pip(pip))
+    {
         return Err(PaymentError::InsufficientMana);
     }
     Ok((spent, life_payments))
@@ -4596,6 +4730,62 @@ fn spend_for_required_type(
         ),
         None => spend_eligible(pool, required, spell, pins, quality_demand),
     }
+}
+
+pub(super) fn filtered_single_policy(
+    requirement: &ShardRequirement,
+    permission: Option<ManaSpendPolicy>,
+) -> Option<(ManaType, ManaSpendPolicy)> {
+    let ShardRequirement::Single(color) = requirement else {
+        return None;
+    };
+    let policy = permission.filter(|policy| policy.has_filtered_inputs())?;
+    (!policy.substitution_types(*color).is_empty()).then_some((*color, policy))
+}
+
+/// CR 118.3a + CR 609.4b: try the normal physical unit first. Other eligible
+/// units are interchangeable for this search when their payment class and pin
+/// status agree. The continuation checks the remaining costs, including any
+/// source-quality requirements the auto-tap planner still needs to fund.
+fn filtered_single_payments<'a>(
+    pool: &'a ManaPool,
+    required: ManaType,
+    policy: ManaSpendPolicy,
+    spell: Option<&'a PaymentContext<'a>>,
+    pins: &'a [ManaPipId],
+    quality: SourceQualityDemand,
+) -> impl Iterator<Item = (ManaPool, ManaUnit)> + 'a {
+    let mut branch = pool.clone();
+    let preferred =
+        spend_for_required_type(&mut branch, required, spell, Some(policy), pins, quality)
+            .map(|unit| (branch, unit));
+    let mut tried = preferred
+        .as_ref()
+        .map(|(_, unit)| {
+            let (shape, pip) = unit.clone().into_shape_and_pip();
+            (PaymentClass::from(&shape), pins.contains(&pip))
+        })
+        .into_iter()
+        .collect::<Vec<_>>();
+    preferred
+        .into_iter()
+        .chain(pool.slotted_units().filter_map(move |(slot, unit)| {
+            let (shape, pip) = unit.into_shape_and_pip();
+            if !policy.accepts(shape.color, required)
+                || shape.is_convoke_payment()
+                || !spell_permits_unit(spell, &shape)
+            {
+                return None;
+            }
+            let class = (PaymentClass::from(&shape), pins.contains(&pip));
+            if tried.contains(&class) {
+                return None;
+            }
+            tried.push(class);
+            let mut branch = pool.clone();
+            let spent = branch.swap_remove(slot);
+            Some((branch, spent))
+        }))
 }
 
 fn hybrid_payment_colors(
