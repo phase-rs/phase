@@ -2761,7 +2761,10 @@ fn pay_ability_cost_inner(
                     };
                     // CR 118.3 + CR 113.6: the source's own move is payable only
                     // while it is on the battlefield (the parse carries no other
-                    // origin), mirroring the self return-to-hand default zone.
+                    // origin; the released origin-dropped Daniels, Temporal Agent
+                    // twin is rewritten when its `AbilityDefinition` is decoded,
+                    // `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`), mirroring
+                    // the self return-to-hand default zone.
                     if obj.zone != Zone::Battlefield {
                         return Ok(payment_failed(
                             "cannot put source into library: source is not on the battlefield",
