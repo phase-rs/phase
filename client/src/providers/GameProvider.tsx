@@ -113,7 +113,7 @@ import {
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
-import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../stores/multiplayerDraftStore";
+import { useMultiplayerDraftStore, type DraftMatchPodReturn } from "../stores/multiplayerDraftStore";
 import { isCoherentUnresolvedDraftStage, matchPayload } from "../stores/draftStore";
 import {
   TURTLE_TEAMUP_SURVIVOR_IDENTITIES,
@@ -858,7 +858,7 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
-  onDraftRoomClosed?: (outcome: Extract<DraftMatchRecoveryOutcome, { status: "closed" }>) => void;
+  onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
   /** Called when a saved game could not be resumed and a fresh game was started instead. */
   onResumeReset?: (reason: string) => void;
   children: ReactNode;
@@ -885,7 +885,7 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
-  onDraftRoomClosed,
+  onDraftMatchReturn,
   onResumeReset,
   children,
 }: GameProviderProps) {
@@ -902,7 +902,7 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
-  const onDraftRoomClosedRef = useRef(onDraftRoomClosed);
+  const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
   const onResumeResetRef = useRef(onResumeReset);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -913,7 +913,7 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
-  onDraftRoomClosedRef.current = onDraftRoomClosed;
+  onDraftMatchReturnRef.current = onDraftMatchReturn;
   onResumeResetRef.current = onResumeReset;
   tRef.current = t;
 
@@ -1066,7 +1066,7 @@ export function GameProvider({
         void useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, signal).then((recovered) => {
           if (signal.aborted) return;
           if (recovered.status === "started" && recovered.gameId === gameId) ready();
-          else if (recovered.status === "closed") onDraftRoomClosedRef.current?.(recovered);
+          else if (recovered.status === "closed" || recovered.status === "hostLeft") onDraftMatchReturnRef.current?.(recovered);
           else onNoDeckRef.current?.();
         }).catch(() => {
           if (!signal.aborted) onNoDeckRef.current?.();

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useEffect } from "react";
-import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LobbyGame } from "../../adapter/types";
@@ -184,7 +184,7 @@ function LocationProbe() {
 }
 
 /** Captures the router's `navigate`, so a test can leave `/multiplayer` on its own. */
-let navigateTo: ((to: string) => void) | null = null;
+let navigateTo: NavigateFunction | null = null;
 function NavigationProbe() {
   const navigate = useNavigate();
   useEffect(() => {
@@ -315,6 +315,25 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(useMultiplayerDraftStore.getState().role).toBe("guest");
   });
 
+  it("clears a live host departure on Back after entering from Multiplayer", async () => {
+    joinFromLobbyRow();
+    await screen.findByText("Waiting for host to start the draft...");
+    expect(screen.getByTestId("loc")).toHaveTextContent("/draft-pod?entry=guest");
+
+    harness.lobbyAction = null;
+    persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    act(() => guest.instances[0]!.emit({ type: "hostLeft", reason: "The coordinator ended the draft" }));
+    expect(screen.getByText("Host left the draft")).toBeInTheDocument();
+    expect(guest.instances[0]!.dispose).toHaveBeenCalledOnce();
+
+    act(() => navigateTo?.(-1));
+    expect(screen.getByTestId("loc")).toHaveTextContent("/multiplayer");
+    act(() => navigateTo?.("/draft-pod"));
+    expect(await screen.findByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
+    expect(screen.queryByText("Host left the draft")).not.toBeInTheDocument();
+    expect(net.joinRoom).toHaveBeenCalledOnce();
+  });
+
   it("toasts a failed join's own reason, stays on the lobby, and keeps the saved hosted pod", async () => {
     net.plan.push(async () => {
       throw new Error("test stub: no live PeerJS connection");
@@ -386,6 +405,8 @@ describe("MultiplayerPage draft pod handoff", () => {
         if (shape === "was kicked") guest.instances[0]!.emit({ type: "kicked", reason: "Kicked by host" });
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase, error });
 
+        const disposals = guest.instances.map(({ dispose }) => dispose.mock.calls.length);
+
         stale.release();
         await act(async () => {
           await pageJoins[0];
@@ -393,7 +414,7 @@ describe("MultiplayerPage draft pod handoff", () => {
         await settle();
 
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase, error });
-        for (const g of guest.instances) expect(g.dispose).not.toHaveBeenCalled();
+        expect(guest.instances.map(({ dispose }) => dispose.mock.calls.length)).toEqual(disposals);
         expect(toastMessages()).toEqual([]);
         expect(screen.getByTestId("loc").textContent).toBe("/multiplayer");
       } finally {

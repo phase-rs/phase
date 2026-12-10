@@ -1695,6 +1695,7 @@ it.each([
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "shows departure received by the game route during lazy loading",
+  "shows departure received during the blocked room read",
   "shows departure received by the destination after responder expiry",
   "shows retryable recovery when the host departs inside the route gap",
   "retires an initially revoked destination seat",
@@ -1762,6 +1763,7 @@ it.each([
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "shows departure received by the game route during lazy loading";
+    const hostLeftDuringRead = scenario === "shows departure received during the blocked room read";
     const hostLeftAfterExpiry = scenario === "shows departure received by the destination after responder expiry";
     const departsInGap = scenario === "shows retryable recovery when the host departs inside the route gap";
     const initiallyRevoked = scenario === "retires an initially revoked destination seat";
@@ -1920,6 +1922,28 @@ it.each([
       await vi.waitFor(() => expect(readClosure).toHaveBeenCalledExactlyOnceWith(gameId));
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2 });
       expect(subscribeMatch).not.toHaveBeenCalled();
+      const sendHostLeft = async (link: FakeDataConnection) => {
+        await act(async () => {
+          await link.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_host_left", reason: "The coordinator ended the draft",
+          }));
+        });
+      };
+      if (hostLeftDuringRead) {
+        expect(destroyPod).not.toHaveBeenCalled();
+        await sendHostLeft(podLink);
+        await vi.waitFor(() => expect(page!.getByText("Host left the draft")).toBeInTheDocument());
+        expect(page.getByRole("button", { name: "Browser Back" })).toHaveAttribute("data-pathname", "/draft-pod");
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(dial).toHaveBeenCalledOnce();
+        expect(subscribeMatch).not.toHaveBeenCalled();
+
+        await act(async () => { unblockRead?.(); });
+        await vi.waitFor(() => expect(destroyMatch).toHaveBeenCalledOnce());
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(page.getByText("Host left the draft")).toBeInTheDocument();
+        return;
+      }
       if (scenario === "unmounts while recovery is pending") {
         page.unmount();
         page = undefined;
@@ -1975,13 +1999,6 @@ it.each([
       if (lazyEntry) await vi.waitFor(() => expect(loadLazyPodPage).toHaveBeenCalledOnce());
       await vi.waitFor(() => expect(subscribeMatch).toHaveBeenCalledOnce());
 
-      const sendHostLeft = async (link: FakeDataConnection) => {
-        await act(async () => {
-          await link.simulateData(await draftProtocol.encodeDraftWireMessage({
-            type: "draft_host_left", reason: "The coordinator ended the draft",
-          }));
-        });
-      };
       const expireResponder = () => act(async () => {
         await vi.advanceTimersByTimeAsync(Math.max(0, recoverUntil - Date.now()) + 1);
       });

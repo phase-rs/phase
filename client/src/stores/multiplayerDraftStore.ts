@@ -181,9 +181,17 @@ type ClosedDraftMatch = {
   readonly destinationVisit?: string;
 };
 
+type DraftMatchHostDeparture = {
+  readonly status: "hostLeft";
+  readonly destinationVisit: string;
+  readonly cleanup?: never;
+};
+
+export type DraftMatchPodReturn = ClosedDraftMatch | DraftMatchHostDeparture;
+
 export type DraftMatchRecoveryOutcome =
   | { readonly status: "started"; readonly gameId: string }
-  | ClosedDraftMatch
+  | DraftMatchPodReturn
   | { readonly status: "unavailable" };
 
 /** The pod store owns the capture; this store owns preflight and adapter life. */
@@ -774,7 +782,10 @@ const draftCloseResponders = new Map<string, {
 
 // Only a frame actually received by the outgoing game route can populate this
 // presentation. The destination consumes it once using its navigation visit ID.
-const closedMatchDestinations = new WeakMap<AbortSignal, string>();
+const draftMatchDestinations = new WeakMap<AbortSignal, {
+  visit: string;
+  onHostLeft?: () => void;
+}>();
 let redirectedHostDeparture: { visit: string; reason: string } | null = null;
 let draftPodVisit: AbortSignal | undefined;
 let terminalPresentation: { ownerLifetime?: AbortSignal; signal?: AbortSignal; unbind: () => void } | null = null;
@@ -4143,14 +4154,29 @@ export const useMultiplayerDraftStore = create<
     };
     const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
       const owner = installedDraftOwner;
-      const result = await get().startMatchAttempt(signal);
-      if (result.status === "closed" && isCurrent() && owner && installedDraftOwner === owner
-        && owner.lifetime.route?.signal === signal) {
-        const destinationVisit = crypto.randomUUID();
-        closedMatchDestinations.set(signal, destinationVisit);
-        return { ...result, destinationVisit };
+      if (owner?.role !== "guest" || owner.lifetime.route?.signal !== signal) {
+        return get().startMatchAttempt(signal);
       }
-      return result;
+
+      const visit = crypto.randomUUID();
+      const hostLeft: DraftMatchHostDeparture = { status: "hostLeft", destinationVisit: visit };
+      let reportDeparture!: () => void;
+      const departure = new Promise<DraftMatchHostDeparture>((resolve) => {
+        reportDeparture = () => resolve(hostLeft);
+      });
+      const destination = { visit, onHostLeft: reportDeparture };
+      draftMatchDestinations.set(signal, destination);
+      try {
+        const result = await Promise.race([get().startMatchAttempt(signal), departure]);
+        if (redirectedHostDeparture?.visit === visit) return hostLeft;
+        if (result.status === "closed" && isCurrent() && installedDraftOwner === owner) {
+          draftMatchDestinations.set(signal, { visit });
+          return { ...result, destinationVisit: visit };
+        }
+        return result;
+      } finally {
+        if (draftMatchDestinations.get(signal) === destination) draftMatchDestinations.delete(signal);
+      }
     };
     if (activeWorkspaceAdapter() && matchesRoute()) return recoverInstalledMatch();
     const guest = inspectActiveDraftGuest();
@@ -5275,7 +5301,7 @@ function retireTerminalGuest(owner: InstalledGuestOwner, set: SetFn): void {
   exclusivePickToken = null;
   retireInstalledDraftOwner();
   set({ pendingPickIntent: null, pickInteractionLocked: false });
-  bindTerminalPresentation(set, owner.lifetime.route?.signal ?? draftPodVisit, owner.lifetime.controller.signal);
+  bindTerminalPresentation(set, draftPodVisit ?? owner.lifetime.route?.signal, owner.lifetime.controller.signal);
 }
 
 function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: InstalledGuestOwner): void {
@@ -5386,8 +5412,11 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
     case "hostLeft":
       {
         const routeSignal = owner.lifetime.route?.signal;
-        const visit = routeSignal && closedMatchDestinations.get(routeSignal);
-        if (visit) redirectedHostDeparture = { visit, reason: event.reason };
+        const destination = routeSignal && draftMatchDestinations.get(routeSignal);
+        if (destination) {
+          redirectedHostDeparture = { visit: destination.visit, reason: event.reason };
+          destination.onHostLeft?.();
+        }
       }
       set({ phase: "hostLeft", error: event.reason });
       retireTerminalGuest(owner, set);
