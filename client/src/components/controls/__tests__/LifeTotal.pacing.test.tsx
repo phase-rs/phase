@@ -650,6 +650,26 @@ describe("LifeTotal effects pacing", () => {
     expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
   });
 
+  it.each([
+    { name: "running flash", wait: 0, background: "bg-red-500/30" },
+    { name: "fading flash", wait: 401, background: "bg-transparent" },
+  ])("leaves a seat's $name behind when the readout switches seats", ({ wait, background }) => {
+    const { rerender } = render(<LifeTotal playerId={0} />);
+    lifeChange();
+    act(() => vi.advanceTimersByTime(wait));
+    expect(lifeTotal().classList.contains(background)).toBe(true);
+    expect(lifeTotal().style.transitionProperty).toBe("");
+    rerender(<LifeTotal playerId={1} />);
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+    // A shorter duration would not stop a fade already running.
+    expect(lifeTotal().style.transitionProperty).toBe("none");
+    rerender(<LifeTotal playerId={0} />);
+    lifeChange();
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
+    expect(lifeTotal().style.transitionProperty).toBe("");
+    expect(lifeTotal().style.transitionDuration).toBe("400ms");
+  });
+
   it("cuts a flash already fading out when Effects becomes 0", () => {
     render(<LifeTotal playerId={0} />);
     lifeChange();

@@ -56,7 +56,12 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   // split board, or of the focused opponent, mid-step) is over: only a later
   // landing flashes here.
   const [shown, setShown] = useState(() => ({ playerId, since: landingOrder() }));
-  if (shown.playerId !== playerId) setShown({ playerId, since: landingOrder() });
+  if (shown.playerId !== playerId) {
+    setShown({ playerId, since: landingOrder() });
+    // The last seat's flash is not this one's: end it with no fade.
+    setFlashColor(null);
+    setFlashPace(0);
+  }
   const shownSince = shown.since;
   const lastFlashedEffectRef = useRef<StepEffect | null>(null);
 
@@ -174,7 +179,8 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
         style={{
           transitionDuration: `${400 * (flashPace ?? effectPace)}ms`,
           // A shorter duration would not stop a fade already running.
-          ...(instantEffects ? { transitionProperty: "none" } : {}),
+          // (A flash pace of 0 marks a readout that has just changed seats.)
+          ...(instantEffects || flashPace === 0 ? { transitionProperty: "none" } : {}),
           ...(numberColor ? { color: numberColor } : {}),
         }}
         className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${colorClass} ${flashBg}`}
