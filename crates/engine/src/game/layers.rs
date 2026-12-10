@@ -13698,10 +13698,10 @@ fn apply_continuous_effect_filtered(
                     obj.layer_base_toughness = Some(val);
                 }
             }
-            // CR 613.4c: Additive dynamic P/T modification (layer 7c). CR 107.1: no
-            // rule bounds power or toughness, so the sum saturates at the engine's
-            // i32 limit like the fixed AddPower/AddToughness arms rather than
-            // wrapping (a wrapped toughness would wrongly die to CR 704.5f).
+            // CR 613.4c: Additive dynamic P/T modification (layer 7c). CR 107.1: the
+            // game's numbers are integers, and no rule caps power or toughness, so the
+            // sum saturates at the engine's i32 limit like the fixed AddPower/AddToughness
+            // arms rather than wrapping (a wrapped toughness would wrongly die to CR 704.5f).
             ContinuousModification::AddDynamicPower { .. } => {
                 if let (Some(ref mut p), Some(val)) = (&mut obj.power, dynamic_pt) {
                     *p = saturating_pt_add(*p, val);
