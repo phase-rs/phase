@@ -7,7 +7,7 @@
 
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{ChosenAttribute, ChoiceType, TriggerConstraint};
+use engine::types::ability::{ChoiceType, ChosenAttribute, TriggerConstraint};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -181,7 +181,9 @@ fn cast_throne_choose_bird(runner: &mut GameRunner, throne: ObjectId) {
         ..
     } = &state.waiting_for
     {
-        runner.act(GameAction::ChooseOption { choice: "Bird".to_string() });
+        runner.act(GameAction::ChooseOption {
+            choice: "Bird".to_string(),
+        });
     }
     pass_until_prompt(runner);
 }
@@ -249,11 +251,16 @@ fn nadu_roaming_throne_respects_max_times_per_turn() {
     );
 
     // Verify Throne has DoubleTriggers static ability.
-    let has_doubler = throne_obj
-        .static_definitions
-        .iter_all()
-        .any(|def| matches!(def.mode, engine::types::statics::StaticMode::DoubleTriggers { .. }));
-    assert!(has_doubler, "Roaming Throne must have DoubleTriggers static ability");
+    let has_doubler = throne_obj.static_definitions.iter_all().any(|def| {
+        matches!(
+            def.mode,
+            engine::types::statics::StaticMode::DoubleTriggers { .. }
+        )
+    });
+    assert!(
+        has_doubler,
+        "Roaming Throne must have DoubleTriggers static ability"
+    );
 
     // Nadu's granted trigger on Nadu should have MaxTimesPerTurn=2.
     let nadu_obj = runner.state().objects.get(&nadu).unwrap();
@@ -261,7 +268,12 @@ fn nadu_roaming_throne_respects_max_times_per_turn() {
         .trigger_definitions
         .as_slice()
         .iter()
-        .find(|entry| matches!(entry.definition.constraint, Some(TriggerConstraint::MaxTimesPerTurn { max: 2 })))
+        .find(|entry| {
+            matches!(
+                entry.definition.constraint,
+                Some(TriggerConstraint::MaxTimesPerTurn { max: 2 })
+            )
+        })
         .map(|entry| nadu_obj.trigger_definition_ref(entry))
         .expect("Nadu must have granted trigger with MaxTimesPerTurn");
 

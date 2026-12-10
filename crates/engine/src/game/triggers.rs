@@ -8403,11 +8403,8 @@ fn collect_latched_batched_zone_triggers(
             first_event,
         );
         record_matched_batched_zone_change_replay(state, &matched);
-        let mut trigger_context = PendingTriggerContext::batched(
-            matched.pending,
-            matched.trigger_events,
-            matched.causes,
-        );
+        let mut trigger_context =
+            PendingTriggerContext::batched(matched.pending, matched.trigger_events, matched.causes);
         trigger_context.constraint = matched.constraint.clone();
         trigger_context.ledger_ref = matched.ledger_ref.clone();
         trigger_context.trig_idx = matched.trig_idx;
@@ -19155,10 +19152,7 @@ fn doubled_trigger_constraint_allows_admission(
 
 /// CR 603.2d + CR 603.2: Record a doubled trigger's firing in the ledger.
 /// Mirrors the relevant arms of `record_trigger_fired_with_ref`.
-fn record_doubled_trigger_fired(
-    state: &mut GameState,
-    trigger_context: &PendingTriggerContext,
-) {
+fn record_doubled_trigger_fired(state: &mut GameState, trigger_context: &PendingTriggerContext) {
     use crate::types::ability::TriggerConstraint;
     use crate::types::resolved_commands::ResolvedTriggerLedgerEdit;
 
@@ -19289,17 +19283,21 @@ fn apply_trigger_doubling(
         // Use the triggering event for admission; the first trigger_event is the
         // representative event that caused this trigger to fire. This should
         // always be present for event-collected triggers; the fallback is defensive.
-        let representative_event = trigger_context
-            .trigger_events
-            .first()
-            .cloned()
-            .unwrap_or(GameEvent::PhaseChanged { phase: Phase::PreCombatMain });
+        let representative_event =
+            trigger_context
+                .trigger_events
+                .first()
+                .cloned()
+                .unwrap_or(GameEvent::PhaseChanged {
+                    phase: Phase::PreCombatMain,
+                });
 
         let admitted = if let Some(session) = session.as_mut() {
             // Admit through the session's authoritative `record_match`, which
             // checks constraints (including MaxTimesPerTurn) against live state
             // and records the firing in the ledger atomically.
-            let matched = matched_trigger_from_doubled_context(trigger_context, &representative_event);
+            let matched =
+                matched_trigger_from_doubled_context(trigger_context, &representative_event);
             session.record_match(state, &matched, &representative_event)
         } else {
             // Fallback for synthetic/delayed triggers without a collection session.
