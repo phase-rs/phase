@@ -1697,6 +1697,7 @@ it.each([
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "expires after an on-time proof when pod entry shows the host left",
   "retires the pod when the host leaves after responder expiry during lazy entry",
+  "keeps retryable coordinator recovery after responder expiry during lazy entry",
   "shows completed standings from the reconnect ACK and answers the opponent",
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
@@ -1742,11 +1743,13 @@ it.each([
     let tokenKey: string | undefined;
     let unblockRead: (() => void) | undefined;
     let unblockSnapshot: (() => void) | undefined;
+    let unblockGuestRead: (() => void) | undefined;
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
     const hostLeftAfterExpiry = scenario === "retires the pod when the host leaves after responder expiry during lazy entry";
     const hostLeftDuringLoad = hostLeftBeforeEntry || hostLeftAfterExpiry;
+    const retriesAfterExpiry = scenario === "keeps retryable coordinator recovery after responder expiry during lazy entry";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
     const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
@@ -1761,7 +1764,7 @@ it.each([
       : null;
     const abandonsLazyEntry = scenario === "expires without a pod visit";
     const abandonsBeforeExpiry = scenario === "answers the opponent after abandoning the lazy pod route before expiry";
-    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftDuringLoad;
+    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftDuringLoad || retriesAfterExpiry;
     const skipsPodPage = explicitEntry !== null || (holdsProof && !hostLeftBeforeEntry);
     const { browserOnline } = useConnectivityStore.getState();
     try {
@@ -1851,7 +1854,7 @@ it.each([
             createElement(Route, {
               path: "/draft-pod",
               // Commit the destination fallback before exercising the loading route.
-              element: returnsViaBack || hostLeftDuringLoad
+              element: returnsViaBack || hostLeftDuringLoad || retriesAfterExpiry
                 ? createElement(Suspense, { fallback: "Loading pod page" }, createElement(DraftPodPage))
                 : createElement("div", { "data-testid": "pod-route" },
                   skipsPodPage ? null : createElement(DraftPodPage)),
@@ -2066,7 +2069,7 @@ it.each([
         await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
         return;
       }
-      if (skipsPodPage || abandonsLazyEntry || hostLeftDuringLoad) {
+      if (skipsPodPage || abandonsLazyEntry || hostLeftDuringLoad || retriesAfterExpiry) {
         const showHostDeparture = async () => {
           if (!page) throw new Error("Expected the draft route");
           expect(page.getByText("Loading pod page")).toBeInTheDocument();
@@ -2108,6 +2111,53 @@ it.each([
         if (hostLeftDuringLoad) {
           await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
           expect(page.getByText("Host left the draft")).toBeInTheDocument();
+          return;
+        }
+        if (retriesAfterExpiry) {
+          expect(page.getByText("Loading pod page")).toBeInTheDocument();
+          expect(destroyPod).not.toHaveBeenCalled();
+          const refused = new LinkedConnection(peer.id);
+          const sendReconnect = vi.spyOn(refused, "send").mockImplementation(() => {});
+          const retry = new LinkedConnection(peer.id);
+          const reconnectDial = vi.spyOn(connection, "dialPeer")
+            .mockReturnValueOnce(refused as unknown as TransportConnection)
+            .mockReturnValueOnce(retry as unknown as TransportConnection);
+          podLink.close();
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(reconnectDial).toHaveBeenCalledOnce();
+          refused.signalOpen();
+          await vi.waitFor(async () => {
+            expect(sendReconnect).toHaveBeenCalledOnce();
+            expect(await draftProtocol.decodeDraftWireMessage(sendReconnect.mock.calls[0][0] as Uint8Array))
+              .toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
+          });
+          const reason = "No grace window active for this seat";
+          await refused.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_reconnect_rejected", kind: "NoReconnectWindow", reason,
+          }));
+          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            phase: "error", guestRecoveryFailure: { kind: "retryable", message: reason },
+          }));
+
+          // Hold fresh page-entry recovery so it cannot replace the owner being tested.
+          const pendingGuestRead = new Promise<typeof matchHost>((resolve) => {
+            unblockGuestRead = () => resolve(matchHost);
+          });
+          const readGuest = vi.spyOn(draftPersistence, "loadDraftGuestSession")
+            .mockImplementationOnce(() => pendingGuestRead);
+          await act(async () => { loadDestination(); await loadPodPage(); });
+          await vi.waitFor(() => {
+            expect(readGuest).toHaveBeenCalledOnce();
+            expect(page?.getByText(reason)).toBeInTheDocument();
+            expect(page?.getByRole("button", { name: "Try Reconnecting" })).toBeInTheDocument();
+          });
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(reconnectDial).toHaveBeenCalledTimes(2);
+          expect(dial).toHaveBeenCalledOnce();
+          expect(destroyPod).not.toHaveBeenCalled();
+          await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
+          expect(page.getByText("Home destination")).toBeInTheDocument();
+          await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
           return;
         }
         // An unmounted destination leaves the owner pending until navigation.
@@ -2173,6 +2223,7 @@ it.each([
       page?.unmount();
       unblockSnapshot?.();
       unblockRead?.();
+      unblockGuestRead?.();
       if (offlineEntry) useConnectivityStore.setState({ browserOnline });
       store.reset();
       vi.useRealTimers();

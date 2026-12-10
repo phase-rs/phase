@@ -4855,7 +4855,7 @@ function retireUnclaimedDraftPod(): void {
   const { phase, reset } = useMultiplayerDraftStore.getState();
   if (status === "abandoned") {
     reset();
-  } else if (status === "pending" && (phase === "hostLeft" || phase === "kicked" || phase === "error")) {
+  } else if (status === "pending" && (phase === "hostLeft" || phase === "kicked")) {
     // Keep the terminal presentation available after releasing the connection.
     retireInstalledDraftOwner();
   }
