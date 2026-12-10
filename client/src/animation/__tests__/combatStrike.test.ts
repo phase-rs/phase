@@ -230,6 +230,18 @@ describe("normalizeEvents combat strike timing", () => {
     expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
   });
 
+  it("C10b: a named gain whose source has no hit in the step waits for every hit, not the first hit on its seat", () => {
+    // A resumed gain: its source's hits were reported by an earlier action. An unrelated
+    // quick hit on the gaining seat must not time the sound; the step's slowest landing does.
+    const quickOnSeat = { event: combatHit(DEFENDER, { Player: 0 }), duration: 900 };
+    const heavyElsewhere = { event: combatHit(ATTACKER, { Player: PLAYER }), duration: 900, strikeBand: COMBAT_STRIKE_BANDS.colossal };
+    const resumed = { event: namedGain(999), duration: 300 };
+
+    expect(lifeChangeImpactDelayMs(resumed, [quickOnSeat, heavyElsewhere, resumed], 0))
+      .toBe(COMBAT_STRIKE_BANDS.colossal.flightMs);
+    expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
+  });
+
   it("keeps the flurry's own impact timing (it does not use applyCardSlam)", () => {
     const sources = Array.from({ length: 12 }, (_, index) => index + 1);
     const steps = normalizeEvents(

@@ -237,9 +237,13 @@ export function lifeChangeImpactDelayMs(
   // A named gain waits for every hit of its own source, whoever they hit.
   const sourceHits = hitsOfSource(lifeEffect.event, effects);
   if (sourceHits.length > 0) return latestOf(sourceHits, (effect) => damageLandingMs(effect, causeState));
+  // A named gain with no hit of its source in the step (a resumed gain) is not
+  // timed by an unrelated hit on the same seat: it takes the all-hits wait.
+  const namedGain = lifeEffect.event.type === "LifeChanged"
+    && lifeEffect.event.data.damage_source !== undefined && lifeEffect.event.data.amount > 0;
   const playerDamageEffect =
     effects.find((effect) => isLossOfHit(lifeEffect.event, effect.event))
-    ?? effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId));
+    ?? (namedGain ? undefined : effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId)));
   if (playerDamageEffect) {
     return impactDelayMsForAnimationEvent(
       playerDamageEffect.event, causeState, playerDamageEffect.strikeBand,
