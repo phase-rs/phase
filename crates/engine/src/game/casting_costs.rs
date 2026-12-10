@@ -22631,18 +22631,30 @@ fn assign_combination_sources(
             continue;
         }
 
-        // Score each candidate by how many outstanding shards its complete
-        // output can cover.
-        let mut best_score = 0usize;
+        // Cover the scarcest shards first so a fixed bundle leaves the
+        // better-supported shards for the remaining sources.
+        let mut outstanding: Vec<_> = outstanding_combination_needs(needs, assigned).collect();
+        if outstanding.is_empty() {
+            break;
+        }
+        if outstanding.len() > 1 {
+            outstanding.sort_by_cached_key(|&index| {
+                auto_tap_need_priority(
+                    available,
+                    used_sources,
+                    &needs[index],
+                    output_projection,
+                    payment_context,
+                )
+            });
+        }
+
+        // Choose the candidate whose complete output covers the most shards.
         let mut best_combo: Option<(&ManaSourceOption, Vec<usize>)> = None;
         for cand in &candidates {
             let combo = option_units_for_context(cand, payment_context, output_projection);
-            if combo.is_empty() {
-                continue;
-            }
-            let (score, covered) = score_combination(&combo, needs, assigned);
-            if score > best_score {
-                best_score = score;
+            let covered = match_auto_tap_output(&combo, needs, outstanding.iter().copied());
+            if covered.len() > best_combo.as_ref().map_or(0, |(_, best)| best.len()) {
                 best_combo = Some((cand, covered));
             }
         }
@@ -22665,21 +22677,28 @@ fn assign_combination_sources(
     surplus
 }
 
-/// Score only non-generic coverage for the pre-pass and source ranking.
+/// Score only non-generic coverage for source ranking.
 fn score_combination(
     combo: &[AutoTapUnit],
     needs: &[AutoTapNeed],
     assigned: &[bool],
 ) -> (usize, Vec<usize>) {
-    let outstanding = needs.iter().enumerate().filter_map(
-        |(index, (acceptable, _, requires_multicolor, _, supertype))| {
+    let covered =
+        match_auto_tap_output(combo, needs, outstanding_combination_needs(needs, assigned));
+    (covered.len(), covered)
+}
+
+fn outstanding_combination_needs<'a>(
+    needs: &'a [AutoTapNeed],
+    assigned: &'a [bool],
+) -> impl Iterator<Item = usize> + 'a {
+    needs.iter().enumerate().filter_map(
+        move |(index, (acceptable, _, requires_multicolor, _, supertype))| {
             (!assigned[index]
                 && (!acceptable.is_empty() || *requires_multicolor || supertype.is_some()))
             .then_some(index)
         },
-    );
-    let covered = match_auto_tap_output(combo, needs, outstanding);
-    (covered.len(), covered)
+    )
 }
 
 /// CR 106.3 + CR 609.4b: each unit can fund one shard. An augmenting path can

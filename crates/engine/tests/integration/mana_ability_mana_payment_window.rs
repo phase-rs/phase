@@ -2731,6 +2731,49 @@ fn quicksilver_elemental_auto_uses_both_boilerworks_units() {
 }
 
 #[test]
+fn quicksilver_elemental_auto_reserves_aqueduct_blue_for_green() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let (elemental, fixer) = add_quicksilver_fixer(&mut scenario);
+    let island = scenario.add_basic_land(P0, ManaColor::Blue);
+    let mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    let aqueduct = scenario
+        .add_land_from_oracle(
+            P0,
+            "Dimir Aqueduct",
+            "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {U}{B}.",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let tap_island = land_tap(runner.state(), island).expect("Island can produce blue");
+    act(&mut runner, tap_island);
+    let acquired = copy_quicksilver_ability(&mut runner, elemental, fixer);
+    assert!(runner.state().objects[&island].tapped);
+    assert!(!runner.state().objects[&aqueduct].tapped);
+    assert!(!runner.state().objects[&mountain].tapped);
+
+    let activation = GameAction::ActivateAbility {
+        source_id: elemental,
+        ability_index: acquired,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    // CR 609.4b: Aqueduct's blue can pay for green while Mountain pays for red.
+    assert!(
+        legal_actions(runner.state()).contains(&activation),
+        "Auto should offer the acquired pump with Aqueduct and Mountain"
+    );
+    act(&mut runner, activation);
+    assert!(runner.state().objects[&aqueduct].tapped);
+    assert!(runner.state().objects[&mountain].tapped);
+    assert_eq!(pool(runner.state()), vec![(ManaType::Black, 1)]);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&elemental].power, Some(4));
+    assert_eq!(runner.state().objects[&elemental].toughness, Some(5));
+    assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
+}
+
+#[test]
 fn quicksilver_elemental_manual_spends_pinned_pair_on_tazri_hybrid() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
