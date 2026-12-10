@@ -28,17 +28,61 @@
 //! its verbatim Oracle text so it reads the live parser. The city's blessing is
 //! reached through production: nine more permanents and a state-based-action
 //! check (CR 702.131b).
+//!
+//! The review-response rows also use, verbatim (MTGJSON AtomicCards
+//! 5.3.0+20261109):
+//!
+//! Cackling Counterpart:
+//! > Create a token that's a copy of target creature you control.
+//! > Flashback {5}{U}{U} (You may cast this card from your graveyard for its
+//! > flashback cost. Then exile it.)
+//!
+//! Sakashima of a Thousand Faces:
+//! > You may have Sakashima enter as a copy of another creature you control,
+//! > except it has Sakashima's other abilities.
+//! > The "legend rule" doesn't apply to permanents you control.
+//! > Partner (You can have two commanders if both have partner.)
+//!
+//! Crackleburr:
+//! > {U/R}{U/R}, {T}, Tap two untapped red creatures you control: This creature
+//! > deals 3 damage to any target.
+//! > {U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return
+//! > target creature to its owner's hand. ({Q} is the untap symbol.)
+//!
+//! `RELEASED_DANIELS_COST` is Daniels's activated cost exactly as the released
+//! card export wrote it: `abilities[0].cost` of `daniels, temporal agent` in
+//! https://data.phase-rs.dev/card-data-5b386a8560494747.json (sha256
+//! `5b386a856049474718671c906e5336c16957b71212554ef18ee1c8787e61022e`).
+//!
+//! Row map: F1-R1, a restored released Cackling Counterpart copy of Daniels;
+//! F1-C1, released card data loaded by the current binary; F2-A / F2-D, a
+//! Sakashima commander copying the Navigator accepts / declines the CR 903.9b
+//! command-zone replacement on the cost's library move.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::OnceLock;
 
 use engine::ai_support::{activation_block_reasons, legal_actions};
-use engine::game::rehydrate_game_from_card_db;
+use engine::database::card_db::CardDatabase;
+use engine::game::casting::activated_ability_definitions;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityKind};
+use engine::game::{
+    rehydrate_game_from_card_db, rehydrate_game_from_card_db_with_finalization,
+    CardDbRehydrationFinalization,
+};
+use engine::types::ability::{
+    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind, Effect,
+    TapStateChange, TargetRef,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    ActionResult, CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -49,8 +93,15 @@ use crate::support::shared_card_db;
 
 const NAVIGATOR: &str = "Timestream Navigator";
 const DANIELS_NAME: &str = "Daniels, Temporal Agent";
+const COUNTERPART: &str = "Cackling Counterpart";
+const SAKASHIMA: &str = "Sakashima of a Thousand Faces";
 // Verbatim Oracle text (MTGJSON AtomicCards / Scryfall).
 const DANIELS: &str = "When Daniels enters, return target creature card from your graveyard to your hand.\n{2}, Put this card from your graveyard on the bottom of your library: You gain 2 life.";
+/// Daniels's activated line, as an ability definition's `description` carries it.
+const DANIELS_ACTIVATED_LINE: &str =
+    "{2}, Put this card from your graveyard on the bottom of your library: You gain 2 life.";
+/// Verbatim from the released card export named in the module doc.
+const RELEASED_DANIELS_COST: &str = r#"{"type": "Composite", "costs": [{"type": "Mana", "cost": {"type": "Cost", "shards": [], "generic": 2}}, {"type": "EffectCost", "effect": {"type": "PutAtLibraryPosition", "target": {"type": "SelfRef"}, "count": {"type": "Fixed", "value": 1}, "position": {"type": "Bottom"}}}]}"#;
 
 fn mana(units: &[ManaType]) -> Vec<ManaUnit> {
     units
@@ -72,8 +123,18 @@ fn navigator_mana() -> Vec<ManaUnit> {
 struct Board {
     runner: GameRunner,
     nav: ObjectId,
-    daniels: Option<ObjectId>,
-    crackleburr: Option<ObjectId>,
+    /// The object `BoardSpec::extra` selected, if any.
+    extra: Option<ObjectId>,
+}
+
+/// The one extra P0 battlefield card a board carries besides the Navigator.
+enum ExtraCard {
+    /// Daniels built from its verbatim Oracle text (the live parser).
+    DanielsFromOracle,
+    /// Daniels from the board's card database (`add_real_card`).
+    DanielsFromCardData,
+    /// Crackleburr from the board's card database.
+    Crackleburr,
 }
 
 #[derive(Default)]
@@ -84,13 +145,16 @@ struct BoardSpec {
     /// abilities, so the pool is P0's only mana source).
     fillers: usize,
     mana: Vec<ManaUnit>,
-    tapped: bool,
-    with_daniels: bool,
-    with_crackleburr: bool,
+    /// The Navigator's rotation; `None` leaves it as created (untapped).
+    rotation: Option<TapStateChange>,
+    extra: Option<ExtraCard>,
 }
 
 fn build(spec: BoardSpec) -> Option<Board> {
-    let db = shared_card_db()?;
+    shared_card_db().map(|db| build_on(spec, db))
+}
+
+fn build_on(spec: BoardSpec, db: &CardDatabase) -> Board {
     let owner = spec.owner.unwrap_or(P0);
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -101,14 +165,15 @@ fn build(spec: BoardSpec) -> Option<Board> {
     for i in 0..spec.fillers {
         scenario.add_creature(P0, &format!("Filler {i}"), 1, 1);
     }
-    let daniels = spec.with_daniels.then(|| {
-        scenario
+    let extra = spec.extra.map(|extra| match extra {
+        ExtraCard::DanielsFromOracle => scenario
             .add_creature_from_oracle(P0, DANIELS_NAME, 3, 3, DANIELS)
-            .id()
+            .id(),
+        ExtraCard::DanielsFromCardData => {
+            scenario.add_real_card(P0, DANIELS_NAME, Zone::Battlefield, db)
+        }
+        ExtraCard::Crackleburr => scenario.add_real_card(P0, "Crackleburr", Zone::Battlefield, db),
     });
-    let crackleburr = spec
-        .with_crackleburr
-        .then(|| scenario.add_real_card(P0, "Crackleburr", Zone::Battlefield, db));
     let mut runner = scenario.build();
     rehydrate_game_from_card_db(runner.state_mut(), db);
     {
@@ -121,17 +186,17 @@ fn build(spec: BoardSpec) -> Option<Board> {
         // controlled by P0 whoever owns it.
         obj.base_controller = Some(P0);
         obj.controller = P0;
-        obj.tapped = spec.tapped;
+        if let Some(change) = spec.rotation {
+            obj.tapped = match change {
+                TapStateChange::Tap => true,
+                TapStateChange::Untap => false,
+            };
+        }
     }
     let mut events = Vec::new();
     // CR 702.131b: ascend's blessing is granted by the state check.
     check_state_based_actions(runner.state_mut(), &mut events);
-    Some(Board {
-        runner,
-        nav,
-        daniels,
-        crackleburr,
-    })
+    Board { runner, nav, extra }
 }
 
 fn blessed(runner: &GameRunner) -> bool {
@@ -168,14 +233,23 @@ fn read_out(
         .collect()
 }
 
-fn activate(runner: &mut GameRunner, nav: ObjectId) {
+fn activate(runner: &mut GameRunner, nav: ObjectId) -> ActionResult {
     runner
         .act(GameAction::ActivateAbility {
             source_id: nav,
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("the blessed Navigator's activation is accepted");
+        .expect("the blessed Navigator's activation is accepted")
+}
+
+fn tapped_events(events: &[GameEvent], id: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::PermanentTapped { object_id, .. } if *object_id == id),
+        )
+        .count()
 }
 
 fn resolve_stack(runner: &mut GameRunner) {
@@ -220,7 +294,18 @@ fn blessed_navigator_activates_bottoms_itself_and_grants_extra_turn() {
     );
 
     let library_before = library(&runner, P0);
-    activate(&mut runner, nav);
+    let result = activate(&mut runner, nav);
+
+    // V2 (F4) — CR 107.5: the live payment tapped the Navigator, once.
+    assert_eq!(
+        tapped_events(&result.events, nav),
+        1,
+        "the activation taps the Navigator; got {:?}",
+        result.events
+    );
+    // CR 601.2h: the player paid the total cost; the pool held exactly
+    // {C}{C}{U}{U}, so the full {2}{U}{U} was debited.
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 
     // V2 — CR 118.1 + CR 601.2h + CR 400.3: the cost moved the Navigator to the
     // bottom of its owner's library before resolution.
@@ -280,7 +365,7 @@ fn tapped_navigator_not_offered() {
     let Some(Board { runner, nav, .. }) = build(BoardSpec {
         fillers: 9,
         mana: navigator_mana(),
-        tapped: true,
+        rotation: Some(TapStateChange::Tap),
         ..Default::default()
     }) else {
         return;
@@ -297,12 +382,11 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     let Some(Board {
         runner,
         nav,
-        crackleburr,
-        ..
+        extra: crackleburr,
     }) = build(BoardSpec {
         fillers: 9,
         mana: mana(&[ManaType::Blue, ManaType::Blue]),
-        with_crackleburr: true,
+        extra: Some(ExtraCard::Crackleburr),
         ..Default::default()
     })
     else {
@@ -323,6 +407,36 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     // Crackleburr's {Q} ability (ability index 1), verbatim Oracle text:
     // "{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return
     // target creature to its owner's hand."
+    // F3 — CR 107.6 + CR 701.26b: the control is real only while slot 1 exists
+    // with its structural legs: the untap symbol and the untap-two-creatures
+    // effect cost.
+    let definitions = activated_ability_definitions(runner.state(), crackleburr);
+    let (_, control) = definitions
+        .iter()
+        .find(|(index, _)| *index == 1)
+        .expect("Crackleburr's {Q} ability is activated slot 1");
+    assert_eq!(control.kind, AbilityKind::Activated);
+    let Some(AbilityCost::Composite { costs }) = &control.cost else {
+        panic!(
+            "the {{Q}} ability's cost is a composite: {:?}",
+            control.cost
+        );
+    };
+    assert!(
+        costs.iter().any(|leg| matches!(leg, AbilityCost::Untap)),
+        "the {{Q}} leg is present; got {costs:?}"
+    );
+    assert!(
+        costs.iter().any(|leg| matches!(
+            leg,
+            AbilityCost::EffectCost { effect }
+                if matches!(
+                    effect.as_ref(),
+                    Effect::SetTapState { state: TapStateChange::Untap, .. }
+                )
+        )),
+        "the untap-two-creatures effect cost leg is present; got {costs:?}"
+    );
     assert!(
         !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 1),
         "the structurally refused effect cost is not read out"
@@ -375,12 +489,11 @@ fn daniels_graveyard_cost_not_offered_from_battlefield() {
     let Some(Board {
         runner,
         nav,
-        daniels,
-        ..
+        extra: daniels,
     }) = build(BoardSpec {
         fillers: 9,
         mana: pool,
-        with_daniels: true,
+        extra: Some(ExtraCard::DanielsFromOracle),
         ..Default::default()
     })
     else {
@@ -416,4 +529,596 @@ fn daniels_graveyard_cost_not_offered_from_battlefield() {
         )),
         "Daniels's graveyard-origin ability is not offered from the battlefield"
     );
+}
+
+// ---------------------------------------------------------------------------
+// F1: the released origin-dropped Daniels cost, through a restore (F1-R1) and
+// through a card-data load (F1-C1).
+// ---------------------------------------------------------------------------
+
+/// Re-encode `value` as the released writer did: every JSON object that has a
+/// `cost` key and whose `description` is Daniels's activated line gets
+/// `RELEASED_DANIELS_COST`. Returns the number of objects rewritten.
+fn encode_as_released_writer(value: &mut serde_json::Value) -> usize {
+    let released: serde_json::Value =
+        serde_json::from_str(RELEASED_DANIELS_COST).expect("the released cost is JSON");
+    splice_released_cost(value, &released)
+}
+
+fn splice_released_cost(value: &mut serde_json::Value, released: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let is_daniels_line = fields.contains_key("cost")
+                && fields
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(DANIELS_ACTIVATED_LINE);
+            if is_daniels_line {
+                fields.insert("cost".to_string(), released.clone());
+            }
+            usize::from(is_daniels_line)
+                + fields
+                    .values_mut()
+                    .map(|field| splice_released_cost(field, released))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .map(|item| splice_released_cost(item, released))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// The two steps of `engine-wasm`'s `serialize_trusted_game_state`.
+fn save(state: &mut GameState) -> serde_json::Value {
+    state.capture_rng_word_pos();
+    serde_json::to_value(PersistedGameState::capture(state.clone())).expect("state serializes")
+}
+
+/// The production restore sequence of `engine-wasm`
+/// (`decode_and_rehydrate_restored_game_state`) and server-core: persisted
+/// decode, admission, then card-database rehydration before publication.
+fn restore(value: serde_json::Value, db: &CardDatabase) -> GameState {
+    serde_json::from_value::<PersistedGameState>(value)
+        .expect("persisted state decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("persisted state is admissible")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("restored state is publishable")
+}
+
+/// A card database loaded by `CardDatabase::from_json_str` (the loader behind
+/// the server's `from_export`, WASM `load_card_database` and the AI subsets)
+/// from an export of the Navigator and Daniels whose Daniels record carries
+/// the released cost. Returns the database and the splice count.
+fn released_card_data_db(shared: &CardDatabase) -> (CardDatabase, usize) {
+    let names: BTreeSet<String> = [NAVIGATOR, DANIELS_NAME]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut export: serde_json::Value =
+        serde_json::from_str(&shared.export_subset_json(&names)).expect("the subset is JSON");
+    let spliced = encode_as_released_writer(&mut export);
+    let db =
+        CardDatabase::from_json_str(&export.to_string()).expect("released-writer card data loads");
+    (db, spliced)
+}
+
+/// The activated definitions of `id` whose description is Daniels's line.
+fn daniels_activations(runner: &GameRunner, id: ObjectId) -> Vec<(usize, AbilityDefinition)> {
+    activated_ability_definitions(runner.state(), id)
+        .into_iter()
+        .filter(|(_, definition)| definition.description.as_deref() == Some(DANIELS_ACTIVATED_LINE))
+        .collect()
+}
+
+fn any_activation_offered(runner: &GameRunner, id: ObjectId) -> bool {
+    legal_actions(runner.state()).iter().any(|action| {
+        matches!(
+            action,
+            GameAction::ActivateAbility { source_id, .. } if *source_id == id
+        )
+    })
+}
+
+fn add_mana(runner: &mut GameRunner, units: &[ManaType]) {
+    let pool = &mut runner.state_mut().players[0].mana_pool;
+    for unit in mana(units) {
+        pool.add(unit);
+    }
+}
+
+fn has_unimplemented_leg(cost: &Option<AbilityCost>) -> bool {
+    matches!(
+        cost,
+        Some(AbilityCost::Composite { costs })
+            if costs.iter().any(|leg| matches!(leg, AbilityCost::Unimplemented { .. }))
+    )
+}
+
+/// F1-R1 — CR 113.6m + CR 707.2 + CR 111.1: Cackling Counterpart copies
+/// Daniels; the legend rule (CR 704.5j) keeps the token; the position is saved
+/// and re-encoded as the released writer wrote Daniels's cost; a production
+/// restore leaves the token's graveyard-origin activation neither offered nor
+/// accepted from the battlefield (CR 602.2).
+#[test]
+fn restored_released_counterpart_copy_of_daniels_is_not_activatable_from_battlefield() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Colorless, ManaType::Blue, ManaType::Blue]),
+    );
+    scenario.with_library_top(P0, &["Sentinel P0"]);
+    scenario.with_library_top(P1, &["Sentinel P1"]);
+    let nav = scenario.add_real_card(P0, NAVIGATOR, Zone::Battlefield, db);
+    for i in 0..8 {
+        scenario.add_creature(P0, &format!("Filler {i}"), 1, 1);
+    }
+    let daniels = scenario.add_real_card(P0, DANIELS_NAME, Zone::Battlefield, db);
+    let counterpart = scenario.add_real_card(P0, COUNTERPART, Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    runner.cast(counterpart).target_object(daniels).resolve();
+    let is_daniels_token = |runner: &GameRunner, id: ObjectId| {
+        let object = &runner.state().objects[&id];
+        object.is_token && object.name == DANIELS_NAME
+    };
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            // CR 704.5j: keep the token.
+            WaitingFor::ChooseLegend { candidates, .. } => {
+                let keep = candidates
+                    .iter()
+                    .copied()
+                    .find(|id| is_daniels_token(&runner, *id))
+                    .expect("the Daniels token is a legend-rule candidate");
+                runner
+                    .act(GameAction::ChooseLegend { keep })
+                    .expect("keep the token");
+            }
+            // The token's "enters" trigger (Cackling Counterpart ruling).
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .choose_first_legal_target()
+                    .expect("the trigger takes a target");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt while resolving the copy: {other:?}"),
+        }
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "the copy resolved back to an empty-stack priority; got {:?}",
+        runner.state().waiting_for
+    );
+    let token = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| is_daniels_token(&runner, *id))
+        .expect("the Daniels token is on the battlefield");
+
+    let mut saved = save(runner.state_mut());
+    let spliced = encode_as_released_writer(&mut saved);
+    assert!(
+        spliced >= 1,
+        "reach: the save carries Daniels's activated definition"
+    );
+    let mut runner = GameRunner::from_state(restore(saved, db));
+    add_mana(
+        &mut runner,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ],
+    );
+
+    // Reach guards: the restored token, with exactly Daniels's one activated
+    // ability, on a blessed board where the Navigator is offered.
+    {
+        let object = &runner.state().objects[&token];
+        assert!(object.is_token, "reach: the restored object is the token");
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert_eq!(object.controller, P0);
+        let activated: Vec<_> = object
+            .abilities
+            .iter()
+            .filter(|ability| ability.kind == AbilityKind::Activated)
+            .collect();
+        assert_eq!(activated.len(), 1, "the token has one activated ability");
+        assert_eq!(
+            activated[0].description.as_deref(),
+            Some(DANIELS_ACTIVATED_LINE)
+        );
+    }
+    assert!(blessed(&runner), "reach: the blessing survives the restore");
+    assert!(
+        offered(&runner, nav, 0),
+        "paired positive: the restored Navigator is offered with {{2}} available"
+    );
+    let definitions = daniels_activations(&runner, token);
+    assert_eq!(definitions.len(), 1, "reach: one Daniels activation slot");
+    let (index, definition) = definitions[0].clone();
+
+    // (1) CR 113.6m + CR 602.2: not offered from the battlefield.
+    assert!(
+        !any_activation_offered(&runner, token),
+        "the restored token's graveyard-origin ability is not offered from the battlefield"
+    );
+    // (2) Not accepted either, and nothing moved.
+    let life_before = runner.state().players[0].life;
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: token,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "the activation is rejected"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&token].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[0].life, life_before);
+    // (3) The restored definition carries the current parse.
+    assert!(
+        has_unimplemented_leg(&definition.cost),
+        "the decoded cost is the current strict-failure parse; got {:?}",
+        definition.cost
+    );
+}
+
+/// F1-C1 — CR 113.6m + CR 118.3 + CR 602.2: card data written by the released
+/// exporter and loaded by the current binary (a `card-data.json` kept on a
+/// server's data volume) gives Daniels no battlefield activation; no save is
+/// involved. The Navigator from the same database, whose cost leg is
+/// byte-identical to the released Daniels leg, is still offered.
+#[test]
+fn released_card_data_daniels_is_not_activatable_from_battlefield() {
+    let Some(shared) = shared_card_db() else {
+        return;
+    };
+    let (legacy_db, spliced) = released_card_data_db(shared);
+    assert_eq!(
+        spliced, 1,
+        "reach: the loaded card data carried the released Daniels cost"
+    );
+    let Board {
+        mut runner,
+        nav,
+        extra,
+    } = build_on(
+        BoardSpec {
+            fillers: 9,
+            mana: mana(&[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Blue,
+            ]),
+            extra: Some(ExtraCard::DanielsFromCardData),
+            ..Default::default()
+        },
+        &legacy_db,
+    );
+    let daniels = extra.expect("Daniels built");
+
+    {
+        let object = &runner.state().objects[&daniels];
+        assert_eq!(object.zone, Zone::Battlefield);
+        assert!(!object.tapped);
+        assert_eq!(object.controller, P0);
+        assert_eq!(
+            object
+                .abilities
+                .iter()
+                .filter(|ability| ability.kind == AbilityKind::Activated)
+                .count(),
+            1,
+            "reach: Daniels has one activated ability"
+        );
+    }
+    assert!(blessed(&runner), "reach: blessing granted");
+    assert!(
+        offered(&runner, nav, 0),
+        "paired positive and over-repair hostile: the Navigator from the same card data is offered"
+    );
+    let definitions = daniels_activations(&runner, daniels);
+    assert_eq!(definitions.len(), 1, "reach: one Daniels activation slot");
+    let (index, definition) = definitions[0].clone();
+
+    // (1)
+    assert!(
+        !any_activation_offered(&runner, daniels),
+        "Daniels from released card data is not offered from the battlefield"
+    );
+    // (2)
+    let life_before = runner.state().players[0].life;
+    assert!(
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: daniels,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .is_err(),
+        "the activation is rejected"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&daniels].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[0].life, life_before);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 6);
+    // (3) The loaded cost is the current parse, read live from the shared face.
+    let current = shared
+        .get_face_by_name(DANIELS_NAME)
+        .and_then(|face| {
+            face.abilities
+                .iter()
+                .find(|ability| ability.kind == AbilityKind::Activated)
+        })
+        .and_then(|ability| ability.cost.clone());
+    assert!(has_unimplemented_leg(&current), "reach: the current parse");
+    assert_eq!(definition.cost, current);
+}
+
+// ---------------------------------------------------------------------------
+// F2: a Sakashima of a Thousand Faces commander copying the Navigator pays the
+// cost through the CR 903.9b command-zone replacement.
+// ---------------------------------------------------------------------------
+
+fn sakashima_db() -> &'static CardDatabase {
+    static DB: OnceLock<CardDatabase> = OnceLock::new();
+    DB.get_or_init(|| {
+        CardDatabase::from_mtgjson(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/mtgjson/test_fixture.json"),
+        )
+        .expect("parser fixture must contain Sakashima of a Thousand Faces")
+    })
+}
+
+/// A two-player command-zone game in which Sakashima, P0's commander, was
+/// cast from the command zone in P0's postcombat main as a copy of Timestream
+/// Navigator, and play has passed to P0's next precombat main with the
+/// blessing and {2}{U}{U} available. Returns the runner, Sakashima and the
+/// copy's Navigator ability index.
+fn sakashima_copy_board() -> Option<(GameRunner, ObjectId, usize)> {
+    let navigator_db = shared_card_db()?;
+    let sakashima_db = sakashima_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+        ]),
+    );
+    scenario.with_library_top(P0, &["Sentinel P0", "Sentinel P0 2", "Sentinel P0 3"]);
+    scenario.with_library_top(P1, &["Sentinel P1", "Sentinel P1 2", "Sentinel P1 3"]);
+    let nav = scenario.add_real_card(P0, NAVIGATOR, Zone::Battlefield, navigator_db);
+    for i in 0..8 {
+        scenario.add_creature(P0, &format!("Filler {i}"), 1, 1);
+    }
+    let sakashima = scenario.add_real_card(P0, SAKASHIMA, Zone::Hand, sakashima_db);
+    scenario.with_commander(sakashima);
+    let mut runner = scenario.build();
+    runner.state_mut().format_config.command_zone = true;
+    rehydrate_game_from_card_db(runner.state_mut(), navigator_db);
+    rehydrate_game_from_card_db(runner.state_mut(), sakashima_db);
+
+    let card_id = runner.state().objects[&sakashima].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: sakashima,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Sakashima from the command zone");
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            // CR 707.9a: Sakashima enters as a copy.
+            WaitingFor::ReplacementChoice { .. } => {
+                runner
+                    .act(GameAction::ChooseReplacement { index: 0 })
+                    .expect("accept the enter-as-copy replacement");
+            }
+            WaitingFor::CopyTargetChoice { valid_targets, .. } => {
+                assert!(valid_targets.contains(&nav), "the Navigator is copyable");
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(nav)),
+                    })
+                    .expect("copy the Navigator");
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt while casting Sakashima: {other:?}"),
+        }
+    }
+
+    // CR 302.6: the copy is summoning-sick this turn; P0's combat is already
+    // past. Pass to P0's next precombat main, before combat.
+    runner.advance_to_end_step();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    runner.advance_to_end_step();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    let state = runner.state();
+    assert_eq!(state.active_player, P0, "reach: P0's next turn");
+    assert_eq!(state.phase, Phase::PreCombatMain);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach: P0 holds priority; got {:?}",
+        state.waiting_for
+    );
+    let copy = &state.objects[&sakashima];
+    assert_eq!(copy.zone, Zone::Battlefield, "reach: Sakashima entered");
+    // CR 903.3: the commander designation is not a copiable value.
+    assert!(copy.is_commander, "reach: the copy is still the commander");
+    assert!(
+        !state.objects[&nav].is_commander,
+        "the original Navigator is not a commander"
+    );
+    assert_eq!(
+        copy.name, NAVIGATOR,
+        "reach: Sakashima copies the Navigator"
+    );
+    assert!(!copy.summoning_sick, "reach: the copy can activate");
+    assert!(blessed(&runner), "reach: blessing granted");
+
+    add_mana(
+        &mut runner,
+        &[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ],
+    );
+    let index = activated_ability_definitions(runner.state(), sakashima)
+        .into_iter()
+        .find(|(_, definition)| matches!(*definition.effect, Effect::ExtraTurn { .. }))
+        .map(|(index, _)| index)
+        .expect("the copy has the Navigator's activated ability");
+    assert!(
+        offered(&runner, sakashima, index),
+        "reach: the copy's Navigator ability is offered"
+    );
+    Some((runner, sakashima, index))
+}
+
+/// Activates the copy's Navigator ability and asserts the CR 903.9b prompt,
+/// with Sakashima still on the battlefield while it is parked.
+fn activate_to_command_zone_prompt(
+    runner: &mut GameRunner,
+    sakashima: ObjectId,
+    index: usize,
+) -> ActionResult {
+    let result = runner
+        .act(GameAction::ActivateAbility {
+            source_id: sakashima,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the commander copy's activation is accepted");
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &result.waiting_for
+    else {
+        panic!(
+            "CR 903.9b: the cost's library move asks for the command-zone replacement; got {:?}",
+            result.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(
+        !candidates.is_empty()
+            && candidates
+                .iter()
+                .all(|candidate| candidate.source_id == sakashima),
+        "the prompt is about Sakashima; got {candidates:?}"
+    );
+    assert_eq!(
+        runner.state().objects[&sakashima].zone,
+        Zone::Battlefield,
+        "Sakashima stays on the battlefield while the prompt is parked"
+    );
+    result
+}
+
+/// CR 118.11 + CR 107.5 + CR 601.2h + CR 500.7: the modified cost was still
+/// paid once, so the ability is on the stack exactly once and grants P0 one
+/// extra turn.
+fn assert_one_paid_activation_and_extra_turn(
+    runner: &mut GameRunner,
+    sakashima: ObjectId,
+    results: &[&ActionResult],
+) {
+    let taps: usize = results
+        .iter()
+        .map(|result| tapped_events(&result.events, sakashima))
+        .sum();
+    assert_eq!(taps, 1, "the activation tapped Sakashima once");
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+    assert_eq!(runner.state().stack.len(), 1, "one activation on the stack");
+    assert_eq!(runner.state().stack[0].source_id, sakashima);
+    resolve_stack(runner);
+    let extra = &runner.state().extra_turns;
+    assert_eq!(extra.len(), 1, "exactly one extra turn; got {extra:?}");
+    assert_eq!(extra[0].player, P0);
+}
+
+/// F2-A — CR 903.9b + CR 903.3 + CR 118.11: accepting the replacement puts the
+/// commander into the command zone; the activation is still paid once and
+/// grants one extra turn (CR 500.7).
+#[test]
+fn sakashima_commander_copy_of_navigator_accepts_command_zone_replacement() {
+    let Some((mut runner, sakashima, index)) = sakashima_copy_board() else {
+        return;
+    };
+    let activation = activate_to_command_zone_prompt(&mut runner, sakashima, index);
+    let choice = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accepting the command-zone replacement is valid");
+    assert_eq!(runner.state().objects[&sakashima].zone, Zone::Command);
+    assert_one_paid_activation_and_extra_turn(&mut runner, sakashima, &[&activation, &choice]);
+}
+
+/// F2-D — CR 903.9b + CR 400.3: declining the replacement puts the commander
+/// on the bottom of its owner's library; the activation is paid once and
+/// grants one extra turn (CR 500.7).
+#[test]
+fn sakashima_commander_copy_of_navigator_declines_to_library_bottom() {
+    let Some((mut runner, sakashima, index)) = sakashima_copy_board() else {
+        return;
+    };
+    let library_before = runner.state().players[0].library.clone();
+    let activation = activate_to_command_zone_prompt(&mut runner, sakashima, index);
+    let choice = runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("declining the command-zone replacement is valid");
+    assert_eq!(runner.state().objects[&sakashima].zone, Zone::Library);
+    let library_after = &runner.state().players[0].library;
+    assert_eq!(library_after.len(), library_before.len() + 1);
+    assert_eq!(
+        library_after.last(),
+        Some(&sakashima),
+        "Sakashima is the bottom card"
+    );
+    assert_eq!(
+        library_after.front(),
+        library_before.front(),
+        "the top card is unchanged, so the move was to the bottom"
+    );
+    assert_one_paid_activation_and_extra_turn(&mut runner, sakashima, &[&activation, &choice]);
 }
