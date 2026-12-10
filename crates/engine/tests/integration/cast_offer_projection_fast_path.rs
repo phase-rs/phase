@@ -520,3 +520,48 @@ fn archmages_charm_offer_needs_no_projection_and_cannot_counter_itself() {
         assert!(!unavailable_modes.contains(&1), "draw mode");
     }
 }
+
+#[test]
+fn split_spell_uses_elected_half_against_color_protection() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let assault = scenario.add_real_card(P0, "Assault", Zone::Hand, db);
+    let crusader = scenario.add_real_card(P1, "Mirran Crusader", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::CastSpell {
+            object_id: assault,
+            card_id: runner.state().objects[&assault].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Assault // Battery");
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("elect Assault");
+    // CR 709.3b + CR 702.16b: only red Assault exists on the stack, so
+    // Battery's green doesn't stop it from targeting the Crusader.
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(crusader)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(crusader)),
+        })
+        .expect("target Mirran Crusader");
+    let spell = runner.state().stack.back().expect("Assault on the stack");
+    assert_eq!(spell.id, assault);
+    assert_eq!(
+        declared_targets_in_chain(spell.ability().expect("Assault's spell ability")),
+        [TargetRef::Object(crusader)]
+    );
+}
