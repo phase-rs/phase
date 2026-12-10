@@ -1245,6 +1245,9 @@ fn filter_may_name_another_creature(filter: &TargetFilter) -> bool {
         | TargetFilter::ScopedPlayer
         | TargetFilter::LastRevealed
         | TargetFilter::ChosenCard
+        // CR 608.2c: a recorded instruction result, read through
+        // `read_choice_result` by the effects that consume it.
+        | TargetFilter::ChoiceResult
         // CR 608.2c: read only by GiveControl's resolution; every other
         // consumer declines it.
         | TargetFilter::ChoiceAssignment { .. }
@@ -1578,6 +1581,9 @@ fn may_be_opposing_creature(filter: &TargetFilter) -> bool {
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::LastRevealed
+        // CR 608.2c: a recorded instruction result, read through
+        // `read_choice_result` by the effects that consume it.
+        | TargetFilter::ChoiceResult
         // CR 608.2c: a resolution-scoped control assignment, read only by
         // GiveControl's resolution; every other consumer declines it.
         | TargetFilter::ChoiceAssignment { .. }

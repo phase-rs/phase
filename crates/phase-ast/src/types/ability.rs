@@ -9559,6 +9559,9 @@ pub enum TargetFilter {
     /// source (not the resolving ability), so a static grant resolves it against
     /// the permanent that HAS the static.
     ChosenCard,
+    /// CR 608.2c + CR 400.7: Live occurrences on the side named by this
+    /// disposition instruction's choice-result reader.
+    ChoiceResult,
     /// Matches exactly the objects in a tracked set.
     /// CR 608.2c: a later instruction of the resolving ability names the objects
     /// an earlier one affected.
@@ -10152,6 +10155,7 @@ pub fn filter_contains(filter: &TargetFilter, leaf: &dyn Fn(&TargetFilter) -> bo
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -10464,6 +10468,7 @@ pub fn filter_grammar_any(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -11044,6 +11049,7 @@ pub fn rewrite_filter_props<C>(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12002,6 +12008,7 @@ pub(crate) fn filter_binds_player(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -13721,6 +13728,7 @@ fn target_filter_has_unsupported_selected_ref(filter: &TargetFilter, nested: boo
         | TargetFilter::LastZoneChanged
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -29517,6 +29525,7 @@ pub fn phase_out_filter_is_context_union(filter: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -31354,6 +31363,7 @@ pub fn filter_recipient_read(filter: &TargetFilter) -> RecipientRead {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -32626,6 +32636,7 @@ impl TargetFilter {
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -32759,6 +32770,7 @@ impl TargetFilter {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -32841,6 +32853,7 @@ impl TargetFilter {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -33277,6 +33290,7 @@ impl TargetFilter {
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -33529,6 +33543,7 @@ impl TargetFilter {
                 // CR 115.10a + CR 608.2c: the resolving ability's own
                 // object→player assignment is read during resolution, never
                 // declared as a target.
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 // CR 115.10a: a bound object id is affected, never a declared target.
                 | TargetFilter::SpecificObject { .. }
@@ -40025,7 +40040,7 @@ impl ChosenGroupId {
     }
 }
 
-/// Identity of one return instruction in a parsed ability chain.
+/// Identity of an instruction result in a parsed ability chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReturnResultId(pub u32);
 
@@ -40035,6 +40050,38 @@ pub struct ReturnResultReadSpec {
     pub noun: TargetFilter,
     pub destination: Zone,
     pub recipient: ControllerRef,
+}
+
+/// CR 608.2c: Kind and parse-local key of an instruction's publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResultDeclaration {
+    ZoneChanges(ReturnResultId),
+    Choice { id: ReturnResultId },
+}
+
+impl InstructionResultDeclaration {
+    pub fn id(self) -> ReturnResultId {
+        match self {
+            Self::ZoneChanges(id) | Self::Choice { id } => id,
+        }
+    }
+}
+
+/// CR 608.2c: Which side of a completed choice an instruction reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChoiceResultSide {
+    Chosen,
+    Unchosen,
+}
+
+/// CR 608.2c: The instruction result expected by a consumer.
+/// The zone-change form preserves the existing card-data representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResultRead {
+    ZoneChanges(ReturnResultReadSpec),
+    Choice { side: ChoiceResultSide },
 }
 
 /// A trigger's ordinal among the characteristic triggers of its printed face.
@@ -40094,8 +40141,8 @@ pub struct AbilityDefinition {
     pub declares_chosen_group: Option<ChosenGroupId>,
     /// Exact announced group consumed by this clause.
     pub reads_chosen_group: Option<ChosenGroupId>,
-    pub declares_return_result: Option<ReturnResultId>,
-    pub reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
+    pub declares_return_result: Option<InstructionResultDeclaration>,
+    pub reads_return_result: Option<(ReturnResultId, InstructionResultRead)>,
     pub cost: Option<AbilityCost>,
     pub sub_ability: Option<Box<AbilityDefinition>>,
     /// CR 608.2c: Alternative branch executed when the condition on this ability is NOT met.
@@ -40582,9 +40629,9 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     reads_chosen_group: &'a Option<ChosenGroupId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    declares_return_result: &'a Option<ReturnResultId>,
+    declares_return_result: &'a Option<InstructionResultDeclaration>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reads_return_result: &'a Option<(ReturnResultId, ReturnResultReadSpec)>,
+    reads_return_result: &'a Option<(ReturnResultId, InstructionResultRead)>,
     cost: &'a Option<AbilityCost>,
     sub_ability: &'a Option<Box<AbilityDefinition>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40840,9 +40887,9 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     reads_chosen_group: Option<ChosenGroupId>,
     #[serde(default)]
-    declares_return_result: Option<ReturnResultId>,
+    declares_return_result: Option<InstructionResultDeclaration>,
     #[serde(default)]
-    reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
+    reads_return_result: Option<(ReturnResultId, InstructionResultRead)>,
     #[serde(default)]
     cost: Option<serde_json::Value>,
     #[serde(default)]

@@ -7,7 +7,9 @@
 use super::fixture::*;
 use super::oracle::*;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::zones::Zone;
@@ -205,4 +207,81 @@ fn feast_of_worms_sacrifices_another_land_iff_target_was_legendary() {
             }
         }
     }
+}
+
+#[test]
+fn feast_of_worms_excludes_the_surviving_target_from_the_sacrifice_choice() {
+    let (mut r, target, (legend, plain), waiting_for) = cast_at_land(&FEAST_OF_WORMS, |sc| {
+        let target = sc
+            .add_land_from_oracle(P0, "Indestructible Legendary Land", "")
+            .controlled_by(P1)
+            .as_legendary()
+            .indestructible()
+            .id();
+        let legend = sc
+            .add_land_from_oracle(P1, "Legendary Bystander", "")
+            .as_legendary()
+            .id();
+        let plain = sc.add_land_from_oracle(P1, "Plain Bystander", "").id();
+        sc.add_land_from_oracle(P0, "Caster's Land", "");
+        sc.add_creature(P1, "Bystander Creature", 2, 2);
+        (target, (legend, plain))
+    });
+
+    // CR 702.12b + CR 608.2h: The target survives and supplies its live characteristics.
+    assert_eq!(zone(r.state(), target), Zone::Battlefield);
+    // CR 608.2c + CR 608.2d + CR 701.21a: Its controller chooses one other land they control.
+    let WaitingFor::EffectZoneChoice {
+        player,
+        mut cards,
+        count,
+        up_to,
+        effect_kind: EffectKind::Sacrifice,
+        ..
+    } = waiting_for
+    else {
+        panic!("expected a sacrifice prompt, halted on {waiting_for:?}");
+    };
+    assert_eq!(player, P1, "the target's controller chooses");
+    assert_eq!(count, 1, "one land");
+    assert!(!up_to, "the sacrifice is required");
+    cards.sort();
+    let mut expected = vec![legend, plain];
+    expected.sort();
+    assert_eq!(cards, expected, "exactly the controller's two other lands");
+
+    r.act(GameAction::SelectCards { cards: vec![plain] })
+        .expect("choose the plain land to sacrifice");
+    assert_eq!(zone(r.state(), plain), Zone::Graveyard);
+    assert_eq!(zone(r.state(), legend), Zone::Battlefield);
+    assert_eq!(zone(r.state(), target), Zone::Battlefield);
+    assert_resolved(&r, &r.state().waiting_for, "surviving legendary target");
+}
+
+#[test]
+fn feast_of_worms_completes_with_no_other_land_to_sacrifice() {
+    let mut sc = scenario();
+    sc.with_mana_pool(P0, mana_for(&[FEAST_OF_WORMS.cost], 0));
+    let target = sc
+        .add_land_from_oracle(P1, "Indestructible Legendary Land", "")
+        .as_legendary()
+        .indestructible()
+        .id();
+    let other = sc.add_land_from_oracle(P0, "Caster's Land", "").id();
+    let spell = add_spell(&mut sc, P0, &FEAST_OF_WORMS);
+    let mut r = sc.build();
+    let outcome = r.cast(spell).target_object(target).resolve();
+
+    // CR 609.3 + CR 701.21a: With no other land to sacrifice, the rider completes empty.
+    assert!(
+        outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved { kind: EffectKind::Sacrifice, source_id, subject: None }
+                if *source_id == spell
+        )),
+        "reach guard: the sacrifice instruction completed with no subject"
+    );
+    assert_eq!(zone(r.state(), target), Zone::Battlefield);
+    assert_eq!(zone(r.state(), other), Zone::Battlefield);
+    assert_resolved(&r, outcome.final_waiting_for(), "no other eligible land");
 }

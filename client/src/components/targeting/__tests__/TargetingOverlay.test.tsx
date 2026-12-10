@@ -2,7 +2,7 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import type { GameState } from "../../../adapter/types.ts";
+import type { CopyRetargetKeepControl, GameState } from "../../../adapter/types.ts";
 import { buildGameObject, buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import {
   buildGameState,
@@ -673,32 +673,70 @@ describe("TargetingOverlay", () => {
   });
 
   it.each([
-    { targetCount: 1, canKeepSlot: true, canKeepRest: true },
-    { targetCount: 2, canKeepSlot: true, canKeepRest: true },
-    { targetCount: 1, canKeepSlot: true, canKeepRest: false },
-    { targetCount: 1, canKeepSlot: false, canKeepRest: true },
-  ])("offers one keep button at the final slot ($targetCount total, slot=$canKeepSlot, rest=$canKeepRest)", ({
-    targetCount,
-    canKeepSlot,
-    canKeepRest,
-  }) => {
+    { targetCount: 1, action: { type: "ChooseTarget", data: { target: null } } },
+    { targetCount: 2, action: { type: "ChooseTarget", data: { target: null } } },
+    { targetCount: 1, action: { type: "KeepAllCopyTargets" } },
+  ] satisfies { targetCount: number; action: CopyRetargetKeepControl["action"] }[])(
+    "renders the supplied final-slot keep ($targetCount total, $action.type)",
+    ({ targetCount, action }) => {
+      const dispatch = vi.fn().mockResolvedValue([]);
+      const gameState = createGameState({
+        waiting_for: {
+          type: "CopyRetarget",
+          data: {
+            player: 0,
+            copy_id: 233,
+            target_slots: Array.from({ length: targetCount }, (_, index) => ({
+              current: { Object: 61 + index },
+              legal_alternatives: [{ Object: 91 }],
+              can_keep: false,
+            })),
+            current_slot: targetCount - 1,
+            can_keep_rest: false,
+          },
+        },
+        derived: { copy_retarget_keep_controls: [{ label: "Current", action }] },
+      });
+
+      act(() => {
+        useGameStore.setState({
+          gameState,
+          waitingFor: gameState.waiting_for,
+          dispatch,
+        });
+      });
+
+      render(<TargetingOverlay />);
+
+      expect(screen.getAllByRole("button", { name: /^Keep / })).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Keep This Target" }));
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch.mock.calls[0]?.[0]).toBe(action);
+    },
+  );
+
+  it("renders and dispatches the supplied keep rows in order after the first slot was decided", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
-    const currentSlot = targetCount - 1;
+    const controls: CopyRetargetKeepControl[] = [
+      { label: "Remaining", action: { type: "KeepAllCopyTargets" } },
+      { label: "CurrentAndContinue", action: { type: "ChooseTarget", data: { target: null } } },
+    ];
     const gameState = createGameState({
       waiting_for: {
         type: "CopyRetarget",
         data: {
           player: 0,
           copy_id: 233,
-          target_slots: Array.from({ length: targetCount }, (_, index) => ({
-            current: { Object: 61 + index },
-            legal_alternatives: [{ Object: 91 }],
-            can_keep: index === currentSlot && canKeepSlot,
-          })),
-          current_slot: currentSlot,
-          can_keep_rest: canKeepRest,
+          target_slots: [
+            { current: { Object: 61 }, legal_alternatives: [{ Object: 91 }] },
+            { current: { Object: 62 }, legal_alternatives: [{ Object: 92 }], can_keep: false },
+            { current: { Object: 63 }, legal_alternatives: [{ Object: 93 }] },
+          ],
+          current_slot: 1,
+          can_keep_rest: false,
         },
       },
+      derived: { copy_retarget_keep_controls: controls },
     });
 
     act(() => {
@@ -711,27 +749,30 @@ describe("TargetingOverlay", () => {
 
     render(<TargetingOverlay />);
 
-    expect(screen.getAllByRole("button", { name: /^Keep / })).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Keep This Target" }));
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      canKeepSlot ? { type: "ChooseTarget", data: { target: null } } : { type: "KeepAllCopyTargets" },
-    );
+    const keepButtons = screen.getAllByRole("button", { name: /^Keep / });
+    expect(keepButtons.map((button) => button.textContent)).toEqual([
+      "Keep All Remaining Targets",
+      "Keep This Target and Continue",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep All Remaining Targets" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep This Target and Continue" }));
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    expect(dispatch.mock.calls[0]?.[0]).toBe(controls[0]?.action);
+    expect(dispatch.mock.calls[1]?.[0]).toBe(controls[1]?.action);
   });
 
-  it("distinguishes keeping one target from keeping the rest after the first slot was decided", () => {
+  it("hides keep buttons when the engine supplies no rows", () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     const gameState = createGameState({
       waiting_for: {
         type: "CopyRetarget",
         data: {
           player: 0,
-          copy_id: 233,
+          copy_id: 234,
           target_slots: [
-            { current: { Object: 61 }, legal_alternatives: [{ Object: 91 }] },
-            { current: { Object: 62 }, legal_alternatives: [{ Object: 92 }], can_keep: true },
-            { current: { Object: 63 }, legal_alternatives: [{ Object: 93 }] },
+            { current: { Object: 61 }, legal_alternatives: [{ Object: 91 }], can_keep: true },
           ],
-          current_slot: 1,
+          current_slot: 0,
           can_keep_rest: true,
         },
       },
@@ -747,46 +788,6 @@ describe("TargetingOverlay", () => {
 
     render(<TargetingOverlay />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Keep This Target and Continue" }));
-    fireEvent.click(screen.getByRole("button", { name: "Keep All Remaining Targets" }));
-    expect(dispatch.mock.calls).toEqual([
-      [{ type: "ChooseTarget", data: { target: null } }],
-      [{ type: "KeepAllCopyTargets" }],
-    ]);
-  });
-
-  it("hides both keep buttons when the engine does not offer keeping", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
-    // CR 115.7d: the current target is present, but keeping it has no legal
-    // completion, so the engine reports `can_keep: false` and
-    // `can_keep_rest: false`; the overlay must not offer either keep.
-    const gameState = createGameState({
-      waiting_for: {
-        type: "CopyRetarget",
-        data: {
-          player: 0,
-          copy_id: 234,
-          target_slots: [
-            { current: { Object: 61 }, legal_alternatives: [{ Object: 91 }], can_keep: false },
-          ],
-          current_slot: 0,
-          can_keep_rest: false,
-        },
-      },
-    });
-
-    act(() => {
-      useGameStore.setState({
-        gameState,
-        waitingFor: gameState.waiting_for,
-        dispatch,
-      });
-    });
-
-    render(<TargetingOverlay />);
-
-    // Positive reach guard: the copy prompt itself rendered, so the absences
-    // below are the engine's permissions, not an overlay that never mounted.
     expect(screen.getByText("Choose new target for copy")).toBeInTheDocument();
     expect(screen.queryAllByRole("button", { name: /^Keep / })).toHaveLength(0);
     expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
