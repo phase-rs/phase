@@ -99,8 +99,13 @@ const geometry = (page: Page) => page.evaluate((tray) => {
       name: element.getAttribute("data-object-id") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
-      hit: element.matches(":disabled") || sample.some((dx) => sample.some((dy) =>
-        element.contains(document.elementFromPoint(x + width * dx, y + height * dy)))),
+      // The resting hand row is a transparent strip the slim bar lifts over the
+      // lowest battlefield row (its cards take taps, not the strip): reaching
+      // the strip is not a corner control or tray taking the card's place.
+      hit: element.matches(":disabled") || sample.some((dx) => sample.some((dy) => {
+        const top = document.elementFromPoint(x + width * dx, y + height * dy);
+        return element.contains(top) || (top?.closest("[data-flex-zone='playerHandRow']") != null && top.closest("[data-hand-card]") == null);
+      })),
     }];
   });
   const cards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]", [0.2, 0.5, 0.8]);
