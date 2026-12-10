@@ -6226,9 +6226,18 @@ pub(super) fn handle_resolution_choice(
                         // CR 608.2c: on a second prompt the kept tracked set is
                         // the UNION of both keeps (disjoint by construction:
                         // the second prompt selects from the remainder).
+                        // CR 701.20e + CR 608.2c: a single keep names its
+                        // producer action by the kept destination, so "the
+                        // exiled card" (Feral Encounter) finds a card this
+                        // keep exiled. A union of two keeps stays unstamped:
+                        // its keeps may name different destinations.
+                        let cause = prior_kept
+                            .is_empty()
+                            .then(|| effects::this_way_cause_for_zone(kept_zone))
+                            .flatten();
                         let mut set = prior_kept.clone();
                         set.extend(kept.iter().copied());
-                        (set, None)
+                        (set, cause)
                     };
                 let defer_rest_routing = state.active_ability_continuation().is_some_and(|cont| {
                     dig_continuation_needs_full_looked_at_tracked_set(&cont.chain)
@@ -8765,7 +8774,7 @@ pub(super) fn handle_resolution_choice(
                 EffectKind::Sacrifice => {
                     let completion = PendingPlayerScopeSacrificeCompletion {
                         effect_kind: Some(EffectKind::Sacrifice),
-                        publish_fresh_tracked_set: state.active_ability_continuation().is_some(),
+                        publish_tracked_set: state.active_ability_continuation().is_some(),
                         propagate_parent_context: true,
                         ..Default::default()
                     };
@@ -10160,6 +10169,20 @@ pub(super) fn handle_resolution_choice(
                 return Err(EngineError::InvalidAction(
                     "NamedChoice has incoherent source authority".to_string(),
                 ));
+            }
+
+            if let Some(pending) = source
+                .as_mut()
+                .and_then(|source| source.pending_mana_ability.take())
+            {
+                let recipient = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid mana recipient".into()))?;
+                let waiting_for = mana_abilities::handle_choose_mana_recipient(
+                    state, &pending, recipient, events,
+                )?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
 
             // CR 608.2d: a chosen card name is public information; surface it for
@@ -12967,8 +12990,9 @@ pub(crate) fn run_batch_completion(
                 // class — `dig_continuation_wants_rest_pile_for_count`), every
                 // member carries the cause this completion was handed, so its
                 // `QuantityRef::FilteredTrackedSetSize { caused_by: Some(_), .. }`
-                // finds them. Every other publish (including the unchanged
-                // kept-pile default) carries `None`.
+                // finds them. A single keep's kept pile carries the cause of
+                // its kept destination (CR 701.20e); every other publish,
+                // including a two-keep union, carries `None`.
                 effects::publish_fresh_tracked_set_with_causes(
                     state,
                     published.clone(),

@@ -368,6 +368,7 @@ mod mana_drain_refund;
 mod mana_payment_class_rows;
 mod mana_payment_preview;
 mod mana_role_fixture_migration;
+mod mana_spend_concessions_317;
 mod mana_spent_independent_conjuncts;
 mod mana_target_recipient_and_count_source;
 mod mana_trigger_intervening_if_inline;

@@ -1815,6 +1815,10 @@ pub struct NamedChoiceSource {
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TriggerSourceContext>,
+    /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
+    /// activation, when this prompt chooses the player who receives the mana.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
 }
 
 impl NamedChoiceSource {
@@ -1826,6 +1830,7 @@ impl NamedChoiceSource {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
             context: Some(context),
+            pending_mana_ability: None,
         }
     }
 
@@ -8359,11 +8364,13 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// emit the same per-sacrifice event twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followed_up_sacrifices: Vec<ObjectId>,
-    /// `EffectZoneChoice` starts a fresh selected-object set. Its replacement
-    /// pause must defer that publication until every selected sacrifice has
-    /// settled, so continuation consumers see the full actual set.
-    #[serde(default)]
-    pub publish_fresh_tracked_set: bool,
+    /// The completed sacrifice publishes its sacrificed members into the
+    /// resolution chain's tracked set with the `Sacrificed` cause, exactly as
+    /// the inline route's outer publisher does. A replacement pause defers
+    /// that publication until every selected sacrifice has settled, so
+    /// continuation consumers see the full actual set.
+    #[serde(default, rename = "publish_fresh_tracked_set")]
+    pub publish_tracked_set: bool,
     /// The interactive selection path normally snapshots the completed
     /// sacrifice for a parent-referential continuation. Retain that suffix work
     /// on the same typed batch when the selected sacrifice pauses.
@@ -12301,8 +12308,10 @@ pub enum BatchCompletion {
         /// published member is stamped with this cause so a downstream
         /// `QuantityRef::FilteredTrackedSetSize { caused_by: Some(cause), .. }`
         /// (Dihada's Treasure-per-card-in-graveyard count) can find them.
-        /// `None` for every other publish, including the unchanged
-        /// Zimone's-Experiment-class kept-partition default.
+        /// A single keep's kept partition carries the cause of its kept
+        /// destination (`this_way_cause_for_zone`, CR 701.20e), so "the exiled
+        /// card" finds a card the keep exiled. `None` for every other publish,
+        /// including a two-keep union.
         #[serde(default)]
         publish_tracked_set_cause: Option<ThisWayCause>,
         /// `Some(source_id)` emits `EffectResolved { RevealUntil, source_id }`
@@ -16754,6 +16763,14 @@ impl WaitingFor {
                 context: ManaChoiceContext::ManaAbility(pending),
                 ..
             } => visit_pending_mana_ability_events(pending, f),
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability: Some(pending),
+                        ..
+                    }),
+                ..
+            } => visit_pending_mana_ability_events(pending, f),
             WaitingFor::PayCost {
                 resume: CostResume::ManaAbility { mana_ability },
                 ..
@@ -18311,12 +18328,39 @@ pub(crate) struct ManaColorChoiceResume {
     pub context: ManaChoiceContext,
 }
 
+/// The paid activation and the recipient options captured before trigger settlement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManaRecipientChoiceResume {
+    pub pending: PendingManaAbility,
+    pub options: Vec<String>,
+    pub source_context: TriggerSourceContext,
+}
+
+impl ManaRecipientChoiceResume {
+    pub(crate) fn into_prompt(self) -> WaitingFor {
+        let mut source = NamedChoiceSource::from_trigger_source(
+            self.source_context,
+            NamedChoiceSourceBinding::ResolutionContext,
+        );
+        let player = self.pending.player;
+        source.pending_mana_ability = Some(Box::new(self.pending));
+        WaitingFor::NamedChoice {
+            decision_subject_id: None,
+            player,
+            choice_type: ChoiceType::player(),
+            options: self.options,
+            source: Some(source),
+            persist_player: None,
+            free_entry: None,
+        }
+    }
+}
+
 /// CR 605.4a: What resumes once every accepted triggered-mana occurrence in one
 /// completed mana frame has reached a terminal disposition.
 ///
-/// Exactly one of the three shapes a completed frame can own. `Parent` is a
-/// nested child returning to its suspended cursor; `Root` is the completed root
-/// frame's own resume root; `ColorChoice` is the already-built prompt above.
+/// A child returns to its suspended cursor. A root resumes its caller or
+/// restores the choice prompt already built for its own resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub(crate) enum ManaTriggerFixedPointResume {
@@ -18334,6 +18378,8 @@ pub(crate) enum ManaTriggerFixedPointResume {
     },
     /// The root frame's already-built `ChooseManaColor` wait.
     ColorChoice(Box<ManaColorChoiceResume>),
+    /// The root frame's already-built choice of mana recipient.
+    RecipientChoice(Box<ManaRecipientChoiceResume>),
 }
 
 /// CR 605.4a: Which existing interaction the current accepted triggered-mana
@@ -31100,6 +31146,9 @@ impl WaitingFor {
     /// CR 602.2: the begun mana-ability activation this prompt belongs to.
     pub(crate) fn continued_mana_ability(&self) -> Option<&PendingManaAbility> {
         match self {
+            WaitingFor::NamedChoice { source, .. } => source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref()),
             WaitingFor::ChooseManaColor { context, .. } => match context {
                 ManaChoiceContext::ManaAbility(pending) => Some(pending),
                 ManaChoiceContext::ResolvingEffect(_) => None,
@@ -31206,7 +31255,6 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
             | WaitingFor::ChooseDrawStepOrder { .. }
-            | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
             | WaitingFor::DamageSourceChoice { .. }
@@ -38617,6 +38665,9 @@ fn visit_mana_trigger_fixed_point_resume_chains<'a>(
         ManaTriggerFixedPointResume::ColorChoice(choice) => {
             visit_mana_choice_context_chains(&choice.context, f)
         }
+        ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+            visit_pending_mana_ability_chains(&choice.pending, f)
+        }
     }
 }
 
@@ -39003,6 +39054,14 @@ fn visit_waiting_for_chains<'a>(
         WaitingFor::ChooseManaColor { context, .. } => {
             visit_mana_choice_context_chains(context, f)?
         }
+        WaitingFor::NamedChoice { source, .. } => {
+            if let Some(pending) = source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref())
+            {
+                visit_pending_mana_ability_chains(pending, f)?;
+            }
+        }
         WaitingFor::DigRestSplitChoice { completion, .. } => {
             // Only the dig-route arm carries a `BatchCompletion` chain; a
             // batch-owned arrangement's completion lives on its staged batch
@@ -39099,7 +39158,6 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
         | WaitingFor::ChooseDrawStepOrder { .. }
-        | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -52449,6 +52507,9 @@ impl GameState {
                     }
                     ManaChoiceContext::ResolvingEffect(..) => {}
                 },
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    visit_pending_mana_ability_events(&mut choice.pending, f);
+                }
             }
         }
         // CR 608.2c + CR 608.2h: a staged resolution payment's captured trigger

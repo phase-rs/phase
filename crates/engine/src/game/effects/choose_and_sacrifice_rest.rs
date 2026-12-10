@@ -703,7 +703,7 @@ fn sacrifice_unchosen(
     // `counters::resolve_add_all`'s `TrackedSetId(0)` sentinel then read. That
     // divergent case is driven directly (no corpus card reaches it) by
     // `tests::sacrifice_unchosen_starts_a_fresh_tracked_set_over_an_active_ancestor_publish`.
-    // `PendingPlayerScopeSacrificeCompletion.publish_fresh_tracked_set` stays
+    // `PendingPlayerScopeSacrificeCompletion.publish_tracked_set` stays
     // false: that field publishes the SACRIFICED set, the opposite population.
     //
     // CR 608.2c + CR 614.1: the printed counter precedes the sacrifice, and

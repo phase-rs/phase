@@ -719,6 +719,7 @@ fn run_post_action_pipeline_core(
             // `ProliferateChoice`, the resolution `PayCost`); the frame stack
             // answers structurally for all of them.
             || triggers::resolution_frame_is_live_off_priority(state)
+            || state.waiting_for.is_mana_ability_continuation()
             || state.pending_replacement.is_some()
             || state.pending_resolution_completion.is_some()
             || deferred_trigger_batch_was_sba_choice_parked
@@ -1079,6 +1080,7 @@ fn run_post_action_pipeline_core(
         let paused_exit_owns_delayed = delayed_event_start.is_some()
             || payment_owned
             || triggers::resolution_frame_is_live_off_priority(state)
+            || state.waiting_for.is_mana_ability_continuation()
             || super::engine_resolution_choices::handles(&state.waiting_for)
             || state.pending_replacement.is_some()
             || (state.resolving_stack_entry.is_some()

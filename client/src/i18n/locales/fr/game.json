@@ -952,8 +952,9 @@
       "orPlayer": "{{noun}} ou un joueur"
     },
     "confirmTap": "Confirmer l'engagement ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Conserver les cibles actuelles",
+    "keepRemainingCopyTargets": "Conserver toutes les cibles restantes",
     "keepCurrentTarget": "Conserver cette cible",
+    "keepCurrentTargetAndContinue": "Conserver cette cible et continuer",
     "skip": "Ignorer",
     "opponentChoice": "(au choix de l'adversaire)",
     "chooseNewTarget": "Choisissez la nouvelle cible du sort",

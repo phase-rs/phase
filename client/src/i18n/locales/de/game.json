@@ -952,8 +952,9 @@
       "orPlayer": "{{noun}} oder einen Spieler"
     },
     "confirmTap": "Tappen bestätigen ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Aktuelle Ziele behalten",
+    "keepRemainingCopyTargets": "Alle verbleibenden Ziele behalten",
     "keepCurrentTarget": "Dieses Ziel behalten",
+    "keepCurrentTargetAndContinue": "Dieses Ziel behalten und weiter",
     "skip": "Überspringen",
     "opponentChoice": "(nach Wahl des Gegners)",
     "chooseNewTarget": "Wähle das neue Ziel des Zauberspruchs",

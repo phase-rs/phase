@@ -2814,7 +2814,8 @@
     "descriptionDisclosure": "{{action}}：{{description}}",
     "expandDescription": "显示完整描述",
     "keepCurrentTarget": "保留此目标",
-    "keepCurrentTargets": "保留当前目标",
+    "keepCurrentTargetAndContinue": "保留此目标并继续",
+    "keepRemainingCopyTargets": "保留所有剩余目标",
     "noLegalTargets": "没有合法的目标",
     "one": {
       "creature": "一个生物",

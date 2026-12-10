@@ -1410,7 +1410,6 @@ face = [
   { key = "murmurs from beyond", class = "wrong_zone", clauses = ["An opponent chooses one of them.", "Put that card into your graveyard and the rest into your hand."] },
   { key = "muse seeker", class = "condition_wrong", clauses = ["Whenever you cast an instant or sorcery spell, draw a card."] },
   { key = "my will is irresistible", class = "wrong_object", clauses = ["When you set this scheme in motion, choose up to three nonland permanents you don't control.", "Target opponent chooses one of those permanents.", "You gain control of the rest."] },
-  { key = "mycosynth lattice", class = "missing_effect", clauses = ["Players may spend mana as though it were mana of any color."] },
   { key = "mycosynthwave", class = "missing_effect", clauses = ["Players may spend mana as though it were mana of any color.", "Whenever chaos ensues, the next spell you cast this turn has affinity for artifacts."] },
   { key = "mysterio, master of illusion", class = "trigger_wrong", clauses = ["Exile those tokens when Mysterio leaves the battlefield."] },
   { key = "mystifying maze", class = "wrong_player", clauses = ["At the beginning of the next end step, return it to the battlefield tapped under its owner's control."] },

@@ -998,8 +998,9 @@
     "confirmTap": "Confirm Tap ({{selected}}/{{count}})",
     "confirmSacrifice": "Sacrifice ({{selected}}/{{count}})",
     "skipSacrifice": "Skip Sacrifice",
-    "keepCurrentTargets": "Keep Current Targets",
+    "keepRemainingCopyTargets": "Keep All Remaining Targets",
     "keepCurrentTarget": "Keep This Target",
+    "keepCurrentTargetAndContinue": "Keep This Target and Continue",
     "skip": "Skip",
     "opponentChoice": "(opponent's choice)"
   },

@@ -998,8 +998,9 @@
     "confirmTap": "タップを確定（{{selected}}/{{count}}）",
     "confirmSacrifice": "生け贄に捧げる（{{selected}}/{{count}}）",
     "skipSacrifice": "生け贄に捧げない",
-    "keepCurrentTargets": "現在の対象を維持",
+    "keepRemainingCopyTargets": "残りの対象をすべて維持",
     "keepCurrentTarget": "この対象を維持",
+    "keepCurrentTargetAndContinue": "この対象を維持して次へ",
     "skip": "スキップ",
     "opponentChoice": "（対戦相手が選択）"
   },
