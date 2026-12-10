@@ -4089,26 +4089,30 @@ pub fn complete_blocker_proposals(
 /// one attacker, so per-attacker supply counts overstate feasibility when
 /// attackers share the pool; this bipartite matching (blockers × needed
 /// slots, Kuhn's augmenting paths) judges the pool as a whole.
-fn joint_block_supply_feasible(pools: &[Vec<ObjectId>], needed: &[u32]) -> bool {
+fn joint_block_supply_feasible(
+    pools: &[Vec<ObjectId>],
+    needed: &[u32],
+    capacities: &HashMap<ObjectId, u32>,
+) -> bool {
     fn augment(
         slot: usize,
         slots: &[usize],
-        pools: &[Vec<ObjectId>],
-        assigned: &mut HashMap<ObjectId, usize>,
-        seen: &mut HashSet<ObjectId>,
+        pools: &[Vec<(ObjectId, u32)>],
+        assigned: &mut HashMap<(ObjectId, u32), usize>,
+        seen: &mut HashSet<(ObjectId, u32)>,
     ) -> bool {
-        for &blocker in &pools[slots[slot]] {
-            if !seen.insert(blocker) {
+        for &token in &pools[slots[slot]] {
+            if !seen.insert(token) {
                 continue;
             }
-            match assigned.get(&blocker).copied() {
+            match assigned.get(&token).copied() {
                 None => {
-                    assigned.insert(blocker, slot);
+                    assigned.insert(token, slot);
                     return true;
                 }
                 Some(other) => {
                     if augment(other, slots, pools, assigned, seen) {
-                        assigned.insert(blocker, slot);
+                        assigned.insert(token, slot);
                         return true;
                     }
                 }
@@ -4121,10 +4125,30 @@ fn joint_block_supply_feasible(pools: &[Vec<ObjectId>], needed: &[u32]) -> bool 
     for (attacker_index, count) in needed.iter().enumerate() {
         slots.extend(std::iter::repeat_n(attacker_index, *count as usize));
     }
-    let mut assigned: HashMap<ObjectId, usize> = HashMap::new();
+    // CR 509.1a capacity: a creature blocks one attacker unless an
+    // ExtraBlockers effect raises its limit (Avatar of Hope "can block any
+    // number of creatures") — expand each blocker into that many copies,
+    // capped at the total slots anyone could fill.
+    let total_slots = slots.len() as u32;
+    let mut token_pools: Vec<Vec<(ObjectId, u32)>> = Vec::new();
+    for pool in pools {
+        let mut tokens = Vec::new();
+        for blocker in pool {
+            let copies = capacities
+                .get(blocker)
+                .copied()
+                .unwrap_or(1)
+                .min(total_slots);
+            for copy in 0..copies {
+                tokens.push((*blocker, copy));
+            }
+        }
+        token_pools.push(tokens);
+    }
+    let mut assigned: HashMap<(ObjectId, u32), usize> = HashMap::new();
     for slot in 0..slots.len() {
         let mut seen = HashSet::new();
-        if !augment(slot, &slots, pools, &mut assigned, &mut seen) {
+        if !augment(slot, &slots, &token_pools, &mut assigned, &mut seen) {
             return false;
         }
     }
@@ -4593,7 +4617,20 @@ fn validate_blockers_core(
             })
             .collect();
         let needed: Vec<u32> = shortfalls.iter().map(|(_, _, needed)| *needed).collect();
-        if !joint_block_supply_feasible(&pools, &needed) {
+        let capacities: HashMap<ObjectId, u32> = pools
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .filter_map(|blocker| {
+                state
+                    .objects
+                    .get(&blocker)
+                    .map(|obj| (blocker, extra_block_limit(state, obj)))
+            })
+            .collect();
+        if !joint_block_supply_feasible(&pools, &needed, &capacities) {
             let (attacker_id, required, _) = shortfalls[0];
             return Err(format!(
                 "{:?} must be blocked by {} or more creatures",
@@ -4622,16 +4659,35 @@ fn validate_blockers_core(
             })
         });
         if needs_companion {
-            let can_still_add = !remaining_defenders.is_empty()
-                && combined_per_attacker.keys().any(|attacker_id| {
-                    !remaining_supply(
-                        *attacker_id,
-                        combined_per_attacker
-                            .get(attacker_id)
-                            .expect("key comes from the combined map"),
-                    )
-                    .is_empty()
-                });
+            // Defer only when a remaining defender has a companion addition
+            // that is itself a legal declaration in the future combined
+            // state (this declaration landed) — tested through the full core
+            // validator, so the per-attacker blocker maximum (a companion
+            // cannot be added to a full attacker) and companions against
+            // still-unblocked attackers both count correctly.
+            let can_still_add = remaining_defenders.iter().any(|defender| {
+                let mut future = state.clone();
+                if let Some(combat) = &mut future.combat {
+                    for &(blocker, attacker) in assignments {
+                        combat
+                            .blocker_assignments
+                            .entry(attacker)
+                            .or_default()
+                            .push(blocker);
+                    }
+                    if !combat.blockers_declared_by.contains(&player) {
+                        combat.blockers_declared_by.push(player);
+                    }
+                }
+                get_valid_block_targets_for_player(&future, *defender)
+                    .iter()
+                    .any(|(blocker, targets)| {
+                        targets.iter().any(|attacker| {
+                            validate_blockers_core(&future, *defender, &[(*blocker, *attacker)])
+                                .is_ok()
+                        })
+                    })
+            });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));
             }

@@ -496,3 +496,143 @@ fn teammate_must_block_lure_aimed_at_partner() {
     declare_blockers_as(&mut runner, P3, &[(p3_flying, lure)])
         .expect("P3 blocks the lure for the team");
 }
+
+/// CR 805.10d + CR 509.1a: joint menace feasibility respects block capacity —
+/// a remaining creature that can block any number of creatures (printed on
+/// Avatar of Hope) completes two shortfalls at once, so the first defender's
+/// split declaration stands and the Avatar blocks both attackers.
+#[test]
+fn multi_block_teammate_can_complete_two_menace_shortfalls() {
+    let mut sc = team_board();
+    let menace_one = sc.add_creature(P0, "Menace Bear One", 3, 3).menace().id();
+    let menace_two = sc.add_creature(P0, "Menace Bear Two", 3, 3).menace().id();
+    let p2_first = sc.add_creature(P2, "P2 Wall One", 0, 4).id();
+    let p2_second = sc.add_creature(P2, "P2 Wall Two", 0, 4).id();
+    let p3_avatar = sc
+        .add_creature(P3, "P3 Avatar", 4, 9)
+        .with_static_definition(StaticDefinition::new(StaticMode::ExtraBlockers {
+            count: None,
+        }))
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (menace_one, AttackTarget::Player(P2)),
+            (menace_two, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(
+        &mut runner,
+        P2,
+        &[(p2_first, menace_one), (p2_second, menace_two)],
+    )
+    .expect("the Avatar teammate can complete both floors with one creature");
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[(p3_avatar, menace_one), (p3_avatar, menace_two)],
+    )
+    .expect("one multi-block creature blocks both menace attackers");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for attacker in [menace_one, menace_two] {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(&attacker)
+                .is_some_and(|blockers| blockers.len() == 2 && blockers.contains(&p3_avatar)),
+            "both menace attackers are blocked by the pair plus the Avatar"
+        );
+    }
+}
+
+/// CR 506.5 + CR 509.1b: no deferral when the only companion target is
+/// already at its blocker maximum ("can't be blocked by more than one
+/// creature", printed on Stalking Tiger) — the lone Flunkies-shaped blocker
+/// is rejected at its own declaration instead of soft-locking the teammate.
+#[test]
+fn cant_block_alone_is_not_deferred_when_only_companion_target_is_full() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature(P0, "Host Tiger", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
+            max: 1,
+        }))
+        .id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let _p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tiger, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_flunkies, tiger)])
+        .expect_err("no legal companion exists: the only attacker is full");
+    assert!(
+        format!("{error:?}").contains("can't block alone"),
+        "the rejection names the alone restriction: {error:?}"
+    );
+}
+
+/// CR 506.5 + CR 805.10d: the companion a teammate adds may block a
+/// different, still-unblocked attacker — any second declared blocker counts.
+/// The flying Flunkies-shaped blocker defers to the ground companion.
+#[test]
+fn cant_block_alone_defers_to_companion_against_another_attacker() {
+    let mut sc = team_board();
+    let flying_attacker = sc.add_creature(P0, "Flying Bear", 2, 2).flying().id();
+    let ground_attacker = sc.add_creature(P0, "Ground Bear", 2, 2).id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flying Flunkies", 3, 3)
+        .flying()
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    let p3_blocker = sc.add_creature(P3, "P3 Ground Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (flying_attacker, AttackTarget::Player(P2)),
+            (ground_attacker, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, flying_attacker)])
+        .expect("the declaration defers to a companion against the other attacker");
+    declare_blockers_as(&mut runner, P3, &[(p3_blocker, ground_attacker)])
+        .expect("the teammate supplies the companion on the other attacker");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&flying_attacker)
+            .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
+        "the Flunkies-shaped block stands"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&ground_attacker)
+            .is_some_and(|blockers| blockers.contains(&p3_blocker)),
+        "the companion block is recorded"
+    );
+}
