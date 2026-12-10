@@ -134,6 +134,8 @@ describe("DiceRollOverlay dismissal hint", () => {
     expect(status).not.toBeNull();
     expect(hint!.parentElement?.contains(result)).toBe(true);
     expect(hint!.parentElement).not.toBe(status);
+    // The result reads first; the hint follows it in the column.
+    expect(result!.compareDocumentPosition(hint!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(hint!.classList.contains("absolute") || hint!.classList.contains("text-xs")).toBe(false);
   });
 

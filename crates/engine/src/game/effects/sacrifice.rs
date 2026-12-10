@@ -649,6 +649,7 @@ fn sacrifice_filter_shape(filter: &TargetFilter) -> SacrificeFilterShape {
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -905,6 +906,7 @@ pub fn resolve(
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -1111,7 +1113,7 @@ pub fn resolve(
                 // CR 608.2c: A replacement pause may stash a Demonstrative /
                 // CostPaidObject rider before this auto-path completes; keep the
                 // same continuation stamp the EffectZoneChoice path uses.
-                publish_fresh_tracked_set: state.active_ability_continuation().is_some(),
+                publish_tracked_set: state.active_ability_continuation().is_some(),
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
