@@ -183,6 +183,15 @@ test.describe("iPad portrait, touch targets", () => {
     const before = await shownHand(page);
     await page.getByRole("button", { name: /^View full hand/ }).first().tap();
     const dialog = '[role="dialog"]';
+    // The drawer slides up: measure the controls once they have stopped moving.
+    const earlier = page.locator(`${dialog} button[aria-label="Move Forest earlier"]`);
+    let last = "";
+    await expect.poll(async () => {
+      const box = JSON.stringify(await earlier.boundingBox());
+      const still = box === last;
+      last = box;
+      return still;
+    }, { intervals: [250] }).toBe(true);
     for (const label of ["Move Forest earlier", "Drag Forest to reorder", "Move Forest later"]) {
       await expectTouchSized(page, `${dialog} button[aria-label="${label}"]`);
     }
