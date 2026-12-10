@@ -38,6 +38,7 @@ use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
     ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_printing::SharedPrinting;
@@ -656,12 +657,33 @@ pub enum CopyRetargetKeepLabel {
     Current,
 }
 
-/// The subset of game actions a copy-target keep button can submit.
+/// A copy-target keep intent encoded as its reducer action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data")]
+#[serde(into = "GameAction", try_from = "GameAction")]
 pub enum CopyRetargetKeepAction {
-    ChooseTarget { target: () },
-    KeepAllCopyTargets,
+    KeepCurrentTarget,
+    KeepRemainingTargets,
+}
+
+impl From<CopyRetargetKeepAction> for GameAction {
+    fn from(action: CopyRetargetKeepAction) -> Self {
+        match action {
+            CopyRetargetKeepAction::KeepCurrentTarget => Self::ChooseTarget { target: None },
+            CopyRetargetKeepAction::KeepRemainingTargets => Self::KeepAllCopyTargets,
+        }
+    }
+}
+
+impl TryFrom<GameAction> for CopyRetargetKeepAction {
+    type Error = &'static str;
+
+    fn try_from(action: GameAction) -> Result<Self, Self::Error> {
+        match action {
+            GameAction::ChooseTarget { target: None } => Ok(Self::KeepCurrentTarget),
+            GameAction::KeepAllCopyTargets => Ok(Self::KeepRemainingTargets),
+            _ => Err("expected ChooseTarget with a null target or KeepAllCopyTargets"),
+        }
+    }
 }
 
 /// CR 309.4a-c: Where one player's venture marker currently sits, named.
@@ -1872,7 +1894,7 @@ fn copy_retarget_keep_controls(
             } else {
                 CopyRetargetKeepLabel::Current
             },
-            action: CopyRetargetKeepAction::KeepAllCopyTargets,
+            action: CopyRetargetKeepAction::KeepRemainingTargets,
         });
     }
     if slot.can_keep {
@@ -1882,7 +1904,7 @@ fn copy_retarget_keep_controls(
             } else {
                 CopyRetargetKeepLabel::Current
             },
-            action: CopyRetargetKeepAction::ChooseTarget { target: () },
+            action: CopyRetargetKeepAction::KeepCurrentTarget,
         });
     }
     controls
