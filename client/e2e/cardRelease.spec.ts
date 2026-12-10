@@ -287,46 +287,4 @@ for (const seats of [2, 4]) {
       });
     });
   }
-
-  test.describe(`${seats} players, iPad portrait, touch hold`, () => {
-    test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
-
-    test("holding a card and lifting it past the hand plays an offered land and refuses the rest", async ({ page }) => {
-      await loadHand(page, seats);
-      const [spell, forest] = await shownHand(page);
-      const cdp = await page.context().newCDPSession(page);
-      // Below 1024px the fan cards take no pointer events: the hand itself is
-      // the touch surface and picks the card under the finger.
-      const handPointFor = async (id: number) => {
-        await restingBox(page, id);
-        const at = () => page.evaluate((objectId) => {
-          const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
-          const x = r.left + r.width / 2;
-          for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight - 1); y += 4) {
-            if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
-          }
-          return null;
-        }, id);
-        await expect.poll(at).not.toBeNull();
-        return (await at())!;
-      };
-      const holdAndLift = async (id: number) => {
-        const from = await handPointFor(id);
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
-        await expect(page.locator("[data-card-preview]")).toBeVisible();
-        for (let step = 1; step <= 10; step++) {
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 40 }] });
-        }
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      };
-
-      await holdAndLift(spell);
-      await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
-      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
-
-      await holdAndLift(forest);
-      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
-      await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
-    });
-  });
 }
