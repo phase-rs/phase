@@ -929,7 +929,9 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
-      onDraftRoomClosed={() => navigate(DRAFT_POD_PATH)}
+      onDraftRoomClosed={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
+        state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
+      })}
       onResumeReset={handleResumeReset}
     >
       <GamePageContent

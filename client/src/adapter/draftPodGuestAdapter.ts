@@ -15,9 +15,9 @@ import {
   P2PDraftGuest,
   type DraftGuestConnection,
   type DraftGuestEvent,
-  type DraftGuestRecoveryFailure,
   type DraftGuestRecoveryPointer,
 } from "./p2p-draft-guest";
+import { DraftReconnectRejected, type DraftGuestRecoveryFailure } from "./draftGuestRecoveryFailure";
 import type { DraftDeckExactIntent } from "../network/draftProtocol";
 import type {
   DraftCommanderLaunch,
@@ -110,7 +110,7 @@ interface DraftPodGuestConnectionBase {
 /** New joins and credentialed reconnects are intentionally disjoint. */
 export type DraftPodGuestConfig =
   | ({ kind: "new" } & DraftPodGuestConnectionBase)
-  | ({ kind: "reconnect"; hostPeerId: string; draftToken: string } & DraftPodGuestConnectionBase);
+  | ({ kind: "reconnect"; hostPeerId: string; draftToken: string; capabilityId?: string | null } & DraftPodGuestConnectionBase);
 
 // ── DraftPodGuestAdapter ───────────────────────────────────────────────
 
@@ -192,6 +192,7 @@ export class DraftPodGuestAdapter {
           roomCode: config.roomCode,
           displayName: config.displayName,
           draftToken: config.draftToken,
+          capabilityId: config.capabilityId,
         };
 
       // 2. Create P2PDraftGuest
@@ -224,12 +225,16 @@ export class DraftPodGuestAdapter {
       if (isAbortError(err)) throw err;
       this.setStatus("error");
       const message = err instanceof Error ? err.message : String(err);
-      if (config.kind === "reconnect" && !this.recoveryFailure) {
-        const failure: DraftGuestRecoveryFailure = err instanceof HostIdentityMismatchError
-          ? { kind: "invalid", message }
-          : { kind: "retryable", message };
-        this.recoveryFailure = failure;
-        this.emit({ type: "reconnectFailed", failure });
+      if (config.kind === "reconnect") {
+        const failure: DraftGuestRecoveryFailure = err instanceof DraftReconnectRejected
+          ? err.failure
+          : this.recoveryFailure ?? (err instanceof HostIdentityMismatchError
+            ? { kind: "invalid", message }
+            : { kind: "retryable", message });
+        if (this.recoveryFailure !== failure) {
+          this.recoveryFailure = failure;
+          this.emit({ type: "reconnectFailed", failure });
+        }
       }
       this.emit({ type: "error", message });
       throw err;
@@ -282,6 +287,7 @@ export class DraftPodGuestAdapter {
         });
         break;
       case "reconnected":
+        this.recoveryFailure = null;
         this._seatIndex = event.seatIndex;
         this.emit({ type: "reconnected", seatIndex: event.seatIndex });
         break;
@@ -383,6 +389,7 @@ export class DraftPodGuestAdapter {
         this.emit({ type: "reconnecting", attempt: event.attempt });
         break;
       case "reconnectFailed":
+        if (this.recoveryFailure === event.failure) break;
         this.setStatus("error");
         this.recoveryFailure = event.failure;
         this.emit({ type: "reconnectFailed", failure: event.failure });

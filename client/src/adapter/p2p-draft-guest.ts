@@ -11,9 +11,9 @@ import { isDraftRoomLaunchForSeat } from "../network/draftProtocol";
  */
 
 import type { DraftPlayerView, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import { DraftReconnectRejected, type DraftGuestRecoveryFailure } from "./draftGuestRecoveryFailure";
 import {
   classifyDraft27Compatibility,
-  type Draft27CompatibilityError,
   Draft27IncompatibilityError,
 } from "./draft-compatibility";
 import {
@@ -112,15 +112,7 @@ export type DraftGuestEvent =
   | { type: "reconnecting"; attempt: number }
   | { type: "reconnectFailed"; failure: DraftGuestRecoveryFailure };
 
-/**
- * The recovery layer, not a rendered string, owns whether another explicit
- * reconnect attempt is meaningful.  This keeps terminal capability revocation
- * and an offline host from sharing a misleading "Retry" affordance.
- */
-export type DraftGuestRecoveryFailure =
-  | { kind: "retryable"; message: string }
-  | { kind: "incompatible"; message: string; code?: Draft27CompatibilityError["code"] }
-  | { kind: "invalid"; message: string };
+export type { DraftGuestRecoveryFailure } from "./draftGuestRecoveryFailure";
 
 /** First contact is intentionally an exclusive choice, never token fallback. */
 export type DraftGuestConnection =
@@ -134,6 +126,7 @@ export type DraftGuestConnection =
       roomCode: string;
       displayName: string;
       draftToken: string;
+      capabilityId?: string | null;
     };
 
 type DraftGuestEventListener = (event: DraftGuestEvent) => void;
@@ -832,19 +825,12 @@ export class P2PDraftGuest {
       }
 
       case "draft_reconnect_rejected": {
-        this.rejectHandshake(session, new Error(msg.reason), "retire");
-        if (msg.kind === "Kicked" || msg.kind === "UnknownToken") {
-          this.terminated = true;
-          await this.revokeRecovery();
-        } else if (msg.kind === "ProtocolMismatch") {
-          // Refresh can restore compatibility, so retain credentials, but a
-          // version mismatch cannot be repaired by transport retries.
-          this.terminated = true;
-        }
-        this.emit({
-          type: "reconnectFailed",
-          failure: reconnectFailureForRejection(msg.kind, msg.reason),
-        });
+        const failure = reconnectFailureForRejection(msg.kind, msg.reason);
+        if (failure.kind !== "retryable") this.terminated = true;
+        const revocation = failure.kind === "invalid" ? this.revokeRecovery() : undefined;
+        this.rejectHandshake(session, new DraftReconnectRejected(failure), "retire");
+        if (revocation) await revocation;
+        this.emit({ type: "reconnectFailed", failure });
         break;
       }
 
@@ -1059,10 +1045,11 @@ export class P2PDraftGuest {
       case "draft_host_left": {
         this.terminated = true;
         this.resolveLeaveAcknowledgement(session);
-        await this.revokeRecovery();
+        const revocation = this.revokeRecovery();
         this.failDeckSubmissionWaiters(new Error(msg.reason));
         this.failLandSuggestionWaiters(msg.reason, session);
         this.emit({ type: "hostLeft", reason: msg.reason });
+        await revocation;
         break;
       }
 
@@ -1268,7 +1255,9 @@ export class P2PDraftGuest {
       // Only a revocation that arrives before any admission was persisted holds
       // no capability; its token then names the record it owns, if any.
       try {
-        capability = (await loadDraftGuestCapability(owner)) ?? null;
+        const stored = await loadDraftGuestCapability(owner);
+        const expected = this.connection.kind === "reconnect" ? this.connection.capabilityId : undefined;
+        capability = stored && (expected === undefined || expected === stored.capabilityId) ? stored : null;
       } catch {
         capability = null;
       }

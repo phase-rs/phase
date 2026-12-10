@@ -8,9 +8,9 @@
  * 4. Deckbuilding: LimitedDeckBuilder (reuses Quick Draft component)
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
 
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { MenuSelect } from "../components/ui/MenuSelect";
@@ -69,7 +69,10 @@ import { DialogShell } from "../components/modal/DialogShell";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import {
-  adoptRecoveredDraftPod,
+  presentRedirectedHostDeparture,
+  takeRedirectedHostDeparture,
+  scopeDraftPodTerminalPresentation,
+  type DraftRoomLeaveReference,
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
   draftPodScreen,
@@ -1812,11 +1815,6 @@ function phaseContent(
 function DraftPodPageContent() {
   const { t } = useTranslation("draft");
   const phase = useMultiplayerDraftStore((s) => s.phase);
-  const displayedPodGeneration = useMultiplayerDraftStore((s) =>
-    s.phase !== "connecting"
-      && (isMultiplayerDraftPodLive(s) || (s.phase === "complete" && s.role !== null))
-      ? s.interactionGeneration
-      : null);
   const screen = useMultiplayerDraftStore(draftPodScreen);
   const promptKey = useMultiplayerDraftStore(intergamePromptKey);
   const playDrawPending = useMultiplayerDraftStore((s) => s.playDrawPrompt !== null);
@@ -1836,6 +1834,15 @@ function DraftPodPageContent() {
   const enterKindForEntry = useDraftPodStore((s) => s.enterKindForEntry);
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
+  const routeState = location.state as {
+    draftRoomCleanup?: DraftRoomLeaveReference;
+    draftDestinationVisit?: string;
+  } | null;
+  const cleanup = routeState?.draftRoomCleanup;
+  const destinationVisit = navigationType === "POP" ? undefined : routeState?.draftDestinationVisit;
+  const visitController = useRef<AbortController | null>(null);
+  const departureForVisit = useRef<{ visit: string; reason?: string } | null>(null);
   const [searchParams] = useSearchParams();
   const entryGeneration = useRef(0);
   const retryController = useRef<AbortController | null>(null);
@@ -1875,12 +1882,6 @@ function DraftPodPageContent() {
     && nativeRecoveryFailure?.routeToken === entryGeneration.current
     ? nativeRecoveryFailure
     : null;
-
-  useLayoutEffect(() => {
-    if (displayedPodGeneration !== null && !visibleHostRecoveryFailure) {
-      adoptRecoveredDraftPod(displayedPodGeneration);
-    }
-  }, [displayedPodGeneration, visibleHostRecoveryFailure]);
 
   const responsiveLayout: ResponsiveDraftLayout = getResponsiveDraftLayout(
     responsiveViewport.width,
@@ -1994,8 +1995,16 @@ function DraftPodPageContent() {
     const generation = entryGeneration;
     const routeToken = ++generation.current;
     const controller = new AbortController();
+    visitController.current = controller;
+    scopeDraftPodTerminalPresentation(controller.signal);
 
     void (async () => {
+      if (destinationVisit && departureForVisit.current?.visit !== destinationVisit) {
+        departureForVisit.current = { visit: destinationVisit, reason: takeRedirectedHostDeparture(destinationVisit) };
+      }
+      const departure = departureForVisit.current;
+      if (departure?.visit === destinationVisit && departure?.reason !== undefined
+        && presentRedirectedHostDeparture(departure.reason, controller.signal)) return;
       if (entryMode === "native") {
         // The tab's own native seat, if it holds one. This entry starts no pod
         // operation; only an admitted setup's forms create or join.
@@ -2038,11 +2047,12 @@ function DraftPodPageContent() {
     })();
     return () => {
       controller.abort();
+      visitController.current = null;
       retryController.current?.abort();
       retryController.current = null;
       if (generation.current === routeToken) generation.current++;
     };
-  }, [entryMode, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
+  }, [destinationVisit, entryMode, location.key, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
 
   const retryGuestRecovery = useCallback(() => {
     retryController.current?.abort();
@@ -2052,7 +2062,7 @@ function DraftPodPageContent() {
     // The explicit retry supersedes a pending automatic entry recovery, the
     // pod store's own steps included, and clears the failure it would leave.
     retireHostedPodRecoveryFailure();
-    void resumeDraft({ routeToken, signal: controller.signal }).finally(() => {
+    void resumeDraft({ routeToken, signal: controller.signal, ownerSignal: visitController.current?.signal }).finally(() => {
       if (retryController.current === controller) retryController.current = null;
     });
   }, [resumeDraft, retireHostedPodRecoveryFailure]);
@@ -2086,10 +2096,10 @@ function DraftPodPageContent() {
   // An exit whose owner changed while it waited leaves the pod store and the
   // route to that successor.
   const handleLeave = useCallback(async () => {
-    if (!(await exitLeaveIsCurrent(leave(false)))) return;
+    if (!(await exitLeaveIsCurrent(cleanup ? leave(false, cleanup) : leave(false)))) return;
     resetPod();
     navigate("/");
-  }, [leave, resetPod, navigate]);
+  }, [cleanup, leave, resetPod, navigate]);
 
   // A host recovery failure is about a saved pod this tab is not running, so
   // its exit gives up nothing: a held session keeps running, with its recovery

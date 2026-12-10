@@ -3714,7 +3714,7 @@ describe("multiplayerDraftStore", () => {
       expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledTimes(1);
     });
 
-    it("settles_a_real_guest_pick_as_adapter_rejected_only_after_the_ordinary_compatibility_error", async () => {
+    it("settles_a_real_guest_pick_as_adapter_rejected_on_typed_terminal_incompatibility", async () => {
       await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
       capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedGuestEventHandler!({ type: "viewUpdated", view: mockView("Drafting") });
@@ -3723,16 +3723,12 @@ describe("multiplayerDraftStore", () => {
       await Promise.resolve();
       expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
 
-      // A typed incompatibility changes recovery state, but the existing
-      // pending-pick bridge is intentionally the ordinary error event.
+      // The typed outcome releases the pending pick even though retirement
+      // stops delivery of the adapter's subsequent ordinary error event.
       capturedGuestEventHandler!({
         type: "reconnectFailed",
         failure: { kind: "incompatible", message: "Draft27 cannot accept FIFO delivery" },
       });
-      expect(useMultiplayerDraftStore.getState().pickInteractionLocked).toBe(true);
-
-      capturedGuestEventHandler!({ type: "error", message: "Draft27 cannot accept FIFO delivery" });
-      await expect(rejected).resolves.toEqual({ status: "rejected", reason: "adapter" });
       expect(useMultiplayerDraftStore.getState()).toMatchObject({
         pendingPickIntent: null,
         pickInteractionLocked: false,
@@ -3741,9 +3737,12 @@ describe("multiplayerDraftStore", () => {
           message: "Draft27 cannot accept FIFO delivery",
         },
       });
+      await expect(rejected).resolves.toEqual({ status: "rejected", reason: "adapter" });
 
-      // Paired legacy reach guard: an actual pending pick still settles from
-      // its normal acknowledgement path rather than this rejection bridge.
+      // A fresh admitted owner still settles picks through their normal ACK.
+      await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Alice" });
+      capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
+      capturedGuestEventHandler!({ type: "viewUpdated", view: mockView("Drafting") });
       const acknowledged = useMultiplayerDraftStore.getState().submitPick("guest-card");
       await Promise.resolve();
       capturedGuestEventHandler!({

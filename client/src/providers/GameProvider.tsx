@@ -113,7 +113,7 @@ import {
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
-import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
+import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../stores/multiplayerDraftStore";
 import { isCoherentUnresolvedDraftStage, matchPayload } from "../stores/draftStore";
 import {
   TURTLE_TEAMUP_SURVIVOR_IDENTITIES,
@@ -858,7 +858,7 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
-  onDraftRoomClosed?: () => void;
+  onDraftRoomClosed?: (outcome: Extract<DraftMatchRecoveryOutcome, { status: "closed" }>) => void;
   /** Called when a saved game could not be resumed and a fresh game was started instead. */
   onResumeReset?: (reason: string) => void;
   children: ReactNode;
@@ -1066,7 +1066,7 @@ export function GameProvider({
         void useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, signal).then((recovered) => {
           if (signal.aborted) return;
           if (recovered.status === "started" && recovered.gameId === gameId) ready();
-          else if (recovered.status === "closed") onDraftRoomClosedRef.current?.();
+          else if (recovered.status === "closed") onDraftRoomClosedRef.current?.(recovered);
           else onNoDeckRef.current?.();
         }).catch(() => {
           if (!signal.aborted) onNoDeckRef.current?.();

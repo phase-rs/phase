@@ -6,7 +6,6 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createElement, lazy, Suspense } from "react";
 import { act, render, type RenderResult } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
-import { DraftPodHandoffRoute } from "../../components/DraftPodHandoffRoute";
 import init, * as engine from "@wasm/engine";
 import initDraft from "@wasm/draft";
 import { DraftAdapter, type DraftCardInstance, type DraftKind, type DraftPlayerView, type PairingView, type PoolInput } from "../draft-adapter";
@@ -1093,7 +1092,7 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   expect(crossed.localDeck.sideboard.length).toBeGreaterThan(0);
   return {
     hostLaunch, guestLaunch, crossedCredential: crossed.roomAdmission.credential,
-    matchHostView: await adapter.getViewForSeat(hostLaunch.localSeat),
+    matchHostView: await adapter.getViewForSeat(hostLaunch.localSeat), pod,
   };
 }
 
@@ -1695,9 +1694,12 @@ it.each([
   "keeps the next match after guest pod entry", "keeps the next match after offline guest pod entry",
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
-  "expires after an on-time proof when pod entry shows the host left",
-  "retires the pod when the host leaves after responder expiry during lazy entry",
-  "keeps retryable coordinator recovery after responder expiry during lazy entry",
+  "shows departure received by the game route during lazy loading",
+  "shows departure received by the destination after responder expiry",
+  "shows retryable recovery when the host departs inside the route gap",
+  "retires an initially revoked destination seat",
+  "retires an established destination seat after revocation",
+  "redials after an established NoReconnectWindow refusal",
   "shows completed standings from the reconnect ACK and answers the opponent",
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
@@ -1717,7 +1719,7 @@ it.each([
     const peer = {
       id: "cold-recovery-coordinator", on() { return this; }, off() { return this; }, destroy() {},
     } as unknown as TransportPeer;
-    const { hostLaunch, guestLaunch, matchHostView } = await freezeRatsPairing("Premier", peer);
+    const { hostLaunch, guestLaunch, matchHostView, pod } = await freezeRatsPairing("Premier", peer);
     const admission = guestLaunch.roomAdmission!;
     const roomCode = admission.binding.hostEndpoint!.roomId;
     const hostPeerId = connection.peerIdForRoom(roomCode);
@@ -1730,9 +1732,22 @@ it.each([
     { gameId, roomCode: hostLaunch.matchRoomCode }, undefined, undefined, hostLaunch.roomAdmission);
     const store = useMultiplayerDraftStore.getState();
     store.reset();
-    const podLink = new FakeDataConnection();
-    const sendPodFrame = vi.spyOn(podLink, "send").mockImplementation(() => {});
-    const destroyPod = vi.fn(() => podLink.close());
+    const realCoordinator = scenario === "keeps the recovered pod while its lazy route loads past responder expiry"
+      || scenario === "shows retryable recovery when the host departs inside the route gap";
+    const coordinator = pod as unknown as {
+      seatTokens: Map<number, string>;
+      handleNewConnection: (conn: TransportConnection) => void;
+      scheduleReconnectGrace: (seat: number, deadline: number) => void;
+    };
+    const firstPodPair = realCoordinator
+      ? connectPair((conn) => coordinator.handleNewConnection(conn), peer.id) : undefined;
+    const podLink = (firstPodPair?.guest as unknown as LinkedConnection | undefined) ?? new FakeDataConnection();
+    const sendPodFrame = vi.spyOn(podLink, "send");
+    if (!realCoordinator) sendPodFrame.mockImplementation(() => {});
+    const destroyPod = vi.fn(() => {
+      podLink.close();
+      firstPodPair?.host.close();
+    });
     const destroyMatch = vi.fn();
     const subscribeMatch = vi.fn((handler: typeof accept) => {
       accept = handler;
@@ -1743,13 +1758,14 @@ it.each([
     let tokenKey: string | undefined;
     let unblockRead: (() => void) | undefined;
     let unblockSnapshot: (() => void) | undefined;
-    let unblockGuestRead: (() => void) | undefined;
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
-    const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
-    const hostLeftAfterExpiry = scenario === "retires the pod when the host leaves after responder expiry during lazy entry";
-    const hostLeftDuringLoad = hostLeftBeforeEntry || hostLeftAfterExpiry;
-    const retriesAfterExpiry = scenario === "keeps retryable coordinator recovery after responder expiry during lazy entry";
+    const hostLeftBeforeEntry = scenario === "shows departure received by the game route during lazy loading";
+    const hostLeftAfterExpiry = scenario === "shows departure received by the destination after responder expiry";
+    const departsInGap = scenario === "shows retryable recovery when the host departs inside the route gap";
+    const initiallyRevoked = scenario === "retires an initially revoked destination seat";
+    const establishedRevoked = scenario === "retires an established destination seat after revocation";
+    const retriesAfterExpiry = scenario === "redials after an established NoReconnectWindow refusal";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
     const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
@@ -1762,11 +1778,12 @@ it.each([
       : scenario === "keeps the next match after host pod entry" ? "host"
       : scenario === "keeps the next match after native pod entry" ? "native"
       : null;
+    const { browserOnline } = useConnectivityStore.getState();
     const abandonsLazyEntry = scenario === "expires without a pod visit";
     const abandonsBeforeExpiry = scenario === "answers the opponent after abandoning the lazy pod route before expiry";
-    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftDuringLoad || retriesAfterExpiry;
-    const skipsPodPage = explicitEntry !== null || (holdsProof && !hostLeftBeforeEntry);
-    const { browserOnline } = useConnectivityStore.getState();
+    const skipsPodPage = holdsProof && !hostLeftBeforeEntry;
+    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftBeforeEntry
+      || hostLeftAfterExpiry || departsInGap || initiallyRevoked;
     try {
       await host.initialize();
       const first = connectPair(accept, hostPeerId, peer.id);
@@ -1812,6 +1829,24 @@ it.each([
         conn: Object.assign(podLink, { peer: peer.id }) as unknown as TransportConnection,
         peer, closeConn: () => podLink.close(), destroyPeer: destroyPod,
       });
+      const destinationPair = realCoordinator && !departsInGap
+        ? connectPair((conn) => coordinator.handleNewConnection(conn), peer.id) : undefined;
+      const destinationLink = (destinationPair?.guest as unknown as LinkedConnection | undefined) ?? new FakeDataConnection();
+      const sendDestinationFrame = vi.spyOn(destinationLink, "send");
+      if (!destinationPair) sendDestinationFrame.mockImplementation(() => {});
+      const destroyDestination = vi.fn(() => {
+        destinationLink.close();
+        destinationPair?.host.close();
+      });
+      const destinationConnection = {
+        conn: Object.assign(destinationLink, { peer: peer.id }) as unknown as TransportConnection,
+        peer, closeConn: () => destinationLink.close(), destroyPeer: destroyDestination,
+      };
+      if (departsInGap) {
+        dial.mockRejectedValue(new Error("Draft host unreachable"));
+      } else if (!abandonsBeforeExpiry) {
+        dial.mockResolvedValueOnce(destinationConnection);
+      }
       const openMatch = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
         peer: { ...peer, destroy: destroyMatch },
         peerId: hostPeerId, roomCode, onGuestConnected: subscribeMatch, destroy: destroyMatch,
@@ -1844,22 +1879,27 @@ it.each([
       }
       vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
       vi.setSystemTime(recoverUntil - 2 * proofWindow);
-      page = render(createElement(MemoryRouter, { initialEntries: [`/game/${gameId}?mode=draft-match`] },
-        createElement(DraftPodHandoffRoute),
+      if (realCoordinator) {
+        coordinator.seatTokens.set(matchHost.seatIndex, matchHost.draftToken);
+        coordinator.scheduleReconnectGrace(matchHost.seatIndex, Date.now() + 4 * proofWindow);
+      }
+      page = render(createElement(MemoryRouter, { initialEntries: ["/", `/game/${gameId}?mode=draft-match`] },
         createElement(Link, { to: "/" }, "Go home"),
-        returnsViaBack ? createElement(BackDuringRedirect) : null,
+        createElement(BackDuringRedirect),
+        createElement(function BackToLanding() {
+          const navigate = useNavigate();
+          return createElement("button", { onClick: () => { void navigate(-2); } }, "Browser Back to landing");
+        }),
         createElement(Suspense, { fallback: "Loading destination" },
           createElement(Routes, {},
             createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
             createElement(Route, {
               path: "/draft-pod",
-              // Commit the destination fallback before exercising the loading route.
-              element: returnsViaBack || hostLeftDuringLoad || retriesAfterExpiry
-                ? createElement(Suspense, { fallback: "Loading pod page" }, createElement(DraftPodPage))
-                : createElement("div", { "data-testid": "pod-route" },
-                  skipsPodPage ? null : createElement(DraftPodPage)),
+              element: createElement("div", { "data-testid": "pod-route" },
+                skipsPodPage || explicitEntry ? null : hostLeftBeforeEntry ? createElement(DraftPodPage)
+                  : createElement(Suspense, { fallback: "Loading pod page" }, createElement(DraftPodPage))),
             }),
-            createElement(Route, { path: "/", element: "Home destination" }),
+            createElement(Route, { path: "/", element: createElement(Link, { to: "/draft-pod" }, "Pod Draft") }),
           ),
         ),
       ));
@@ -1870,11 +1910,13 @@ it.each([
         return draftProtocol.decodeDraftWireMessage(bytes);
       });
       expect(reconnect).toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
-      await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
-        type: "draft_reconnect_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
-        seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode,
-        view: completesBeforeEntry ? { ...matchHostView, status: "Complete" } : matchHostView, workspaceState: null,
-      }));
+      if (!realCoordinator) {
+        await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+          type: "draft_reconnect_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
+          seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode,
+          view: completesBeforeEntry ? { ...matchHostView, status: "Complete" } : matchHostView, workspaceState: null,
+        }));
+      }
       await vi.waitFor(() => expect(readClosure).toHaveBeenCalledExactlyOnceWith(gameId));
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", seatIndex: 2 });
       expect(subscribeMatch).not.toHaveBeenCalled();
@@ -1889,7 +1931,7 @@ it.each([
         return;
       }
 
-      if (!completesBeforeEntry && !concedesBeforeInstall) {
+      if (!realCoordinator && !completesBeforeEntry && !concedesBeforeInstall) {
         // Replay the active launch after recovery has begun, as on a live reconnect.
         await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
           type: "draft_match_start", launch: hostLaunch,
@@ -1930,25 +1972,216 @@ it.each([
         return;
       }
       unblockRead?.();
-      if (lazyEntry) {
-        await vi.waitFor(() => expect(loadLazyPodPage).toHaveBeenCalledOnce());
-        expect(page.queryByTestId("pod-route")).not.toBeInTheDocument();
-      } else {
-        await vi.waitFor(() => expect(page?.getByTestId("pod-route")).toBeInTheDocument());
+      if (lazyEntry) await vi.waitFor(() => expect(loadLazyPodPage).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(subscribeMatch).toHaveBeenCalledOnce());
+
+      const sendHostLeft = async (link: FakeDataConnection) => {
+        await act(async () => {
+          await link.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_host_left", reason: "The coordinator ended the draft",
+          }));
+        });
+      };
+      const expireResponder = () => act(async () => {
+        await vi.advanceTimersByTimeAsync(Math.max(0, recoverUntil - Date.now()) + 1);
+      });
+      const loadPod = () => act(async () => { loadDestination(); await loadPodPage(); });
+      const expectSetupAfterBack = async () => {
+        // Skip the game history entry when going back from the terminal visit.
+        await act(async () => { page!.getByRole("button", { name: "Browser Back to landing" }).click(); });
+        expect(page!.queryByText("Host left the draft")).not.toBeInTheDocument();
+        expect(page!.queryByText("Unknown token")).not.toBeInTheDocument();
+        await act(async () => { page!.getByRole("link", { name: "Pod Draft" }).click(); });
+        await vi.waitFor(() => {
+          expect(useMultiplayerDraftStore.getState()).toMatchObject({ phase: "idle", role: null });
+          expect(page!.getByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
+        });
+      };
+
+      if (hostLeftBeforeEntry) {
+        expect(destroyPod).not.toHaveBeenCalled();
+        expect(sendDestinationFrame).not.toHaveBeenCalled();
+        await sendHostLeft(podLink);
+        expect(destroyPod).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - proofMargin);
+        const pending = connectPair(accept, hostPeerId, peer.id);
+        const challenge = crypto.randomUUID();
+        await pending.host.simulateData({ type: "draft_room_challenge", challenge });
+        expect(await pending.host.getSentMessages()).toContainEqual(expect.objectContaining({ type: "draft_room_proof", challenge }));
+        await expireResponder();
+        expect(destroyMatch).not.toHaveBeenCalled();
+        await loadPod();
+        await vi.waitFor(() => expect(page!.getByText("Host left the draft")).toBeInTheDocument());
+        await vi.advanceTimersByTimeAsync(proofWindow);
+        pending.guest.close();
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(dial).toHaveBeenCalledOnce();
+        await expectSetupAfterBack();
+        return;
       }
-      expect(subscribeMatch).toHaveBeenCalledOnce();
+
+      await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+      if (skipsPodPage || abandonsLazyEntry) {
+        expect(sendDestinationFrame).not.toHaveBeenCalled();
+        if (holdsProof) {
+          await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - proofMargin);
+          const pending = connectPair(accept, hostPeerId, peer.id);
+          const challenge = crypto.randomUUID();
+          await pending.host.simulateData({ type: "draft_room_challenge", challenge });
+          expect(await pending.host.getSentMessages()).toContainEqual(expect.objectContaining({ type: "draft_room_proof", challenge }));
+          await expireResponder();
+          expect(destroyMatch).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(proofWindow);
+          pending.guest.close();
+        } else await expireResponder();
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(dial).toHaveBeenCalledOnce();
+        return;
+      }
+      if (explicitEntry) {
+        page.unmount();
+        if (offlineEntry) useConnectivityStore.setState({ browserOnline: false });
+        page = render(createElement(MemoryRouter, { initialEntries: [`/draft-pod?entry=${explicitEntry}`] },
+          createElement(Link, { to: "/draft-pod" }, "Enter recovered pod"),
+          createElement(Routes, {},
+            createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
+          ),
+        ));
+        if (explicitEntry !== "guest" || offlineEntry) {
+          const heading = offlineEntry ? "Multiplayer Draft is unavailable while offline." : "Pod Draft";
+          await vi.waitFor(() => expect(page!.getByRole("heading", { name: heading })).toBeInTheDocument());
+          expect(dial).toHaveBeenCalledOnce();
+          expect(destroyPod).toHaveBeenCalledOnce();
+          if (offlineEntry) {
+            await act(async () => { useConnectivityStore.setState({ browserOnline: true }); });
+          } else {
+            await act(async () => { page!.getByRole("link", { name: "Enter recovered pod" }).click(); });
+          }
+        }
+      }
+      if (returnsViaBack) {
+        const back = page.getByRole("button", { name: "Browser Back" });
+        if (returnsFromHome) await act(async () => { page!.getByRole("link", { name: "Go home" }).click(); });
+        await act(async () => { back.click(); });
+        await vi.waitFor(() => expect(back).toHaveAttribute("data-pathname", "/draft-pod"));
+      }
+      if (delayedEntry || hostLeftAfterExpiry || initiallyRevoked || departsInGap) {
+        await expireResponder();
+        expect(destroyMatch).toHaveBeenCalledOnce();
+      }
+      if (departsInGap) {
+        expect(dial).toHaveBeenCalledOnce();
+        expect(destroyPod).toHaveBeenCalledOnce();
+        const stopHostPeer = vi.spyOn(peer, "destroy");
+        await pod.terminateDraft();
+        expect(stopHostPeer).toHaveBeenCalledOnce();
+        await loadPod();
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        await vi.waitFor(() => expect(page!.getByText("Draft host unreachable")).toBeInTheDocument());
+        expect(page.queryByText("Host left the draft")).not.toBeInTheDocument();
+        expect(sendDestinationFrame).not.toHaveBeenCalled();
+        expect(dial).toHaveBeenCalledTimes(4);
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(useMultiplayerDraftStore.getState().guestRecoveryFailure?.kind).toBe("retryable");
+        expect(draftPersistence.loadActiveDraftGuest()).toMatchObject({ capabilityId: matchHost.capabilityId });
+        return;
+      }
+      if (!abandonsBeforeExpiry) {
+        if (lazyEntry) {
+          expect(dial).toHaveBeenCalledOnce();
+          await loadPod();
+        }
+        await vi.waitFor(async () => {
+          expect(sendDestinationFrame).toHaveBeenCalledOnce();
+          expect(await draftProtocol.decodeDraftWireMessage(sendDestinationFrame.mock.calls[0][0] as Uint8Array))
+            .toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
+        });
+        expect(dial).toHaveBeenCalledTimes(2);
+        if (initiallyRevoked) {
+          await act(async () => { await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+            type: "draft_reconnect_rejected", kind: "UnknownToken", reason: "Unknown token",
+          })); });
+        } else if (!destinationPair) {
+          await act(async () => {
+            await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+              type: "draft_reconnect_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
+              seatIndex: matchHost.seatIndex, draftCode: matchHost.draftCode,
+              view: completesBeforeEntry ? { ...matchHostView, status: "Complete" } : matchHostView,
+              workspaceState: null,
+            }));
+            if (!completesBeforeEntry) await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+              type: "draft_match_start", launch: hostLaunch,
+            }));
+          });
+          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            role: "guest", seatIndex: 2,
+            view: { pool: matchHostView.pool }, guestRecoveryFailure: null,
+          }));
+        }
+      }
+      if (hostLeftAfterExpiry) {
+        await sendHostLeft(destinationLink);
+        await vi.waitFor(() => expect(page!.getByText("Host left the draft")).toBeInTheDocument());
+        expect(destroyDestination).toHaveBeenCalledOnce();
+        await expectSetupAfterBack();
+        return;
+      }
+      if (establishedRevoked || retriesAfterExpiry) {
+        await expireResponder();
+        const refused = new LinkedConnection(peer.id);
+        const sendReconnect = vi.spyOn(refused, "send").mockImplementation(() => {});
+        const retry = new LinkedConnection(peer.id);
+        const reconnectDial = vi.spyOn(connection, "dialPeer")
+          .mockReturnValueOnce(refused as unknown as TransportConnection)
+          .mockReturnValueOnce(retry as unknown as TransportConnection);
+        destinationLink.close();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(reconnectDial).toHaveBeenCalledOnce();
+        refused.signalOpen();
+        await vi.waitFor(() => expect(sendReconnect).toHaveBeenCalledOnce());
+        await act(async () => { await refused.simulateData(await draftProtocol.encodeDraftWireMessage({
+          type: "draft_reconnect_rejected",
+          kind: establishedRevoked ? "UnknownToken" : "NoReconnectWindow",
+          reason: establishedRevoked ? "Unknown token" : "No grace window active for this seat",
+        })); });
+        if (retriesAfterExpiry) {
+          await vi.waitFor(() => expect(page!.getByRole("button", { name: "Try Reconnecting" })).toBeInTheDocument());
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(reconnectDial).toHaveBeenCalledTimes(2);
+          expect(destroyDestination).not.toHaveBeenCalled();
+          page.unmount();
+          await vi.waitFor(() => expect(destroyDestination).toHaveBeenCalledOnce());
+          return;
+        }
+      }
+      if (initiallyRevoked || establishedRevoked) {
+        await vi.waitFor(async () => {
+          expect(page!.getByText("Unknown token")).toBeInTheDocument();
+          expect(useMultiplayerDraftStore.getState().guestRecoveryFailure?.kind).toBe("invalid");
+          expect(destroyDestination).toHaveBeenCalledOnce();
+          expect(draftPersistence.loadActiveDraftGuest()).toBeNull();
+          expect(await draftPersistence.loadDraftGuestSession(matchHost.hostPeerId, matchHost)).toBeNull();
+        });
+        await expectSetupAfterBack();
+        return;
+      }
       if (completesBeforeEntry) {
         expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
         expect(page.queryByRole("button", { name: "Start Match" })).not.toBeInTheDocument();
       }
       if (leavesStandings) {
+        await expireResponder();
+        expect(destroyMatch).toHaveBeenCalledOnce();
         const roomTokenKey = (owner: typeof matchHost) =>
           `${owner.capabilityId}:${gameId}:${admission.binding.lifetime}`;
         tokenKey = roomTokenKey(matchHost);
         await p2pSession.saveP2PSessionStrict(tokenKey, token);
-        const failedLeave = expect(store.leave(false)).rejects.toThrow("Draft host did not acknowledge leave");
+        const failedLeave = expect(store.leave(false, {
+          capabilityId: matchHost.capabilityId!, gameId, lifetime: admission.binding.lifetime,
+        })).rejects.toThrow("Draft host did not acknowledge leave");
         const leaveFrame = async () => {
-          const frames = await Promise.all(sendPodFrame.mock.calls.map(([bytes]) =>
+          const frames = await Promise.all(sendDestinationFrame.mock.calls.map(([bytes]) =>
             draftProtocol.decodeDraftWireMessage(bytes as Uint8Array)));
           return frames.filter((frame) => frame.type === "draft_leave");
         };
@@ -1969,11 +2202,11 @@ it.each([
         const successorKey = roomTokenKey(successor);
         await p2pSession.saveP2PSessionStrict(successorKey, token);
         try {
-          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+          await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
             type: "draft_leave_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
             draftToken: matchHost.draftToken,
           }));
-          await vi.waitFor(() => expect(page?.getByText("Home destination")).toBeInTheDocument());
+          await vi.waitFor(() => expect(page?.getByRole("link", { name: "Pod Draft" })).toBeInTheDocument());
           expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toBeNull();
           expect(await loadP2PSession(tokenKey)).toBeNull();
           expect(await draftPersistence.loadDraftRoomLaunch(successor, gameId)).toEqual(hostLaunch);
@@ -1985,52 +2218,27 @@ it.each([
         return;
       }
       if (delayedEntry) {
-        if (returnsViaBack) {
-          const back = page.getByRole("button", { name: "Browser Back" });
-          expect(back).toHaveAttribute("data-pathname", "/draft-pod");
-          const firstRedirect = back.getAttribute("data-location-key");
-          if (returnsFromHome) {
-            await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
-            expect(page.getByText("Home destination")).toBeInTheDocument();
-          }
-          expect(Date.now()).toBeLessThan(recoverUntil);
-          await act(async () => { back.click(); });
-          await vi.waitFor(() => {
-            expect(back).toHaveAttribute("data-pathname", "/draft-pod");
-            if (returnsFromHome) expect(back).toHaveAttribute("data-location-key", firstRedirect);
-            else expect(back).not.toHaveAttribute("data-location-key", firstRedirect);
+        if (destinationPair) {
+          const replies = await vi.waitFor(async () => {
+            const frames = await Promise.all(destinationPair.host.sentRaw.map(draftProtocol.decodeDraftWireMessage));
+            expect(frames).toContainEqual(expect.objectContaining({
+              type: "draft_reconnect_ack", draftCode: matchHost.draftCode, seatIndex: matchHost.seatIndex,
+            }));
+            return frames;
           });
-          expect(page.getByText("Loading pod page")).toBeInTheDocument();
-          expect(openMatch).toHaveBeenCalledOnce();
+          expect(replies).not.toContainEqual(expect.objectContaining({ type: "draft_reconnect_rejected" }));
+          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
+            role: "guest", seatIndex: 2,
+            view: { pool: matchHostView.pool }, guestRecoveryFailure: null,
+          }));
+          expect(page.getByText("Tournament Pairings")).toBeInTheDocument();
+        } else {
+          expect(page.getByText("You are hosting")).toBeInTheDocument();
         }
-        await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
-        expect(destroyMatch).toHaveBeenCalledOnce();
-        await act(async () => { loadDestination(); await loadPodPage(); });
-        await vi.waitFor(() => expect(page?.getByText("You are hosting")).toBeInTheDocument());
-        expect(destroyPod).not.toHaveBeenCalled();
-        expect(dial).toHaveBeenCalledOnce();
-        await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
-        expect(page.getByText("Home destination")).toBeInTheDocument();
-        expect(destroyPod).not.toHaveBeenCalled();
+        expect(destroyDestination).not.toHaveBeenCalled();
         return;
       }
       if (explicitEntry) {
-        // The first redirect unmounted GamePage before the automatic pod
-        // destination mounted. Open an explicit entry on that tab.
-        page.unmount();
-        if (offlineEntry) useConnectivityStore.setState({ browserOnline: false });
-        page = render(createElement(MemoryRouter, { initialEntries: [`/draft-pod?entry=${explicitEntry}`] },
-          createElement(Routes, {},
-            createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
-          ),
-        ));
-        expect(page.getByText("You are hosting")).toBeInTheDocument();
-        expect(dial).toHaveBeenCalledOnce();
-        expect(destroyPod).not.toHaveBeenCalled();
-        if (offlineEntry) {
-          await act(async () => { useConnectivityStore.setState({ browserOnline: true }); });
-        }
-
         const nextMatchId = "next-rats";
         const [playerRegistration, opponentRegistration] = hostLaunch.roomAdmission!.registrations;
         if (!playerRegistration || !opponentRegistration) throw new Error("Expected both accepted decks");
@@ -2047,14 +2255,14 @@ it.each([
           binding: { ...hostLaunch.binding, matchId: nextMatchId, round: hostLaunch.round + 1, nonce: crypto.randomUUID() },
         };
         await act(async () => {
-          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({ type: "draft_match_start", launch: nextLaunch }));
+          await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({ type: "draft_match_start", launch: nextLaunch }));
           expect(await store.startMatch()).toBe(draftPersistence.draftMatchGameId(nextLaunch));
         });
         const nextAdapter = useMultiplayerDraftStore.getState().matchAdapter;
         if (!(nextAdapter instanceof WasmAdapter)) throw new Error("Expected the next match to own a WASM adapter");
         await act(async () => { await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1); });
         expect(destroyMatch).toHaveBeenCalledOnce();
-        expect(destroyPod).not.toHaveBeenCalled();
+        expect(destroyDestination).not.toHaveBeenCalled();
         expect(useMultiplayerDraftStore.getState()).toMatchObject({
           role: "guest", seatIndex: 2, matchPairing: { matchId: nextMatchId }, matchAdapter: nextAdapter,
         });
@@ -2066,113 +2274,14 @@ it.each([
         expect(page.getByText("You are hosting")).toBeInTheDocument();
         await act(async () => { store.reset(); });
         expect(destroyMatch).toHaveBeenCalledOnce();
-        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
-        return;
-      }
-      if (skipsPodPage || abandonsLazyEntry || hostLeftDuringLoad || retriesAfterExpiry) {
-        const showHostDeparture = async () => {
-          if (!page) throw new Error("Expected the draft route");
-          expect(page.getByText("Loading pod page")).toBeInTheDocument();
-          await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
-            type: "draft_host_left", reason: "The coordinator ended the draft",
-          }));
-          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
-            role: "guest", seatIndex: 2, phase: "hostLeft",
-          }));
-          await act(async () => { loadDestination(); await loadPodPage(); });
-          await vi.waitFor(() => expect(page?.getByText("Host left the draft")).toBeInTheDocument());
-        };
-        if (hostLeftBeforeEntry) await showHostDeparture();
-        expect(destroyPod).not.toHaveBeenCalled();
-        let pending: ReturnType<typeof connectPair> | undefined;
-        if (holdsProof) {
-          await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - proofMargin);
-          pending = connectPair(accept, hostPeerId, peer.id);
-          const challenge = crypto.randomUUID();
-          await pending.host.simulateData({ type: "draft_room_challenge", challenge });
-          expect(await pending.host.getSentMessages()).toContainEqual(expect.objectContaining({
-            type: "draft_room_proof", challenge,
-          }));
-        }
-        await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() - 1);
-        expect(destroyPod).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(1);
-        if (holdsProof) {
-          expect(destroyMatch).not.toHaveBeenCalled();
-          expect(destroyPod).not.toHaveBeenCalled();
-          await vi.advanceTimersByTimeAsync(Math.ceil(proofWindow - proofMargin));
-        }
-        pending?.guest.close();
-        expect(destroyMatch).toHaveBeenCalledOnce();
-        if (hostLeftAfterExpiry) {
-          expect(destroyPod).not.toHaveBeenCalled();
-          await showHostDeparture();
-        }
-        if (hostLeftDuringLoad) {
-          await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
-          expect(page.getByText("Host left the draft")).toBeInTheDocument();
-          return;
-        }
-        if (retriesAfterExpiry) {
-          expect(page.getByText("Loading pod page")).toBeInTheDocument();
-          expect(destroyPod).not.toHaveBeenCalled();
-          const refused = new LinkedConnection(peer.id);
-          const sendReconnect = vi.spyOn(refused, "send").mockImplementation(() => {});
-          const retry = new LinkedConnection(peer.id);
-          const reconnectDial = vi.spyOn(connection, "dialPeer")
-            .mockReturnValueOnce(refused as unknown as TransportConnection)
-            .mockReturnValueOnce(retry as unknown as TransportConnection);
-          podLink.close();
-          await vi.advanceTimersByTimeAsync(1_000);
-          expect(reconnectDial).toHaveBeenCalledOnce();
-          refused.signalOpen();
-          await vi.waitFor(async () => {
-            expect(sendReconnect).toHaveBeenCalledOnce();
-            expect(await draftProtocol.decodeDraftWireMessage(sendReconnect.mock.calls[0][0] as Uint8Array))
-              .toMatchObject({ type: "draft_reconnect", draftToken: matchHost.draftToken });
-          });
-          const reason = "No grace window active for this seat";
-          await refused.simulateData(await draftProtocol.encodeDraftWireMessage({
-            type: "draft_reconnect_rejected", kind: "NoReconnectWindow", reason,
-          }));
-          await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
-            phase: "error", guestRecoveryFailure: { kind: "retryable", message: reason },
-          }));
-
-          // Hold fresh page-entry recovery so it cannot replace the owner being tested.
-          const pendingGuestRead = new Promise<typeof matchHost>((resolve) => {
-            unblockGuestRead = () => resolve(matchHost);
-          });
-          const readGuest = vi.spyOn(draftPersistence, "loadDraftGuestSession")
-            .mockImplementationOnce(() => pendingGuestRead);
-          await act(async () => { loadDestination(); await loadPodPage(); });
-          await vi.waitFor(() => {
-            expect(readGuest).toHaveBeenCalledOnce();
-            expect(page?.getByText(reason)).toBeInTheDocument();
-            expect(page?.getByRole("button", { name: "Try Reconnecting" })).toBeInTheDocument();
-          });
-          await vi.advanceTimersByTimeAsync(2_000);
-          expect(reconnectDial).toHaveBeenCalledTimes(2);
-          expect(dial).toHaveBeenCalledOnce();
-          expect(destroyPod).not.toHaveBeenCalled();
-          await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
-          expect(page.getByText("Home destination")).toBeInTheDocument();
-          await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
-          return;
-        }
-        // An unmounted destination leaves the owner pending until navigation.
-        expect(destroyPod).not.toHaveBeenCalled();
-        await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
-        expect(page.getByText("Home destination")).toBeInTheDocument();
-        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
-        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
+        expect(destroyDestination).not.toHaveBeenCalled();
         return;
       }
       if (abandonsBeforeExpiry) {
         expect(Date.now()).toBeLessThan(recoverUntil);
         expect(destroyMatch).not.toHaveBeenCalled();
         await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
-        expect(page.getByText("Home destination")).toBeInTheDocument();
+        expect(page.getByRole("link", { name: "Pod Draft" })).toBeInTheDocument();
       }
       const opponent = await retainSeat(guestLaunch);
       tokenKey = `${opponent.capabilityId}:${gameId}:${admission.binding.lifetime}`;
@@ -2206,26 +2315,21 @@ it.each([
         opponentStore.getState().reset();
       }
       expect(destroyMatch).not.toHaveBeenCalled();
-      expect(destroyPod).not.toHaveBeenCalled();
+      expect(destroyPod).toHaveBeenCalledOnce();
       expect(openMatch).toHaveBeenCalledOnce();
-      expect(dial).toHaveBeenCalledTimes(2);
+      expect(dial).toHaveBeenCalledTimes(abandonsBeforeExpiry ? 2 : 3);
       if (!completesBeforeEntry && !abandonsBeforeExpiry) expect(page.getByText("You are hosting")).toBeInTheDocument();
-      await vi.advanceTimersByTimeAsync(recoverUntil - Date.now() + 1);
+      await expireResponder();
       if (completesBeforeEntry) expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
       expect(destroyMatch).toHaveBeenCalledOnce();
-      if (abandonsBeforeExpiry) {
-        await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
-        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, matchAdapter: null });
-      } else {
-        expect(destroyPod).not.toHaveBeenCalled();
-      }
+      expect(destroyDestination).not.toHaveBeenCalled();
     } finally {
+      store.reset();
       page?.unmount();
+      if (realCoordinator) await pod.dispose();
+      if (offlineEntry) useConnectivityStore.setState({ browserOnline });
       unblockSnapshot?.();
       unblockRead?.();
-      unblockGuestRead?.();
-      if (offlineEntry) useConnectivityStore.setState({ browserOnline });
-      store.reset();
       vi.useRealTimers();
       firstGuest?.dispose();
       host.dispose();
@@ -2245,7 +2349,7 @@ it.each([
   "terminal after lease", "close expires without reconnect", "close expires with stalled proof",
   "close expires after wall-clock rollback", "close expires with an idle live channel",
   "close responder disposed on leave", "close responder disposed on reset",
-  "close responder disposed on pod route abort", "close responder disposed on cancelled pod replacement",
+  "close responder survives pod route abort", "close responder survives cancelled pod replacement",
   "slow restore", "unverified reservation", "unverified token",
 ] as const)(
   "handles reserved room %s", async (scenario) => {
@@ -2292,8 +2396,8 @@ it.each([
     || scenario === "close expires after wall-clock rollback" || scenario === "close expires with an idle live channel";
   const leavesDraft = scenario === "close responder disposed on leave";
   const resetsDraft = scenario === "close responder disposed on reset";
-  const abortsPod = scenario === "close responder disposed on pod route abort";
-  const cancelsReplacement = scenario === "close responder disposed on cancelled pod replacement";
+  const abortsPod = scenario === "close responder survives pod route abort";
+  const cancelsReplacement = scenario === "close responder survives cancelled pod replacement";
   const endsDraft = leavesDraft || resetsDraft || abortsPod || cancelsReplacement;
   const closing = scenario === "close after empty read" || expires || endsDraft;
   const afterRead = scenario === "start after empty read" || closing;
@@ -2442,6 +2546,13 @@ it.each([
         if (abortsPod || cancelsReplacement) {
           await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
         }
+        if (abortsPod || cancelsReplacement) {
+          expect(destroySuccessor).not.toHaveBeenCalled();
+          expect(await store.recoverDraftMatch(gameId, new AbortController().signal)).toEqual({ status: "closed" });
+        } else {
+          expect(destroySuccessor).toHaveBeenCalledOnce();
+        }
+        await vi.advanceTimersByTimeAsync(closed.draftRoom.recoverUntil - Date.now() + 1);
         expect(destroySuccessor).toHaveBeenCalledOnce();
         if (abortsPod || cancelsReplacement) {
           const inspectGuest = vi.spyOn(draftPersistence, "inspectActiveDraftGuest")
@@ -2451,8 +2562,6 @@ it.each([
           expect(inspectGuest).toHaveBeenCalledOnce();
           expect(connection.hostRoom).toHaveBeenCalledTimes(2);
         }
-        await vi.advanceTimersByTimeAsync(closed.draftRoom.recoverUntil - Date.now() + 1);
-        expect(destroySuccessor).toHaveBeenCalledOnce();
         return;
       }
       if (expires) {
