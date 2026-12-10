@@ -17911,7 +17911,6 @@ mod tests {
 
     #[test]
     fn strip_any_number_quantifier_accepts_controller_subject() {
-        use crate::types::ability::MultiTargetSpec;
         // Time Spiral: the controller subject "You" heads a multi-target verb.
         assert_eq!(
             super::strip_any_number_quantifier("You untap up to six lands."),
