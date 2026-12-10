@@ -40747,6 +40747,14 @@ fn conditional_cant_win_lose_compound_attaches_condition_to_each_static() {
 /// proves the same sentence shape parses when the gate is parseable.
 #[test]
 fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for the printed Gideon of the Trials
+    // emblem/Platinum Angel outcome-lock shape. Verify the recognized suffix
+    // independently so this rejection test cannot pass merely because the
+    // compound outcome parser declined the whole sentence.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
     let defs = parse_static_line_multi(
         "As long as the froopiness is maximal, you can't lose the game and your opponents can't win the game",
     );
@@ -40828,6 +40836,13 @@ fn leading_if_cant_win_lose_compound_attaches_control_list_condition() {
 /// than turn the outcome locks into unconditional game rules.
 #[test]
 fn leading_if_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for Platinum Angel Avatar's printed
+    // conditional outcome-lock shape. The suffix is a real, independently
+    // recognized compound before the invalid gate is tested.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
     let defs = parse_static_line_multi(
         "If the froopiness is maximal, you can't lose the game and your opponents can't win the game.",
     );

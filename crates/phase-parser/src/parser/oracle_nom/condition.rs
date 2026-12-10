@@ -1453,6 +1453,17 @@ fn parse_compound_control_presence(input: &str) -> OracleResult<'_, StaticCondit
         parse_control_presence_list_member,
     ))
     .parse(rest)?;
+    // A comma followed by `or` belongs to the existing disjunctive
+    // `parse_you_control_a` reader (Done for the Day), not this conjunction
+    // parser. `many1` may have already accepted the preceding comma members,
+    // so reject the partial conjunction before it can claim the condition and
+    // strand the final alternative in the trigger body.
+    if alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or ")))
+        .parse(rest)
+        .is_ok()
+    {
+        return Err(oracle_err(input));
+    }
     let mut conditions = Vec::with_capacity(following.len() + 1);
     conditions.push(first);
     conditions.extend(following);
