@@ -38934,8 +38934,10 @@ fn bind_damage_clause_source(
 /// `SelfRef` with no `DamageSource`: the source deals the damage, with its
 /// current keywords, to itself.
 ///
-/// Chosen subjects (Justice Strike) and group subjects (Solar Blaze) never reach
-/// this rebinding. An amount already read from the declared target ("equal to its
+/// Chosen subjects (Justice Strike) never reach this rebinding, and group
+/// subjects (Solar Blaze) are lowered earlier by
+/// `subject::try_parse_each_source_deals_damage` to an `EachSourceDealsDamage`
+/// with the per-source `EachDamageRecipient::Itself`. An amount already read from the declared target ("equal to its
 /// power") keeps the parsed shape; no printed card pairs it with this subject.
 fn bind_source_reflexive_damage(effect: &mut Effect) -> bool {
     let Effect::DealDamage {

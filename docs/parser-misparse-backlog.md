@@ -1379,7 +1379,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (385 cards)
+### 3. Anaphor bound to wrong referent  (384 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1696,7 +1696,6 @@ per-player target announcement.
 - Slimy Aquarium
 - Snaremaster Sprite
 - So Tiny
-- Solar Blaze
 - Soul Scourge
 - Soul Seizer
 - Spark of Creativity
