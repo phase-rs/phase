@@ -2068,6 +2068,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.next_delayed_trigger_token = 0;
     filtered.next_delayed_trigger_instance = 0;
     filtered.taken_trigger_run = None;
+    // The loop-decision tally is engine loop-detection authority no client reads.
+    filtered.loop_decision_tally = Default::default();
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
     filtered.next_attach_operation_id = 0;

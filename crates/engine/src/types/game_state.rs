@@ -33291,6 +33291,12 @@ pub struct LoopDecisionTally {
     pub replacement_order: u64,
 }
 
+impl LoopDecisionTally {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// CR 732.5: whether some living player held a meaningful priority action at a sampled beat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PriorityOut {
@@ -34413,9 +34419,9 @@ declare_game_state! {
     /// CR 104.4b: every loop decision answered so far, in every mode; recorded through
     /// [`GameState::record_remembered_answer`], [`GameState::record_point_answer`] and
     /// [`GameState::record_trigger_order`], and written only by `ledger::apply_resolved_ledger_edit`.
-    /// Persisted, because a journaled tally edit's expected value must hold after a reload; not
-    /// part of `GameState` equality.
-    #[serde(default)]
+    /// Persisted when non-default, because a journaled tally edit's expected value must hold after
+    /// a reload; no viewer projection carries it. Not part of `GameState` equality.
+    #[serde(default, skip_serializing_if = "LoopDecisionTally::is_default")]
     pub(crate) loop_decision_tally: LoopDecisionTally,
     /// CR 732.2a: every play and answer of the current step, and the spans carried past earlier
     /// steps. Live-only: never persisted, compared, or shown to a viewer.

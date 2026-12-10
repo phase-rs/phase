@@ -1294,6 +1294,7 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("next_delayed_trigger_token");
     root.remove("next_delayed_trigger_instance");
     root.remove("taken_trigger_run");
+    root.remove("loop_decision_tally");
     root.remove("next_resolution_cast_offer_id");
     root.remove("next_damage_delivery_owner_id");
     root.remove("next_attach_operation_id");
@@ -7533,6 +7534,52 @@ mod tests {
             server.get("taken_trigger_run").is_none(),
             "the server transport's projection must not carry the record"
         );
+    }
+
+    /// The loop-decision tally is engine loop-detection authority, so neither
+    /// the direct WASM wire nor the server transport's viewer projection carries it.
+    #[test]
+    fn loop_decision_tally_never_reaches_direct_or_viewer_wires() {
+        let mut state = GameState::new_two_player(42);
+        state.loop_decision_tally.optional = 3;
+        state.loop_decision_tally.trigger_order = 2;
+
+        let trusted = serde_json::to_value(&state).expect("trusted state serializes");
+        assert!(
+            trusted.get("loop_decision_tally").is_some(),
+            "reach: the trusted state carries the tally"
+        );
+        let direct = client_state_wire_value(&state).expect("direct client wire serializes");
+        assert!(
+            direct.get("loop_decision_tally").is_none(),
+            "the direct client wire must not carry the tally"
+        );
+        let server = serde_json::to_value(crate::game::visibility::filter_state_for_viewer(
+            &state,
+            PlayerId(1),
+        ))
+        .expect("the viewer projection serializes");
+        assert!(
+            server.get("loop_decision_tally").is_none(),
+            "the server transport's projection must not carry the tally"
+        );
+    }
+
+    /// A persisted state keeps a non-default tally across a reload and omits a default one.
+    #[test]
+    fn loop_decision_tally_round_trips_and_default_is_omitted() {
+        let mut state = GameState::new_two_player(42);
+        let fresh = serde_json::to_value(&state).expect("trusted state serializes");
+        assert!(fresh.get("loop_decision_tally").is_none());
+        let reloaded: GameState = serde_json::from_value(fresh).expect("default tally reloads");
+        assert_eq!(reloaded.loop_decision_tally, Default::default());
+
+        state.loop_decision_tally.decision = 5;
+        state.loop_decision_tally.replacement_order = 1;
+        let raw = serde_json::to_value(&state).expect("trusted state serializes");
+        assert!(raw.get("loop_decision_tally").is_some());
+        let reloaded: GameState = serde_json::from_value(raw).expect("tally reloads");
+        assert_eq!(reloaded.loop_decision_tally, state.loop_decision_tally);
     }
 
     /// Once a paid resolution offer is accepted, its cleanup moves onto the

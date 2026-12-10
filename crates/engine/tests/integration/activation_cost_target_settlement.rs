@@ -3549,7 +3549,7 @@ fn emiel_board() -> (GameRunner, ObjectId, ObjectId) {
 fn loop_decisions(r: &GameRunner) -> u64 {
     serde_json::to_value(r.state()).unwrap()["loop_decision_tally"]["decision"]
         .as_u64()
-        .expect("the tally serializes its decision count")
+        .unwrap_or(0)
 }
 
 /// CR 601.2f + CR 601.2h + CR 733.1: Emiel's {3} on the Bears reaches totals 0 and 1 under
