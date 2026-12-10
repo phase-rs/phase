@@ -34,15 +34,15 @@ use crate::types::ability::{
     CounterKindDomain, DamageInstructionResult, DetachedRemainder, Duration, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectOutcomeSignal, EffectResolutionResult, EffectScope,
     ExtraPhaseRecipient, FilterProp, ForEachCategoryAction, ForwardedResultContext,
-    LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet, ObjectProperty,
-    ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter, PlayerRelation,
-    PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility, RevealUntilDisposition,
-    SacrificeCost, SacrificeRequirement, SearchSelectionConstraint, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition, SubAbilityLink,
-    TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetReadOrigin,
-    TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneRef,
+    InstructionResultDeclaration, LibraryPosition, LibraryShuffleMode, ManaProduction,
+    NameStickerSet, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope,
+    PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
+    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
+    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
+    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
@@ -2405,6 +2405,20 @@ pub(crate) fn publish_return_result(
     result_id: crate::types::ability::ReturnResultId,
     records: Vec<ZoneChangeRecord>,
 ) -> Result<(), EffectError> {
+    publish_instruction_result(
+        state,
+        occurrence_id,
+        result_id,
+        crate::types::game_state::InstructionResult::ZoneChanges(records),
+    )
+}
+
+pub(crate) fn publish_instruction_result(
+    state: &mut GameState,
+    occurrence_id: ReturnResultOccurrenceId,
+    result_id: crate::types::ability::ReturnResultId,
+    result: crate::types::game_state::InstructionResult,
+) -> Result<(), EffectError> {
     let frame = state
         .return_result_frames
         .get_mut(&occurrence_id)
@@ -2414,51 +2428,92 @@ pub(crate) fn publish_return_result(
             "duplicate return result".to_string(),
         ));
     }
-    frame.insert(result_id, records);
+    frame.insert(result_id, result);
     Ok(())
+}
+
+/// CR 608.2c: A disposition names a side of its own occurrence's choice.
+pub(crate) fn read_choice_result<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+) -> Result<&'a [crate::types::identifiers::ObjectIncarnationRef], EffectError> {
+    read_choice_result_at(state, ability, state.active_return_result_occurrence)
+}
+
+pub(crate) fn read_choice_result_at<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+    occurrence: Option<ReturnResultOccurrenceId>,
+) -> Result<&'a [crate::types::identifiers::ObjectIncarnationRef], EffectError> {
+    use crate::types::ability::{ChoiceResultSide, InstructionResultRead};
+    use crate::types::game_state::InstructionResult;
+    let Some((id, InstructionResultRead::Choice { side })) = &ability.reads_return_result else {
+        return Err(EffectError::MissingParam("choice-result reader".into()));
+    };
+    let result = occurrence
+        .and_then(|occurrence| state.return_result_frames.get(&occurrence))
+        .and_then(|frame| frame.get(id))
+        .ok_or_else(|| EffectError::MissingParam("settled choice result".into()))?;
+    let InstructionResult::Choice(binding) = result else {
+        return Err(EffectError::InvalidParam(
+            "expected a choice instruction result".into(),
+        ));
+    };
+    Ok(match side {
+        ChoiceResultSide::Chosen => &binding.chosen,
+        ChoiceResultSide::Unchosen => &binding.unchosen,
+    })
 }
 
 fn publish_empty_return_result_for_active(
     state: &mut GameState,
-    result_id: crate::types::ability::ReturnResultId,
+    declaration: InstructionResultDeclaration,
 ) -> Result<(), EffectError> {
     let occurrence_id = state
         .active_return_result_occurrence
         .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
-    publish_return_result(state, occurrence_id, result_id, Vec::new())
+    let result = match declaration {
+        InstructionResultDeclaration::ZoneChanges(_) => {
+            crate::types::game_state::InstructionResult::ZoneChanges(Vec::new())
+        }
+        InstructionResultDeclaration::Choice { .. } => {
+            crate::types::game_state::InstructionResult::Choice(Default::default())
+        }
+    };
+    publish_instruction_result(state, occurrence_id, declaration.id(), result)
 }
 
 fn branch_declares_return_result(
     ability: &ResolvedAbility,
-    result_id: crate::types::ability::ReturnResultId,
+    declaration: InstructionResultDeclaration,
 ) -> bool {
     fn definition_declares_return_result(
         definition: &AbilityDefinition,
-        result_id: crate::types::ability::ReturnResultId,
+        declaration: InstructionResultDeclaration,
     ) -> bool {
-        definition.declares_return_result == Some(result_id)
+        definition.declares_return_result == Some(declaration)
             || definition
                 .sub_ability
                 .as_deref()
-                .is_some_and(|sub| definition_declares_return_result(sub, result_id))
+                .is_some_and(|sub| definition_declares_return_result(sub, declaration))
             || definition
                 .else_ability
                 .as_deref()
-                .is_some_and(|other| definition_declares_return_result(other, result_id))
+                .is_some_and(|other| definition_declares_return_result(other, declaration))
             || definition
                 .mode_abilities
                 .iter()
-                .any(|mode| definition_declares_return_result(mode, result_id))
+                .any(|mode| definition_declares_return_result(mode, declaration))
     }
 
-    ability.declares_return_result == Some(result_id)
+    ability.declares_return_result == Some(declaration)
         || ability
             .child_links()
-            .any(|(_, child)| branch_declares_return_result(child, result_id))
+            .any(|(_, child)| branch_declares_return_result(child, declaration))
         || ability
             .mode_abilities
             .iter()
-            .any(|mode| definition_declares_return_result(mode, result_id))
+            .any(|mode| definition_declares_return_result(mode, declaration))
 }
 
 /// CR 603.3 + CR 603.3b + CR 608.2c: retire every ownerless `Dispatching`
@@ -8665,6 +8720,7 @@ fn moved_objects_referent(
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -9113,6 +9169,7 @@ fn animate_names_moved_objects(target: &TargetFilter, source: MovedObjectsSource
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12209,6 +12266,7 @@ fn referent_exists_without_gated_action(
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12679,7 +12737,7 @@ fn effect_fields_read_filter_population(
             ..
         } => {
             let produced_reads = match produced {
-                ManaProduction::AnyTypeProduceableBy { land_filter, .. } => has_filter(land_filter),
+                ManaProduction::AnyProduceableBy { land_filter, .. } => has_filter(land_filter),
                 ManaProduction::DistinctColorsAmongPermanents { filter }
                 | ManaProduction::AnyOneColorAmongPermanents { filter, .. } => has_filter(filter),
                 ManaProduction::Fixed { .. }
@@ -12689,7 +12747,6 @@ fn effect_fields_read_filter_population(
                 | ManaProduction::AnyCombination { .. }
                 | ManaProduction::ChosenColor { .. }
                 | ManaProduction::NotedType { .. }
-                | ManaProduction::OpponentLandColors { .. }
                 | ManaProduction::AnyCombinationOfObjectColors { .. }
                 | ManaProduction::ChoiceAmongExiledColors { .. }
                 | ManaProduction::ChoiceAmongCombinations { .. }
@@ -34952,7 +35009,7 @@ fn resolve_chain_body(
                 &state.waiting_for,
             ) {
                 (
-                    Some(result_id),
+                    Some(InstructionResultDeclaration::ZoneChanges(result_id)),
                     Effect::BounceAll { .. },
                     WaitingFor::EffectZoneChoice {
                         source_id,
@@ -41762,11 +41819,13 @@ mod tests {
                         node.reads_chosen_group = None;
                         node.reads_return_result = Some((
                             crate::types::ability::ReturnResultId(9),
-                            crate::types::ability::ReturnResultReadSpec {
-                                noun: TargetFilter::Typed(TypedFilter::creature()),
-                                destination: Zone::Hand,
-                                recipient: ControllerRef::You,
-                            },
+                            crate::types::ability::InstructionResultRead::ZoneChanges(
+                                crate::types::ability::ReturnResultReadSpec {
+                                    noun: TargetFilter::Typed(TypedFilter::creature()),
+                                    destination: Zone::Hand,
+                                    recipient: ControllerRef::You,
+                                },
+                            ),
                         ));
                         assert!(matches!(
                             prepare_declined_search_node(&state, &node),
@@ -64718,7 +64777,8 @@ mod tests {
         let spec = crate::types::ability::MultiTargetSpec::unlimited(0);
         let mut modified = with_rider.clone();
         modified.unless_pay = Some(unless.clone());
-        modified.declares_return_result = Some(result_id);
+        modified.declares_return_result =
+            Some(InstructionResultDeclaration::ZoneChanges(result_id));
         modified.distribute = Some(unit.clone());
         modified.multi_target = Some(spec.clone());
         modified.forward_result = true;
@@ -64737,7 +64797,10 @@ mod tests {
             .as_deref()
             .expect("the gate follows the head");
         assert_eq!(gate.unless_pay.as_ref(), Some(&unless));
-        assert_eq!(gate.declares_return_result, Some(result_id));
+        assert_eq!(
+            gate.declares_return_result,
+            Some(InstructionResultDeclaration::ZoneChanges(result_id))
+        );
         assert_eq!(gate.distribute.as_ref(), Some(&unit));
         assert_eq!(gate.multi_target.as_ref(), Some(&spec));
         assert!(gate.forward_result);
@@ -64746,7 +64809,10 @@ mod tests {
             panic!("a retained rider keeps the empty seat's leg");
         };
         assert_eq!(head.unless_pay.as_ref(), Some(&unless));
-        assert_eq!(head.declares_return_result, Some(result_id));
+        assert_eq!(
+            head.declares_return_result,
+            Some(InstructionResultDeclaration::ZoneChanges(result_id))
+        );
         assert_eq!(head.distribute.as_ref(), Some(&unit));
         assert_eq!(head.multi_target.as_ref(), Some(&spec));
         assert!(head.forward_result);

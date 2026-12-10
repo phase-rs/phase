@@ -30,7 +30,7 @@ use crate::types::ability::{
     VoterScope,
 };
 use crate::types::card_type::{CoreType, SubtypeSet};
-use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
 
 #[test]
@@ -26512,8 +26512,9 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
     match def.effect.as_ref() {
         Effect::Mana {
             produced:
-                ManaProduction::AnyTypeProduceableBy {
+                ManaProduction::AnyProduceableBy {
                     count: QuantityExpr::Fixed { value: 1 },
+                    measure: CouldProduceMeasure::Types,
                     land_filter,
                 },
             ..
@@ -26522,7 +26523,7 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
             assert!(has_type(tf, TypeFilter::Land));
             assert_eq!(tf.controller, Some(ControllerRef::You));
         }
-        other => panic!("expected base AnyTypeProduceableBy mana, got {other:?}"),
+        other => panic!("expected base AnyProduceableBy (types) mana, got {other:?}"),
     }
     let sub = def
         .sub_ability
@@ -26535,8 +26536,9 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
     match sub.effect.as_ref() {
         Effect::Mana {
             produced:
-                ManaProduction::AnyTypeProduceableBy {
+                ManaProduction::AnyProduceableBy {
                     count: QuantityExpr::Fixed { value: 3 },
+                    measure: CouldProduceMeasure::Types,
                     land_filter,
                 },
             ..
@@ -26545,7 +26547,7 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
             assert!(has_type(tf, TypeFilter::Land));
             assert_eq!(tf.controller, Some(ControllerRef::You));
         }
-        other => panic!("expected replacement AnyTypeProduceableBy mana, got {other:?}"),
+        other => panic!("expected replacement AnyProduceableBy (types) mana, got {other:?}"),
     }
 }
 
@@ -36670,7 +36672,8 @@ fn graveyard_arrival_return_binds_unique_destroy_all_at_resolution() {
     assert!(matches!(*chain.effect, Effect::DestroyAll { .. }));
     let result = chain
         .declares_return_result
-        .expect("destruction declares its result");
+        .expect("destruction declares its result")
+        .id();
     let reader = chain
         .sub_ability
         .as_deref()
@@ -80356,6 +80359,7 @@ fn filter_has_chosen_color(f: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
