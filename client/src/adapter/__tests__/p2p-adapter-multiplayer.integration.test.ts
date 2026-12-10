@@ -1696,6 +1696,7 @@ it.each([
   "keeps the next match after host pod entry", "keeps the next match after native pod entry",
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "expires after an on-time proof when pod entry shows the host left",
+  "retires the pod when the host leaves after responder expiry during lazy entry",
   "shows completed standings from the reconnect ACK and answers the opponent",
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
@@ -1744,6 +1745,8 @@ it.each([
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "expires after an on-time proof when pod entry shows the host left";
+    const hostLeftAfterExpiry = scenario === "retires the pod when the host leaves after responder expiry during lazy entry";
+    const hostLeftDuringLoad = hostLeftBeforeEntry || hostLeftAfterExpiry;
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
     const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
@@ -1758,8 +1761,8 @@ it.each([
       : null;
     const abandonsLazyEntry = scenario === "expires without a pod visit";
     const abandonsBeforeExpiry = scenario === "answers the opponent after abandoning the lazy pod route before expiry";
-    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry;
-    const skipsPodPage = explicitEntry !== null || holdsProof;
+    const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftDuringLoad;
+    const skipsPodPage = explicitEntry !== null || (holdsProof && !hostLeftBeforeEntry);
     const { browserOnline } = useConnectivityStore.getState();
     try {
       await host.initialize();
@@ -1847,8 +1850,8 @@ it.each([
             createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
             createElement(Route, {
               path: "/draft-pod",
-              // Commit the destination fallback before navigating Back.
-              element: returnsViaBack
+              // Commit the destination fallback before exercising the loading route.
+              element: returnsViaBack || hostLeftDuringLoad
                 ? createElement(Suspense, { fallback: "Loading pod page" }, createElement(DraftPodPage))
                 : createElement("div", { "data-testid": "pod-route" },
                   skipsPodPage ? null : createElement(DraftPodPage)),
@@ -2063,25 +2066,20 @@ it.each([
         await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
         return;
       }
-      if (skipsPodPage || abandonsLazyEntry) {
-        if (hostLeftBeforeEntry) {
-          page.unmount();
+      if (skipsPodPage || abandonsLazyEntry || hostLeftDuringLoad) {
+        const showHostDeparture = async () => {
+          if (!page) throw new Error("Expected the draft route");
+          expect(page.getByText("Loading pod page")).toBeInTheDocument();
           await podLink.simulateData(await draftProtocol.encodeDraftWireMessage({
             type: "draft_host_left", reason: "The coordinator ended the draft",
           }));
           await vi.waitFor(() => expect(useMultiplayerDraftStore.getState()).toMatchObject({
             role: "guest", seatIndex: 2, phase: "hostLeft",
           }));
-          page = render(createElement(MemoryRouter, { initialEntries: ["/draft-pod"] },
-            createElement(DraftPodHandoffRoute),
-            createElement(Link, { to: "/" }, "Go home"),
-            createElement(Routes, {},
-              createElement(Route, { path: "/draft-pod", element: createElement(DraftPodPage) }),
-              createElement(Route, { path: "/", element: "Home destination" }),
-            ),
-          ));
-          expect(page.getByText("Host left the draft")).toBeInTheDocument();
-        }
+          await act(async () => { loadDestination(); await loadPodPage(); });
+          await vi.waitFor(() => expect(page?.getByText("Host left the draft")).toBeInTheDocument());
+        };
+        if (hostLeftBeforeEntry) await showHostDeparture();
         expect(destroyPod).not.toHaveBeenCalled();
         let pending: ReturnType<typeof connectPair> | undefined;
         if (holdsProof) {
@@ -2103,7 +2101,16 @@ it.each([
         }
         pending?.guest.close();
         expect(destroyMatch).toHaveBeenCalledOnce();
-        // A missing or terminal destination leaves the owner pending until navigation.
+        if (hostLeftAfterExpiry) {
+          expect(destroyPod).not.toHaveBeenCalled();
+          await showHostDeparture();
+        }
+        if (hostLeftDuringLoad) {
+          await vi.waitFor(() => expect(destroyPod).toHaveBeenCalledOnce());
+          expect(page.getByText("Host left the draft")).toBeInTheDocument();
+          return;
+        }
+        // An unmounted destination leaves the owner pending until navigation.
         expect(destroyPod).not.toHaveBeenCalled();
         await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
         expect(page.getByText("Home destination")).toBeInTheDocument();

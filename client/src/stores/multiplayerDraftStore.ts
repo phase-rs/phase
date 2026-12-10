@@ -2490,26 +2490,38 @@ function clearErrorOnPhaseChange(set: SetFn): SetFn {
     });
 }
 
-/** Applies {@link clearErrorOnPhaseChange} to the store's setter.
+/** Applies phase transition effects to the store's initializer setter.
  *
  * Borrows the `create<T>()(middleware(initializer))` *shape* from `gameStore`,
  * but it is not zustand middleware: it wraps only the initializer's `set`, so
- * external `useMultiplayerDraftStore.setState(…)` calls are not phase-scoped.
+ * external `useMultiplayerDraftStore.setState(…)` calls bypass these effects.
  * No production code does that (tests do); see `clearErrorOnPhaseChange`. */
-function phaseScopedError(
+function withDraftPhaseTransitions(
   initializer: (
     set: SetFn,
     get: () => MultiplayerDraftState & MultiplayerDraftActions,
   ) => MultiplayerDraftState & MultiplayerDraftActions,
 ): StateCreator<MultiplayerDraftState & MultiplayerDraftActions> {
-  return (set, get) => initializer(clearErrorOnPhaseChange(set), get);
+  return (set, get) => {
+    const setPhaseScoped = clearErrorOnPhaseChange(set);
+    return initializer((partial) => {
+      const owner = installedDraftOwner;
+      const previousPhase = get().phase;
+      setPhaseScoped(partial);
+      // The responder may already have finished by the time the pod ends.
+      if (owner?.lifetime.closedMatchHandoff?.status === "pending"
+        && installedDraftOwner === owner && get().phase !== previousPhase) {
+        retireUnclaimedDraftPod();
+      }
+    }, get);
+  };
 }
 
 // ── Store ──────────────────────────────────────────────────────────────
 
 export const useMultiplayerDraftStore = create<
   MultiplayerDraftState & MultiplayerDraftActions
->()(phaseScopedError((set, get) => ({
+>()(withDraftPhaseTransitions((set, get) => ({
   ...initialState,
 
   clearError: () => set({ error: null }),
@@ -4360,7 +4372,7 @@ export const useMultiplayerDraftStore = create<
             if (draftCloseResponders.get(gameId) !== release) return;
             draftCloseResponders.delete(gameId);
             release();
-            if (installedDraftOwner === owner) retireAbandonedDraftPod();
+            if (installedDraftOwner === owner) retireUnclaimedDraftPod();
           };
           void matchAdapter.waitForDraftRoomCloseDelivery().then(finish, finish);
           return { status: "closed" };
@@ -4824,7 +4836,7 @@ export function abandonRecoveredDraftPod(): void {
   const handoff = installedDraftOwner?.lifetime.closedMatchHandoff;
   if (handoff?.status === "pending") {
     handoff.status = "abandoned";
-    retireAbandonedDraftPod();
+    retireUnclaimedDraftPod();
   }
 }
 
@@ -4836,10 +4848,16 @@ export function renewRecoveredDraftPodHandoff(): void {
   }
 }
 
-function retireAbandonedDraftPod(): void {
-  // Reset drains the responder map. Let each live responder finish first.
-  if (installedDraftOwner?.lifetime.closedMatchHandoff?.status === "abandoned" && draftCloseResponders.size === 0) {
-    useMultiplayerDraftStore.getState().reset();
+function retireUnclaimedDraftPod(): void {
+  // Owner teardown drains the responder map. Let each live responder finish first.
+  if (draftCloseResponders.size !== 0) return;
+  const status = installedDraftOwner?.lifetime.closedMatchHandoff?.status;
+  const { phase, reset } = useMultiplayerDraftStore.getState();
+  if (status === "abandoned") {
+    reset();
+  } else if (status === "pending" && (phase === "hostLeft" || phase === "kicked" || phase === "error")) {
+    // Keep the terminal presentation available after releasing the connection.
+    retireInstalledDraftOwner();
   }
 }
 
