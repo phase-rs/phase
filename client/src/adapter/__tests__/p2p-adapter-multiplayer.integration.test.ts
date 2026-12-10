@@ -1705,6 +1705,7 @@ it.each([
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
   "keeps the recovered pod while its lazy route loads past responder expiry",
+  "refuses the recovered seat after its original coordinator grace expires",
   "answers the opponent after abandoning the lazy pod route before expiry",
   "answers the opponent after leaving an unrelated pod",
   "keeps the recovered pod when Back requests the lazy redirect again",
@@ -1718,8 +1719,9 @@ it.each([
       String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
     const draftBytes = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
     await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
+    const graceExpiredBeforeEntry = scenario === "refuses the recovered seat after its original coordinator grace expires";
     const peer = {
-      id: "cold-recovery-coordinator", on() { return this; }, off() { return this; }, destroy() {},
+      id: graceExpiredBeforeEntry ? connection.peerIdForRoom("ABCDE") : "cold-recovery-coordinator", on() { return this; }, off() { return this; }, destroy() {},
     } as unknown as TransportPeer;
     const { hostLaunch, guestLaunch, matchHostView, pod } = await freezeRatsPairing("Premier", peer);
     const admission = guestLaunch.roomAdmission!;
@@ -1734,7 +1736,7 @@ it.each([
     { gameId, roomCode: hostLaunch.matchRoomCode }, undefined, undefined, hostLaunch.roomAdmission);
     const store = useMultiplayerDraftStore.getState();
     store.reset();
-    const realCoordinator = scenario === "keeps the recovered pod while its lazy route loads past responder expiry"
+    const realCoordinator = graceExpiredBeforeEntry || scenario === "keeps the recovered pod while its lazy route loads past responder expiry"
       || scenario === "shows retryable recovery when the host departs inside the route gap";
     const coordinator = pod as unknown as {
       seatTokens: Map<number, string>;
@@ -1775,7 +1777,7 @@ it.each([
     const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
     const returnsFromHome = scenario === "keeps the recovered pod when Back returns directly from Home";
     const returnsViaBack = returnsFromHome || scenario === "keeps the recovered pod when Back requests the lazy redirect again";
-    const delayedEntry = returnsViaBack || scenario === "keeps the recovered pod while its lazy route loads past responder expiry";
+    const delayedEntry = graceExpiredBeforeEntry || returnsViaBack || scenario === "keeps the recovered pod while its lazy route loads past responder expiry";
     const offlineEntry = scenario === "keeps the next match after offline guest pod entry";
     const explicitEntry = offlineEntry || scenario === "keeps the next match after guest pod entry" ? "guest"
       : scenario === "keeps the next match after host pod entry" ? "host"
@@ -1812,6 +1814,7 @@ it.each([
       if (!saved?.draftRoom) throw new Error("Expected the room's recovery deadline");
       expect(saved.draftRoom.closed === true).toBe(!concedesBeforeInstall);
       const { recoverUntil } = saved.draftRoom;
+      const coordinatorDeadline = recoverUntil + 2 * proofWindow;
 
       const retainSeat = async (launch: typeof hostLaunch | typeof guestLaunch) => {
         const identity = {
@@ -1833,7 +1836,7 @@ it.each([
         conn: Object.assign(podLink, { peer: peer.id }) as unknown as TransportConnection,
         peer, closeConn: () => podLink.close(), destroyPeer: destroyPod,
       });
-      const destinationPair = realCoordinator && !departsInGap
+      const destinationPair = realCoordinator && !departsInGap && !graceExpiredBeforeEntry
         ? connectPair((conn) => coordinator.handleNewConnection(conn), peer.id) : undefined;
       const destinationLink = (destinationPair?.guest as unknown as LinkedConnection | undefined) ?? new FakeDataConnection();
       const sendDestinationFrame = vi.spyOn(destinationLink, "send");
@@ -1846,7 +1849,7 @@ it.each([
         conn: Object.assign(destinationLink, { peer: peer.id }) as unknown as TransportConnection,
         peer, closeConn: () => destinationLink.close(), destroyPeer: destroyDestination,
       };
-      if (!departsInGap && !abandonsBeforeExpiry) {
+      if (!departsInGap && !abandonsBeforeExpiry && !graceExpiredBeforeEntry) {
         dial.mockResolvedValueOnce(destinationConnection);
       }
       const openMatch = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
@@ -1883,7 +1886,7 @@ it.each([
       vi.setSystemTime(recoverUntil - 2 * proofWindow);
       if (realCoordinator) {
         coordinator.seatTokens.set(matchHost.seatIndex, matchHost.draftToken);
-        coordinator.scheduleReconnectGrace(matchHost.seatIndex, Date.now() + 4 * proofWindow);
+        coordinator.scheduleReconnectGrace(matchHost.seatIndex, coordinatorDeadline);
       }
       page = render(createElement(MemoryRouter, { initialEntries: ["/", `/game/${gameId}?mode=draft-match`] },
         createElement(Link, { to: "/" }, "Go home"),
@@ -2087,6 +2090,62 @@ it.each([
         await expireResponder();
         expect(destroyMatch).toHaveBeenCalledOnce();
       }
+      if (graceExpiredBeforeEntry) {
+        expect(page.getByText("Loading pod page")).toBeInTheDocument();
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(dial).toHaveBeenCalledOnce();
+        const coordinatorEvents = vi.fn();
+        pod.onEvent(coordinatorEvents);
+        await act(async () => { await vi.advanceTimersByTimeAsync(coordinatorDeadline - Date.now() + 1); });
+        expect(Date.now()).toBeGreaterThan(coordinatorDeadline);
+        await vi.waitFor(() => expect(coordinatorEvents).toHaveBeenCalledWith(expect.objectContaining({
+          type: "seatKicked", seatIndex: matchHost.seatIndex,
+        })));
+
+        const attempts: ReturnType<typeof connectPair>[] = [];
+        const signaling = new EventEmitter();
+        const destroy = vi.fn(() => { signaling.emit("close"); });
+        const connect = vi.fn((target: string) => {
+          const pair = connectPair((conn) => coordinator.handleNewConnection(conn), target);
+          attempts.push(pair);
+          queueMicrotask(() => (pair.guest as unknown as LinkedConnection).signalOpen());
+          return pair.guest;
+        });
+        const allocate = vi.spyOn(peerTransportFactory, "create").mockImplementation(() => {
+          queueMicrotask(() => signaling.emit("open"));
+          return Object.assign(signaling, { id: "destination-guest", connect, destroy }) as unknown as TransportPeer;
+        });
+        await loadPod();
+        for (const [index, backoff] of [1_000, 2_000, 0].entries()) {
+          await vi.waitFor(async () => {
+            expect(attempts).toHaveLength(index + 1);
+            const { host, guest } = attempts[index]!;
+            const requests = await Promise.all((guest as unknown as LinkedConnection).sentRaw.map(draftProtocol.decodeDraftWireMessage));
+            expect(requests).toContainEqual(expect.objectContaining({
+              type: "draft_reconnect", draftToken: matchHost.draftToken,
+            }));
+            const replies = await Promise.all(host.sentRaw.map(draftProtocol.decodeDraftWireMessage));
+            expect(replies).toEqual([expect.objectContaining({
+              type: "draft_reconnect_rejected", kind: "NoReconnectWindow",
+            })]);
+          });
+          if (backoff) await act(async () => { await vi.advanceTimersByTimeAsync(backoff); });
+        }
+        await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
+        expect(allocate).toHaveBeenCalledOnce();
+        expect(connect).toHaveBeenCalledTimes(3);
+        expect(destroyPod).toHaveBeenCalledOnce();
+        expect(dial).toHaveBeenCalledTimes(2);
+        expect(page.getByRole("button", { name: "Browser Back" })).toHaveAttribute("data-pathname", "/draft-pod");
+        expect(page.getByRole("button", { name: "Try Reconnecting" })).toBeInTheDocument();
+        expect(page.queryByText("Host left the draft")).not.toBeInTheDocument();
+        expect(page.queryByText("Tournament Pairings")).not.toBeInTheDocument();
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({
+          phase: "error", view: null, seatIndex: null, guestRecoveryFailure: { kind: "retryable" },
+        });
+        expect(draftPersistence.loadActiveDraftGuest()).toMatchObject({ capabilityId: matchHost.capabilityId });
+        return;
+      }
       if (departsInGap) {
         expect(dial).toHaveBeenCalledOnce();
         expect(destroyPod).toHaveBeenCalledOnce();
@@ -2255,6 +2314,7 @@ it.each([
       }
       if (delayedEntry) {
         if (destinationPair) {
+          expect(Date.now()).toBeLessThan(coordinatorDeadline);
           const replies = await vi.waitFor(async () => {
             const frames = await Promise.all(destinationPair.host.sentRaw.map(draftProtocol.decodeDraftWireMessage));
             expect(frames).toContainEqual(expect.objectContaining({
