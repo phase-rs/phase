@@ -568,12 +568,13 @@ pub(crate) fn effect_names_choice(e: &Effect) -> bool {
                     }
                 )
         }
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand | Zone::Library),
+            target,
+            ..
+        } => !target.is_context_ref(),
         Effect::Bounce {
             selection: BounceSelection::AtResolution,
-            ..
-        }
-        | Effect::ChangeZone {
-            origin: Some(Zone::Hand | Zone::Library),
             ..
         }
         | Effect::ChooseOneOf { .. }
@@ -779,10 +780,7 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
 }
 
 /// CR 603.5 + CR 115.1 + CR 700.2 + CR 608.2d: whether this node's modifiers name
-/// a choice a player makes: an optional action, an unless-pay, a chooser, a
-/// division, a mode, a controller-continued or "up to" repeat, or an object the
-/// controller selects on resolution. A random selection or a context referent is
-/// no player's choice.
+/// a choice a player makes; a random selection or a context referent is no player's choice.
 ///
 /// The `ResolvedAbility` destructure is EXHAUSTIVE with no `..`: a FUTURE field
 /// fails to compile here until classified for the choice question.
@@ -2298,6 +2296,28 @@ mod tests {
         for (case, resolved, fail_closed) in &unnamed {
             assert!(!chain_names_choice(resolved), "{case}: {resolved:?}");
             assert_eq!(chain_offers_choice(resolved), *fail_closed, "{case}");
+        }
+        // Each `effect_names_choice` arm answers alone, on the printed effect.
+        fn ability(name: &str, nth: usize) -> &'static Effect {
+            &crate::test_support::shared_card_db()
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the fixture"))
+                .abilities[nth]
+                .effect
+        }
+        for (case, effect, names) in [
+            ("Goblin Blastronauts 6", &named[0].1.effect, true),
+            ("Curfew", ability("Curfew", 0), true),
+            ("Mind Rot", ability("Mind Rot", 0), true),
+            ("Brightling", ability("Brightling", 3), true),
+            ("Budoka Gardener", ability("Budoka Gardener", 0), true),
+            (
+                "Leyline of Sanctity",
+                ability("Leyline of Sanctity", 0),
+                false,
+            ),
+        ] {
+            assert_eq!(effect_names_choice(effect), names, "{case}: {effect:?}");
         }
     }
 }

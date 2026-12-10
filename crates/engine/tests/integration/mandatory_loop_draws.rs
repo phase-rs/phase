@@ -4316,7 +4316,7 @@ const GOBLINS: Board = Board {
     ..PLAIN
 };
 
-/// Dee Kay, Finder of the Lost's Oracle text; the curated card fixture lacks the card.
+/// Dee Kay, Finder of the Lost's Oracle text.
 const DEE_KAY: &str = "When Dee Kay enters, open an Attraction.\nWhenever you roll a 2, each \
                        opponent loses 1 life and you gain 1 life.\nWhenever you roll a 4, you may \
                        tap or untap target artifact or creature.\nWhenever you roll a 6, return \

@@ -4289,8 +4289,9 @@ fn decide_mandatory_span(
     MandatoryDecision::Keep(verdict)
 }
 
-/// CR 732.2a + CR 732.5: offers the priority holder a draw for a recurring period nobody is forced
-/// to stop, naming `count` repetitions. `period` is the one its take performs.
+/// CR 732.2a + CR 732.5: offers the priority holder `count` repetitions of a recurring period nobody
+/// is forced to stop, a draw only when `count` is `WithoutEnd` (CR 104.4b). `period` is the one its
+/// take performs.
 fn offer_draw(
     state: &mut GameState,
     result: &mut ActionResult,
