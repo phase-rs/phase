@@ -222,6 +222,8 @@ describe("useFitSeatZoom", () => {
       touch("pointerdown", 2);
       touch("pointerup", 2);
       touch("click", 2);
+      await pass(300);
+      expect(hold(), "the second touch ended the first one's gesture").not.toBeNull();
       touch("pointercancel", 1);
       expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointercancel:1"]);
       expect(hold()).toBeNull();
