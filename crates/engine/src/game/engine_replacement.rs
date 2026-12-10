@@ -6338,16 +6338,6 @@ fn finish_copy_target_choice_entry_after_counters(
     // a later nested choice returned above and therefore keeps the drain
     // resident with its event context intact.
     state.finish_active_paused_post_replacement_dispatch();
-    // CR 702.49c: a ninjutsu entry that deferred `BatchCompletion::NinjutsuPlacement`
-    // while paused on `CopyTargetChoice` must run combat placement after the copy
-    // resolves (mirrors the `ReturnAsAuraTarget` batch drain in engine.rs).
-    if replay_entry_events == EntryEventReplay::Required && state.active_batch_delivery().is_some()
-    {
-        crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
-        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-            return Ok(Some(state.waiting_for.clone()));
-        }
-    }
     // CR 303.4f + CR 303.4g: Copy Enchantment (and any "enter as a copy of an
     // enchantment" effect) can realize into an Aura only AFTER `BecomeCopy` has
     // applied the copied characteristics. `BecomeCopy` is resolved post-entry, so
@@ -6355,12 +6345,18 @@ fn finish_copy_target_choice_entry_after_counters(
     // slot ran in `move_object` — that consult was skipped and the copy sits
     // unattached, dying to the CR 704.5m unattached-Aura SBA before its copied
     // "level up"/Class ability can matter. Resolve the entering Aura's attachment
-    // now that the copy is realized and layers are flushed. This runs LAST — after
-    // the entry-trigger replay and batch drain above — so a multi-host player
-    // choice can pause on `ReturnAsAuraTarget` with nothing left to strand along
-    // the NON-liminal (real Copy Enchantment) caller: the pause resumes straight
-    // to priority, and any entry trigger already placed on the stack resolves with
-    // the host chosen (CR 303.4f). The auto-attach (0/1 host) branch never pauses.
+    // now that the copy is realized and layers are flushed. This runs after the
+    // entry-trigger replay but BEFORE the batch drain below: the host is judged
+    // as the Aura enters (CR 303.4f), on the board before its entry event, and
+    // the paused entry that holds the batch is the carrier that board is rebuilt
+    // from — draining first would settle that carrier and put every co-entrant
+    // on the live board the consult reads. A multi-host player choice therefore
+    // pauses on `ReturnAsAuraTarget` with the batch still parked; the aura-host
+    // resume in engine.rs attaches on the judged board, then drains the batch
+    // (and, for the liminal caller, the parked continuation below), and any
+    // entry trigger already placed on the stack resolves with the host chosen.
+    // The auto-attach (0/1 host) branch never pauses and falls through to the
+    // drain.
     //
     // CR 616.1: the `NeedsChoice` arm below is a PAUSE, so it owes the same
     // carrier the ETB-counter pause above owes — `counter_pause_post_actions`
@@ -6426,6 +6422,16 @@ fn finish_copy_target_choice_entry_after_counters(
                     controller,
                 )),
             };
+            return Ok(Some(state.waiting_for.clone()));
+        }
+    }
+    // CR 702.49c: a ninjutsu entry that deferred `BatchCompletion::NinjutsuPlacement`
+    // while paused on `CopyTargetChoice` must run combat placement after the copy
+    // resolves (mirrors the `ReturnAsAuraTarget` batch drain in engine.rs).
+    if replay_entry_events == EntryEventReplay::Required && state.active_batch_delivery().is_some()
+    {
+        crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
+        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return Ok(Some(state.waiting_for.clone()));
         }
     }

@@ -13528,7 +13528,16 @@ fn find_entry_copy_targets_on_entry_board(
     max_mana_value: Option<u32>,
     entry_board: Option<&GameState>,
 ) -> Vec<ObjectId> {
-    let co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
+    // CR 614.12a + CR 707.2: the copy source is chosen as the entrant enters,
+    // on the board before its entry event — a permanent entering in the same
+    // event (a token of the same batch, or a card of the same simultaneous
+    // entry, delivered earlier or not) is never a copy source.
+    let mut co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
+    for id in super::zone_pipeline::simultaneous_entrants_of(state, entrant) {
+        if id != entrant && !co_entrants.contains(&id) {
+            co_entrants.push(id);
+        }
+    }
     let board = entry_board.map_or_else(
         || super::filter::pre_entry_board(state, &co_entrants),
         std::borrow::Cow::Borrowed,
