@@ -91,7 +91,7 @@
     "title": "Deck",
     "notFound": "Deck não encontrado.",
     "name": "Nome do deck",
-    "mainCount": "Deck principal: {{count}} cartas (mínimo {{min}})",
+    "mainCount": "Deck principal: {{count}} de {{size}} cartas",
     "sideCount": "Sideboard: {{count}}/{{max}}",
     "issuesLabel": "Problemas do deck",
     "yourCards": "Suas cartas",
@@ -119,15 +119,25 @@
     "refusal": {
       "unknown-card": "Essa carta não está no catálogo.",
       "not-owned": "Você não tem mais cópias livres dessa carta.",
-      "copy-limit": "Um deck pode ter no máximo 4 cópias da mesma carta.",
-      "sideboard-full": "O sideboard está cheio."
+      "copy-limit": "Essa carta já está no limite de cópias.",
+      "sideboard-full": "O sideboard está cheio.",
+      "other-edition": "Decks de Limitado usam cartas de uma única edição."
     },
+    "save": "Salvar deck",
+    "discard": "Descartar alterações",
+    "unsaved": "Você tem alterações não salvas.",
+    "saveError": "Não foi possível salvar o deck.",
+    "suggestSummary": "Terrenos básicos sugeridos (antes → depois)",
+    "suggestApply": "Aplicar",
+    "suggestCancel": "Cancelar",
+    "copyLimit": "Essa carta já está no limite de cópias.",
     "issue": {
       "unknownCard": "{{name}} não está no catálogo.",
       "notOwned": "{{name}}: o deck usa {{used}}, mas você tem {{owned}}.",
-      "copyLimit": "{{name}}: {{count}} cópias (o limite é 4).",
+      "copyLimit": "{{name}}: {{count}} cópias passa do limite.",
       "sideboardTooBig": "O sideboard tem {{count}} cartas (limite {{max}}).",
-      "tooFew": "O deck principal tem {{count}} cartas; precisa de pelo menos {{min}} para jogar."
+      "wrongSize": "O deck principal tem {{count}} cartas; precisa ter exatamente {{size}}.",
+      "mixedEditions": "Cartas de mais de uma edição: {{editions}}."
     }
   }
 }

@@ -56,21 +56,34 @@ describe("CampaignDeckPage", () => {
         </Routes>
       </MemoryRouter>,
     );
-    await screen.findByText(/Main deck: 0 cards \(minimum 40\)/);
+    await screen.findByText(/Main deck: 0 of 40 cards/);
     const row = (await screen.findByText("C1")).closest("li")!;
     fireEvent.click(within(row).getByRole("button", { name: "Main" }));
     fireEvent.click(within(row).getByRole("button", { name: "Main" }));
-    await screen.findByText(/Main deck: 2 cards \(minimum 40\)/);
+    await screen.findByText(/Main deck: 2 of 40 cards/);
     fireEvent.click(within(row).getByRole("button", { name: "Main" }));
     await screen.findByText("You have no more free copies of that card.");
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Suggest lands" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Suggest lands" }));
+    await screen.findByText("Mountain: 0 → 17"); // summary first; nothing applied yet
+    expect(screen.getByText("Basic lands (0)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await screen.findByText("Basic lands (17)");
-    expect(screen.getByText(/Main deck: 19 cards \(minimum 40\)/)).toBeTruthy();
+    expect(screen.getByText(/Main deck: 19 of 40 cards/)).toBeTruthy();
 
+    // Still a draft: nothing is stored until the player saves.
     useCampaignStore.setState({ saves: [], status: "idle" });
     await useCampaignStore.getState().hydrate();
+    expect(useCampaignStore.getState().saves.find((s) => s.id === id)!.decks[0].main).toEqual({});
+    fireEvent.click(screen.getByRole("button", { name: "Save deck" }));
+    await waitFor(() => expect(useCampaignStore.getState().saves.find((s) => s.id === id)!.decks[0].main).toEqual({ "TST:1": 2 }));
+
+    await waitFor(async () => {
+      useCampaignStore.setState({ saves: [], status: "idle" });
+      await useCampaignStore.getState().hydrate();
+      expect(useCampaignStore.getState().saves.find((s) => s.id === id)!.decks[0].basics.Mountain).toBe(17);
+    });
     const stored = useCampaignStore.getState().saves.find((s) => s.id === id)!;
     expect(stored.decks[0].main).toEqual({ "TST:1": 2 });
     expect(stored.decks[0].basics.Mountain).toBe(17);

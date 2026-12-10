@@ -91,7 +91,7 @@
     "title": "Deck",
     "notFound": "Deck not found.",
     "name": "Deck name",
-    "mainCount": "Main deck: {{count}} cards (minimum {{min}})",
+    "mainCount": "Main deck: {{count}} of {{size}} cards",
     "sideCount": "Sideboard: {{count}}/{{max}}",
     "issuesLabel": "Deck problems",
     "yourCards": "Your cards",
@@ -119,15 +119,25 @@
     "refusal": {
       "unknown-card": "That card is not in the card catalog.",
       "not-owned": "You have no more free copies of that card.",
-      "copy-limit": "A deck can hold at most 4 copies of the same card.",
-      "sideboard-full": "The sideboard is full."
+      "copy-limit": "That card is already at its copy limit.",
+      "sideboard-full": "The sideboard is full.",
+      "other-edition": "Limited decks use cards from a single edition."
     },
+    "save": "Save deck",
+    "discard": "Discard changes",
+    "unsaved": "You have unsaved changes.",
+    "saveError": "Could not save the deck.",
+    "suggestSummary": "Suggested basic lands (before → after)",
+    "suggestApply": "Apply",
+    "suggestCancel": "Cancel",
+    "copyLimit": "That card is already at its copy limit.",
     "issue": {
       "unknownCard": "{{name}} is not in the card catalog.",
       "notOwned": "{{name}}: the deck uses {{used}} but you own {{owned}}.",
-      "copyLimit": "{{name}}: {{count}} copies (limit is 4).",
+      "copyLimit": "{{name}}: {{count}} copies is over the limit.",
       "sideboardTooBig": "Sideboard has {{count}} cards (limit {{max}}).",
-      "tooFew": "Main deck has {{count}} cards; it needs at least {{min}} to play."
+      "wrongSize": "Main deck has {{count}} cards; it must have exactly {{size}}.",
+      "mixedEditions": "Cards from more than one edition: {{editions}}."
     }
   }
 }

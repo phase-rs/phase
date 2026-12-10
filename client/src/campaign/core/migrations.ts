@@ -13,6 +13,11 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
   1: (save) => ({ ...save, inventory: {} }),
   // v2 -> v3: campaign decks (Phase 3).
   2: (save) => ({ ...save, decks: [] }),
+  // v3 -> v4: decks carry a format (Limited was the only one so far).
+  3: (save) => ({
+    ...save,
+    decks: Array.isArray(save.decks) ? save.decks.map((deck) => ({ ...(deck as object), format: "limited" })) : save.decks,
+  }),
 };
 
 /**

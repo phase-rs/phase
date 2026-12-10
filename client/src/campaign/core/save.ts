@@ -1,5 +1,6 @@
 import {
   BASIC_LAND_NAMES,
+  DECK_FORMAT_RULES,
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
   SAVE_SCHEMA_VERSION,
@@ -55,12 +56,14 @@ function isCountMap(value: unknown): boolean {
 
 function isValidDeck(value: unknown): value is CampaignDeck {
   if (!isRecord(value)) return false;
-  const { id, name, main, side, basics } = value;
+  const { id, name, format, main, side, basics } = value;
   return (
     typeof id === "string" &&
     id.length > 0 &&
     typeof name === "string" &&
     name.trim().length > 0 &&
+    typeof format === "string" &&
+    format in DECK_FORMAT_RULES &&
     isCountMap(main) &&
     isCountMap(side) &&
     isRecord(basics) &&

@@ -53,12 +53,16 @@ Regra de ouro: `core/` não importa React nem relógio; data/hora entram como pa
 4. ~~Relatório de elegíveis~~: feito em `docs/campanha-elegiveis.md` (177 edições, 46.843 cartas). **Limite dos dados:** `draft-pools.json` só tem cartas que saem em booster, então "impossível de obter" dá 0 e não prova que a edição é completável (promos, decks pré-montados e cartas de Commander não aparecem). Decidir com o dono se "completar a edição" = só cartas de booster. Regenerar: ver cabeçalho do relatório.
 5. ~~Tela no navegador~~: verificada. Achou e corrigiu 3 bugs (chaves minúsculas do `draft-pools.json`, gravação que perdia cliques rápidos, função guardada em `useState`).
 
-## Suposições da Fase 3 (confirmar com o dono; todas em `config/campaignConfig.ts`)
+## Ajustes feitos pela referência (save v4)
 
-- `DECK_MIN_SIZE = 40` e `SUGGESTED_LAND_COUNT = 17` (padrão de Limitado).
-- Terrenos básicos são grátis e ilimitados no deck (não ficam na coleção). Limite de 4 cópias vale por **nome da carta** (somando impressões e main + side).
-- "Sugerir terrenos" fica desativado sem `scryfall-data.json` (precisa de custo de mana); com ele, distribui os terrenos por símbolos de mana (híbrido divide o peso). Só testado com dado simulado, não com o arquivo real.
-- A tela ainda mostra cartas só em texto (sem imagem); imagens ficam para o polimento (Fase 8).
+- Wildcard: `WILDCARD_BOOSTER_CHANCE` (15%) e `WILDCARD_BOOSTER_RARITY_WEIGHTS` (50/25/15/10) na config. Ainda **não ligados** a nenhuma lógica (Fase 4).
+- Deck tem `format` (só `limited`). Limitado = exatamente 40 cartas (básicos incluídos), todas de **uma edição** (a da primeira carta). Regras em `DECK_FORMAT_RULES`.
+- Limite de cópias por nome com exceções em `COPY_LIMIT_EXCEPTIONS` (Relentless Rats etc. ilimitadas; Seven Dwarves 7).
+- Sugerir terrenos: 17 de 40, 24 de 60, 40% nos outros; desconta terrenos não básicos; ao menos 1 básico por cor usada; mostra "antes → depois" e só aplica no rascunho.
+- Editor trabalha num **rascunho** com Salvar/Descartar.
+- Ainda faltam no editor: escolha de impressão, cartas compráveis com Wildcard, "mesma coleção" do Expandido.
+- Imagens das cartas: só texto por enquanto.
+- "Sugerir terrenos" só foi testado com dado simulado (precisa do `scryfall-data.json`, não gerado aqui).
 
 ## Como gerar os dados para testar no navegador
 

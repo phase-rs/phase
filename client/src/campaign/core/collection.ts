@@ -8,7 +8,7 @@ import type { LimitedSetPool, Rarity } from "./limitedPool";
 export function buildCatalog(pools: Readonly<Record<string, LimitedSetPool>>): CardCatalog {
   const catalog: Record<string, CatalogCard> = {};
   for (const pool of Object.values(pools)) {
-    for (const card of eligibleCards(pool)) catalog[card.key] = { key: card.key, name: card.name, rarity: card.rarity };
+    for (const card of eligibleCards(pool)) catalog[card.key] = { key: card.key, setCode: card.setCode, name: card.name, rarity: card.rarity };
   }
   return catalog;
 }

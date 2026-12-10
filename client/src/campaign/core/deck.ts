@@ -1,15 +1,28 @@
-import { BASIC_LAND_NAMES, DECK_COPY_LIMIT, DECK_MIN_SIZE, MAX_DECK_NAME_LENGTH, SIDEBOARD_MAX_SIZE, SUGGESTED_LAND_COUNT } from "../config/campaignConfig";
+import {
+  BASIC_LAND_NAMES,
+  COPY_LIMIT_DEFAULT,
+  COPY_LIMIT_EXCEPTIONS,
+  DECK_FORMAT_RULES,
+  DEFAULT_DECK_FORMAT,
+  LAND_COUNT_BY_DECK_SIZE,
+  LAND_RATIO_OTHER_SIZES,
+  MAX_DECK_NAME_LENGTH,
+  SIDEBOARD_MAX_SIZE,
+} from "../config/campaignConfig";
 import { baseKey, foilKey } from "./cardKey";
 import type { Inventory } from "./inventory";
 import type { Rarity } from "./limitedPool";
 
 export type BasicLandName = (typeof BASIC_LAND_NAMES)[number];
 export type DeckZone = "main" | "side";
+export type DeckFormat = keyof typeof DECK_FORMAT_RULES;
 
 /** A campaign deck. Card maps use printing keys (`SET:number`), never foil keys. */
 export interface CampaignDeck {
   id: string;
   name: string;
+  /** Rules the deck is built under; decide size and edition limits. */
+  format: DeckFormat;
   main: Readonly<Record<string, number>>;
   side: Readonly<Record<string, number>>;
   /** Free basic lands added to the main deck; not part of the collection. */
@@ -19,6 +32,7 @@ export interface CampaignDeck {
 /** What the deck rules need to know about a printing. */
 export interface CatalogCard {
   key: string;
+  setCode: string;
   name: string;
   rarity: Rarity;
 }
@@ -30,7 +44,22 @@ export function emptyBasics(): Record<BasicLandName, number> {
 
 export function createDeck(id: string, rawName: string): CampaignDeck | null {
   const name = rawName.trim().replace(/\s+/g, " ").slice(0, MAX_DECK_NAME_LENGTH);
-  return name ? { id, name, main: {}, side: {}, basics: emptyBasics() } : null;
+  return name ? { id, name, format: DEFAULT_DECK_FORMAT, main: {}, side: {}, basics: emptyBasics() } : null;
+}
+
+/** Most copies of a card (by name) a deck may hold. */
+export function copyLimitFor(cardName: string): number {
+  return COPY_LIMIT_EXCEPTIONS[cardName] ?? COPY_LIMIT_DEFAULT;
+}
+
+/** Editions of the non-basic cards already in the deck (main + sideboard). */
+export function deckEditions(deck: CampaignDeck, catalog: CardCatalog): Set<string> {
+  const editions = new Set<string>();
+  for (const key of [...Object.keys(deck.main), ...Object.keys(deck.side)]) {
+    const card = catalog[key];
+    if (card) editions.add(card.setCode);
+  }
+  return editions;
 }
 
 /** Copies of a printing the player owns, foil and non-foil together. */
@@ -61,7 +90,7 @@ function copiesByName(deck: CampaignDeck, catalog: CardCatalog, name: string): n
   return total;
 }
 
-export type AddRefusal = "unknown-card" | "not-owned" | "copy-limit" | "sideboard-full";
+export type AddRefusal = "unknown-card" | "not-owned" | "copy-limit" | "sideboard-full" | "other-edition";
 export type AddResult = { ok: true; deck: CampaignDeck } | { ok: false; reason: AddRefusal };
 
 /** Adds one copy of a printing, refusing anything the deck rules or the collection do not allow. */
@@ -76,7 +105,12 @@ export function addCard(
   if (!card) return { ok: false, reason: "unknown-card" };
   const used = (deck.main[key] ?? 0) + (deck.side[key] ?? 0);
   if (used >= ownedCopies(inventory, key)) return { ok: false, reason: "not-owned" };
-  if (copiesByName(deck, catalog, card.name) >= DECK_COPY_LIMIT) return { ok: false, reason: "copy-limit" };
+  if (copiesByName(deck, catalog, card.name) >= copyLimitFor(card.name)) return { ok: false, reason: "copy-limit" };
+  // Limited: every card comes from one edition (the one the deck started with).
+  const editions = deckEditions(deck, catalog);
+  if (DECK_FORMAT_RULES[deck.format].sameEdition && editions.size > 0 && !editions.has(card.setCode)) {
+    return { ok: false, reason: "other-edition" };
+  }
   if (zone === "side" && sideSize(deck) >= SIDEBOARD_MAX_SIZE) return { ok: false, reason: "sideboard-full" };
   return { ok: true, deck: { ...deck, [zone]: { ...deck[zone], [key]: (deck[zone][key] ?? 0) + 1 } } };
 }
@@ -108,7 +142,8 @@ export type DeckIssue =
   | { kind: "not-owned"; key: string; owned: number; used: number }
   | { kind: "copy-limit"; name: string; copies: number }
   | { kind: "sideboard-too-big"; size: number }
-  | { kind: "too-few-cards"; size: number };
+  | { kind: "wrong-size"; size: number; expected: number }
+  | { kind: "mixed-editions"; editions: string[] };
 
 /** Everything that stops this deck from being played with this collection. Empty = playable. */
 export function deckIssues(deck: CampaignDeck, inventory: Inventory, catalog: CardCatalog): DeckIssue[] {
@@ -126,9 +161,12 @@ export function deckIssues(deck: CampaignDeck, inventory: Inventory, catalog: Ca
     if (used > owned) issues.push({ kind: "not-owned", key, owned, used });
     names.set(card.name, (names.get(card.name) ?? 0) + used);
   }
-  for (const [name, copies] of names) if (copies > DECK_COPY_LIMIT) issues.push({ kind: "copy-limit", name, copies });
+  for (const [name, copies] of names) if (copies > copyLimitFor(name)) issues.push({ kind: "copy-limit", name, copies });
+  const rules = DECK_FORMAT_RULES[deck.format];
+  const editions = deckEditions(deck, catalog);
+  if (rules.sameEdition && editions.size > 1) issues.push({ kind: "mixed-editions", editions: [...editions].sort() });
   if (sideSize(deck) > SIDEBOARD_MAX_SIZE) issues.push({ kind: "sideboard-too-big", size: sideSize(deck) });
-  if (mainSize(deck) < DECK_MIN_SIZE) issues.push({ kind: "too-few-cards", size: mainSize(deck) });
+  if (mainSize(deck) !== rules.deckSize) issues.push({ kind: "wrong-size", size: mainSize(deck), expected: rules.deckSize });
   return issues;
 }
 
@@ -160,18 +198,24 @@ export function colorWeights(manaCosts: readonly string[]): Record<BasicLandName
   return weights;
 }
 
+/** Lands to aim for in a deck of this size: 17 of 40, 24 of 60, otherwise 40%. */
+export function suggestedLandCount(deckSize: number): number {
+  return LAND_COUNT_BY_DECK_SIZE[deckSize] ?? Math.round(deckSize * LAND_RATIO_OTHER_SIZES);
+}
+
 /**
- * Basic lands to reach {@link SUGGESTED_LAND_COUNT} lands in total, split
- * across colors in proportion to colored mana symbols (largest remainder).
- * A colorless deck gets no basics.
+ * Basic lands to reach {@link suggestedLandCount} lands in total (non-basic
+ * lands already in the deck count toward it), split across colors in
+ * proportion to colored mana symbols (largest remainder) with at least one
+ * basic of every color the spells use. A colorless deck gets no basics.
  */
 export function suggestBasics(
   cards: readonly (DeckCardFacts & { copies: number })[],
-  target: number = SUGGESTED_LAND_COUNT,
+  deckSize: number = DECK_FORMAT_RULES[DEFAULT_DECK_FORMAT].deckSize,
 ): Record<BasicLandName, number> {
   const costs = cards.flatMap(({ manaCost, isLand, copies }) => (isLand ? [] : Array<string>(copies).fill(manaCost)));
   const lands = cards.reduce((t, c) => t + (c.isLand ? c.copies : 0), 0);
-  const total = Math.max(0, target - lands);
+  const total = Math.max(0, suggestedLandCount(deckSize) - lands);
   const weights = colorWeights(costs);
   const weightSum = BASIC_LAND_NAMES.reduce((t, n) => t + weights[n], 0);
   const result = emptyBasics();
@@ -186,5 +230,15 @@ export function suggestBasics(
   // Largest remainder; ties resolve in WUBRG order because the sort is stable.
   const byRemainder = [...shares].sort((a, b) => (b.exact % 1) - (a.exact % 1));
   for (const share of byRemainder.slice(0, total - assigned)) result[share.name] += 1;
+
+  // At least one basic of each color the deck uses, taken from the largest pile.
+  for (const { name } of shares) {
+    if (weights[name] === 0 || result[name] > 0) continue;
+    const donor = BASIC_LAND_NAMES.reduce((best, n) => (result[n] > result[best] ? n : best));
+    if (result[donor] > 1) {
+      result[donor] -= 1;
+      result[name] += 1;
+    }
+  }
   return result;
 }

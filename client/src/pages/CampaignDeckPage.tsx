@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router";
@@ -7,7 +7,7 @@ import { useAudioContext } from "../audio/useAudioContext";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
-import { BASIC_LAND_NAMES, DECK_MIN_SIZE, SIDEBOARD_MAX_SIZE } from "../campaign/config/campaignConfig";
+import { BASIC_LAND_NAMES, DECK_FORMAT_RULES, MAX_DECK_NAME_LENGTH, SIDEBOARD_MAX_SIZE } from "../campaign/config/campaignConfig";
 import { buildCatalog, ownedCards } from "../campaign/core/collection";
 import {
   addCard,
@@ -34,7 +34,7 @@ import { useLimitedPools } from "../campaign/useLimitedPools";
 const FIELD =
   "min-h-11 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30";
 
-/** Campaign deck editor: cards come only from the campaign's collection. */
+/** Campaign deck editor: cards come only from the campaign's collection; edits stay in a draft until saved. */
 export function CampaignDeckPage() {
   const { t } = useTranslation("campaign");
   const { id = "", deckId = "" } = useParams();
@@ -43,12 +43,20 @@ export function CampaignDeckPage() {
 
   const status = useCampaignStore((s) => s.status);
   const save = useCampaignStore((s) => s.saves.find((x) => x.id === id));
-  const deck = save?.decks.find((d) => d.id === deckId);
+  const stored = save?.decks.find((d) => d.id === deckId);
   const { pools, failed } = useLimitedPools();
   const [search, setSearch] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [facts, setFacts] = useState<CardFactsLookup | null | undefined>(undefined);
-  const [name, setName] = useState<string | null>(null);
+  const [draft, setDraftState] = useState<CampaignDeck | null>(null);
+  const [suggestion, setSuggestion] = useState<Record<BasicLandName, number> | null>(null);
+  // The latest draft, readable synchronously so quick repeated clicks stack up.
+  const draftRef = useRef<CampaignDeck | null>(null);
+
+  const setDraft = (next: CampaignDeck | null) => {
+    draftRef.current = next;
+    setDraftState(next);
+  };
 
   useEffect(() => {
     if (useCampaignStore.getState().status === "idle") void useCampaignStore.getState().hydrate();
@@ -63,6 +71,13 @@ export function CampaignDeckPage() {
     };
   }, []);
 
+  // Start the draft from the saved deck once it is available (and when switching decks).
+  useEffect(() => {
+    if (stored && draftRef.current?.id !== stored.id) setDraft(stored);
+  }, [stored]);
+
+  const deck = draft;
+  const dirty = deck !== null && stored !== undefined && JSON.stringify(deck) !== JSON.stringify(stored);
   const catalog = useMemo(() => (pools ? buildCatalog(pools) : null), [pools]);
   const owned = useMemo(() => (save && catalog ? ownedCards(save.inventory, catalog) : []), [save, catalog]);
   const issues = useMemo(
@@ -70,56 +85,45 @@ export function CampaignDeckPage() {
     [save, deck, catalog],
   );
 
-  // Handlers read the live store, not the render's snapshot, so quick repeated clicks stack up.
-  const live = () => {
-    const current = useCampaignStore.getState().saves.find((x) => x.id === id);
-    return { save: current, deck: current?.decks.find((d) => d.id === deckId) };
-  };
-  const commit = (next: CampaignDeck) => {
+  const edit = (next: CampaignDeck) => {
     setNotice(null);
-    void useCampaignStore.getState().saveDeck(id, next);
+    setSuggestion(null);
+    setDraft(next);
   };
-  const withLive = (edit: (deck: CampaignDeck) => CampaignDeck) => {
-    const { deck: currentDeck } = live();
-    if (currentDeck) commit(edit(currentDeck));
+  const withDraft = (change: (deck: CampaignDeck) => CampaignDeck) => {
+    if (draftRef.current) edit(change(draftRef.current));
   };
   const add = (zone: DeckZone, key: string) => {
-    const { save: current, deck: currentDeck } = live();
-    if (!current || !currentDeck || !catalog) return;
-    const result = addCard(currentDeck, zone, key, current.inventory, catalog);
-    if (result.ok) commit(result.deck);
+    const current = draftRef.current;
+    if (!current || !save || !catalog) return;
+    const result = addCard(current, zone, key, save.inventory, catalog);
+    if (result.ok) edit(result.deck);
     else setNotice(t(`deck.refusal.${result.reason satisfies AddRefusal}`));
   };
   const suggest = () => {
-    const { deck: currentDeck } = live();
-    if (!currentDeck || !catalog || !facts) return;
+    const current = draftRef.current;
+    if (!current || !catalog || !facts) return;
     const cards: (DeckCardFacts & { copies: number })[] = [];
-    for (const [key, copies] of Object.entries(currentDeck.main)) {
+    for (const [key, copies] of Object.entries(current.main)) {
       const card = catalog[key];
       const info = card ? facts(card.name) : null;
       if (info) cards.push({ ...info, copies });
     }
-    commit(setBasics(currentDeck, suggestBasics(cards)));
+    setSuggestion(suggestBasics(cards, DECK_FORMAT_RULES[current.format].deckSize));
   };
-  const changeBasic = (land: BasicLandName, delta: number) => {
-    const { deck: currentDeck } = live();
-    if (!currentDeck) return;
-    commit(setBasics(currentDeck, { ...currentDeck.basics, [land]: Math.max(0, currentDeck.basics[land] + delta) }));
-  };
-  const rename = () => {
-    const { deck: currentDeck } = live();
-    if (!currentDeck || name === null) return;
-    const trimmed = name.trim().replace(/\s+/g, " ");
-    if (trimmed && trimmed !== currentDeck.name) commit({ ...currentDeck, name: trimmed });
-    setName(null);
+  const saveDraft = async () => {
+    if (!draftRef.current) return;
+    const ok = await useCampaignStore.getState().saveDeck(id, draftRef.current);
+    setNotice(ok ? null : t("deck.saveError"));
   };
 
   const back = () => navigate(`/campaign/${id}`);
-  const missing = status === "ready" && (!save || !deck);
+  const missing = status === "ready" && (!save || !stored);
   const visible = owned.filter((c) => c.name.toLowerCase().includes(search.trim().toLowerCase()));
   const nameOf = (key: string) => catalog?.[key]?.name ?? key;
   const sortedKeys = (zone: Readonly<Record<string, number>>) =>
     Object.keys(zone).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  const deckSize = deck ? DECK_FORMAT_RULES[deck.format].deckSize : 0;
 
   return (
     <div className="menu-scene relative flex min-h-screen flex-col overflow-hidden">
@@ -151,18 +155,35 @@ export function CampaignDeckPage() {
                   <label className="flex min-w-48 flex-1 flex-col gap-1.5 text-sm text-white/70">
                     {t("deck.name")}
                     <input
-                      value={name ?? deck.name}
-                      onChange={(e) => setName(e.target.value)}
-                      onBlur={rename}
-                      maxLength={40}
+                      value={deck.name}
+                      onChange={(e) => withDraft((d) => ({ ...d, name: e.target.value.slice(0, MAX_DECK_NAME_LENGTH) }))}
                       className={FIELD}
                     />
                   </label>
                   <p className="text-sm text-white/80">
-                    {t("deck.mainCount", { count: mainSize(deck), min: DECK_MIN_SIZE })} ·{" "}
+                    {t("deck.mainCount", { count: mainSize(deck), size: deckSize })} ·{" "}
                     {t("deck.sideCount", { count: sideSize(deck), max: SIDEBOARD_MAX_SIZE })}
                   </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void saveDraft()}
+                      disabled={!dirty || deck.name.trim() === ""}
+                      className={menuButtonClass({ tone: "emerald", size: "sm", disabled: !dirty || deck.name.trim() === "" })}
+                    >
+                      {t("deck.save")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => stored && edit(stored)}
+                      disabled={!dirty}
+                      className={menuButtonClass({ tone: "slate", size: "sm", disabled: !dirty })}
+                    >
+                      {t("deck.discard")}
+                    </button>
+                  </div>
                 </div>
+                {dirty && <p className="mt-2 text-xs text-white/55">{t("deck.unsaved")}</p>}
                 {issues.length > 0 && (
                   <ul className="mt-3 list-disc pl-5 text-xs text-amber-200" aria-label={t("deck.issuesLabel")}>
                     {issues.map((issue, i) => (
@@ -219,8 +240,8 @@ export function CampaignDeckPage() {
                     deck={deck}
                     keys={sortedKeys(deck.main)}
                     nameOf={nameOf}
-                    onRemove={(key) => withLive((d) => removeCard(d, "main", key))}
-                    onMove={(key) => withLive((d) => moveCard(d, "main", "side", key))}
+                    onRemove={(key) => withDraft((d) => removeCard(d, "main", key))}
+                    onMove={(key) => withDraft((d) => moveCard(d, "main", "side", key))}
                   />
                   <MenuPanel>
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -237,16 +258,36 @@ export function CampaignDeckPage() {
                         {t("deck.suggest")}
                       </button>
                     </div>
+                    {suggestion && (
+                      <div className="mb-3 rounded-[9px] border border-cyan-300/20 bg-cyan-950/30 p-3 text-sm text-cyan-50">
+                        <p className="mb-1 font-medium">{t("deck.suggestSummary")}</p>
+                        <ul className="mb-2 grid gap-x-4 sm:grid-cols-2">
+                          {BASIC_LAND_NAMES.map((land) => (
+                            <li key={land}>
+                              {t(`deck.land.${land}`)}: {deck.basics[land]} → {suggestion[land]}
+                            </li>
+                          ))}
+                        </ul>
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => withDraft((d) => setBasics(d, suggestion))} className={menuButtonClass({ tone: "cyan", size: "xs" })}>
+                            {t("deck.suggestApply")}
+                          </button>
+                          <button type="button" onClick={() => setSuggestion(null)} className={menuButtonClass({ tone: "slate", size: "xs" })}>
+                            {t("deck.suggestCancel")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     <ul className="grid gap-2 sm:grid-cols-2">
                       {BASIC_LAND_NAMES.map((land) => (
                         <li key={land} className="flex items-center justify-between gap-2 text-sm text-white">
                           <span>{t(`deck.land.${land}`)}</span>
                           <span className="flex items-center gap-2">
-                            <button type="button" aria-label={t("deck.lessOf", { name: t(`deck.land.${land}`) })} onClick={() => changeBasic(land, -1)} className={menuButtonClass({ tone: "slate", size: "xs" })}>
+                            <button type="button" aria-label={t("deck.lessOf", { name: t(`deck.land.${land}`) })} onClick={() => withDraft((d) => setBasics(d, { ...d.basics, [land]: Math.max(0, d.basics[land] - 1) }))} className={menuButtonClass({ tone: "slate", size: "xs" })}>
                               −
                             </button>
                             <span className="w-6 text-center">{deck.basics[land]}</span>
-                            <button type="button" aria-label={t("deck.moreOf", { name: t(`deck.land.${land}`) })} onClick={() => changeBasic(land, 1)} className={menuButtonClass({ tone: "slate", size: "xs" })}>
+                            <button type="button" aria-label={t("deck.moreOf", { name: t(`deck.land.${land}`) })} onClick={() => withDraft((d) => setBasics(d, { ...d.basics, [land]: d.basics[land] + 1 }))} className={menuButtonClass({ tone: "slate", size: "xs" })}>
                               +
                             </button>
                           </span>
@@ -260,8 +301,8 @@ export function CampaignDeckPage() {
                     deck={deck}
                     keys={sortedKeys(deck.side)}
                     nameOf={nameOf}
-                    onRemove={(key) => withLive((d) => removeCard(d, "side", key))}
-                    onMove={(key) => withLive((d) => moveCard(d, "side", "main", key))}
+                    onRemove={(key) => withDraft((d) => removeCard(d, "side", key))}
+                    onMove={(key) => withDraft((d) => moveCard(d, "side", "main", key))}
                   />
                 </div>
               </div>
@@ -330,7 +371,9 @@ function describeIssue(
       return t("deck.issue.copyLimit", { name: issue.name, count: issue.copies });
     case "sideboard-too-big":
       return t("deck.issue.sideboardTooBig", { count: issue.size, max: SIDEBOARD_MAX_SIZE });
-    case "too-few-cards":
-      return t("deck.issue.tooFew", { count: issue.size, min: DECK_MIN_SIZE });
+    case "wrong-size":
+      return t("deck.issue.wrongSize", { count: issue.size, size: issue.expected });
+    case "mixed-editions":
+      return t("deck.issue.mixedEditions", { editions: issue.editions.join(", ") });
   }
 }

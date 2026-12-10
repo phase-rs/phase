@@ -38,9 +38,10 @@ describe("campaign save", () => {
     ["seed too large", { ...make(), seed: 2 ** 32 }],
     ["missing inventory", { ...make(), inventory: undefined }],
     ["decks not an array", { ...make(), decks: {} }],
-    ["deck with foil key", { ...make(), decks: [{ id: "d", name: "D", main: { "A:1:foil": 1 }, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } }] }],
-    ["deck missing basics", { ...make(), decks: [{ id: "d", name: "D", main: {}, side: {} }] }],
-    ["duplicate deck ids", { ...make(), decks: [1, 2].map(() => ({ id: "d", name: "D", main: {}, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } })) }],
+    ["deck with foil key", { ...make(), decks: [{ id: "d", name: "D", format: "limited", main: { "A:1:foil": 1 }, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } }] }],
+    ["deck with unknown format", { ...make(), decks: [{ id: "d", name: "D", format: "brawl", main: {}, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } }] }],
+    ["deck missing basics", { ...make(), decks: [{ id: "d", name: "D", format: "limited", main: {}, side: {} }] }],
+    ["duplicate deck ids", { ...make(), decks: [1, 2].map(() => ({ id: "d", name: "D", format: "limited", main: {}, side: {}, basics: { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 } })) }],
     ["negative copies", { ...make(), inventory: { "A:1": -1 } }],
   ])("rejects an invalid save (%s)", (_label, value) => {
     expect(() => assertValidSave(value)).toThrow(CampaignImportError);
@@ -48,10 +49,18 @@ describe("campaign save", () => {
 });
 
 describe("campaign migrations", () => {
-  it("upgrades a v2 save to v3 with an empty deck list", () => {
+  it("upgrades a v2 save to the current version with an empty deck list", () => {
     const { decks: _decks, ...v2 } = { ...make(), schemaVersion: 2 };
     const out = migrateSave(v2);
     expect(out.decks).toEqual([]);
+    expect(() => assertValidSave(out)).not.toThrow();
+  });
+
+  it("gives decks of a v3 save the Limited format", () => {
+    const basics = { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 };
+    const v3 = { ...make(), schemaVersion: 3, decks: [{ id: "d", name: "D", main: { "A:1": 1 }, side: {}, basics }] };
+    const out = migrateSave(v3);
+    expect((out.decks as { format: string }[])[0].format).toBe("limited");
     expect(() => assertValidSave(out)).not.toThrow();
   });
 
