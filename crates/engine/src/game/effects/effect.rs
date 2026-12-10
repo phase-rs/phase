@@ -329,13 +329,14 @@ fn install_transient(
                 .map(|occurrence| occurrence.caster),
         );
     }
-    // CR 400.7 + CR 611.2c: a rule effect on a specific object applies to
-    // the recipient as it was when the effect resolved; a blinked or otherwise
-    // re-created object is a new object it no longer reaches.
+    // CR 400.7 + CR 611.2c: These object rules and keyword removals apply to
+    // the recipient's incarnation at resolution, including when the
+    // recipient was selected as part of a battlefield-wide effect.
     let affected_recipient = match &affected {
         TargetFilter::SpecificObject { id }
             if modifications.iter().any(|modification| {
                 is_live_object_rule_effect(modification)
+                    || matches!(modification, ContinuousModification::RemoveKeyword { .. })
                     || crate::game::layers::transient_relative_blocker_filter(modification)
                         .is_some()
             }) =>
