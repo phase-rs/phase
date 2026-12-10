@@ -11134,7 +11134,7 @@ fn parse_villainous_choice_chooser_prefix(input: &str) -> OracleResult<'_, Playe
 
 fn parse_life_lost_villainous_choice_chooser(input: &str) -> OracleResult<'_, PlayerFilter> {
     let (input, relation) = alt((
-        value(PlayerRelation::Opponent, tag("each other player who lost ")),
+        value(PlayerRelation::All, tag("each other player who lost ")),
         value(PlayerRelation::Opponent, tag("each opponent who lost ")),
         value(PlayerRelation::All, tag("each player who lost ")),
         value(PlayerRelation::Opponent, tag("who lost ")),
