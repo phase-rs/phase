@@ -10336,7 +10336,6 @@ mod fifo_scheduler {
         Ok(staged)
     }
 
-    /// The reply to a seat command answered from its seat's committed stream.
     /// The reply to a seat command's key from its answer, stamped with the
     /// clock reading taken now, when the reply is sent: a receipt's answer is
     /// never stamped with the time its result was saved.
@@ -38851,9 +38850,9 @@ mod issue_4548_full_create_tests {
     /// Every way a seat's match game can refuse its attachment answers the
     /// committed reattach with its grant and the outcome of the command it
     /// asked about, then sends the match's refusal on its own; the seat's next
-    /// command under that grant is applied. Branches: a seat whose Full return
-    /// is refused, a game that is over, a lifetime retired in storage, and a
-    /// game no longer resident.
+    /// command under that grant passes its stream and reaches core's own
+    /// check. Branches: a seat whose Full return is refused, a game that is
+    /// over, a lifetime retired in storage, and a game no longer resident.
     #[tokio::test]
     async fn every_full_attachment_refusal_still_answers_the_reattach_with_its_grant() {
         let (url, server, _dir, app) = spawn_fifo_server().await;
@@ -38952,7 +38951,8 @@ mod issue_4548_full_create_tests {
                 Some(generation),
                 saved_generation(pod.seats[first].seat).await
             );
-            // The next command under the grant is applied.
+            // The next command under the grant passes the seat's stream: core
+            // refuses a deck submission mid-match, never as a closed stream.
             let next = keyed(&code, basic_deck(pod.seats[first].seat), generation, 900);
             let answered = exchange(&mut sock, &next).await;
             assert!(
