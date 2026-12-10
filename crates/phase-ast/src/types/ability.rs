@@ -16777,6 +16777,12 @@ pub enum PlayerRelation {
     Opponent,
     /// All players in the game.
     All,
+    /// CR 102.3: every player except the ability's controller — teammates
+    /// included in team games, opponents included. Used by "each other player"
+    /// scopes that must also carry a nested attribute (e.g. "each other player
+    /// who lost N or more life"), which `PlayerFilter::AllExcept` alone cannot
+    /// express because it has no attribute slot.
+    AllExceptController,
 }
 
 fn player_relation_all() -> PlayerRelation {

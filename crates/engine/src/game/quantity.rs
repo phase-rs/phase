@@ -11145,6 +11145,13 @@ pub(crate) fn opponent_dealt_damage_matches(
                 return false;
             }
         }
+        // CR 102.3: every player except the controller is eligible;
+        // teammates are included, unlike Opponent.
+        crate::types::ability::PlayerRelation::AllExceptController => {
+            if player == controller {
+                return false;
+            }
+        }
     }
     let ctx = FilterContext::from_source_with_controller(ability_source_id, controller)
         .for_quantity_population();

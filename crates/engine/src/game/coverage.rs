@@ -2475,6 +2475,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "opponent",
                 PlayerRelation::All => "player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             format!(
                 "# of {} controlled by {population} with {func}",
@@ -2527,6 +2528,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             let mut rendered = format!("{who} who was dealt {kind_text}");
             if let Some(source) = source.as_deref() {
@@ -2568,6 +2570,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             return format!("{who} other than {}", fmt_player_filter(exclude));
         }
@@ -2589,6 +2592,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             return format!("{who} who performed {action:?} this way");
         }
@@ -2627,6 +2631,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             // Render the nested population. Dropping it made "a player who
             // controls eight or more LANDS" (Owlbear Cub) and "... artifacts"
@@ -2649,6 +2654,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             return format!("{who} whose {attr:?} {comparator:?} {value:?}");
         }
@@ -2664,6 +2670,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 PlayerRelation::Controller => "you",
                 PlayerRelation::Opponent => "each opponent",
                 PlayerRelation::All => "each player",
+                PlayerRelation::AllExceptController => "each other player",
             };
             let verb = match possession {
                 PossessionAxis::Controller => "controlled",

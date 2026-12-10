@@ -7807,6 +7807,10 @@ fn strip_each_player_subject_with_discard_antecedent(
                     PlayerFilter::HighestSpeed,
                     tag("each player with the highest speed among players "),
                 ),
+                // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+                // other players on their team, and opponents are all players not on their
+                // team. "each other player" = every player except the controller, so it is
+                // teammate-inclusive in team games — unlike "each opponent" (Opponent).
                 value(
                     PlayerFilter::AllExcept {
                         exclude: Box::new(PlayerFilter::Controller),
@@ -9154,6 +9158,10 @@ fn parse_damage_each_player_scope_with_remainder(
                     tag("other foe"),
                 )),
             ),
+            // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+            // other players on their team, and opponents are all players not on their
+            // team. "each other player" = every player except the controller, so it is
+            // teammate-inclusive in team games — unlike "each opponent" (Opponent).
             value(
                 PlayerFilter::AllExcept {
                     exclude: Box::new(PlayerFilter::Controller),

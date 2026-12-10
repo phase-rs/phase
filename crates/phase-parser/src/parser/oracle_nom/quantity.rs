@@ -251,6 +251,12 @@ pub(in crate::parser) fn player_property_leader_filter(
                     aggregate: AggregateFunction::Max,
                     exclude: None,
                 },
+                // CR 102.3: "each other player" is every player except the
+                // controller, teammate-inclusive in team games.
+                PlayerRelation::AllExceptController => PlayerScope::AllPlayers {
+                    aggregate: AggregateFunction::Max,
+                    exclude: None,
+                },
                 PlayerRelation::Opponent => PlayerScope::Opponent {
                     aggregate: AggregateFunction::Max,
                 },
@@ -5003,7 +5009,7 @@ fn parse_for_each_life_change_players(input: &str) -> OracleResult<'_, QuantityR
         // The population axis above yields only Opponent or All; a Controller
         // population has no "for each player" reading and is not constructible
         // here. Fail closed rather than fabricate a filter.
-        (PlayerRelation::Controller, _) => {
+        (PlayerRelation::Controller, _) | (PlayerRelation::AllExceptController, _) => {
             return Err(oracle_err(input));
         }
     };

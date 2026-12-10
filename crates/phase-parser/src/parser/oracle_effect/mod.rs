@@ -11133,8 +11133,16 @@ fn parse_villainous_choice_chooser_prefix(input: &str) -> OracleResult<'_, Playe
 }
 
 fn parse_life_lost_villainous_choice_chooser(input: &str) -> OracleResult<'_, PlayerFilter> {
+    // CR 102.3: "each other player" is every player except the controller,
+    // teammate-inclusive in team games. AllExceptController expresses that
+    // scope while the PlayerAttribute carrier keeps the nested life-lost
+    // attribute; PlayerRelation::All would wrongly admit the controller and
+    // PlayerRelation::Opponent would wrongly exclude teammates.
     let (input, relation) = alt((
-        value(PlayerRelation::All, tag("each other player who lost ")),
+        value(
+            PlayerRelation::AllExceptController,
+            tag("each other player who lost "),
+        ),
         value(PlayerRelation::Opponent, tag("each opponent who lost ")),
         value(PlayerRelation::All, tag("each player who lost ")),
         value(PlayerRelation::Opponent, tag("who lost ")),
