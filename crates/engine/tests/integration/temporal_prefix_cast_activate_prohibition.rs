@@ -470,7 +470,8 @@ fn v3_yuriko_and_hand_to_hand_exempt_mana_abilities_during_combat() {
             assert!(
                 runner
                     .act(GameAction::TapLandForMana {
-                        selection: forest_sel
+                        selection: forest_sel,
+                        payment_mode: CastPaymentMode::Auto,
                     })
                     .is_ok(),
                 "CR 605.1a: Forest mana ability must succeed during combat (yuriko={use_yuriko}, player={player:?})"
@@ -900,7 +901,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(
             runner
                 .act(GameAction::TapLandForMana {
-                    selection: synod_selection.clone()
+                    selection: synod_selection.clone(),
+                    payment_mode: CastPaymentMode::Auto,
                 })
                 .is_err(),
             "Artifact Land Seat of the Synod must be rejected by TapLandForMana under Grand Abolisher / Myrel"
@@ -914,7 +916,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(
             runner
                 .act(GameAction::TapLandForMana {
-                    selection: forest_sel
+                    selection: forest_sel,
+                    payment_mode: CastPaymentMode::Auto,
                 })
                 .is_ok(),
             "non-artifact Land Forest must remain activatable under Grand Abolisher / Myrel"
@@ -938,7 +941,8 @@ fn v5_grand_abolisher_and_myrel_block_opponents_during_your_turn_and_follow_cont
         assert!(runner.act(activate_action(p1_elves, 0)).is_ok());
         assert!(runner
             .act(GameAction::TapLandForMana {
-                selection: synod_selection
+                selection: synod_selection,
+                payment_mode: CastPaymentMode::Auto,
             })
             .is_ok());
         assert!(runner.act(activate_action(p1_greed, 0)).is_ok());
@@ -1156,7 +1160,8 @@ fn v7_multi_authority_attribution_yuriko_and_grand_abolisher_together() {
         find_mana_selection(&runner, P1, p1_forest).expect("P1's Forest must remain activatable");
     assert!(runner
         .act(GameAction::TapLandForMana {
-            selection: forest_sel
+            selection: forest_sel,
+            payment_mode: CastPaymentMode::Auto,
         })
         .is_ok());
 
