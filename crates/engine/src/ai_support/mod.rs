@@ -2545,8 +2545,8 @@ pub fn flat_priority_actions_with_probe(
 /// and hands both to `finish`. Every public entry point ([`legal_actions`],
 /// [`legal_actions_with_costs`], [`legal_actions_full`]) is a finisher over
 /// this function, so their flat lists cannot drift. `finish` is a function
-/// pointer, not a closure, so a finisher cannot capture and read the
-/// unprepared state.
+/// pointer (only a non-capturing closure coerces to it), not an `impl FnOnce`,
+/// so a finisher cannot capture and read the unprepared state.
 fn with_flat_legal_actions<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
@@ -2663,8 +2663,9 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
     })
 }
 
-/// The engine-effective display cost of every spell the priority holder (or,
-/// on a shared turn, each teammate) could cast, keyed by object. Empty outside
+/// The engine-effective display cost of every spell in a castable zone that the
+/// priority holder (or, on a shared turn, each teammate) is permitted to cast,
+/// whether or not it is castable or affordable right now, keyed by object. Empty outside
 /// `WaitingFor::Priority`. Reads the state prepared by
 /// `with_flat_legal_actions`.
 fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
