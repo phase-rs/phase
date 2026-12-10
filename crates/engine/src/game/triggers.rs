@@ -528,6 +528,20 @@ pub struct PendingTriggerContext {
     /// (`legacy_unmarked_placement_queue` reads that).
     #[serde(default)]
     pub(crate) placement_process: TriggerPlacementProcess,
+    /// CR 603.2d + CR 603.2: the trigger's constraint (e.g., MaxTimesPerTurn)
+    /// for limit checking when trigger doubling creates additional firings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraint: Option<TriggerConstraint>,
+    /// CR 603.2 + CR 113.2c: the ledger key for recording this trigger's
+    /// firings. Used by doubling to increment the fire count for capped triggers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_ref: Option<TriggerDefinitionRef>,
+    /// The trigger definition index on its source object.
+    #[serde(default)]
+    pub trig_idx: usize,
+    /// Whether this trigger fires once per batch (CR 603.2c).
+    #[serde(default)]
+    pub batched: bool,
 }
 
 fn trigger_firing_is_unknown(firing: &TriggerFiring) -> bool {
@@ -573,6 +587,10 @@ impl PendingTriggerContext {
             firing,
             causes: Vec::new(),
             placement_process: TriggerPlacementProcess::Fresh,
+            constraint: None,
+            ledger_ref: None,
+            trig_idx: 0,
+            batched: false,
         }
     }
 
@@ -607,6 +625,10 @@ impl PendingTriggerContext {
             firing,
             causes,
             placement_process: TriggerPlacementProcess::Fresh,
+            constraint: None,
+            ledger_ref: None,
+            trig_idx: 0,
+            batched: true,
         }
     }
 
@@ -625,6 +647,10 @@ impl PendingTriggerContext {
             firing: identity.firing(),
             causes,
             placement_process: TriggerPlacementProcess::Fresh,
+            constraint: None,
+            ledger_ref: None,
+            trig_idx: 0,
+            batched: false,
         }
     }
 
@@ -7967,11 +7993,16 @@ fn collect_logical_zone_trigger_settlement_for(
                     matched.ledger_ref.as_ref(),
                     &occurrence.event,
                 );
-                pending.push(PendingTriggerContext::batched(
+                let mut trigger_context = PendingTriggerContext::batched(
                     matched.pending,
                     matched.trigger_events,
                     matched.causes,
-                ));
+                );
+                trigger_context.constraint = matched.constraint.clone();
+                trigger_context.ledger_ref = matched.ledger_ref.clone();
+                trigger_context.trig_idx = matched.trig_idx;
+                trigger_context.batched = matched.batched;
+                pending.push(trigger_context);
             }
         }
     }
@@ -8156,8 +8187,15 @@ fn collect_latched_batched_zone_triggers(
             first_event,
         );
         record_matched_batched_zone_change_replay(state, &matched);
-        let trigger_context =
-            PendingTriggerContext::batched(matched.pending, matched.trigger_events, matched.causes);
+        let mut trigger_context = PendingTriggerContext::batched(
+            matched.pending,
+            matched.trigger_events,
+            matched.causes,
+        );
+        trigger_context.constraint = matched.constraint.clone();
+        trigger_context.ledger_ref = matched.ledger_ref.clone();
+        trigger_context.trig_idx = matched.trig_idx;
+        trigger_context.batched = matched.batched;
         if !drop_auto_inert_noop_trigger(state, &trigger_context) {
             pending.push(trigger_context);
         }
@@ -8594,11 +8632,15 @@ fn collect_pending_triggers_with_collection(
                     batched_this_pass.insert((obj_id, matched.trig_idx));
                 }
                 registered_this_event.insert((obj_id, matched.trig_idx));
-                let trigger_context = PendingTriggerContext::batched(
+                let mut trigger_context = PendingTriggerContext::batched(
                     matched.pending,
                     matched.trigger_events,
                     matched.causes,
                 );
+                trigger_context.constraint = matched.constraint.clone();
+                trigger_context.ledger_ref = matched.ledger_ref.clone();
+                trigger_context.trig_idx = matched.trig_idx;
+                trigger_context.batched = matched.batched;
                 if drop_auto_inert_noop_trigger(state, &trigger_context) {
                     continue;
                 }
@@ -9134,11 +9176,16 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
                     registered_this_event.insert((*moved_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
+                    let mut trigger_context = PendingTriggerContext::batched(
                         matched.pending,
                         matched.trigger_events,
                         matched.causes,
-                    ));
+                    );
+                    trigger_context.constraint = matched.constraint.clone();
+                    trigger_context.ledger_ref = matched.ledger_ref.clone();
+                    trigger_context.trig_idx = matched.trig_idx;
+                    trigger_context.batched = matched.batched;
+                    pending.push(trigger_context);
                 }
             }
         }
@@ -9188,11 +9235,16 @@ fn collect_pending_triggers_with_collection(
                     if matched.batched {
                         batched_this_pass.insert((*moved_id, matched.trig_idx));
                     }
-                    pending.push(PendingTriggerContext::batched(
+                    let mut trigger_context = PendingTriggerContext::batched(
                         matched.pending,
                         matched.trigger_events,
                         matched.causes,
-                    ));
+                    );
+                    trigger_context.constraint = matched.constraint.clone();
+                    trigger_context.ledger_ref = matched.ledger_ref.clone();
+                    trigger_context.trig_idx = matched.trig_idx;
+                    trigger_context.batched = matched.batched;
+                    pending.push(trigger_context);
                 }
             }
         }
@@ -9249,11 +9301,16 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((*sacrificed_id, matched.trig_idx));
                         }
                         registered_this_event.insert((*sacrificed_id, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
+                        let mut trigger_context = PendingTriggerContext::batched(
                             matched.pending,
                             matched.trigger_events,
                             matched.causes,
-                        ));
+                        );
+                        trigger_context.constraint = matched.constraint.clone();
+                        trigger_context.ledger_ref = matched.ledger_ref.clone();
+                        trigger_context.trig_idx = matched.trig_idx;
+                        trigger_context.batched = matched.batched;
+                        pending.push(trigger_context);
                     }
                 }
             }
@@ -9329,11 +9386,16 @@ fn collect_pending_triggers_with_collection(
                             batched_this_pass.insert((*exploiter, matched.trig_idx));
                         }
                         registered_this_event.insert((*exploiter, matched.trig_idx));
-                        pending.push(PendingTriggerContext::batched(
+                        let mut trigger_context = PendingTriggerContext::batched(
                             matched.pending,
                             matched.trigger_events,
                             matched.causes,
-                        ));
+                        );
+                        trigger_context.constraint = matched.constraint.clone();
+                        trigger_context.ledger_ref = matched.ledger_ref.clone();
+                        trigger_context.trig_idx = matched.trig_idx;
+                        trigger_context.batched = matched.batched;
+                        pending.push(trigger_context);
                     }
                 }
                 super::zones::BattlefieldResidency::DepartedCeased => {
@@ -9536,11 +9598,16 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((observer_id, matched.trig_idx));
                     }
                     registered_this_event.insert((observer_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
+                    let mut trigger_context = PendingTriggerContext::batched(
                         matched.pending,
                         matched.trigger_events,
                         matched.causes,
-                    ));
+                    );
+                    trigger_context.constraint = matched.constraint.clone();
+                    trigger_context.ledger_ref = matched.ledger_ref.clone();
+                    trigger_context.trig_idx = matched.trig_idx;
+                    trigger_context.batched = matched.batched;
+                    pending.push(trigger_context);
                 }
             }
         }
@@ -9601,11 +9668,16 @@ fn collect_pending_triggers_with_collection(
                         batched_this_pass.insert((obj_id, matched.trig_idx));
                     }
                     registered_this_event.insert((obj_id, matched.trig_idx));
-                    pending.push(PendingTriggerContext::batched(
+                    let mut trigger_context = PendingTriggerContext::batched(
                         matched.pending,
                         matched.trigger_events,
                         matched.causes,
-                    ));
+                    );
+                    trigger_context.constraint = matched.constraint.clone();
+                    trigger_context.ledger_ref = matched.ledger_ref.clone();
+                    trigger_context.trig_idx = matched.trig_idx;
+                    trigger_context.batched = matched.batched;
+                    pending.push(trigger_context);
                 }
             }
         }
@@ -10641,7 +10713,7 @@ fn collect_pending_triggers_with_collection(
             })
         })
         .collect();
-    apply_trigger_doubling(observation.read(state), &mut pending);
+    apply_trigger_doubling(state, &mut pending, Some(session));
     for index in inline_resolved_mana.into_iter().rev() {
         pending.remove(index);
     }
@@ -15950,8 +16022,9 @@ pub(crate) fn dispatch_synthetic_trigger(
 ) -> bool {
     let mut pending = vec![PendingTriggerContext::single(trigger)];
     // CR 603.2d: Synthetic dungeon room triggers (CR 309.4c) must pass through
-    // the same doubling pipeline as event-collected triggers.
-    apply_trigger_doubling(state, &mut pending);
+    // the same doubling pipeline as event-collected triggers. No session available
+    // here, so doubled firings use the fallback direct ledger path.
+    apply_trigger_doubling(state, &mut pending, None);
     let mut iter = pending.into_iter();
     while let Some(trigger_context) = iter.next() {
         if dispatch_pending_trigger_context_with_origin(state, trigger_context, events_out).paused()
@@ -18629,26 +18702,178 @@ fn doubler_applies(
         })
 }
 
+/// CR 603.2d + CR 603.2: Check if a doubled trigger's constraint allows
+/// another firing. Mirrors `matched_trigger_constraint_allows_admission` but
+/// operates on a `PendingTriggerContext` which carries the constraint and
+/// ledger_ref from the original admission.
+fn doubled_trigger_constraint_allows_admission(
+    state: &GameState,
+    trigger_context: &PendingTriggerContext,
+) -> bool {
+    use crate::types::ability::TriggerConstraint;
+
+    match trigger_context.constraint.as_ref() {
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }) => trigger_context
+            .ledger_ref
+            .as_ref()
+            .is_none_or(|key| !state.triggers_fired_this_turn.contains(key)),
+        Some(TriggerConstraint::OncePerGame) => trigger_context
+            .ledger_ref
+            .as_ref()
+            .is_none_or(|key| !state.triggers_fired_this_game.contains(key)),
+        Some(TriggerConstraint::OncePerOpponentPerTurn) => {
+            // Doubled triggers don't have an associated life-loss event, so
+            // conservatively deny admission for this constraint type.
+            // (Roaming Throne / Panharmonicon don't apply to this constraint class.)
+            false
+        }
+        Some(TriggerConstraint::MaxTimesPerTurn { max }) => {
+            trigger_context.ledger_ref.as_ref().is_none_or(|key| {
+                state
+                    .trigger_fire_counts_this_turn
+                    .get(key)
+                    .copied()
+                    .unwrap_or(0)
+                    < *max
+            })
+        }
+        // CR 603.2h: admission records nothing, so an earlier sibling candidate
+        // cannot change its truth. These constraints are checked at fire time.
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::IndicatedAction,
+        })
+        | Some(
+            TriggerConstraint::OnlyDuringYourTurn
+            | TriggerConstraint::OnlyDuringOpponentsTurn
+            | TriggerConstraint::OnlyDuringYourMainPhase
+            | TriggerConstraint::NthSpellThisTurn { .. }
+            | TriggerConstraint::NthDrawThisTurn { .. }
+            | TriggerConstraint::EventSourceControlledBy { .. }
+            | TriggerConstraint::AtClassLevel { .. },
+        )
+        | None => true,
+    }
+}
+
+/// CR 603.2d + CR 603.2: Record a doubled trigger's firing in the ledger.
+/// Mirrors the relevant arms of `record_trigger_fired_with_ref`.
+fn record_doubled_trigger_fired(
+    state: &mut GameState,
+    trigger_context: &PendingTriggerContext,
+) {
+    use crate::types::ability::TriggerConstraint;
+    use crate::types::resolved_commands::ResolvedTriggerLedgerEdit;
+
+    let Some(constraint) = trigger_context.constraint.as_ref() else {
+        return;
+    };
+    let Some(key) = trigger_context.ledger_ref.as_ref() else {
+        return;
+    };
+
+    match constraint {
+        TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        } => {
+            crate::game::ledger::record_trigger_fired(
+                state,
+                key.clone(),
+                ResolvedTriggerLedgerEdit::OncePerTurn,
+            )
+            .expect("once-per-turn trigger must have a valid ledger prefix");
+        }
+        TriggerConstraint::OncePerGame => {
+            crate::game::ledger::record_trigger_fired(
+                state,
+                key.clone(),
+                ResolvedTriggerLedgerEdit::OncePerGame,
+            )
+            .expect("once-per-game trigger must have a valid ledger prefix");
+        }
+        TriggerConstraint::MaxTimesPerTurn { max } => {
+            let expected_old = state
+                .trigger_fire_counts_this_turn
+                .get(key)
+                .copied()
+                .unwrap_or(0);
+            crate::game::ledger::record_trigger_fired(
+                state,
+                key.clone(),
+                ResolvedTriggerLedgerEdit::MaxTimesPerTurn { expected_old },
+            )
+            .expect("max-times trigger must have a valid ledger prefix");
+        }
+        TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::IndicatedAction,
+        }
+        | TriggerConstraint::OncePerOpponentPerTurn
+        | TriggerConstraint::OnlyDuringYourTurn
+        | TriggerConstraint::OnlyDuringOpponentsTurn
+        | TriggerConstraint::OnlyDuringYourMainPhase
+        | TriggerConstraint::NthSpellThisTurn { .. }
+        | TriggerConstraint::NthDrawThisTurn { .. }
+        | TriggerConstraint::EventSourceControlledBy { .. }
+        | TriggerConstraint::AtClassLevel { .. } => {
+            // No tracking needed or not applicable for doubled triggers.
+        }
+    }
+}
+
 /// CR 603.2d: Apply trigger doubling from `StaticMode::DoubleTriggers`
 /// static abilities. Scans battlefield for permanents with a DoubleTriggers
 /// static, then clones matching pending triggers an additional time. The
 /// `TriggerCause` predicate restricts which spawning events qualify
 /// (Panharmonicon: ETB; Isshin: creature attacking; Any: unrestricted).
-fn apply_trigger_doubling(state: &GameState, pending: &mut Vec<PendingTriggerContext>) {
+/// CR 603.2d + CR 603.2: Additional firings from doubling must respect
+/// per-turn/per-game limits (MaxTimesPerTurn, OncePerTurn, OncePerGame).
+/// Convert a `PendingTriggerContext` into a `MatchedTrigger` for the purpose of
+/// admitting a doubled trigger firing through the session's `record_match`.
+/// The doubled firing shares the same ledger key and constraint as the original.
+fn matched_trigger_from_doubled_context(
+    trigger_context: &PendingTriggerContext,
+    _event: &GameEvent,
+) -> MatchedTrigger {
+    MatchedTrigger {
+        trig_idx: trigger_context.trig_idx,
+        definition_ref: None, // Only used for batched zone-change triggers; doubled non-zone triggers don't need it.
+        ledger_ref: trigger_context.ledger_ref.clone(),
+        pending: trigger_context.pending.clone(),
+        trigger_events: trigger_context.trigger_events.clone(),
+        causes: trigger_context.causes.clone(),
+        batched: trigger_context.batched,
+        constraint: trigger_context.constraint.clone(),
+    }
+}
+
+/// CR 603.2d + CR 603.2: Apply trigger doubling (e.g., Roaming Throne, Panharmonicon)
+/// by admitting additional firings through the session's `record_match` when a
+/// session is provided, so that per-turn limits like `MaxTimesPerTurn` are
+/// properly checked and recorded. Without a session (synthetic/delayed triggers),
+/// fall back to the direct ledger recording path.
+fn apply_trigger_doubling(
+    state: &mut GameState,
+    pending: &mut Vec<PendingTriggerContext>,
+    mut session: Option<&mut TriggerCollectionSession>,
+) {
     let live = active_trigger_doublers(state);
     let mut extra: Vec<PendingTriggerContext> = Vec::new();
+
+    // First pass: collect indices of triggers to double (immutable borrow).
+    let mut to_double: Vec<usize> = Vec::new();
     for doubler in &live {
-        for trigger_context in pending.iter() {
+        for (idx, trigger_context) in pending.iter().enumerate() {
             if control_change_doubling_authority(state, &trigger_context.pending).is_none()
                 && doubler_applies(state, trigger_context, doubler, None)
             {
-                extra.push(trigger_context.clone());
+                to_double.push(idx);
             }
         }
     }
     // CR 603.10: a control-change trigger collected from a latch is counted
     // against the doublers latched with it, judged on its latched source.
-    for trigger_context in pending.iter() {
+    for (idx, trigger_context) in pending.iter().enumerate() {
         let Some((doublers, source)) =
             control_change_doubling_authority(state, &trigger_context.pending)
         else {
@@ -18656,8 +18881,42 @@ fn apply_trigger_doubling(state: &GameState, pending: &mut Vec<PendingTriggerCon
         };
         for doubler in doublers {
             if doubler_applies(state, trigger_context, doubler, Some(source)) {
-                extra.push(trigger_context.clone());
+                to_double.push(idx);
+                break;
             }
+        }
+    }
+
+    // Second pass: check constraints and record firings (mutable borrow).
+    for idx in to_double {
+        let trigger_context = &pending[idx];
+        // Use the triggering event for admission; the first trigger_event is the
+        // representative event that caused this trigger to fire. This should
+        // always be present for event-collected triggers; the fallback is defensive.
+        let representative_event = trigger_context
+            .trigger_events
+            .first()
+            .cloned()
+            .unwrap_or(GameEvent::PhaseChanged { phase: Phase::PreCombatMain });
+
+        let admitted = if let Some(session) = session.as_mut() {
+            // Admit through the session's authoritative `record_match`, which
+            // checks constraints (including MaxTimesPerTurn) against live state
+            // and records the firing in the ledger atomically.
+            let matched = matched_trigger_from_doubled_context(trigger_context, &representative_event);
+            session.record_match(state, &matched, &representative_event)
+        } else {
+            // Fallback for synthetic/delayed triggers without a collection session.
+            if doubled_trigger_constraint_allows_admission(state, trigger_context) {
+                record_doubled_trigger_fired(state, trigger_context);
+                true
+            } else {
+                false
+            }
+        };
+
+        if admitted {
+            extra.push(trigger_context.clone());
         }
     }
     pending.extend(extra);
@@ -28017,7 +28276,8 @@ pub mod tests {
             Vec::new(),
         )];
 
-        apply_trigger_doubling(&state, &mut pending);
+        // No session for this test path; doubled firings would use fallback path.
+        apply_trigger_doubling(&mut state, &mut pending, None);
 
         assert_eq!(
             pending.len(),
