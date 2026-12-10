@@ -15,6 +15,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { OpponentSeatHeader } from "../../board/OpponentSeatHeader.tsx";
 import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { LifeTotal } from "../LifeTotal.tsx";
 
@@ -597,6 +598,43 @@ describe("LifeTotal effects pacing", () => {
     act(() => vi.advanceTimersByTime(201));
     expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
     expect(lifeTotal().style.transitionDuration).toBe("200ms");
+  });
+
+  it("does not flash a split-seat readout mounted after its hit landed at Effects 0, and flashes the next hit", async () => {
+    const setEffects = (effects: number) => act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects },
+    }));
+    setEffects(0);
+    const monsters = [11, 13].map((id) => gameObjectFactory.withId(id).named("Phantom Monster")
+      .creature(3, 3).ownedBy(0).params({ keywords: ["Flying"], base_keywords: ["Flying"] }).build());
+    const events: GameEvent[] = [
+      { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 17 }, damage_source: 11 } },
+      { type: "DamageDealt", data: { source_id: 11, target: { Player: 1 }, amount: 3, is_combat: true } },
+      { type: "LifeChanged", data: { player_id: 1, amount: -3, new_total: { total: 14 }, damage_source: 13 } },
+      { type: "DamageDealt", data: { source_id: 13, target: { Player: 1 }, amount: 3, is_combat: true } },
+      { type: "CombatDamageDealtToPlayer", data: {
+        player_id: 1, source_amounts: [[11, 3], [13, 3]], total_damage: 6,
+      } },
+    ];
+    const { steps, playback } = playCombatBatch(monsters, events, 20, "rendered", { frameMs: 16, spectator: true });
+    const firstStep = useAnimationStore.getState().activeStep!;
+    const contact = Math.ceil(COMBAT_STRIKE_BANDS.medium.flightMs / 16) * 16;
+    act(() => vi.advanceTimersByTime(contact));
+    expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(17);
+
+    // Effects goes up and the board goes from Focused to Split during the hit's step.
+    setEffects(2);
+    render(<OpponentSeatHeader playerId={1} />);
+    expect(useAnimationStore.getState().activeStep).toBe(firstStep);
+    expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(false);
+
+    // The next hit lands at Effects 2.
+    act(() => vi.advanceTimersByTime(steps[0].duration - contact));
+    expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(false);
+    act(() => vi.advanceTimersByTime(contact + 16));
+    expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await playback;
   });
 
   it("cuts a flash already fading out when Effects becomes 0", () => {
