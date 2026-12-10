@@ -5058,7 +5058,8 @@ mod tests {
 
     /// CR 702.11d: Nevinyrral, Urborg Tyrant — Oxford-comma `Hexproof from A, B, and C`
     /// expands the final `"and <quality>"` member into its own `hexproof from` entry
-    /// while closing the list; a non-quality trailing `"and <clause>"` resets instead.
+    /// while closing the list; a non-quality trailing `"and <keyword>"` (Riftmarked
+    /// Knight's `"flanking, protection from white, and haste"`) resets instead.
     #[test]
     fn expand_protection_oxford_comma_hexproof_list() {
         let expanded =
@@ -5074,12 +5075,14 @@ mod tests {
             "Oxford-comma hexproof list must expand all three card types"
         );
 
-        let reset = expand_protection_parts(&["hexproof from artifacts", "and haste"]);
+        // Riftmarked Knight: "create a 2/2 black Knight creature token with
+        // flanking, protection from white, and haste."
+        let reset = expand_protection_parts(&["flanking", "protection from white", "and haste"]);
         let reset_entries: Vec<&str> = reset.iter().map(|c| c.as_ref()).collect();
         assert_eq!(
             reset_entries,
-            vec!["hexproof from artifacts", "and haste"],
-            "trailing keyword after `and ` must reset rather than expand as a quality"
+            vec!["flanking", "protection from white", "and haste"],
+            "trailing haste after `and ` must stay separate from protection from white"
         );
     }
 

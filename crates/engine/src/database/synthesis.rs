@@ -12565,14 +12565,27 @@ mod cycling_synthesis_tests {
                 mixed_face.keywords
             );
         }
-        assert!(
-            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
-            mixed_face
-                .keywords
+        // CR 702.16g: "protection from black and from red" behaves as two
+        // separate protection abilities; dropping or mis-typing either must fail.
+        for color in [ManaColor::Black, ManaColor::Red] {
+            let expected =
+                Keyword::Protection(crate::types::keywords::ProtectionTarget::Color(color));
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                mixed_face.keywords.contains(&expected),
+                "Akroma must preserve {expected:?} alongside bare evergreen keywords, got {:?}",
+                mixed_face.keywords
+            );
+        }
+        // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+        let akroma_kws = &mixed_face.keywords;
+        assert_eq!(
+            akroma_kws
                 .iter()
-                .any(|k| matches!(k, Keyword::Protection(_))),
-            "Protection must be preserved alongside bare evergreen keywords on Akroma, got {:?}",
-            mixed_face.keywords
+                .filter(|k| matches!(k, Keyword::Protection(_)))
+                .count(),
+            2,
+            "Akroma must have exactly two Protection abilities, got {akroma_kws:?}"
         );
 
         // Verbatim MTGJSON Oracle text + keywords for Raffine, Scheming Seer (SNC).
