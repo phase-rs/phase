@@ -235,7 +235,7 @@ describe("NamedChoiceModal", () => {
     });
   });
 
-  // CR 201.4: the open card-name prompt searches every card name.
+  // The open card-name prompt ranks suggestions from the loaded catalog.
   it("lists names that start with the query ahead of names that only contain it", async () => {
     render(<NamedChoiceModal data={{ player: 0, choice_type: "CardName", options: [] }} />);
 
