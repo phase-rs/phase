@@ -18216,11 +18216,13 @@ fn apply_non_priority_pass_action(
             };
             untap_completion_waiting_for(state, &mut events, *progress, skipped)
         }
-        // CR 508.1g + CR 701.43d: the active player decides whether to pay the
-        // optional "exert as it attacks" cost for the prompted attacker, one
-        // attacker at a time. Triggers are deferred to `finish_declare_attackers`
-        // (the buffered declaration + exert events fire together), so suppress
-        // the epilogue's trigger pass for every step of the loop.
+        // CR 508.1g + CR 701.43d: each attacker's controller decides whether to
+        // pay the optional "exert as it attacks" cost for the prompted
+        // attacker, one attacker at a time (CR 805.10b: the prompt follows the
+        // attacker across controllers on a combined team attack). Triggers are
+        // deferred to `finish_declare_attackers` (the buffered declaration +
+        // exert events fire together), so suppress the epilogue's trigger pass
+        // for every step of the loop.
         (
             WaitingFor::ExertChoice {
                 player,
@@ -18247,14 +18249,12 @@ fn apply_non_priority_pass_action(
             }
             if let Some((next, rest)) = remaining.split_first() {
                 WaitingFor::ExertChoice {
-                    player: *player,
+                    player: engine_combat::attack_cost_decider(state, next.attacker),
                     attacker: next.attacker,
                     permission: next.permission.clone(),
                     remaining: rest.to_vec(),
                 }
-            } else if let Some(waiting_for) =
-                engine_combat::next_current_enlist_choice(state, *player)
-            {
+            } else if let Some(waiting_for) = engine_combat::next_current_enlist_choice(state) {
                 waiting_for
             } else {
                 // CR 508.1g + CR 701.43d: this action carries only the exert
@@ -18263,10 +18263,11 @@ fn apply_non_priority_pass_action(
                 engine_combat::finish_declare_attackers(state, &mut events, 0, false)?
             }
         }
-        // CR 508.1g + CR 702.154a: the active player may tap up to one eligible
-        // creature for each Enlist instance as the source attacks. As with
-        // exert, declaration/tap/enlist triggers are deferred until all optional
-        // attack costs are decided.
+        // CR 508.1g + CR 702.154a: each attacker's controller may tap up to one
+        // eligible creature for each Enlist instance as the source attacks
+        // (CR 805.10b: the prompt follows the attacker across controllers on a
+        // combined team attack). As with exert, declaration/tap/enlist triggers
+        // are deferred until all optional attack costs are decided.
         (
             WaitingFor::EnlistChoice {
                 player,
@@ -18290,9 +18291,7 @@ fn apply_non_priority_pass_action(
                 }
                 engine_combat::apply_attack_enlist(state, *attacker, target, &mut events)?;
             }
-            if let Some(waiting_for) =
-                engine_combat::next_enlist_choice(state, *player, remaining.clone())
-            {
+            if let Some(waiting_for) = engine_combat::next_enlist_choice(state, remaining.clone()) {
                 waiting_for
             } else {
                 // CR 508.1g + CR 702.154a: this action carries only the enlist

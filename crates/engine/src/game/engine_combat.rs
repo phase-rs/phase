@@ -21,6 +21,11 @@ pub(super) fn handle_declare_attackers(
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 805.10b: `player` is the window holder (the attacking team's
+    // representative), not necessarily the submitter — any living teammate may
+    // have submitted the combined declaration (`authorized_submitters`), and
+    // the follow-up prompts below re-address per decider. The holder is still
+    // the active player, so this check is unchanged.
     if state.active_player != player {
         return Err(EngineError::WrongPlayer);
     }
@@ -55,19 +60,38 @@ pub(super) fn handle_declare_attackers(
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
     super::combat::commit_attack_declaration(state, attacks, bands, events);
-    continue_declare_attackers_after_commit(state, player, attacks, declaration_start, events)
+    continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
+}
+
+/// CR 701.43d + CR 702.154: the seat that decides an optional attack cost for
+/// `attacker` — its controller ("you may exert [this creature] as it
+/// attacks", "as this creature attacks, you may tap ..."). On a combined team
+/// attack (CR 805.10b) each attacker's own controller decides, so the prompt
+/// follows the attacker across the queue instead of staying parked on the
+/// declaration holder. Single-controller declarations read the same seat as
+/// before. Mirrors the damage-assignment controller lookup
+/// (`combat_damage::collect_damage_assignments`), including its
+/// active-player fallback for an attacker that left the object map.
+pub(super) fn attack_cost_decider(state: &GameState, attacker: ObjectId) -> PlayerId {
+    state
+        .objects
+        .get(&attacker)
+        .map(|object| object.controller)
+        .unwrap_or(state.active_player)
 }
 
 /// CR 508.1g + CR 508.2: post-commit continuation shared by the no-tax path and
 /// the tax-accept path — offer each optional "exert as it attacks" (CR 701.43d)
 /// and Enlist (CR 702.154) cost one at a time, deferring declaration triggers
 /// until the queue drains, then route through `finish_declare_attackers`.
+/// Each prompt is addressed to its own attacker's controller
+/// (`attack_cost_decider`), so a combined team attack (CR 805.10b) routes each
+/// decision to the right seat instead of wedging on the holder.
 /// `attacks` is the ACTUALLY-committed set (after any incarnation-mismatch drops
 /// on the accept path), so exert/enlist candidates and the empty-combat check
 /// reflect what really became attacking.
 fn continue_declare_attackers_after_commit(
     state: &mut GameState,
-    player: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     declaration_start: usize,
     events: &mut Vec<GameEvent>,
@@ -76,15 +100,14 @@ fn continue_declare_attackers_after_commit(
     if let Some((first, rest)) = candidates.split_first() {
         state.pending_attack_trigger_events = events[declaration_start..].to_vec();
         return Ok(WaitingFor::ExertChoice {
-            player,
+            player: attack_cost_decider(state, first.attacker),
             attacker: first.attacker,
             permission: first.permission.clone(),
             remaining: rest.to_vec(),
         });
     }
 
-    if let Some(waiting_for) = next_enlist_choice(state, player, enlist_candidates(state, attacks))
-    {
+    if let Some(waiting_for) = next_enlist_choice(state, enlist_candidates(state, attacks)) {
         state.pending_attack_trigger_events = events[declaration_start..].to_vec();
         return Ok(waiting_for);
     }
@@ -195,9 +218,12 @@ fn current_enlist_candidates(state: &GameState) -> Vec<ObjectId> {
     enlist_candidates(state, &attacks)
 }
 
+/// CR 702.154 + CR 805.10b: the next Enlist prompt, addressed to the prompted
+/// attacker's own controller (`attack_cost_decider`) — not the declaration
+/// holder — so each seat of a combined team attack decides its own creatures.
+/// Attackers with no eligible tap set are skipped before addressing.
 pub(super) fn next_enlist_choice(
     state: &GameState,
-    player: PlayerId,
     candidates: Vec<ObjectId>,
 ) -> Option<WaitingFor> {
     let mut remaining = candidates;
@@ -206,7 +232,7 @@ pub(super) fn next_enlist_choice(
         let eligible = enlist_eligible_targets(state, attacker);
         if !eligible.is_empty() {
             return Some(WaitingFor::EnlistChoice {
-                player,
+                player: attack_cost_decider(state, attacker),
                 attacker,
                 eligible,
                 remaining,
@@ -216,11 +242,8 @@ pub(super) fn next_enlist_choice(
     None
 }
 
-pub(super) fn next_current_enlist_choice(
-    state: &GameState,
-    player: PlayerId,
-) -> Option<WaitingFor> {
-    next_enlist_choice(state, player, current_enlist_candidates(state))
+pub(super) fn next_current_enlist_choice(state: &GameState) -> Option<WaitingFor> {
+    next_enlist_choice(state, current_enlist_candidates(state))
 }
 
 fn enlist_eligible_targets(state: &GameState, attacker: ObjectId) -> Vec<ObjectId> {
@@ -585,13 +608,7 @@ fn accept_combat_tax(
             let committed = super::combat::commit_attack_declaration_from_snapshot(
                 state, &attacks, &bands, events,
             );
-            continue_declare_attackers_after_commit(
-                state,
-                player,
-                &committed,
-                declaration_start,
-                events,
-            )
+            continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }
         CombatTaxPending::Block { assignments: _ } => {
             let assignments = accepted_block_assignments

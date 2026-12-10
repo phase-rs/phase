@@ -4935,6 +4935,17 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::priority_decision_bindings`.
    */
   priority_decision_bindings?: DecisionBinding[];
+  /**
+   * CR 805.10b + CR 723.5: each living seat entitled to submit the combined
+   * attack declaration — the parked representative plus every living teammate
+   * on a shared-turn window — paired with its authorized actor. Absent on
+   * non-declaration windows, when the owners would name only the holder
+   * (always so for individual seats), and on wire paths without derived
+   * views; consumers then fall back to `WaitingFor::DeclareAttackers`'s
+   * player. Mirrors
+   * `engine::game::derived_views::DerivedViews::declare_attackers_decision_bindings`.
+   */
+  declare_attackers_decision_bindings?: DecisionBinding[];
   /** Engine-owned Scry prompt identity for this viewer, independent of opportunities. */
   scry_prompt_id?: InteractionId;
   /** Opaque engine-issued identity of this viewer's prompt, excluding display-only data. */

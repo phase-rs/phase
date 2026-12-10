@@ -26546,11 +26546,13 @@ pub enum WaitingFor {
         #[serde(default = "UntapStepProgress::absent_on_wire")]
         progress: UntapStepProgress,
     },
-    /// CR 508.1g + CR 701.43d: As attackers are declared, the active player may
-    /// pay the optional "exert this creature as it attacks" cost on each
-    /// eligible ability occurrence. `attacker` is the creature currently being
-    /// decided; `permission` binds its source incarnation and occurrence. Eligibility
-    /// is latched before payment; `remaining` is
+    /// CR 508.1g + CR 701.43d: As attackers are declared, each attacker's
+    /// controller may pay the optional "exert this creature as it attacks"
+    /// cost on each eligible ability occurrence. `attacker` is the creature
+    /// currently being decided; `permission` binds its source incarnation and
+    /// occurrence. `player` is that attacker's controller (CR 805.10b: the
+    /// prompt follows the attacker across controllers on a combined team
+    /// attack). Eligibility is latched before payment; `remaining` is
     /// the queue of further exert candidates this declaration. Mirrors the
     /// one-at-a-time loop of `UntapChoice`.
     ExertChoice {
@@ -26560,11 +26562,13 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         remaining: Vec<PendingAttackExert>,
     },
-    /// CR 508.1g + CR 702.154a: As attackers are declared, the active player
-    /// may tap up to one eligible creature for each Enlist instance on an
-    /// attacking creature. `eligible` is the current legal tap set for this
-    /// instance; `remaining` is the queue of later Enlist instances this
-    /// declaration.
+    /// CR 508.1g + CR 702.154a: As attackers are declared, each attacker's
+    /// controller may tap up to one eligible creature for each Enlist instance
+    /// on an attacking creature. `player` is the prompted attacker's
+    /// controller (CR 805.10b: the prompt follows the attacker across
+    /// controllers on a combined team attack). `eligible` is the current legal
+    /// tap set for this instance; `remaining` is the queue of later Enlist
+    /// instances this declaration.
     EnlistChoice {
         player: PlayerId,
         attacker: ObjectId,
