@@ -4,6 +4,12 @@
 The Scryfall bulk file is a multi-gigabyte JSON array.  Keep only one card in
 memory while collecting the best localized printing for each supported locale
 and card identity.  Existing exact-printing entries always win.
+
+Every entry is stamped with `oracle_id`: the oracle its English key printing is
+looked up under (`oracle_id // card_faces[0].oracle_id`, as
+gen-scryfall-images.sh and gen-scryfall-printings.sh derive it), so
+localized-image-shards.py can project the maps by oracle without the bulk
+source.
 """
 
 from __future__ import annotations
@@ -153,6 +159,19 @@ def card_identity(card: dict[str, Any]) -> tuple[tuple[str, ...], str, tuple[str
     return oracle_ids, layout, names
 
 
+def consumer_oracle_id(card: dict[str, Any]) -> str | None:
+    """The oracle id consumers key this printing by: `oracle_id // card_faces[0].oracle_id`.
+
+    Reversible cards carry per-face oracle ids and no root one (#2031).
+    """
+    oracle_id = card.get("oracle_id")
+    if oracle_id is None:
+        faces = card.get("card_faces")
+        first = faces[0] if isinstance(faces, list) and faces else None
+        oracle_id = first.get("oracle_id") if isinstance(first, dict) else None
+    return oracle_id if isinstance(oracle_id, str) else None
+
+
 def exact_faces(card: dict[str, Any]) -> list[dict[str, str]] | None:
     """Extract only URLs present on the localized Scryfall card itself."""
     # Adventure and other split layouts may include card_faces for text while
@@ -227,14 +246,24 @@ def augment_maps(bulk: Path, output: Path, *, schema_version: str = "v2") -> dic
     locales = tuple(sorted(maps))
     identities: dict[tuple[tuple[str, ...], str, tuple[str, ...]], dict[str, set[str]]] = {}
     best: dict[tuple[str, tuple[tuple[str, ...], str, tuple[str, ...]]], tuple[tuple[bool, bool, bool, str, str], dict[str, Any]]] = {}
+    keys = set().union(*(image_map.keys() for _path, image_map in maps.values()))
+    oracle_of: dict[str, str] = {}
 
     for card in stream_json_array(bulk):
         card_id = card.get("id")
-        identity = card_identity(card)
-        if not isinstance(card_id, str) or identity is None:
+        if not isinstance(card_id, str):
             continue
         language = card.get("lang")
         language = SCRYFALL_LOCALE_ALIASES.get(language, language)
+        # Every key's own record, whatever its language, and every English
+        # printing a fallback may add below.
+        if card_id in keys or language == "en":
+            oracle = consumer_oracle_id(card)
+            if oracle is not None:
+                oracle_of[card_id] = oracle
+        identity = card_identity(card)
+        if identity is None:
+            continue
         if language == "en":
             absent = {locale for locale, (_path, image_map) in maps.items() if card_id not in image_map}
             if absent:
@@ -260,6 +289,19 @@ def augment_maps(bulk: Path, output: Path, *, schema_version: str = "v2") -> dic
                     continue
                 maps[locale][1][printing_id] = candidate[1]
                 added[locale] += 1
+
+    unstamped = sorted(
+        key for _path, image_map in maps.values() for key in image_map if key not in oracle_of
+    )
+    if unstamped:
+        raise ValueError(
+            f"{len(unstamped)} locale image map key(s) have no Scryfall bulk record with an oracle id "
+            f"(first: {unstamped[0]}); refresh both caches together"
+        )
+    for _path, image_map in maps.values():
+        for key, entry in image_map.items():
+            # A fresh dict: one fallback candidate is shared by many English printings.
+            image_map[key] = {**entry, "oracle_id": oracle_of[key]}
 
     for path, image_map in maps.values():
         _atomic_json(path, image_map)

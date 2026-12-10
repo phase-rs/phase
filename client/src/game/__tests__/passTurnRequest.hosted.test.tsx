@@ -73,8 +73,9 @@ const resolved = gameStateFactory.withPlayers({ id: 0, life: 17 }, { id: 1, grav
   .withObjects(gameObjectFactory.instant().named("Lightning Bolt").ownedBy(1).withId(bolt.id).inGraveyard().build())
   .activePlayer(1).priority(0).onTurn(3).build();
 const resolution: GameEvent[] = [
+  // The engine reports a hit's life loss before its damage, naming the source.
+  { type: "LifeChanged", data: { player_id: 0, amount: -3, damage_source: bolt.id } },
   { type: "DamageDealt", data: { source_id: bolt.id, target: { Player: 0 }, amount: 3, is_combat: false } },
-  { type: "LifeChanged", data: { player_id: 0, amount: -3 } },
   { type: "ZoneChanged", data: { object_id: bolt.id, from: "Stack", to: "Graveyard" } },
 ];
 
@@ -247,15 +248,7 @@ describe("hosted Pass turn", () => {
     });
     expect(submit).toHaveBeenCalledExactlyOnceWith(OFFER, 0);
     expect(present.mock.calls.filter(([effect]) => effect.event.type === "DamageDealt")
-      .map(([effect]) => effect.event)).toEqual([resolution[0]]);
-    // A player hit whose step also changes that player's life shows its number
-    // at the hit's contact point, not as the step begins. Step frame by frame
-    // to it; the board stays uncommitted on every frame before it.
-    for (let ms = 0; ms < 2_000 && screen.queryAllByText("-3").length === 0; ms += 16) {
-      expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
-      expect(useGameStore.getState().gameState?.stack).toEqual(offered.stack);
-      await act(async () => { await vi.advanceTimersByTimeAsync(16); });
-    }
+      .map(([effect]) => effect.event)).toEqual([resolution[1]]);
     expect(screen.getAllByText("-3")).toHaveLength(1);
     expect(useAnimationStore.getState().activeStep).not.toBeNull();
     expect(useGameStore.getState().gameState?.players[0].life).toBe(20);
@@ -268,7 +261,7 @@ describe("hosted Pass turn", () => {
     expect(useGameStore.getState().gameState?.objects[bolt.id].zone).toBe("Graveyard");
     expect(useAnimationStore.getState().activeStep).toBeNull();
     expect(present.mock.calls.filter(([effect]) => effect.event.type === "DamageDealt")).toHaveLength(1);
-    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "DamageDealt")).toEqual([resolution[0]]);
+    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "DamageDealt")).toEqual([resolution[1]]);
     expect(submissions(socket).map((frame) => frame.type)).toEqual(["Interaction"]);
     expect(selfUpdates).not.toHaveBeenCalled();
   });

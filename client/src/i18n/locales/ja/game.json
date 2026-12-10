@@ -502,7 +502,8 @@
     "creaturesLeft_one": "残り{{count}}体のクリーチャー",
     "creaturesLeft_few": "残り{{count}}体のクリーチャー",
     "creaturesLeft_many": "残り{{count}}体のクリーチャー",
-    "creaturesLeft_other": "残り{{count}}体のクリーチャー"
+    "creaturesLeft_other": "残り{{count}}体のクリーチャー",
+    "surplus": "ライフ{{life}}、開始値より{{surplus}}多い"
   },
   "phaseStop": {
     "untapLabel": "アンタップ・ステップ",
@@ -1009,8 +1010,9 @@
     "confirmTap": "タップを確定（{{selected}}/{{count}}）",
     "confirmSacrifice": "生け贄に捧げる（{{selected}}/{{count}}）",
     "skipSacrifice": "生け贄に捧げない",
-    "keepCurrentTargets": "現在の対象を維持",
+    "keepRemainingCopyTargets": "残りの対象をすべて維持",
     "keepCurrentTarget": "この対象を維持",
+    "keepCurrentTargetAndContinue": "この対象を維持して次へ",
     "skip": "スキップ",
     "opponentChoice": "（対戦相手が選択）"
   },
@@ -3184,7 +3186,6 @@
     "more": "他に{{n}}件"
   },
   "priorityControl": {
-    "info": "各優先権モードの説明",
     "label": "優先権の設定",
     "FullControl": "フル操作",
     "Standard": "通常",
@@ -3195,6 +3196,24 @@
       "Standard": "行動できるときと、指定したステップで停止します。",
       "SkipLowUseWindows": "スタックが空なら、どのターンでもアップキープ、ドロー、終了ステップをパスします。使えるインスタントや能力があっても同様です。指定した停止位置は有効です。",
       "AutoPass": "優先権を得るたびにパスします。対戦相手の呪文や能力への応答も含みます。ゲームがあなたに求める選択でのみ止まり、設定を解除するまで続きます。"
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "バーの詳細",
+    "moreAria": "バーの詳細を表示"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "ターン1前",
+      "named": "{{player}}のターン",
+      "noOwner": "ターン継続中（アクティブ・プレイヤーなし）",
+      "teamNamed": "{{team}}のターン",
+      "theirs": "相手のターン",
+      "yourTeam": "あなたのチームのターン",
+      "yours": "あなたのターン"
+    },
+    "status": {
+      "openingHands": "初手"
     }
   }
 }

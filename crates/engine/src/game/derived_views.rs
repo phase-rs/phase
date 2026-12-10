@@ -38,13 +38,14 @@ use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
     ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_printing::SharedPrinting;
 use crate::types::card_type::CoreType;
 use crate::types::counter::{positive_counter_entries, CounterType};
 use crate::types::display_only::{CanonicalDigest, DisplayOnly};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
@@ -642,6 +643,49 @@ pub enum TargetObjectCategory {
     Object,
 }
 
+/// A copy-target keep control with its label and reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyRetargetKeepControl {
+    pub label: CopyRetargetKeepLabel,
+    pub action: CopyRetargetKeepAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyRetargetKeepLabel {
+    Remaining,
+    CurrentAndContinue,
+    Current,
+}
+
+/// A copy-target keep intent encoded as its reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "GameAction", try_from = "GameAction")]
+pub enum CopyRetargetKeepAction {
+    KeepCurrentTarget,
+    KeepRemainingTargets,
+}
+
+impl From<CopyRetargetKeepAction> for GameAction {
+    fn from(action: CopyRetargetKeepAction) -> Self {
+        match action {
+            CopyRetargetKeepAction::KeepCurrentTarget => Self::ChooseTarget { target: None },
+            CopyRetargetKeepAction::KeepRemainingTargets => Self::KeepAllCopyTargets,
+        }
+    }
+}
+
+impl TryFrom<GameAction> for CopyRetargetKeepAction {
+    type Error = &'static str;
+
+    fn try_from(action: GameAction) -> Result<Self, Self::Error> {
+        match action {
+            GameAction::ChooseTarget { target: None } => Ok(Self::KeepCurrentTarget),
+            GameAction::KeepAllCopyTargets => Ok(Self::KeepRemainingTargets),
+            _ => Err("expected ChooseTarget with a null target or KeepAllCopyTargets"),
+        }
+    }
+}
+
 /// CR 309.4a-c: Where one player's venture marker currently sits, named.
 ///
 /// `state.dungeon_progress` carries only `(DungeonId, room index)`; the room's
@@ -995,6 +1039,11 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_target_kind: Option<TargetChoiceKind>,
 
+    /// Ordered keep controls and their reducer actions for the copy-target
+    /// prompt's authorized submitter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_retarget_keep_controls: Vec<CopyRetargetKeepControl>,
+
     /// Commander damage grouped by the attacking commander's current
     /// controller. Each inner entry preserves per-commander identity so
     /// partner commanders under one controller render as separate badges.
@@ -1317,6 +1366,12 @@ pub struct DerivedViews {
     /// Members are collected once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_life: Vec<SharedLifeView>,
+    /// Per-seat life projection (tier and bar numbers). Shared sides repeat the
+    /// side's projection on each living member. Seats with no life total are
+    /// absent; an unbounded seat, and a departed seat of a shared side, carries
+    /// the tier and no bar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_projections: BTreeMap<PlayerId, LifeProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnView>,
 
@@ -1405,6 +1460,7 @@ impl Serialize for ClientGameStateRef<'_> {
 fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::Value> {
     let mut projected_state = crate::game::visibility::project_paid_cast_cleanup_authority(state);
     crate::game::visibility::redact_waiting_for_iteration_members(&mut projected_state.waiting_for);
+    crate::game::visibility::redact_mana_recipient_prompt_authority(&mut projected_state);
     if let Some(pending) = projected_state.pending_replacement.as_mut() {
         pending.redact_terminal_spell_report();
     }
@@ -1801,6 +1857,60 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     target_choice_kind(state, &selection.current_legal_targets)
 }
 
+/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// its authorized submitter. At the final position, either accepted keep
+/// action completes the walk, so the view offers at most one control.
+fn copy_retarget_keep_controls(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> Vec<CopyRetargetKeepControl> {
+    let (
+        Some(viewer),
+        WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            current_slot,
+            can_keep_rest,
+            announcer_election: None,
+            ..
+        },
+    ) = (viewer, &state.waiting_for)
+    else {
+        return Vec::new();
+    };
+    if super::interaction::interaction_submitter_for_owner(authority, *player) != viewer {
+        return Vec::new();
+    }
+    let Some(slot) = target_slots.get(*current_slot) else {
+        return Vec::new();
+    };
+
+    let has_later_slot = *current_slot + 1 < target_slots.len();
+    let mut controls = Vec::new();
+    if *can_keep_rest && (has_later_slot || !slot.can_keep) {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::Remaining
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepRemainingTargets,
+        });
+    }
+    if slot.can_keep {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::CurrentAndContinue
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepCurrentTarget,
+        });
+    }
+    controls
+}
+
 /// CR 115.1: fold one announcement's offered choice set onto the object/player
 /// axis the rule names.
 ///
@@ -2046,6 +2156,36 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// The life projection each seat's plate is drawn from, through the same
+/// authority as `LifeChanged.new_total`. A seat marked unbounded in
+/// `life_magnitude` has no finite total to measure.
+fn life_projections(
+    state: &GameState,
+    life_magnitude: &BTreeMap<PlayerId, DisplayMagnitude>,
+) -> BTreeMap<PlayerId, LifeProjection> {
+    state
+        .players
+        .iter()
+        .filter_map(|player| {
+            let finite = match crate::game::players::reported_life(state, player.id)?.projection {
+                Some(projection) => projection,
+                // A departed seat of a shared side has no `shared_life` entry, so
+                // its plate shows the seat's stored life: tier that number, no bar.
+                None if !player.has_no_life_total => LifeProjection {
+                    bar: None,
+                    ..LifeProjection::of(player.life, state.starting_life_total(player.id))?
+                },
+                None => return None,
+            };
+            let projection = match life_magnitude.get(&player.id) {
+                Some(DisplayMagnitude::Unbounded) => LifeProjection::UNBOUNDED,
+                Some(DisplayMagnitude::Finite) | None => finite,
+            };
+            Some((player.id, projection))
+        })
+        .collect()
+}
+
 /// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
 /// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
 /// then individual, shared (even singleton), or explicitly ownerless.
@@ -2083,8 +2223,8 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     derive_views_with_authority(state, state, viewer)
 }
 
-/// `authority` is the unfiltered state: viewer projections clear interaction
-/// slots, so the pass window is derived from it, not from `state`.
+/// `authority` is the unfiltered state. Viewer projections can clear the
+/// interaction slots and control records used to authorize decisions.
 fn derive_views_with_authority(
     state: &GameState,
     authority: &GameState,
@@ -2115,6 +2255,7 @@ fn derive_views_with_authority(
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
         current_target_kind: current_target_kind(state),
+        copy_retarget_keep_controls: copy_retarget_keep_controls(state, authority, viewer),
         dungeon_rooms: dungeon_rooms(state),
         poison_loss: poison_loss(state),
         storm_count: storm_count(state),
@@ -2628,6 +2769,10 @@ fn derive_views_with_authority(
         }
         _ => None,
     };
+
+    // After the row loop above, which fills `life_magnitude`, and above the Commander
+    // short-circuit below for the same reason as the channels above.
+    views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {
         return views;
@@ -3595,9 +3740,13 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
                 }
             }
             // CR 508.1c: a "can't attack" prohibition is enforced only at the
-            // declare-attackers gate; it has no cast/activate HUD badge, so no
-            // player-status row is produced for it.
-            ProhibitedActivity::Attack { .. } => continue,
+            // declare-attackers gate. CR 509.1b: a "can't block with more than
+            // N creatures" cap is enforced only at the declare-blockers gate.
+            // Neither has a cast/activate HUD badge, so no player-status row is
+            // produced for them.
+            ProhibitedActivity::Attack { .. } | ProhibitedActivity::BlockWithMoreThan { .. } => {
+                continue
+            }
             // CR 116.2a: "can't play cards from <zone>" is enforced at the cast
             // and play-land gates; no dedicated HUD badge yet, so no status row.
             ProhibitedActivity::ProhibitPlayFromZone { .. } => continue,
@@ -8826,6 +8975,7 @@ mod tests {
             obj.face_down = true;
             obj.casting_permissions
                 .push(CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: PlayFromExileProvenance::Impulse,
                     mode: CardPlayMode::Play,
                     duration: Duration::Permanent,
@@ -8833,6 +8983,7 @@ mod tests {
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,

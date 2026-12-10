@@ -160,9 +160,32 @@ export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: nu
   return event.type === "DamageDealt" && "Player" in event.data.target && event.data.target.Player === playerId;
 }
 
+/** CR 120.3a: whether `hit` is the damage whose life loss `life` reports. The
+ *  engine names that damage's source on the loss (`damage_source`); a change it
+ *  does not name is no hit's. */
+export function isLossOfHit(life: AnimationEvent, hit: AnimationEvent): boolean {
+  if (life.type !== "LifeChanged") return false;
+  const { player_id, damage_source } = life.data;
+  if (damage_source === undefined || !isPlayerDamageAnimationEvent(hit, player_id)) return false;
+  if (hit.type === "GroupedDamageFlurry") return hit.data.source_ids.includes(damage_source);
+  return hit.type === "DamageDealt" && hit.data.source_id === damage_source;
+}
+
 /** How long a card VFX damage cause (a thrown fireball, a lightning strike)
  *  takes to reach its target (ms, before speed multiplier). */
 export const DAMAGE_CAUSE_IMPACT_MS = 440;
+
+/** How long damage takes to reach what it hits: its cause's strike, else the
+ *  source's slam. */
+function damageFlightMs(
+  event: AnimationEvent,
+  causeState: GameState | null,
+  strikeBand: CombatStrikeBand | undefined,
+): number {
+  return damageCauseOf(event, causeState)
+    ? DAMAGE_CAUSE_IMPACT_MS
+    : (strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS);
+}
 
 /** When `event`'s hit lands. `causeState` is the pre-event state when card VFX
  *  present damage causes (`damageCauseOf`), else `null`. `strikeBand` is the
@@ -175,11 +198,7 @@ export function impactDelayMsForAnimationEvent(
 ): number {
   if (event.type === "GroupedDamageFlurry") return GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS;
   if (event.type === "DamageDealt") {
-    if ("Player" in event.data.target) {
-      return damageCauseOf(event, causeState)
-        ? DAMAGE_CAUSE_IMPACT_MS
-        : (strikeBand?.flightMs ?? CARD_SLAM_FLIGHT_MS);
-    }
+    if ("Player" in event.data.target) return damageFlightMs(event, causeState, strikeBand);
     // A creature strike lands when its slam does; only a carried band (a
     // combat hit normalized from the pre-event state) reports it.
     return strikeBand?.flightMs ?? 0;
@@ -187,25 +206,9 @@ export function impactDelayMsForAnimationEvent(
   return 0;
 }
 
-export function lifeChangeImpactEffect(
-  lifeEffect: StepEffect,
-  effects: readonly StepEffect[],
-  playerId: number,
-): StepEffect | undefined {
-  return effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId))
-    ?? (lifeEffect.displayOnly
-      ? effects.find((effect) => effect.event.type === "GroupedDamageFlurry")
-      : undefined);
-}
-
 /**
- * How long after its step begins a life change for `playerId` visually lands,
- * before the speed multiplier.
- *
- * A life change is presented by whatever hit caused it — a card slam or damage
- * cause for direct player damage, the flurry for a collapsed swarm — so the delay comes from that
- * impact event, and is zero when the change has no hit behind it (a drain, a
- * paid cost). This is the nominal delay; a rendered hit reports actual contact.
+ * Predicted contact for the sound timeline only, before the speed multiplier.
+ * Visual presentation uses StepLandings reports instead.
  */
 export function lifeChangeImpactDelayMs(
   lifeEffect: StepEffect,
@@ -213,10 +216,32 @@ export function lifeChangeImpactDelayMs(
   playerId: number,
   causeState: GameState | null = null,
 ): number {
-  const impact = lifeChangeImpactEffect(lifeEffect, effects, playerId);
-  return impact
-    ? impactDelayMsForAnimationEvent(impact.event, causeState, impact.strikeBand)
-    : 0;
+  const playerDamageEffect =
+    effects.find((effect) => isLossOfHit(lifeEffect.event, effect.event))
+    ?? effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId));
+  if (playerDamageEffect) {
+    return impactDelayMsForAnimationEvent(
+      playerDamageEffect.event, causeState, playerDamageEffect.strikeBand,
+    );
+  }
+  if (lifeEffect.event.type !== "LifeChanged") return 0;
+  return latestOf(effects, (effect) => damageLandingMs(effect, causeState));
+}
+
+/** The largest `ms` over a step's effects, or 0. A loop: a grouped step can hold
+ *  more effects than a call can take as arguments. */
+function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => number): number {
+  return effects.reduce((latest, effect) => Math.max(latest, ms(effect)), 0);
+}
+
+/** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
+ *  A struck permanent takes as long to reach as a struck player. */
+function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+  const { event, strikeBand } = effect;
+  if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
+    return damageFlightMs(event, causeState, strikeBand);
+  }
+  return impactDelayMsForAnimationEvent(event, causeState, strikeBand);
 }
 
 /** Base "your turn / opponent's turn" banner display duration, before any

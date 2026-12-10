@@ -1,3 +1,4 @@
+import { turnPlateStyle } from "./turnPlate.ts";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -8,7 +9,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { AvatarHoverPreview } from "./AvatarHoverPreview.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 
-type HudTone = "neutral" | "emerald" | "rose" | "cyan" | "amber";
+export type HudTone = "neutral" | "emerald" | "rose" | "amber" | "lime";
 
 interface HudPlateProps {
   label: string;
@@ -32,22 +33,36 @@ interface HudPlateProps {
    *  participates in debug highlighting. */
   playerId?: PlayerId;
   density?: "default" | "compact";
+  /** Turn mark: this seat shares the engine's current turn. The plate takes a
+   *  deep tint of `turnSeatColor` with a seat-colour edge (`turnPlateStyle`). */
+  turnActive?: boolean;
+  /** The seat's own colour, used for the active-turn fill. */
+  turnSeatColor?: string;
+  /** The seat's life readout, on the name's row (mock-up `life-bar.html`). */
+  life?: ReactNode;
+  /** The life bar, directly under the name row, as wide as the row. */
+  lifeBar?: ReactNode;
 }
 
-const TONE_CLASSES: Record<HudTone, string> = {
+export const HUD_TONE_CLASSES: Record<HudTone, string> = {
   neutral: "border-white/12 bg-slate-950/90 text-slate-100 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
   emerald: "border-emerald-400/28 bg-emerald-950/72 text-emerald-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
-  rose: "border-rose-400/28 bg-rose-950/72 text-rose-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
-  cyan: "border-cyan-400/32 bg-cyan-950/72 text-cyan-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
+  // Turn mark (mock-up `tm-outline`, two-player layout): rose border only, on
+  // the neutral plate fill. `rose` is used solely for an opponent's turn.
+  rose: "border-rose-400/28 bg-slate-950/90 text-rose-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
   amber: "border-amber-400/28 bg-amber-950/72 text-amber-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
+  // Valid target: dashed lime, the same "you could pick this" mark the board
+  // and zones use. The plates of whoever must act keep emerald/rose/amber.
+  lime: "border-lime-300/70 border-dashed bg-lime-950/60 text-lime-50 shadow-[0_1px_0_rgba(255,255,255,0.05)]",
 };
 
-const ACTIVE_TURN_CLASSES: Record<HudTone, string> = {
+export const HUD_ACTIVE_TURN_CLASSES: Record<HudTone, string> = {
   neutral: "border-white/35 ring-1 ring-white/40 shadow-[0_0_0_1px_rgba(255,255,255,0.16),0_0_24px_rgba(226,232,240,0.22)]",
   emerald: "border-emerald-300/60 ring-1 ring-emerald-300/60 shadow-[0_0_0_1px_rgba(110,231,183,0.18),0_0_26px_rgba(16,185,129,0.34)]",
-  rose: "border-rose-300/62 ring-1 ring-rose-300/60 shadow-[0_0_0_1px_rgba(253,164,175,0.18),0_0_26px_rgba(244,63,94,0.34)]",
-  cyan: "border-cyan-300/62 ring-1 ring-cyan-300/60 shadow-[0_0_0_1px_rgba(103,232,249,0.18),0_0_26px_rgba(34,211,238,0.34)]",
+  // Active turn keeps only the rose border.
+  rose: "border-rose-300/62",
   amber: "border-amber-300/62 ring-1 ring-amber-300/60 shadow-[0_0_0_1px_rgba(252,211,77,0.18),0_0_26px_rgba(245,158,11,0.34)]",
+  lime: "border-lime-300/80 border-dashed ring-1 ring-lime-300/60 shadow-[0_0_0_1px_rgba(190,242,100,0.18),0_0_24px_rgba(163,230,53,0.32)]",
 };
 
 export function HudPlate({
@@ -63,22 +78,37 @@ export function HudPlate({
   avatarIdentity,
   playerId,
   density = "default",
+  turnActive = false,
+  turnSeatColor,
+  life,
+  lifeBar,
 }: HudPlateProps) {
   const { t } = useTranslation("game");
   const avatar = usePlayerAvatarImage(avatarIdentity ?? null);
   const hasAvatarIdentity = avatarIdentity != null;
   const Component = onClick ? "button" : "div";
-  const activeChrome = active ? ` ${ACTIVE_TURN_CLASSES[tone]}` : "";
+  const activeChrome = active ? ` ${HUD_ACTIVE_TURN_CLASSES[tone]}` : "";
   const isDebugHighlighted = useUiStore(
     (s) => playerId != null && s.debugHighlightedPlayerId === playerId,
   );
   const compact = density === "compact";
-  const plateChrome = compact
-    ? "gap-1 rounded-lg px-1 py-0.5"
-    : "gap-2 rounded-[10px] px-1.5 py-1 lg:gap-2.5 lg:px-2.5 lg:py-1.5";
-  const labelClass = compact
-    ? "truncate text-[8px] font-semibold uppercase tracking-[0.12em]"
-    : "truncate text-[9px] font-semibold uppercase tracking-[0.18em]";
+  // A legal-target plate keeps its dashed lime affordance even on the active
+  // turn; the fill is a turn mark, not a replacement for "you could pick this".
+  const turnFill = turnActive && tone !== "lime";
+  const plateChrome = turnFill
+    ? compact
+      ? "gap-1 rounded-lg px-1.5 py-1"
+      : "gap-2 rounded-[10px] px-2 py-1.5 lg:gap-2.5 lg:px-3 lg:py-2"
+    : compact
+      ? "gap-1 rounded-lg px-1 py-0.5"
+      : "gap-2 rounded-[10px] px-1.5 py-1 lg:gap-2.5 lg:px-2.5 lg:py-1.5";
+  const labelClass = turnFill
+    ? compact
+      ? "min-w-0 truncate text-[9px] font-bold uppercase tracking-[0.12em]"
+      : "min-w-0 truncate text-[11px] font-bold uppercase tracking-[0.16em]"
+    : compact
+      ? "min-w-0 truncate text-[8px] font-semibold uppercase tracking-[0.12em]"
+      : "min-w-0 truncate text-[9px] font-semibold uppercase tracking-[0.18em]";
   const contentGap = compact ? "gap-0.5" : "gap-1";
   const childGap = compact ? "gap-1" : "gap-2";
   const trailingClass = compact
@@ -90,9 +120,12 @@ export function HudPlate({
       type={onClick ? "button" : undefined}
       onClick={onClick}
       data-hud-plate=""
-      className={`group relative inline-flex max-w-full items-center border transition-[border-color,background-color,box-shadow] duration-150 ${plateChrome} ${TONE_CLASSES[tone]}${activeChrome} ${
-        onClick ? "cursor-pointer hover:border-white/30 hover:bg-slate-900/92" : ""
+      data-hud-target=""
+      data-turn-active={turnActive ? "true" : undefined}
+      className={`group relative inline-flex max-w-full items-center border transition-[border-color,background-color,box-shadow] duration-150 ${plateChrome} ${HUD_TONE_CLASSES[tone]}${activeChrome} ${
+        onClick && !turnFill ? "cursor-pointer hover:border-white/30 hover:bg-slate-900/92" : ""
       }`}
+      style={turnFill && turnSeatColor ? turnPlateStyle(turnSeatColor) : undefined}
     >
       {underAttack && (
         <>
@@ -115,19 +148,22 @@ export function HudPlate({
           label={label}
           avatarUrl={avatar.src}
           seatColor={seatColor}
-          compact={compact}
+          size={compact ? "compact" : "default"}
           onAvatarError={avatar.advanceFailedSource}
         />
       ) : hasAvatarIdentity ? (
         <HudAvatarFallback
           label={label}
           seatColor={seatColor}
-          compact={compact}
+          size={compact ? "compact" : "default"}
           isLoading={avatar.isLoading}
         />
       ) : null}
       <div className={`relative flex min-w-0 flex-col items-center justify-center ${contentGap}`}>
-        <div className={`flex min-w-0 items-center justify-center ${contentGap}`}>
+        {/* Mock-up: one width for every name. With a bar the default plate's name
+            row keeps the mock-up's 118px floor. The compact plate has none (the
+            bar is hidden where it cannot be shown reliably, `useLifeBarFits`). */}
+        <div data-hud-name-row="" className={`flex items-center ${contentGap} ${lifeBar ? (compact ? "min-w-0 justify-between" : "min-w-[7.4rem] justify-between") : "min-w-0 justify-center"}`}>
           {!hasAvatarIdentity && seatColor && (
             <span
               aria-hidden
@@ -137,11 +173,16 @@ export function HudPlate({
           )}
           <span
             className={labelClass}
-            style={seatColor ? { color: seatColor } : { color: "rgba(255,255,255,0.68)" }}
+            title={label}
+            style={turnFill
+              ? { color: "#f8fafc" }
+              : seatColor ? { color: seatColor } : { color: "rgba(255,255,255,0.68)" }}
           >
             {label}
           </span>
+          {life ? <div className="shrink-0">{life}</div> : null}
         </div>
+        {lifeBar ? <div className="w-full min-w-0">{lifeBar}</div> : null}
         <div className={`flex min-w-0 items-center justify-center ${childGap}`}>
           {children}
         </div>
@@ -157,17 +198,25 @@ export function HudPlate({
   return plate;
 }
 
-function HudAvatar({
+export type HudAvatarSize = "default" | "compact" | "bar";
+
+const HUD_AVATAR_SIZE: Record<HudAvatarSize, string> = {
+  default: "h-12 w-10 lg:h-14 lg:w-12",
+  compact: "h-8 w-7",
+  bar: "h-10 w-[34px]",
+};
+
+export function HudAvatar({
   label,
   avatarUrl,
   seatColor,
-  compact,
+  size,
   onAvatarError,
 }: {
   label: string;
   avatarUrl: string;
   seatColor?: string;
-  compact: boolean;
+  size: HudAvatarSize;
   onAvatarError(failedSrc: string): void;
 }) {
   return (
@@ -176,7 +225,7 @@ function HudAvatar({
       label={label}
       seatColor={seatColor}
       title={label}
-      className={`relative shrink-0 overflow-hidden rounded-lg border border-white/15 bg-slate-950 shadow-[0_10px_24px_rgba(0,0,0,0.35)] ${compact ? "h-8 w-7" : "h-12 w-10 lg:h-14 lg:w-12"}`}
+      className={`relative shrink-0 overflow-hidden rounded-lg border border-white/15 bg-slate-950 shadow-[0_10px_24px_rgba(0,0,0,0.35)] ${HUD_AVATAR_SIZE[size]}`}
       style={seatColor ? {
         borderColor: `${seatColor}cc`,
         boxShadow: `0 0 0 1px ${seatColor}55, 0 10px 24px rgba(0,0,0,0.35)`,
@@ -194,22 +243,22 @@ function HudAvatar({
   );
 }
 
-function HudAvatarFallback({
+export function HudAvatarFallback({
   label,
   seatColor,
-  compact,
+  size,
   isLoading,
 }: {
   label: string;
   seatColor?: string;
-  compact: boolean;
+  size: HudAvatarSize;
   isLoading: boolean;
 }) {
   return (
     <div
       aria-hidden={isLoading || undefined}
       title={isLoading ? undefined : label}
-      className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-slate-950 font-bold text-white/90 shadow-[0_10px_24px_rgba(0,0,0,0.35)] ${compact ? "h-8 w-7" : "h-12 w-10 lg:h-14 lg:w-12"}`}
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/15 bg-slate-950 font-bold text-white/90 shadow-[0_10px_24px_rgba(0,0,0,0.35)] ${HUD_AVATAR_SIZE[size]}`}
       style={seatColor ? {
         borderColor: `${seatColor}cc`,
         backgroundColor: `${seatColor}44`,

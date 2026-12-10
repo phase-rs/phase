@@ -1,4 +1,4 @@
-import type { GameEvent, GameState } from "../adapter/types";
+import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, PacingCategory, StepEffect } from "./types";
 import {
   type CombatStrikeBand,
@@ -15,6 +15,7 @@ import {
   GROUPED_TOKEN_CREATION_THRESHOLD,
   defaultPacingMultipliers,
   eventCategory,
+  isLossOfHit,
 } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -296,13 +297,6 @@ function isCombatPlayerDamage(
   return playerId === undefined || event.data.target.Player === playerId;
 }
 
-function isDamageLifeLoss(
-  event: GameEvent,
-  playerId: number,
-): event is Extract<GameEvent, { type: "LifeChanged" }> {
-  return event.type === "LifeChanged" && event.data.player_id === playerId && event.data.amount < 0;
-}
-
 function playerDamageTarget(
   event: Extract<GameEvent, { type: "DamageDealt" }>,
 ): number {
@@ -343,12 +337,6 @@ function isCombatDamageSideEffect(event: GameEvent | undefined): boolean {
   return event?.type === "PlayerCounterChanged";
 }
 
-// The engine emits toxic counter replacement bookkeeping between the hit's
-// life loss and DamageDealt. It is not a boundary in the life-first order.
-function isLifeFirstDamageSideEffect(event: GameEvent | undefined): boolean {
-  return isCombatDamageSideEffect(event) || event?.type === "ReplacementApplied";
-}
-
 function damageIndexKey(playerId: number, sourceId: number, amount: number): string {
   return `${playerId}:${sourceId}:${amount}`;
 }
@@ -371,42 +359,28 @@ function buildCombatDamageIndex(
   return index;
 }
 
-function findAdjacentLifeChange(
+/** The unconsumed life loss that the hit at `damageIndex` causes (CR 120.3a),
+ *  which the engine reports before it, and the side effects passed on the way. */
+function findLossOfHit(
   events: GameEvent[],
   damageIndex: number,
   segmentStart: number,
-  segmentEnd: number,
   consumed: Set<number>,
-  playerId: number,
 ): { lifeIndex: number; sideEffectIndices: number[] } | null {
-  const previousSideEffects: number[] = [];
+  const hit = events[damageIndex];
+  if (!isCombatPlayerDamage(hit)) return null;
+  const sideEffectIndices: number[] = [];
   for (let index = damageIndex - 1; index >= segmentStart; index--) {
-    if (consumed.has(index)) continue;
     const event = events[index];
-    if (isLifeFirstDamageSideEffect(event)) {
-      previousSideEffects.push(index);
-      continue;
-    }
-    if (isDamageLifeLoss(event, playerId)) {
-      return { lifeIndex: index, sideEffectIndices: previousSideEffects };
-    }
-    break;
-  }
-
-  const nextSideEffects: number[] = [];
-  for (let index = damageIndex + 1; index <= segmentEnd; index++) {
+    // An earlier hit of the same source on the same seat owns any loss further back.
+    if (isCombatPlayerDamage(event, playerDamageTarget(hit)) && event.data.source_id === hit.data.source_id) break;
     if (consumed.has(index)) continue;
-    const event = events[index];
     if (isCombatDamageSideEffect(event)) {
-      nextSideEffects.push(index);
+      sideEffectIndices.push(index);
       continue;
     }
-    if (isDamageLifeLoss(event, playerId)) {
-      return { lifeIndex: index, sideEffectIndices: nextSideEffects };
-    }
-    break;
+    if (isLossOfHit(event, hit)) return { lifeIndex: index, sideEffectIndices };
   }
-
   return null;
 }
 
@@ -441,7 +415,7 @@ function buildGroupedStep(
   sourceIds: number[],
   totalDamage: number,
   hitCount: number,
-  lifeChanges: Map<number, AggregatedLifeChange>,
+  lifeChanges: LifeChangeBuckets,
   duration: number,
 ): AnimationStep {
   const effects: StepEffect[] = [
@@ -452,65 +426,77 @@ function buildGroupedStep(
       },
       duration,
     },
+    ...lifeChangeEffects(lifeChanges),
   ];
-
-  for (const [lifePlayerId, change] of lifeChanges) {
-    if (change.amount === 0) continue;
-    effects.push({
-      event: {
-        type: "LifeChanged",
-        data: { player_id: lifePlayerId, amount: change.amount, new_total: change.newTotal },
-      },
-      duration: EVENT_DURATIONS.LifeChanged,
-      displayOnly: true,
-      sourceEventOrder: change.sourceEventOrder,
-    });
-  }
 
   return { effects, duration: stepDuration(effects) };
 }
 
-/** One collapsed run's net life change for a player, plus the total carried by
- *  its final consumed `LifeChanged` event. A collapsed run replaces N events
- *  with one synthesized event, so it uses that final event's report — never a
- *  sum of amounts, which replacement effects can make diverge from the real
- *  sequence, or an earlier total when the final event came from a pre-field peer. */
+/** One collapsed run's net life change of one kind for a player, plus the total
+ *  carried by its final consumed `LifeChanged` event. A collapsed run replaces N
+ *  events with one synthesized event, so it uses that final event's report —
+ *  never a sum of amounts, which replacement effects can make diverge from the
+ *  real sequence, or an earlier total when the final event came from a pre-field
+ *  peer. */
 interface AggregatedLifeChange {
+  playerId: number;
   amount: number;
   /** `undefined` when the chronologically latest event came from a pre-field peer. */
-  newTotal: number | undefined;
+  newTotal: ReportedLife | undefined;
   sourceEventOrder: number;
+  /** The latest consumed hit's source, for losses that are hits' results, so the
+   *  synthesized event stays the flurry's own loss. */
+  damageSource: number | undefined;
 }
 
+/** Keyed by seat and kind, so a hit's loss, a gain and any other loss never net
+ *  against each other. */
+type LifeChangeBuckets = Map<string, AggregatedLifeChange>;
+
 function addLifeChange(
-  changes: Map<number, AggregatedLifeChange>,
-  playerId: number,
-  amount: number,
-  newTotal: number | undefined,
+  changes: LifeChangeBuckets,
+  event: AnimationEvent,
   sourceEventOrder: number,
 ): void {
-  const previous = changes.get(playerId);
-  changes.set(playerId, {
+  if (event.type !== "LifeChanged") return;
+  const { player_id, amount, new_total, damage_source } = event.data;
+  const kind = damage_source !== undefined ? "hit" : amount > 0 ? "gain" : "otherLoss";
+  const key = `${player_id}:${kind}`;
+  const previous = changes.get(key);
+  const latest = !previous || previous.sourceEventOrder <= sourceEventOrder;
+  changes.set(key, {
+    playerId: player_id,
     amount: (previous?.amount ?? 0) + amount,
-    newTotal: previous && previous.sourceEventOrder > sourceEventOrder ? previous.newTotal : newTotal,
+    newTotal: latest ? new_total : previous.newTotal,
     sourceEventOrder: Math.max(previous?.sourceEventOrder ?? -1, sourceEventOrder),
+    damageSource: latest ? damage_source : previous.damageSource,
   });
 }
 
-function buildLifeChangeStep(lifeChanges: Map<number, AggregatedLifeChange>): AnimationStep {
+function lifeChangeEffects(changes: LifeChangeBuckets): StepEffect[] {
   const effects: StepEffect[] = [];
-  for (const [playerId, change] of lifeChanges) {
+  for (const change of changes.values()) {
     if (change.amount === 0) continue;
     effects.push({
       event: {
         type: "LifeChanged",
-        data: { player_id: playerId, amount: change.amount, new_total: change.newTotal },
+        data: {
+          player_id: change.playerId,
+          amount: change.amount,
+          new_total: change.newTotal,
+          damage_source: change.damageSource,
+        },
       },
       duration: EVENT_DURATIONS.LifeChanged,
       displayOnly: true,
       sourceEventOrder: change.sourceEventOrder,
     });
   }
+  return effects;
+}
+
+function buildLifeChangeStep(lifeChanges: LifeChangeBuckets): AnimationStep {
+  const effects = lifeChangeEffects(lifeChanges);
   return { effects, duration: stepDuration(effects) };
 }
 
@@ -525,19 +511,23 @@ function contiguousAggregateRunStart(aggregateIndices: number[], aggregatePositi
   return runStart;
 }
 
-function findPositiveLifeChanges(
+/** The life changes in the window that are no hit's result: gains, and losses the
+ *  engine names no damage source for (a gain turned into a loss). They stay with
+ *  the collapsed run rather than playing ahead of it. */
+function findUnlinkedLifeChanges(
   events: GameEvent[],
   segmentStart: number,
   segmentEnd: number,
   consumed: Set<number>,
-): { indices: Set<number>; changes: Map<number, AggregatedLifeChange> } {
+): { indices: Set<number>; changes: LifeChangeBuckets } {
   const indices = new Set<number>();
-  const changes = new Map<number, AggregatedLifeChange>();
+  const changes: LifeChangeBuckets = new Map();
   for (let index = segmentStart; index <= segmentEnd; index++) {
     const event = events[index];
-    if (consumed.has(index) || event.type !== "LifeChanged" || event.data.amount <= 0) continue;
+    if (consumed.has(index) || event.type !== "LifeChanged") continue;
+    if (event.data.amount === 0 || event.data.damage_source !== undefined) continue;
     indices.add(index);
-    addLifeChange(changes, event.data.player_id, event.data.amount, event.data.new_total, index);
+    addLifeChange(changes, event, index);
   }
   return { indices, changes };
 }
@@ -566,7 +556,7 @@ function findAggregateReplacements(
     const expectedAmounts = sourceAmountMap(sourceAmounts);
     const matchedDamageIndices = new Set<number>();
     const matchedLifeIndices = new Set<number>();
-    const consumedLifeChanges = new Map<number, AggregatedLifeChange>();
+    const consumedLifeChanges: LifeChangeBuckets = new Map();
     const runStartPosition = contiguousAggregateRunStart(aggregateIndices, aggregatePosition);
     const previousAggregateIndex = aggregateIndices[runStartPosition - 1] ?? -1;
     const segmentStart = previousAggregateIndex + 1;
@@ -590,28 +580,12 @@ function findAggregateReplacements(
         segmentEnd,
         matchedLifeIndices,
       );
-      const lifeChange = findAdjacentLifeChange(
-        events,
-        matchedIndex,
-        segmentStart,
-        segmentEnd,
-        matchedLifeIndices,
-        playerId,
-      );
+      const lifeChange = findLossOfHit(events, matchedIndex, segmentStart, matchedLifeIndices);
       for (const sideEffectIndex of sideEffectIndices) matchedLifeIndices.add(sideEffectIndex);
       if (lifeChange !== null) {
         matchedLifeIndices.add(lifeChange.lifeIndex);
         for (const sideEffectIndex of lifeChange.sideEffectIndices) matchedLifeIndices.add(sideEffectIndex);
-        const lifeEvent = events[lifeChange.lifeIndex];
-        if (lifeEvent.type === "LifeChanged") {
-          addLifeChange(
-            consumedLifeChanges,
-            lifeEvent.data.player_id,
-            lifeEvent.data.amount,
-            lifeEvent.data.new_total,
-            lifeChange.lifeIndex,
-          );
-        }
+        addLifeChange(consumedLifeChanges, events[lifeChange.lifeIndex], lifeChange.lifeIndex);
       }
     }
 
@@ -668,29 +642,18 @@ function findAggregateReplacements(
       for (const replacement of runReplacements) {
         for (const index of replacement.skipIndices) consumed.add(index);
       }
-      const positiveLife = findPositiveLifeChanges(events, lifeWindowStart, segmentEnd, consumed);
-      if (positiveLife.indices.size > 0) {
+      const unlinkedLife = findUnlinkedLifeChanges(events, lifeWindowStart, segmentEnd, consumed);
+      if (unlinkedLife.indices.size > 0) {
         const targetReplacement = runReplacements.length === 1
           ? runReplacements[0]
           : runReplacements[runReplacements.length - 1];
-        for (const index of positiveLife.indices) targetReplacement.skipIndices.add(index);
+        for (const index of unlinkedLife.indices) targetReplacement.skipIndices.add(index);
         if (runReplacements.length === 1) {
           const groupedStep = targetReplacement.steps[0];
-          for (const [playerId, change] of positiveLife.changes) {
-            if (change.amount === 0) continue;
-            groupedStep.effects.push({
-              event: {
-                type: "LifeChanged",
-                data: { player_id: playerId, amount: change.amount, new_total: change.newTotal },
-              },
-              duration: EVENT_DURATIONS.LifeChanged,
-              displayOnly: true,
-              sourceEventOrder: change.sourceEventOrder,
-            });
-          }
+          groupedStep.effects.push(...lifeChangeEffects(unlinkedLife.changes));
           groupedStep.duration = stepDuration(groupedStep.effects);
         } else {
-          targetReplacement.steps.push(buildLifeChangeStep(positiveLife.changes));
+          targetReplacement.steps.push(buildLifeChangeStep(unlinkedLife.changes));
         }
       }
     }
@@ -704,6 +667,8 @@ function findAggregateReplacements(
 interface FallbackRun {
   nextIndex: number;
   step: AnimationStep;
+  /** Events past `nextIndex` that this step also presents. */
+  consumedIndices?: Set<number>;
 }
 
 interface EventRunCollapseRule {
@@ -796,13 +761,11 @@ function matchingAdjacentDamageUnit(
   events: GameEvent[],
   index: number,
   playerId: number | null,
-  order: "either" | "life-first" = "either",
 ): {
   damage: Extract<GameEvent, { type: "DamageDealt" }>;
+  damageIndex: number;
   consumed: number[];
-  lifeDelta: number;
-  lifeNewTotal: number | undefined;
-  lifeEventOrder: number | undefined;
+  lifeIndex: number | undefined;
 } | null {
   const leadingSideEffects: number[] = [];
   let firstIndex = index;
@@ -815,68 +778,60 @@ function matchingAdjacentDamageUnit(
   const first = events[firstIndex];
   const interveningSideEffects: number[] = [];
   let nextIndex = firstIndex + 1;
-  const isInterveningSideEffect = first?.type === "LifeChanged"
-    ? isLifeFirstDamageSideEffect
-    : isCombatDamageSideEffect;
-  while (isInterveningSideEffect(events[nextIndex])) {
+  while (isCombatDamageSideEffect(events[nextIndex])) {
     interveningSideEffects.push(nextIndex);
     nextIndex++;
   }
   const next = events[nextIndex];
 
-  if (first?.type === "LifeChanged" && next && isCombatPlayerDamage(next, playerId ?? undefined)) {
-    const targetPlayer = playerDamageTarget(next);
-    if (isDamageLifeLoss(first, targetPlayer)) {
-      return {
-        damage: next,
-        consumed: [...leadingSideEffects, firstIndex, ...interveningSideEffects, nextIndex],
-        lifeDelta: first.data.amount,
-        lifeNewTotal: first.data.new_total,
-        lifeEventOrder: firstIndex,
-      };
-    }
+  // CR 120.3a: the engine reports a hit's life loss before its damage.
+  if (first && next && isCombatPlayerDamage(next, playerId ?? undefined) && isLossOfHit(first, next)) {
+    return {
+      damage: next,
+      damageIndex: nextIndex,
+      consumed: [...leadingSideEffects, firstIndex, ...interveningSideEffects, nextIndex],
+      lifeIndex: firstIndex,
+    };
   }
 
-  if (order === "either" && first && isCombatPlayerDamage(first, playerId ?? undefined)) {
-    const targetPlayer = playerDamageTarget(first);
+  if (first && isCombatPlayerDamage(first, playerId ?? undefined)) {
     const trailingSideEffects: number[] = [];
-    let lifeIndex = firstIndex + 1;
+    let sideEffectIndex = firstIndex + 1;
     while (
-      isCombatDamageSideEffect(events[lifeIndex]) &&
-      !isCombatPlayerDamage(events[lifeIndex + 1], playerId ?? undefined)
+      isCombatDamageSideEffect(events[sideEffectIndex]) &&
+      !isCombatPlayerDamage(events[sideEffectIndex + 1], playerId ?? undefined)
     ) {
-      trailingSideEffects.push(lifeIndex);
-      lifeIndex++;
+      trailingSideEffects.push(sideEffectIndex);
+      sideEffectIndex++;
     }
-    const lifeEvent = events[lifeIndex];
-    const consumed = [...leadingSideEffects, firstIndex, ...trailingSideEffects];
-    if (lifeEvent && isDamageLifeLoss(lifeEvent, targetPlayer)) {
-      return {
-        damage: first,
-        consumed: [...consumed, lifeIndex],
-        lifeDelta: lifeEvent.data.amount,
-        lifeNewTotal: lifeEvent.data.new_total,
-        lifeEventOrder: lifeIndex,
-      };
-    }
-    return { damage: first, consumed, lifeDelta: 0, lifeNewTotal: undefined, lifeEventOrder: undefined };
+    return {
+      damage: first,
+      damageIndex: firstIndex,
+      consumed: [...leadingSideEffects, firstIndex, ...trailingSideEffects],
+      lifeIndex: undefined,
+    };
   }
 
   return null;
 }
 
+/** Collapses a long run of hits on one player into a flurry. A hit in the run
+ *  takes its loss out of `heldLosses` with it, so that loss is never dropped. */
 function findFallbackRun(
   events: GameEvent[],
   startIndex: number,
   pacingMultipliers: Record<PacingCategory, number>,
+  heldLosses: Map<number, StepEffect[]>,
+  consumed: Set<number>,
 ): FallbackRun | null {
   const firstUnit = matchingAdjacentDamageUnit(events, startIndex, null);
   if (!firstUnit) return null;
 
   const playerId = playerDamageTarget(firstUnit.damage);
   const sourceIds: number[] = [];
+  const damageIndices: number[] = [];
   let totalDamage = 0;
-  const lifeChanges = new Map<number, AggregatedLifeChange>();
+  const lifeChanges: LifeChangeBuckets = new Map();
   let hitCount = 0;
   let index = startIndex;
 
@@ -884,9 +839,10 @@ function findFallbackRun(
     const unit = matchingAdjacentDamageUnit(events, index, playerId);
     if (!unit) break;
     sourceIds.push(unit.damage.data.source_id);
+    damageIndices.push(unit.damageIndex);
     totalDamage += unit.damage.data.amount;
-    if (unit.lifeEventOrder !== undefined) {
-      addLifeChange(lifeChanges, playerId, unit.lifeDelta, unit.lifeNewTotal, unit.lifeEventOrder);
+    if (unit.lifeIndex !== undefined) {
+      addLifeChange(lifeChanges, events[unit.lifeIndex], unit.lifeIndex);
     }
     hitCount++;
     index += unit.consumed.length;
@@ -894,17 +850,23 @@ function findFallbackRun(
 
   if (hitCount < GROUPED_COMBAT_DAMAGE_THRESHOLD) return null;
 
+  for (const damageIndex of damageIndices) {
+    for (const loss of heldLosses.get(damageIndex) ?? []) {
+      addLifeChange(lifeChanges, loss.event, loss.sourceEventOrder ?? 0);
+    }
+    heldLosses.delete(damageIndex);
+  }
+
   const aggregateIndex = events.findIndex(
     (event, eventIndex) => eventIndex >= index && event.type === "CombatDamageDealtToPlayer",
   );
   const segmentEnd = aggregateIndex === -1 ? index - 1 : aggregateIndex - 1;
-  const positiveLife = findPositiveLifeChanges(events, index, segmentEnd, new Set());
-  for (const [lifePlayerId, change] of positiveLife.changes) {
-    addLifeChange(lifeChanges, lifePlayerId, change.amount, change.newTotal, change.sourceEventOrder);
-  }
+  const unlinkedLife = findUnlinkedLifeChanges(events, index, segmentEnd, consumed);
+  for (const [key, change] of unlinkedLife.changes) lifeChanges.set(key, change);
 
   return {
-    nextIndex: positiveLife.indices.size > 0 ? segmentEnd + 1 : index,
+    nextIndex: index,
+    consumedIndices: unlinkedLife.indices,
     step: buildGroupedStep(
       playerId,
       sourceIds,
@@ -952,6 +914,9 @@ export function normalizeEvents(
   let boundary = 0;
   const openStep = () => (steps.length > boundary ? steps[steps.length - 1] : undefined);
   let destructionTail: { step: AnimationStep; until: number } | null = null;
+  // Losses waiting for the step of the hit that causes them, by that hit's index.
+  // Whatever consumes a hit takes its losses into the same step.
+  const heldLosses = new Map<number, StepEffect[]>();
   const { replacements: aggregateReplacements, fallbackBlockedIndices } = findAggregateReplacements(events, pacingMultipliers);
   const replacementByAggregateIndex = new Map(
     aggregateReplacements.map((replacement) => [replacement.aggregateIndex, replacement]),
@@ -978,9 +943,10 @@ export function normalizeEvents(
 
     const fallbackRun = fallbackBlockedIndices.has(index)
       ? null
-      : findFallbackRun(events, index, pacingMultipliers);
+      : findFallbackRun(events, index, pacingMultipliers, heldLosses, skipIndices);
     if (fallbackRun) {
       steps.push(fallbackRun.step);
+      for (const consumed of fallbackRun.consumedIndices ?? []) skipIndices.add(consumed);
       index = fallbackRun.nextIndex - 1;
       continue;
     }
@@ -1001,29 +967,21 @@ export function normalizeEvents(
     }
     destructionTail = null;
 
-    // The engine reports each hit's results before DamageDealt. A following
-    // loss can belong to the NEXT attacker (e.g. ordinary damage after infect),
-    // so only a life-first unit can attach a life cue to a single hit.
-    const damageUnit = event.type === "LifeChanged"
-      ? matchingAdjacentDamageUnit(events, index, null, "life-first")
-      : null;
-    if (damageUnit?.lifeEventOrder !== undefined
-      && damageUnit.consumed.every((eventIndex) => !skipIndices.has(eventIndex))) {
-      // Every consumed event keeps its effect, including a poison counter
-      // change between the life loss and the hit.
-      const effects = damageUnit.consumed.map((eventIndex) =>
-        eventIndex === index
-          ? effect
-          : toEffect(events[eventIndex], eventIndex, pacingMultipliers, strikeBands.get(events[eventIndex])),
-      );
-      steps.push({ effects, duration: stepDuration(effects) });
-      index = Math.max(...damageUnit.consumed);
-      continue;
-    }
-
     if (OWN_STEP_TYPES.has(event.type) || isAnnouncement) {
       steps.push({ effects: [effect], duration: effect.duration });
       continue;
+    }
+
+    // CR 120.3a: a hit's loss is reported before its damage and joins that hit's
+    // step; merging it backward would show it with the PREVIOUS hit.
+    if (event.type === "LifeChanged" && event.data.damage_source !== undefined) {
+      const hitIndex = events.findIndex(
+        (other, otherIndex) => otherIndex > index && !skipIndices.has(otherIndex) && isLossOfHit(event, other),
+      );
+      if (hitIndex !== -1) {
+        heldLosses.set(hitIndex, [...(heldLosses.get(hitIndex) ?? []), effect]);
+        continue;
+      }
     }
 
     const destruction = destructionOfMove(events, index);
@@ -1064,6 +1022,13 @@ export function normalizeEvents(
       effect.duration = pair.slamming.duration;
       pair.step.effects.push(effect);
       pair.step.duration = stepDuration(pair.step.effects);
+      continue;
+    }
+
+    const losses = heldLosses.get(index);
+    if (losses) {
+      const effects = [effect, ...losses];
+      steps.push({ effects, duration: stepDuration(effects) });
       continue;
     }
 

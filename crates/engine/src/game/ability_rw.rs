@@ -114,6 +114,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
     ZoneChoiceCandidateSource, ZoneRef,
 };
+use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 use std::collections::BTreeSet;
@@ -1570,6 +1571,7 @@ fn scope_of(target: &TargetFilter, chain_root: Option<WriteScope>) -> WriteScope
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -1961,7 +1963,10 @@ fn contains_legacy_event_ref(a: &ResolvedAbility) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -1982,7 +1987,10 @@ fn legacy_definition(a: &AbilityDefinition) -> bool {
         || a.condition.as_ref().is_some_and(legacy_ability_condition)
         || a.duration.as_ref().is_some_and(legacy_duration)
         || a.player_scope.as_ref().is_some_and(legacy_player_filter)
-        || a.starting_with.as_ref().is_some_and(legacy_controller_ref)
+        || a.starting_with
+            .as_ref()
+            .and_then(TurnOrderAnchor::player_reference)
+            .is_some_and(legacy_controller_ref)
         || a.repeat_for.as_ref().is_some_and(legacy_quantity_expr)
         || a.multi_target.as_ref().is_some_and(legacy_multi_target)
         || a.target_constraints.iter().any(legacy_target_constraint)
@@ -2644,6 +2652,7 @@ fn legacy_target_filter(f: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2861,6 +2870,7 @@ fn member_bound_target_filter(f: &TargetFilter) -> bool {
         | TargetFilter::TrackedSetFiltered { .. }
         // CR 603.10a + CR 608.2c: fail-closed — a per-ability record keyed to population
         // members; a missed TRUE is the CR 603.3b under-prompt.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -4936,8 +4946,8 @@ fn walk_ability(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -5090,8 +5100,8 @@ fn walk_definition(
     if let Some(ps) = player_scope {
         acc.merge(rw_player_filter(ps));
     }
-    if let Some(sw) = starting_with {
-        acc.merge(rw_controller_ref(sw));
+    if let Some(anchor) = starting_with {
+        acc.merge(rw_turn_order_anchor(anchor));
     }
     if let Some(rf) = repeat_for {
         acc.merge(rw_quantity_expr(rf));
@@ -8315,6 +8325,7 @@ fn rw_target_filter(x: &TargetFilter) -> RwProfile {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -8515,6 +8526,16 @@ fn rw_token_attack_destination(x: &TokenAttackDestination) -> RwProfile {
         TokenAttackDestination::ControllerChooses => RwProfile::empty(),
         TokenAttackDestination::Player { player, scope: _ } => rw_controller_ref(player),
         TokenAttackDestination::EachPlayer { filter, scope: _ } => rw_player_filter(filter),
+    }
+}
+
+fn rw_turn_order_anchor(anchor: &TurnOrderAnchor) -> RwProfile {
+    match anchor {
+        TurnOrderAnchor::Player(player) => rw_controller_ref(player),
+        // CR 101.4: the relative anchor follows the current turn direction.
+        TurnOrderAnchor::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => {
+            reads_board_of(StateKind::TurnStructure)
+        }
     }
 }
 
@@ -10488,7 +10509,7 @@ mod tests {
             ControllerRef::ParentTargetOwner,
         ] {
             let mut a = ra(gain_life(qfix(1)));
-            a.starting_with = Some(cr.clone());
+            a.starting_with = Some(cr.clone().into());
             assert!(legacy(&a), "starting_with {cr:?}");
         }
 

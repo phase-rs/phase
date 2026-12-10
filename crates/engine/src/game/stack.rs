@@ -9049,6 +9049,8 @@ mod tests {
         let snapshot = {
             let exiled = state.objects.get(&exiled_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: exiled_id,
                 lki: exiled.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -10610,11 +10612,13 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         ]
         .into_iter()
@@ -12028,6 +12032,7 @@ mod tests {
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             }
         }
 
@@ -12609,7 +12614,13 @@ mod tests {
             GameEvent::LifeChanged {
                 player_id: PlayerId(0),
                 amount,
-                new_total: crate::types::events::LifeTotalReading(Some(total)),
+                new_total: crate::types::events::LifeTotalReading(Some(
+                    crate::types::events::ReportedLife {
+                        total,
+                        projection: None,
+                    },
+                )),
+                damage_source: Default::default(),
             }
         }
 
@@ -12687,7 +12698,7 @@ mod tests {
             let totals: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
+                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
                     _ => None,
                 })
                 .collect();
