@@ -318,8 +318,8 @@ export function BattlefieldRow({
     // not cost a card its place on the line; a quarter turn keeps them.
     creatureWrap = true;
     // A single fitting line, or a wrapped grid of uniform faces, with room for
-    // every tilt keeps its gaps, so a tap moves no card. A wrapped grid holding
-    // an expanded pile still closes its gaps for a tap.
+    // every tilt keeps its gaps, so a tap moves no card. An expanded pile wraps
+    // as one piece, which the wrapped-room check packs like any other.
     if (anyTapped && !tapRoom && tapAngleNow <= 45) rowStyle = { columnGap: `${TIGHT_GAP_PX}px` };
   } else if (rowType === "creatures") {
     if (containerSize && containerSize.height > 0) {
