@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import type { CSSProperties, ReactNode } from "react";
+import { StrictMode, type CSSProperties, type ReactNode } from "react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -751,6 +751,17 @@ describe("LifeTotal effects pacing", () => {
     const before = vi.getTimerCount();
     lifeChange();
     expect(vi.getTimerCount()).toBe(before + 1);
+    unmount();
+    expect(vi.getTimerCount()).toBe(before);
+  });
+
+  it("ends the flash of a readout mounted under StrictMode after its change landed", () => {
+    lifeChange();
+    const before = vi.getTimerCount();
+    const { unmount } = render(<StrictMode><LifeTotal playerId={0} /></StrictMode>);
+    expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(true);
+    act(() => vi.advanceTimersByTime(401));
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
     unmount();
     expect(vi.getTimerCount()).toBe(before);
   });

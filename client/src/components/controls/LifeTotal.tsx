@@ -63,7 +63,12 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   const effectPaceRef = useRef(effectPace);
   effectPaceRef.current = effectPace;
 
-  useEffect(() => () => clearTimeout(flashTimerRef.current), []);
+  useEffect(() => () => {
+    clearTimeout(flashTimerRef.current);
+    // StrictMode replays effects on the same refs: let the replay flash again,
+    // or the flash it already showed would keep no timer to end it.
+    lastFlashedEffectRef.current = null;
+  }, []);
 
   // Instant effects end a running flash, so slowing effects again cannot bring
   // it back.
