@@ -1,6 +1,6 @@
 # Hosted matches 2c — secure delivery / join
 
-**Status:** design, for review (no code yet)
+**Status:** design: decisions D1–D3 and the sequence resolved 2026-12-10 (see *Resolved decisions*); 2c-i next
 **As of:** `upstream/main` @ `f0fba5dfde` (2b merged as PR #11277, merge commit `a370cbff45`)
 **Author:** Claude Opus 4.8 (with Rajah)
 **Predecessors:** 2a (deck submission, #9397, merged) · 2b (server-authoritative hosting spawn + game-over handoff + lifecycle teardown, #11277, merged)
@@ -84,3 +84,12 @@ Splitting keeps the wire change (what Matt scrutinizes hardest) reviewable on it
 - **D2** — join authorization: new `ClaimHostedSeat` point reply (lean) vs bind reservation directly to the tournament token (simpler wire, more coupling).
 - **D3** — reclamation signal + re-host suppression: how "never attached" and "reclaimed, do not re-host" are tracked.
 - **Sequence** — one PR or the 2c-i / 2c-ii split above (lean: split).
+
+## Resolved decisions (2026-12-10, Rajah)
+
+Every decision took the doc's lean:
+
+- **D1: shell splices.** `phase-server` overlays `game_code` from `TournamentHostingManager` onto `PairingView` after the broker projects it, at one shared seam that covers both the `TournamentUpdate` broadcast and the `GetTournament` reply. The core `TournamentManager` stays `game_code`-free.
+- **D2: `ClaimHostedSeat` point reply.** The entrant authenticates with their tournament `player_token` (the `authorize_player` path) and receives `HostedSeatGranted { game_code, reservation_token, your_seat }` as a ToSelf reply. They then join through the unchanged, identity-agnostic `join_with_reservation`.
+- **D3: reaper + tombstone.** The hosting manager keeps `spawned_at` and an "ever attached" bit for each hosted game. `run_background_reaper` reclaims a game when `now - spawned_at > UNCLAIMED_TTL` (minutes) and no seat ever attached. A reclaimed pairing is tombstoned against re-hosting until a new tournament mutation or a backoff expires. The detailed design happens when 2c-ii is planned.
+- **Sequence: split.** 2c-i (wire and delivery, fence off), then 2c-ii (reclamation, fence lift, end-to-end test).
