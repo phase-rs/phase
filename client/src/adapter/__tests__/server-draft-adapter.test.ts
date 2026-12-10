@@ -2650,6 +2650,8 @@ describe("draft attachment settlement", () => {
     const events = vi.fn();
     adapter.onEvent(events);
     const read = start("reconnect");
+    // Synthetic: the handshake helper adopts this socket on a stand-in
+    // DraftMatchStart, which the server sends only to a seat's installed socket.
     const ws = await completeHandshake();
     answerRejected(ws, "ReconnectDraft", "Invalid player token");
     const rejected = await read();
