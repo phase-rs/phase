@@ -286,11 +286,15 @@ function CompactCommandDock({
             />
           </span>
         ) : firstCard ? (
-          <CardArtFallback
-            name={displayName}
-            variant="artCrop"
-            className="h-full w-full rounded-lg"
-          />
+          // The dock's zoom already scales this tile; the fallback must not zoom
+          // its name a second time.
+          <span className="contents [--screen-scale:1]">
+            <CardArtFallback
+              name={displayName}
+              variant="artCrop"
+              className="h-full w-full rounded-lg"
+            />
+          </span>
         ) : (
           <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
         )}

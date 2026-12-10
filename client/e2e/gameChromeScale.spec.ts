@@ -32,7 +32,7 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -112,6 +112,9 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       boardObject("sorin, lord of innistrad", 195, 0, "Battlefield", { loyalty: 3, base_loyalty: 3 }),
       boardObject("progenitus", 197, 1, "Battlefield", { is_commander: true, entered_battlefield_turn: 0 }),
     ] : []),
+    // Seven face-down cards in every opponent's hand, for the dense split fans.
+    ...(scene === "opponent-hands" ? opponents.flatMap((seat) =>
+      Array.from({ length: 7 }, (_, index) => boardObject("forest", 600 + seat * 10 + index, seat, "Hand"))) : []),
     ...(scene === "zone-counts" || scene === "linked-exile" ? opponents.flatMap((seat) => [
       boardObject("forest", 180 + seat, scene === "linked-exile" ? 0 : seat, "Exile"),
       boardObject("forest", 190 + seat, scene === "linked-exile" ? 0 : seat, scene === "linked-exile" ? "Exile" : "Graveyard"),
@@ -130,7 +133,8 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       uses_commander: true, command_zone: true, singleton: seats !== 8, commander_damage_threshold: 21,
     } } : {}),
     players: libraries.slice(0, seats).map((library, id) => ({
-      ...nativePlayerDefaults, id, library: library.map((object) => object.id), hand: id === 0 ? [1] : [],
+      ...nativePlayerDefaults, id, library: library.map((object) => object.id),
+      hand: id === 0 ? [1] : scene === "opponent-hands" ? Array.from({ length: 7 }, (_, index) => 600 + id * 10 + index) : [],
       graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
       ...(scene === "linked-exile" && id === 0 ? { life: 16 } : {}),
     })),
@@ -912,6 +916,17 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
       && box.left - 2 >= edge.left && box.right + 2 <= edge.right;
   })).toBe(true);
   await test.info().attach("4k-linked-exile-count.png", { body: await page.screenshot(), contentType: "image/png" });
+});
+
+test("compact command dock: the fallback card name scales once, 9px at 1080p to 18px at 4K", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
+  const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
+  await expect(name).toBeVisible();
+  const lineHeight = async () => (await name.boundingBox())!.height;
+  const base = await lineHeight();
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await expect.poll(async () => Math.round((await lineHeight()) / base * 10) / 10).toBe(2);
 });
 
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
@@ -2998,14 +3013,16 @@ test.describe("host header target hit ownership", () => {
   });
 });
 
-test("eight-seat split at 1440p with the log open: each opponent hand stays inside its lane", async ({ page }) => {
+test("eight-seat split at 1440p with the log open: every opponent's seven-card hand stays inside its lane", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
-  await loadBoard(page, { seats: 8, layout: "split", scene: "zone-counts" });
+  await loadBoard(page, { seats: 8, layout: "split", scene: "opponent-hands" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
   await expect.poll(() => page.locator("[data-testid^='opponent-seat-pane-']").evaluateAll((panes) =>
-    panes.length === 7 && panes.every((pane) => {
+    panes.map((pane) => {
       const lane = pane.getBoundingClientRect();
-      return Array.from(pane.querySelectorAll("[data-card-hover]"))
-        .map((card) => card.getBoundingClientRect())
-        .every((card) => card.left >= lane.left - 1 && card.right <= lane.right + 1);
-    }))).toBe(true);
+      const cards = Array.from(pane.querySelectorAll("[data-opponent-hand-card]")).map((card) => card.getBoundingClientRect());
+      return { seats: panes.length, cards: cards.length, inside: cards.every((card) => card.width > 0 && card.left >= lane.left - 1 && card.right <= lane.right + 1) };
+    }))).toEqual(Array.from({ length: 7 }, () => ({ seats: 7, cards: 7, inside: true })));
 });
