@@ -451,6 +451,16 @@ fn top_trigger_id(state: &GameState) -> Option<ObjectId> {
     })
 }
 
+/// Count ALL tokens controlled by P0.
+fn count_all_tokens(state: &GameState) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|o| o.is_token && o.controller == P0)
+        .count()
+}
+
 /// Count Gruff Triplets tokens controlled by P0.
 fn count_triplets_tokens(state: &GameState) -> usize {
     state
@@ -584,23 +594,29 @@ fn gruff_triplets_original_trigger_rechecks_its_own_incarnation_not_the_later_pi
         |r| r.state().stack.len() == 1 && r.state().stack[0].id == t1,
         &mut sides,
     );
-    let t2_tokens = count_triplets_tokens(runner.state());
+    let t2_tokens = count_all_tokens(runner.state());
     assert_eq!(
         t2_tokens, 0,
         "T2 (returned incarnation) rechecks the token-topped pile and fails: 0 tokens"
     );
 
-    // Resolve T1 (original incarnation's trigger) — it must create 2 tokens.
+    // Resolve T1 (original incarnation's trigger) — it must create 2 tokens,
+    // both named Gruff Triplets.
     drive_until(
         &mut runner,
         "T1 resolves",
         |r| r.state().stack.is_empty(),
         &mut sides,
     );
-    let t1_tokens = count_triplets_tokens(runner.state());
+    let t1_all_tokens = count_all_tokens(runner.state());
+    let t1_triplets_tokens = count_triplets_tokens(runner.state());
     assert_eq!(
-        t1_tokens, 2,
-        "T1 (original incarnation) rechecks its Cloudshift departure and passes: 2 tokens"
+        t1_all_tokens, 2,
+        "T1 (original incarnation) creates exactly two tokens total"
+    );
+    assert_eq!(
+        t1_triplets_tokens, 2,
+        "T1 (original incarnation) rechecks its Cloudshift departure and passes: 2 Gruff Triplets tokens"
     );
 
     // Both printed components of the destroyed pile are in the graveyard.
