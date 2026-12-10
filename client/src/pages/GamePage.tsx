@@ -2037,7 +2037,7 @@ function GamePageContent({
             className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
-              <div className="flex items-center gap-1.5">
+              <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
               </div>

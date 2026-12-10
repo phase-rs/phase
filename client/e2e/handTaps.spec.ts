@@ -128,10 +128,12 @@ async function sweepHand(page: Page) {
       }
     }
     only.remove();
-    const paints = (node: Element) => {
+    const fills = (node: Element) => {
       const style = getComputedStyle(node);
       return style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.backgroundImage !== "none" || parseFloat(style.borderTopWidth) > 0;
     };
+    // A button is one painted control, whatever part of its box its glyph or pill fills (the slim bar's 44px chips).
+    const paints = (node: Element) => fills(node) || (node.matches("button") && Array.from(node.querySelectorAll("*")).some(fills));
     let tappable = 0;
     let highest: { x: number; y: number; id: string } | undefined;
     const unseen = new Set<string>();
@@ -156,6 +158,9 @@ async function sweepHand(page: Page) {
         if (solid && (!highest || y < highest.y)) highest = { x, y, id: card.dataset.objectId! };
         continue;
       }
+      // A control inside a scaled rail can reach a fraction of a pixel past its buttons: that is the button's edge, not an empty box.
+      if (hit && Array.from(hit.querySelectorAll("button"), (button) => button.getBoundingClientRect())
+        .some((r) => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1)) continue;
       let node = hit;
       while (node && !node.contains(card) && !paints(node)) node = node.parentElement;
       if (!node || node.contains(card)) unseen.add(`${hit?.tagName.toLowerCase()}.${hit?.getAttribute("class")}`.slice(0, 120));
@@ -362,7 +367,7 @@ test.describe("the hand's own gestures, iPad portrait", () => {
         return [];
       }));
     // A control can be disabled or relabelled for a moment after the board loads: read once all four that act are there.
-    const acting = [/^Current phase/, /^View full hand/, /^Fewer stops$/, /^Pass turn$/];
+    const acting = [/^Priority control/, /^Manual$/, /^View full hand/, /^Pass turn$/];
     let shared = await readShared();
     await expect.poll(async () => {
       shared = await readShared();
@@ -371,22 +376,20 @@ test.describe("the hand's own gestures, iPad portrait", () => {
     expect(shared.length, "a rail control covers the fan").toBeGreaterThan(0);
     expect(shared.filter((entry) => !entry.own)).toEqual([]);
 
-    // And they act: a real tap at the shared point of each control that opens something opens it.
+    // And they act: a real tap at the shared point of each control opens or switches what it should.
     const at = (pattern: RegExp) => shared.find((entry) => pattern.test(entry.name))!;
-    const phases = at(/^Current phase/), drawer = at(/^View full hand/), fewer = at(/^Fewer stops$/);
-    await page.touchscreen.tap(phases.x, phases.y);
-    await expect(page.getByRole("dialog")).toBeVisible();
+    const mode = at(/^Priority control/), manual = at(/^Manual$/), drawer = at(/^View full hand/), pass = at(/^Pass turn$/);
+    const modeChip = page.getByRole("button", { name: /^Priority control/ });
+    await page.touchscreen.tap(mode.x, mode.y);
+    await expect(modeChip).toHaveAttribute("aria-expanded", "true");
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    const pressed = () => page.getByRole("button", { name: "Fewer stops", exact: true }).getAttribute("aria-pressed");
-    const before = await pressed();
-    await page.touchscreen.tap(fewer.x, fewer.y);
-    await expect.poll(pressed).not.toBe(before);
-    const turn = page.getByRole("button", { name: /^Current phase/ });
-    const phase = await turn.getAttribute("aria-label");
-    const pass = at(/^Pass turn$/);
+    await expect(modeChip).toHaveAttribute("aria-expanded", "false");
+    const manualButton = page.getByRole("button", { name: "Manual", exact: true });
+    const before = await manualButton.getAttribute("aria-pressed");
+    await page.touchscreen.tap(manual.x, manual.y);
+    await expect.poll(() => manualButton.getAttribute("aria-pressed")).not.toBe(before);
     await page.touchscreen.tap(pass.x, pass.y);
-    await expect(turn).not.toHaveAttribute("aria-label", phase!);
+    await expect(page.getByRole("button", { name: "Pass turn", exact: true })).toHaveCount(0);
     await page.touchscreen.tap(drawer.x, drawer.y);
     await expect(page.getByText("Hand (12)", { exact: true })).toBeVisible();
   });
