@@ -9964,37 +9964,25 @@ impl PendingBatchDeliveries {
         {
             return Err("staged library shuffles require a delivery in progress".to_string());
         }
-        let mut expected_shuffles = Vec::new();
-        for (index, member) in members.iter().enumerate() {
-            let Some(count) = member.deferred_library_shuffle_count else {
-                continue;
-            };
-            let delivered =
-                index < staged.cursor && member.state == StagedBatchMemberState::Terminal;
-            let paused = index == staged.cursor
-                && self.paused_current.as_ref().is_some_and(|paused| {
-                    paused.member == member.identity
-                        && (paused.terminal_completion == Some(ZoneMoveCompletion::Moved)
-                            || paused.delivery_events.iter().any(|event| {
-                                matches!(
-                                    event,
-                                    GameEvent::EffectResolved {
-                                        kind: crate::types::ability::EffectKind::Shuffle,
-                                        ..
-                                    }
-                                )
-                            }))
-                        && Some(&paused.expected_event) == member.approved_event.as_ref()
-                });
-            let Some(mut shuffle) = member
-                .approved_library_shuffle()
-                .filter(|_| delivered || paused)
-            else {
-                return Err("a deferred library shuffle has no matching approved member".into());
-            };
-            shuffle.count = count;
-            expected_shuffles.push(shuffle);
-        }
+        let expected_shuffles: Vec<_> = members
+            .iter()
+            .enumerate()
+            .filter(|(index, member)| {
+                staged.stage == BatchDeliveryStage::Delivering
+                    && ((*index < staged.cursor
+                        && member.state == StagedBatchMemberState::Terminal
+                        && member.terminal == Some(ZoneMoveCompletion::Moved))
+                        || (*index == staged.cursor
+                            && self.paused_current.as_ref().is_some_and(|paused| {
+                                paused.member == member.identity
+                                    && paused.terminal_completion_after_resume()
+                                        == ZoneMoveCompletion::Moved
+                                    && Some(&paused.expected_event)
+                                        == member.approved_event.as_ref()
+                            })))
+            })
+            .filter_map(|(_, member)| staged.library_shuffle_obligation(member))
+            .collect();
         if staged.deferred_library_shuffles != expected_shuffles {
             return Err(
                 "deferred library shuffles do not match outstanding member obligations".into(),
@@ -10296,9 +10284,13 @@ impl PendingBatchDeliveries {
                 StagedBatchMemberState::Unconsulted => {
                     member.request.cause == PendingBatchZoneChangeCause::MergedComponentRouting
                 }
-                StagedBatchMemberState::PreventedWithChild
-                | StagedBatchMemberState::Terminal
-                | StagedBatchMemberState::Abandoned => false,
+                StagedBatchMemberState::Terminal => {
+                    member.terminal == Some(ZoneMoveCompletion::Moved)
+                        && member.approved_library_shuffle().is_some()
+                }
+                StagedBatchMemberState::PreventedWithChild | StagedBatchMemberState::Abandoned => {
+                    false
+                }
             };
             if !approved
                 || drains.is_empty()
@@ -10970,6 +10962,20 @@ pub struct StagedBatchDelivery {
     pub destruction_member_index: Option<HashMap<ObjectIncarnationRef, usize>>,
 }
 
+impl StagedBatchDelivery {
+    pub(crate) fn library_shuffle_obligation(
+        &self,
+        member: &StagedBatchMember,
+    ) -> Option<StagedLibraryShuffle> {
+        // CR 608.2f + CR 614.6: a staged population settles library shuffles
+        // after its members, so the shuffle cannot invalidate another occurrence.
+        if self.members.len() < 2 {
+            return None;
+        }
+        member.approved_library_shuffle()
+    }
+}
+
 impl PartialEq for StagedBatchDelivery {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -10997,11 +11003,10 @@ impl PartialEq for StagedBatchDelivery {
 }
 
 /// CR 608.2f + CR 614.6: A lexical capture used while delivering one
-/// staged member. The detached batch takes the captured shuffles before a pause.
+/// staged member. Its rider frame can be handed back to the owner on a pause.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StagedLibraryShuffleCapture {
     pub(crate) source: StagedLibraryShuffle,
-    pub(crate) requests: usize,
     pub(crate) rider_frame: Option<PostReplacementFrameId>,
     pub(crate) rider_dispatch: Option<super::resolution::IdentifiedPostReplacementDispatch>,
     pub(crate) rider_applied: HashSet<AppliedReplacementKey>,
@@ -11091,12 +11096,10 @@ pub struct StagedBatchMember {
     /// CR 701.8a + CR 614.5: exact outer approval and its applied replacements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_outer: Option<ProposedEvent>,
-    /// CR 616.1: approved replacement work retained until member delivery.
+    /// CR 616.1: approved replacement work. A deferred library shuffle
+    /// retains its rider definition through batch settlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_post_replacement: Option<PostReplacementDrainStack>,
-    /// Requests captured during this member's delivery and still owed by the batch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deferred_library_shuffle_count: Option<std::num::NonZeroUsize>,
     /// CR 616.1 + CR 101.4: the decision this member's consultation parked,
     /// held while another member's decision is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -11109,7 +11112,22 @@ pub struct StagedBatchMember {
 }
 
 impl StagedBatchMember {
+    pub(crate) fn approved_move_shuffles_library(&self) -> bool {
+        matches!(
+            self.approved_event,
+            Some(ProposedEvent::ZoneChange {
+                to: Zone::Library,
+                library_placement: None,
+                ..
+            })
+        )
+    }
+
     pub(crate) fn approved_library_shuffle(&self) -> Option<StagedLibraryShuffle> {
+        use crate::types::ability::{
+            Effect, LibraryShuffleMode, PostReplacementContinuation, TargetFilter,
+        };
+
         let event = self.approved_event.as_ref()?;
         let ProposedEvent::ZoneChange {
             object_id,
@@ -11121,15 +11139,65 @@ impl StagedBatchMember {
         else {
             return None;
         };
-        (*object_id == self.identity.object_id
-            && !event.applied_set().is_empty()
-            && (library_placement.is_none()
-                || *library_shuffle == crate::types::ability::LibraryShuffleMode::TerminalShuffle))
-            .then_some(StagedLibraryShuffle {
-                member: self.identity,
-                player: self.owner,
-                count: std::num::NonZeroUsize::MIN,
-            })
+        if *object_id != self.identity.object_id
+            || event.applied_set().is_empty()
+            || (library_placement.is_some()
+                && *library_shuffle != LibraryShuffleMode::TerminalShuffle)
+        {
+            return None;
+        }
+
+        let mut count = usize::from(self.approved_move_shuffles_library());
+        if let Some(drains) = &self.approved_post_replacement {
+            for drain in drains.drains() {
+                let Some(rider) = drain.ready_continuation() else {
+                    continue;
+                };
+                let matches_library = |effect: &Effect, controller: PlayerId, source_is_member| {
+                    let Effect::Shuffle { target } = effect else {
+                        return false;
+                    };
+                    match target {
+                        TargetFilter::Controller => controller == self.owner,
+                        TargetFilter::Owner => source_is_member,
+                        TargetFilter::SpecificPlayer { id } => *id == self.owner,
+                        _ => false,
+                    }
+                };
+                match rider {
+                    PostReplacementContinuation::Template(ability) => {
+                        let controller = drain.controller.unwrap_or(self.owner);
+                        let mut step = Some(ability.as_ref());
+                        while let Some(ability) = step {
+                            count += usize::from(
+                                ability.condition.is_none()
+                                    && matches_library(&ability.effect, controller, true),
+                            );
+                            step = ability.sub_ability.as_deref();
+                        }
+                    }
+                    PostReplacementContinuation::Resolved(ability) => {
+                        let mut step = Some(ability.as_ref());
+                        while let Some(ability) = step {
+                            count += usize::from(
+                                ability.condition.is_none()
+                                    && matches_library(
+                                        &ability.effect,
+                                        ability.controller,
+                                        ability.source_id == self.identity.object_id,
+                                    ),
+                            );
+                            step = ability.sub_ability.as_deref();
+                        }
+                    }
+                }
+            }
+        }
+        Some(StagedLibraryShuffle {
+            member: self.identity,
+            player: self.owner,
+            count: std::num::NonZeroUsize::new(count)?,
+        })
     }
 
     /// CR 701.8a + CR 614.6: only a retained outer approval supplies
@@ -73797,7 +73865,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }),
             approved_outer: None,
             approved_post_replacement: None,
-            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,
@@ -73857,7 +73924,6 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             operation: StagedMemberOperation::ZoneMove,
             approved_outer: None,
             approved_post_replacement: None,
-            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,

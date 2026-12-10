@@ -3125,7 +3125,6 @@ fn new_staged_member(state: &GameState, index: usize, req: &ZoneMoveRequest) -> 
         operation: StagedMemberOperation::ZoneMove,
         approved_outer: None,
         approved_post_replacement: None,
-        deferred_library_shuffle_count: None,
         held_decision: None,
         blocked: false,
         merged_departure: None,
@@ -5446,7 +5445,10 @@ fn mark_staged_member_terminal(
                 scrub_remained_damage = Some(member.identity.object_id);
             }
             member.state = StagedBatchMemberState::Terminal;
-            member.approved_post_replacement = None;
+            if terminal != ZoneMoveCompletion::Moved || member.approved_library_shuffle().is_none()
+            {
+                member.approved_post_replacement = None;
+            }
             member.terminal = Some(terminal);
             member.pending_outcome = None;
         }
@@ -6058,7 +6060,15 @@ fn drain_staged_library_shuffles(
                 zones::settle_library_arrangement(state, shuffle.player, &order, &bottom);
             }
         }
-        for _ in 0..shuffle.count.get() {
+        let count = if super::effects::shuffle::library_shuffle_is_suppressed(state, shuffle.player)
+        {
+            usize::from(staged.members.iter().any(|member| {
+                member.identity == shuffle.member && member.approved_move_shuffles_library()
+            }))
+        } else {
+            shuffle.count.get()
+        };
+        for _ in 0..count {
             crate::game::library::resolve_and_apply_library_shuffle_excluding(
                 state,
                 shuffle.player,
@@ -6067,9 +6077,6 @@ fn drain_staged_library_shuffles(
             )
             .expect("staged library shuffle has live exclusions");
         }
-    }
-    for member in &mut staged.members {
-        member.deferred_library_shuffle_count = None;
     }
 }
 
@@ -6115,40 +6122,6 @@ fn deliver_staged_members(
             approved_departures.contains(&identity)
         });
     }
-    let last_library_members: HashMap<_, _> = owner
-        .staged
-        .iter()
-        .flat_map(|staged| &staged.members)
-        .filter(|member| {
-            member.state == StagedBatchMemberState::Approved
-                && matches!(
-                    member.approved_event,
-                    Some(ProposedEvent::ZoneChange {
-                        from: Zone::Library,
-                        ..
-                    })
-                )
-        })
-        .map(|member| {
-            (
-                state.zone_storage_seat(Zone::Library, member.owner),
-                member.announcement_index as usize,
-            )
-        })
-        .collect();
-    let positioned_libraries: HashSet<_> = owner
-        .staged
-        .iter()
-        .flat_map(|staged| &staged.members)
-        .filter(|member| {
-            matches!(
-                member.state,
-                StagedBatchMemberState::Approved | StagedBatchMemberState::Terminal
-            )
-        })
-        .filter(|member| approved_fixed_library_position(member).is_some())
-        .map(|member| state.zone_storage_seat(Zone::Library, member.owner))
-        .collect();
     let mut entrants = SimultaneousEntrants::of(&owner.logical_zone_change_group);
     loop {
         let Some(member) = owner
@@ -6233,11 +6206,13 @@ fn deliver_staged_members(
                 .and_then(|staged| staged.population_devour_snapshot.clone())
         })
         .flatten();
-        let approved_post_replacement = owner
-            .staged
-            .as_mut()
-            .and_then(|staged| staged.members.get_mut(cursor))
-            .and_then(|member| member.approved_post_replacement.take());
+        let staged = owner.staged.as_mut().expect("staged delivery");
+        let shuffle = staged.library_shuffle_obligation(&member);
+        let approved_post_replacement = if shuffle.is_some() {
+            member.approved_post_replacement.clone()
+        } else {
+            staged.members[cursor].approved_post_replacement.take()
+        };
         let inherited_arrangements = owner.staged.as_ref().map_or_else(Vec::new, |staged| {
             staged
                 .arrangements
@@ -6263,29 +6238,14 @@ fn deliver_staged_members(
         // CR 608.2f + CR 614.6: A sibling's shuffle must not retire
         // approved occurrences before their part of the simultaneous move.
         // Capture both the delivery shuffle and any explicit replacement rider.
-        let capture = member
-            .approved_library_shuffle()
-            .filter(|source| {
-                let holder = state.zone_storage_seat(Zone::Library, source.player);
-                positioned_libraries.contains(&holder)
-                    || last_library_members
-                        .get(&holder)
-                        .is_some_and(|&last| last > cursor)
-                    || owner.staged.iter().any(|staged| {
-                        staged.deferred_library_shuffles.iter().any(|shuffle| {
-                            state.zone_storage_seat(Zone::Library, shuffle.player) == holder
-                        })
-                    })
-            })
-            .map(
-                |source| crate::types::game_state::StagedLibraryShuffleCapture {
-                    source,
-                    requests: 0,
-                    rider_frame: None,
-                    rider_dispatch: None,
-                    rider_applied: HashSet::new(),
-                },
-            );
+        let capture = shuffle.map(
+            |source| crate::types::game_state::StagedLibraryShuffleCapture {
+                source,
+                rider_frame: None,
+                rider_dispatch: None,
+                rider_applied: HashSet::new(),
+            },
+        );
         // An inner delivery with no shuffle of its own masks its parent's capture.
         state.staged_library_shuffle_captures.push(capture);
         let delivery = entrants.deliver_member(state, member.identity.object_id, |state| {
@@ -6307,16 +6267,16 @@ fn deliver_staged_members(
                 events,
             )
         });
-        // The closure above has a single return to this cleanup, including pauses.
-        if let Some(mut capture) = state.staged_library_shuffle_captures.pop().flatten() {
-            if let (Some(count), Some(staged)) = (
-                std::num::NonZeroUsize::new(capture.requests),
-                owner.staged.as_mut(),
-            ) {
-                capture.source.count = count;
-                staged.members[cursor].deferred_library_shuffle_count = Some(count);
-                staged.deferred_library_shuffles.push(capture.source);
+        let capture = state.staged_library_shuffle_captures.pop().flatten();
+        let completion = match delivery {
+            AuraAwareZoneDelivery::Completed(completion) => completion,
+            AuraAwareZoneDelivery::NeedsChoice(_) | AuraAwareZoneDelivery::NeedsAuraHostChoice => {
+                zone_move_completion_from_delivery(member.identity, &events[delivery_start..])
             }
+        };
+        if let Some(capture) = capture.filter(|_| completion == ZoneMoveCompletion::Moved) {
+            let staged = owner.staged.as_mut().expect("staged delivery");
+            staged.deferred_library_shuffles.push(capture.source);
         }
         match delivery {
             AuraAwareZoneDelivery::Completed(completion) => {
@@ -7418,7 +7378,6 @@ pub(crate) fn prune_staged_member_for_player_left(
         .retain(|shuffle| shuffle.member != identity);
     let owner = &mut staged.members[index];
     owner.approved_post_replacement = None;
-    owner.deferred_library_shuffle_count = None;
     owner.state = StagedBatchMemberState::Abandoned;
     owner.approved_event = None;
     owner.pending_outcome = None;
@@ -18565,7 +18524,6 @@ mod staged_batch_tests {
             operation: StagedMemberOperation::ZoneMove,
             approved_outer: None,
             approved_post_replacement: None,
-            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,
@@ -18839,6 +18797,148 @@ mod staged_batch_tests {
     }
 
     #[test]
+    fn deferred_library_shuffle_resumes_the_paused_rider_before_delivering_its_sibling() {
+        use crate::game::scenario::GameRunner;
+        use crate::types::ability::{
+            ChoiceType, ControllerRef, Effect, PostReplacementContinuation, TargetSelectionMode,
+        };
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{
+            PostReplacementDrain, PostReplacementDrainStack, ResidentDrainPolicy,
+        };
+        use crate::types::proposed_event::ReplacementId;
+
+        let mut state = GameState::new_two_player(42);
+        let player = PlayerId(0);
+        let source = effect_source(&mut state);
+        let returning = graveyard_card(&mut state, 1);
+        let sibling = library_card(&mut state, 2);
+        // CR 701.20d: a premature shuffle retires this revealed occurrence.
+        state.public_revealed_cards.insert(sibling);
+        let mut approved = approved_library_event(&state, returning, LibraryPosition::Bottom);
+        let ProposedEvent::ZoneChange {
+            library_shuffle, ..
+        } = &mut approved
+        else {
+            unreachable!("library move");
+        };
+        *library_shuffle = LibraryShuffleMode::TerminalShuffle;
+        approved.mark_applied(ReplacementId { source, index: 0 });
+
+        // Synthetic replacement rider: a choice before the sole shuffle
+        // exercises the scheduler boundary directly.
+        let rider = ResolvedAbility::new(
+            Effect::Choose {
+                choice_type: ChoiceType::BasicLandType,
+                chooser: ControllerRef::You,
+                persist: false,
+                selection: TargetSelectionMode::Chosen,
+            },
+            Vec::new(),
+            returning,
+            player,
+        )
+        .sub_ability(ResolvedAbility::new(
+            Effect::Shuffle {
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            returning,
+            player,
+        ));
+        let mut drain =
+            PostReplacementDrain::ready(PostReplacementContinuation::Resolved(Box::new(rider)));
+        drain.applied.clone_from(approved.applied_set());
+        let mut drains = PostReplacementDrainStack::default();
+        assert!(drains.install(drain, ResidentDrainPolicy::KeepResident));
+        let mut returning_member = staged_member(
+            &state,
+            returning,
+            Some(approved),
+            StagedBatchMemberState::Approved,
+            Zone::Library,
+            Some(LibraryPosition::Bottom),
+        );
+        returning_member.request.library_shuffle = LibraryShuffleMode::TerminalShuffle;
+        returning_member.approved_post_replacement = Some(drains);
+        let sibling_member = staged_member(
+            &state,
+            sibling,
+            Some(ProposedEvent::zone_change(
+                sibling,
+                Zone::Library,
+                Zone::Hand,
+                Some(source),
+            )),
+            StagedBatchMemberState::Approved,
+            Zone::Hand,
+            None,
+        );
+        let group = push_approved_staged(
+            &mut state,
+            vec![returning_member, sibling_member],
+            BatchDeliveryStage::Delivering,
+        );
+        state
+            .active_batch_delivery_mut()
+            .unwrap()
+            .staged
+            .as_mut()
+            .unwrap()
+            .cursor = 0;
+        let mut events = Vec::new();
+        drain_pending_batch_deliveries(&mut state, &mut events);
+        let WaitingFor::NamedChoice {
+            player: chooser,
+            options,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("expected the synthetic rider's choice");
+        };
+        assert_eq!(*chooser, player);
+        assert!(options.iter().any(|option| option == "Forest"));
+        assert_eq!(library_shuffle_event_count(&events), 0);
+        assert_eq!(state.objects[&sibling].zone, Zone::Library);
+        assert!(state
+            .resolution_stack
+            .staged_batch_owners()
+            .any(|owner| { owner.logical_zone_change_group.logical_group_id == group }));
+
+        let save = serde_json::to_value(crate::types::game_state::PersistedGameState::Raw(
+            Box::new(state),
+        ))
+        .unwrap();
+        let restored = serde_json::from_value::<crate::types::game_state::PersistedGameState>(save)
+            .unwrap()
+            .into_game_state()
+            .expect("valid paused rider");
+        let mut runner = GameRunner::from_state(restored);
+        let events = runner
+            .act(GameAction::ChooseOption {
+                choice: "Forest".into(),
+            })
+            .unwrap()
+            .events;
+        assert_eq!(runner.state().objects[&sibling].zone, Zone::Hand);
+        let sibling_move = events.iter().position(|event| matches!(
+            event, GameEvent::ZoneChanged { object_id, to: Zone::Hand, .. } if *object_id == sibling
+        )).expect("sibling delivered");
+        assert_eq!(library_shuffle_event_count(&events[..sibling_move]), 0);
+        assert_eq!(library_shuffle_event_count(&events[sibling_move..]), 1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner
+            .state()
+            .resolution_stack
+            .staged_batch_owners()
+            .next()
+            .is_none());
+    }
+
+    #[test]
     fn deferred_library_shuffle_checked_restore_requires_exact_obligations() {
         use crate::game::scenario::GameRunner;
         use crate::types::ability::TypedFilter;
@@ -18939,7 +19039,8 @@ mod staged_batch_tests {
                 .into_game_state()
                 .map_err(|error| error.to_string())
         };
-        for mutation in 0..3 {
+        let mut accepted_mutations = Vec::new();
+        for mutation in 0..5 {
             let mut wire = save.clone();
             let frame = wire["resolution_frames"]["frames"]
                 .as_array_mut()
@@ -18957,14 +19058,40 @@ mod staged_batch_tests {
                     queue.push(unrelated);
                 }
                 1 => queue.push(queue[0].clone()),
-                _ => queue.clear(),
+                2 | 3 => queue.clear(),
+                4 => queue[0]["count"] = serde_json::json!(2),
+                _ => unreachable!(),
             }
-            let error = restore(wire).unwrap_err();
+            // Mutate the old per-member field along with the queue, as an
+            // edited save using the former mirrored-count format could do.
+            let member = frame["data"]["staged"]["members"][0]
+                .as_object_mut()
+                .unwrap();
+            member.insert(
+                "deferred_library_shuffle_count".into(),
+                serde_json::json!(1),
+            );
+            if mutation == 3 {
+                member.remove("deferred_library_shuffle_count");
+            } else if mutation == 4 {
+                member.insert(
+                    "deferred_library_shuffle_count".into(),
+                    serde_json::json!(2),
+                );
+            }
+            let Err(error) = restore(wire) else {
+                accepted_mutations.push(mutation);
+                continue;
+            };
             assert!(
                 error.contains("do not match outstanding member obligations"),
                 "{error}"
             );
         }
+        assert!(
+            accepted_mutations.is_empty(),
+            "restore accepted mutations {accepted_mutations:?}"
+        );
         let mut runner = GameRunner::from_state(restore(save).expect("valid parked shuffle"));
         let events = runner
             .act(GameAction::ChooseTarget {

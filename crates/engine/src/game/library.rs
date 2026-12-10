@@ -24,69 +24,108 @@ pub fn resolve_and_apply_library_shuffle(
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
-/// Records a shuffle requested by the delivering member's own zone move.
+/// Identifies the shuffle reserved by the delivering member's own move.
 pub(super) fn capture_delivery_shuffle(
-    state: &mut GameState,
+    state: &GameState,
     object: ObjectId,
     from: crate::types::zones::Zone,
     player: PlayerId,
 ) -> bool {
-    let incarnation = state.objects.get(&object).map(|card| card.incarnation);
-    capture_shuffle(state, player, |capture| {
-        let member = capture.source.member;
-        member.object_id == object
-            && incarnation.is_some()
-            && incarnation
+    let Some(Some(capture)) = state.staged_library_shuffle_captures.last() else {
+        return false;
+    };
+    let member = capture.source.member;
+    capture.source.player == player
+        && member.object_id == object
+        && state.objects.get(&object).is_some_and(|card| {
+            Some(card.incarnation)
                 == member
                     .incarnation
                     .checked_add(u64::from(from != crate::types::zones::Zone::Library))
-    })
+        })
 }
 
-/// Records a direct shuffle instruction from the delivering member's own rider.
+/// Identifies a direct shuffle reserved by a staged member's replacement rider.
 pub(super) fn capture_rider_shuffle(
-    state: &mut GameState,
+    state: &GameState,
     ability: &crate::types::ability::ResolvedAbility,
     player: PlayerId,
 ) -> bool {
-    let frame = state.active_post_replacement_drains().and_then(|drains| {
-        let resident = drains.resident()?;
-        if matches!(
-            resident.status,
-            crate::types::game_state::DrainStatus::Dispatching
-        ) {
-            drains.frame_id()
-        } else {
-            None
-        }
-    });
-    let dispatch = state
-        .staged_library_shuffle_captures
-        .last()
-        .and_then(Option::as_ref)
-        .and_then(|capture| capture.rider_dispatch)
-        .filter(|dispatch| {
-            Some(dispatch.frame()) == frame
-                && state.post_replacement_dispatch_is_resident_top(*dispatch)
-        });
-    capture_shuffle(state, player, |capture| {
-        dispatch.is_some() && capture.rider_applied == ability.replacement_applied
-    })
-}
+    use crate::types::ability::{Effect, TargetFilter};
+    use crate::types::game_state::DrainStatus;
+    use crate::types::resolution::ResolutionFrame;
 
-fn capture_shuffle(
-    state: &mut GameState,
-    player: PlayerId,
-    owns_request: impl FnOnce(&crate::types::game_state::StagedLibraryShuffleCapture) -> bool,
-) -> bool {
-    let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() else {
+    let Effect::Shuffle { target } = &ability.effect else {
         return false;
     };
-    if capture.source.player != player || !owns_request(capture) {
+    if ability.condition.is_some()
+        || !matches!(
+            target,
+            TargetFilter::Controller | TargetFilter::Owner | TargetFilter::SpecificPlayer { .. }
+        )
+    {
         return false;
     }
-    capture.requests += 1;
-    true
+
+    match state.staged_library_shuffle_captures.last() {
+        Some(Some(capture)) => {
+            capture.source.player == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || capture.source.member.object_id == ability.source_id)
+                && capture.rider_applied == ability.replacement_applied
+                && capture.rider_dispatch.is_some_and(|dispatch| {
+                    state
+                        .active_post_replacement_drains()
+                        .and_then(|drains| drains.frame_id())
+                        == Some(dispatch.frame())
+                        && state.post_replacement_dispatch_is_resident_top(dispatch)
+                })
+        }
+        Some(None) => false,
+        None => {
+            let Some(ResolutionFrame::PostReplacement(drains)) = state.resolution_stack.last()
+            else {
+                return false;
+            };
+            if !drains
+                .resident()
+                .is_some_and(|drain| drain.status == DrainStatus::Paused)
+            {
+                return false;
+            }
+            // The resumed continuation has taken its frame off the stack.
+            // Its paused replacement drain is directly above the batch
+            // member that delivered it.
+            let Some(owner) = state
+                .resolution_stack
+                .active_batch_delivery_or_post_replacement_child()
+            else {
+                return false;
+            };
+            let Some(staged) = &owner.staged else {
+                return false;
+            };
+            let Some(member) = staged.members.get(staged.cursor) else {
+                return false;
+            };
+            member.owner == player
+                && (!matches!(target, TargetFilter::Owner)
+                    || member.identity.object_id == ability.source_id)
+                && owner
+                    .paused_current
+                    .as_ref()
+                    .is_some_and(|paused| paused.member == member.identity)
+                && staged.library_shuffle_obligation(member).is_some()
+                && member
+                    .approved_post_replacement
+                    .as_ref()
+                    .is_some_and(|drains| {
+                        drains
+                            .drains()
+                            .any(|drain| drain.applied == ability.replacement_applied)
+                    })
+        }
+    }
 }
 
 /// CR 701.24b + CR 701.24g: Shuffle the unselected subsequence and leave

@@ -9127,7 +9127,6 @@ mod r4b_staged_elimination_tests {
             operation: StagedMemberOperation::ZoneMove,
             approved_outer: None,
             approved_post_replacement: None,
-            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,
