@@ -557,7 +557,7 @@ fn parse_put_choice_partition_destinations(
     Some((chosen_destination, rest_destination, rest_enter_tapped))
 }
 
-/// CR 701.24b + CR 608.2c: the rest pile goes to any partition destination, or onto the
+/// CR 608.2c: the rest pile goes to any partition destination, or onto the
 /// battlefield (tapped when printed so).
 fn parse_partition_rest_destination(
     input: &str,

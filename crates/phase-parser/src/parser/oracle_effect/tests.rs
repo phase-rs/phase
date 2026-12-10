@@ -117518,7 +117518,7 @@ fn a_search_put_step_is_the_first_destination_after_the_search() {
     );
 }
 
-/// CR 701.24b + CR 608.2c: a choice partition's rest may enter the battlefield tapped, and the
+/// CR 608.2c: a choice partition's rest may enter the battlefield tapped, and the
 /// partition owns where the found cards go.
 #[test]
 fn a_choice_partition_rest_enters_the_battlefield_tapped() {

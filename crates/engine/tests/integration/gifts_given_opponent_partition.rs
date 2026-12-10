@@ -351,7 +351,7 @@ const ELEMENTAL_TEACHINGS: &str = "Search your library for up to four land cards
 names and reveal them. An opponent chooses two of those cards. Put the chosen cards into your \
 graveyard and the rest onto the battlefield tapped, then shuffle.";
 
-/// CR 701.24b + CR 608.2c: Elemental Teachings' found lands wait in the library for the
+/// CR 608.2c: Elemental Teachings' found lands wait in the library for the
 /// opponent's choice; the chosen two go to the graveyard and the rest enter the battlefield
 /// tapped.
 #[test]
