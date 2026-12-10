@@ -38,6 +38,7 @@ use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
     ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_printing::SharedPrinting;
@@ -642,6 +643,49 @@ pub enum TargetObjectCategory {
     Object,
 }
 
+/// A copy-target keep control with its label and reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyRetargetKeepControl {
+    pub label: CopyRetargetKeepLabel,
+    pub action: CopyRetargetKeepAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyRetargetKeepLabel {
+    Remaining,
+    CurrentAndContinue,
+    Current,
+}
+
+/// A copy-target keep intent encoded as its reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "GameAction", try_from = "GameAction")]
+pub enum CopyRetargetKeepAction {
+    KeepCurrentTarget,
+    KeepRemainingTargets,
+}
+
+impl From<CopyRetargetKeepAction> for GameAction {
+    fn from(action: CopyRetargetKeepAction) -> Self {
+        match action {
+            CopyRetargetKeepAction::KeepCurrentTarget => Self::ChooseTarget { target: None },
+            CopyRetargetKeepAction::KeepRemainingTargets => Self::KeepAllCopyTargets,
+        }
+    }
+}
+
+impl TryFrom<GameAction> for CopyRetargetKeepAction {
+    type Error = &'static str;
+
+    fn try_from(action: GameAction) -> Result<Self, Self::Error> {
+        match action {
+            GameAction::ChooseTarget { target: None } => Ok(Self::KeepCurrentTarget),
+            GameAction::KeepAllCopyTargets => Ok(Self::KeepRemainingTargets),
+            _ => Err("expected ChooseTarget with a null target or KeepAllCopyTargets"),
+        }
+    }
+}
+
 /// CR 309.4a-c: Where one player's venture marker currently sits, named.
 ///
 /// `state.dungeon_progress` carries only `(DungeonId, room index)`; the room's
@@ -994,6 +1038,11 @@ pub struct DerivedViews {
     /// answering confidently from the subset of the offer it can still resolve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_target_kind: Option<TargetChoiceKind>,
+
+    /// Ordered keep controls and their reducer actions for the copy-target
+    /// prompt's authorized submitter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_retarget_keep_controls: Vec<CopyRetargetKeepControl>,
 
     /// Commander damage grouped by the attacking commander's current
     /// controller. Each inner entry preserves per-commander identity so
@@ -1808,6 +1857,60 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     target_choice_kind(state, &selection.current_legal_targets)
 }
 
+/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// its authorized submitter. At the final position, either accepted keep
+/// action completes the walk, so the view offers at most one control.
+fn copy_retarget_keep_controls(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> Vec<CopyRetargetKeepControl> {
+    let (
+        Some(viewer),
+        WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            current_slot,
+            can_keep_rest,
+            announcer_election: None,
+            ..
+        },
+    ) = (viewer, &state.waiting_for)
+    else {
+        return Vec::new();
+    };
+    if super::interaction::interaction_submitter_for_owner(authority, *player) != viewer {
+        return Vec::new();
+    }
+    let Some(slot) = target_slots.get(*current_slot) else {
+        return Vec::new();
+    };
+
+    let has_later_slot = *current_slot + 1 < target_slots.len();
+    let mut controls = Vec::new();
+    if *can_keep_rest && (has_later_slot || !slot.can_keep) {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::Remaining
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepRemainingTargets,
+        });
+    }
+    if slot.can_keep {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::CurrentAndContinue
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepCurrentTarget,
+        });
+    }
+    controls
+}
+
 /// CR 115.1: fold one announcement's offered choice set onto the object/player
 /// axis the rule names.
 ///
@@ -2120,8 +2223,8 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     derive_views_with_authority(state, state, viewer)
 }
 
-/// `authority` is the unfiltered state: viewer projections clear interaction
-/// slots, so the pass window is derived from it, not from `state`.
+/// `authority` is the unfiltered state. Viewer projections can clear the
+/// interaction slots and control records used to authorize decisions.
 fn derive_views_with_authority(
     state: &GameState,
     authority: &GameState,
@@ -2152,6 +2255,7 @@ fn derive_views_with_authority(
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
         current_target_kind: current_target_kind(state),
+        copy_retarget_keep_controls: copy_retarget_keep_controls(state, authority, viewer),
         dungeon_rooms: dungeon_rooms(state),
         poison_loss: poison_loss(state),
         storm_count: storm_count(state),
