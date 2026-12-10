@@ -81,7 +81,7 @@ fn pool(kind: ManaType, count: usize) -> Vec<ManaUnit> {
 
 /// How the driver answers the prompts of one action.
 struct Answers {
-    /// The announced X (CR 601.2b), when the action has one.
+    /// The announced X (CR 602.2b + CR 601.2b), when the action has one.
     x: Option<u32>,
     /// Target answers, in prompt order (spell targets and trigger targets alike).
     targets: Vec<ObjectId>,
@@ -389,7 +389,7 @@ fn kimahri_board() -> (GameRunner, ObjectId, ObjectId) {
     (runner, kimahri, giant)
 }
 
-/// CR 707.9a + CR 707.9b + CR 122.1a: Kimahri taps Hill Giant, gets a +1/+1
+/// CR 707.9a + CR 707.9b + CR 707.2 + CR 122.1a: Kimahri taps Hill Giant, gets a +1/+1
 /// counter, and becomes a copy of Hill Giant named Kimahri with vigilance and
 /// the Ronso Rage trigger. The counter is not a copiable value and stays.
 ///
