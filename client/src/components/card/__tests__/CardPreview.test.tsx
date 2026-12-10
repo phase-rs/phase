@@ -843,11 +843,12 @@ describe("CardPreview card back sleeve", () => {
   });
 });
 
-// A preview that outlives its game (a restore replaces the game while the preview fades out)
-// must keep every field it shows from that game: no field may switch to the replacement game's
-// value for the same object id, whichever panel it is in. One row per field the battlefield
-// preview reads from the game; each row changes only that field in the replacement.
-describe("CardPreview keeps every displayed field through a restore", () => {
+// A preview that outlives its game (a restore replaces the game while the preview closes)
+// must keep the fields it shows from that game: none of the rows below may switch to the
+// replacement game's value for the same object id. One row per battlefield footer field
+// exercised here (power and toughness, counters, attack declaration, blocking source's name,
+// activate labels); each row changes only that field in the replacement.
+describe("CardPreview keeps its battlefield footer fields through a restore", () => {
   const ID = 409;
   const ATTACK = { type: "Player", data: 1 } as const;
   const combat = {

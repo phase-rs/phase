@@ -335,10 +335,12 @@ function useRetainedWhileStale<T>(live: T, current: boolean): T {
 }
 
 /**
- * Everything a preview reads from the live game besides its own object, read in one place.
+ * The game-store display inputs a preview reads besides its own object, read in one place.
  * A preview that outlives the game it was opened in must keep ALL of these from that game
  * together, so a restore can never set one game's price, counters or combat next to another's
  * power and toughness. Add any new game-store read for the preview HERE, not in a child.
+ * The viewer's seat, spectator mode and opponents' display names, and the card-back sleeve,
+ * are read separately.
  */
 function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: ManaCost | undefined) {
   const objectId = obj?.id;

@@ -393,7 +393,8 @@ describe("PlayerHand zoom source with the real preview", () => {
     parseDetails.current = [];
     setHand(2);
     patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").withCost(["White", "White"], 3).build());
-    useGameStore.setState({ spellCosts: { "402": { type: "Cost", generic: 3, shards: ["White", "White"] } } });
+    // A live cost apart from the printed {3}{W}{W}, so falling back to the printed cost on exit fails too.
+    useGameStore.setState({ spellCosts: { "402": { type: "Cost", generic: 1, shards: ["White", "White"] } } });
     const { container } = render(
       <>
         <PlayerHand />
@@ -405,6 +406,7 @@ describe("PlayerHand zoom source with the real preview", () => {
     hoverCard(container, 402);
     await waitFor(() => expect(zoomedPips()).toBeTruthy());
     const pipsBefore = zoomedPips();
+    expect(container.querySelector("[data-card-preview] [data-mana-cost-backdrop]")?.parentElement?.children).toHaveLength(4); // the backdrop and three pips: {1}{W}{W}
     // Alt replaces the image, so no cost is on screen while the game is replaced.
     act(() => useUiStore.setState({ altHeld: true }));
     expect(zoomedPips()).toBeUndefined();
@@ -415,7 +417,7 @@ describe("PlayerHand zoom source with the real preview", () => {
       useGameStore.setState({
         gameSessionGeneration: session() + 1,
         gameState: replacement,
-        spellCosts: { "402": { type: "Cost", generic: 1, shards: ["White", "White"] } },
+        spellCosts: { "402": { type: "Cost", generic: 0, shards: ["Blue", "Blue"] } },
       }),
     );
     // Closing: Alt is cleared, the image is back, and it shows the card's own last cost.
