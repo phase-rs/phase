@@ -92,3 +92,41 @@ it.each(["tle", "free"])("keeps the room's %s setting when submitting the select
     expect.objectContaining({ state: expect.objectContaining({ jumpstart }) }),
   );
 });
+
+it("sends the difficulty chosen on the setup form to every bot", async () => {
+  const user = userEvent.setup();
+  const edition = { id: "tle", name: "Avatar: The Last Airbender", source: "https://example.test/avatar" };
+  const themes = [
+    { name: "Aang", color: "White", image: null },
+    { name: "Katara", color: "Blue", image: null },
+    { name: "Toph", color: "Green", image: null },
+  ];
+  const opponents = Array.from({ length: 2 }, (_, index) => ({
+    edition,
+    themes: [
+      { name: `Angels ${index}`, color: "White", image: null },
+      { name: `Armed ${index}`, color: "Red", image: null },
+    ],
+  }));
+  mocks.query.mockReset();
+  mocks.saveActiveGame.mockClear();
+  mocks.query.mockResolvedValueOnce([edition]);
+  mocks.query.mockResolvedValueOnce({ edition, themes, opponents, player_count: 3 });
+
+  render(<MemoryRouter><JumpstartPage /></MemoryRouter>);
+  await screen.findByRole("option", { name: "Avatar: The Last Airbender" });
+  await user.selectOptions(screen.getByRole("combobox", { name: "Number of bots" }), "2");
+  await user.click(screen.getByRole("button", { name: "Bot difficulty" }));
+  await user.click(screen.getByRole("option", { name: "Hard" }));
+  await user.click(screen.getByRole("button", { name: "Open boosters" }));
+  await screen.findByRole("button", { name: "Aang White" });
+  await user.click(screen.getByRole("button", { name: "Aang White" }));
+  await user.click(screen.getByRole("button", { name: "Katara Blue" }));
+  await user.click(screen.getByRole("button", { name: "Start match" }));
+  await user.click(screen.getByRole("button", { name: "Skip intro" }));
+
+  expect(mocks.saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
+    difficulty: "Hard",
+    aiSeats: Array.from({ length: 2 }, () => ({ difficulty: "Hard", deckId: null })),
+  }));
+});

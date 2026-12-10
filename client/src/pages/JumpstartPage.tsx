@@ -9,6 +9,8 @@ import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import { JumpstartIntro } from "../components/menu/JumpstartIntro.tsx";
+import { AI_DIFFICULTIES, DEFAULT_AI_DIFFICULTY, type SelectableAiDifficulty } from "../constants/ai";
+import { MenuSelect } from "../components/ui/MenuSelect";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { saveActiveGame, useGameStore } from "../stores/gameStore";
 
@@ -20,11 +22,13 @@ const botCounts = Array.from(
 
 export function JumpstartPage() {
   const { t } = useTranslation("menu", { keyPrefix: "home.jumpstart" });
+  const { t: tAi } = useTranslation("menu");
   const navigate = useNavigate();
   const location = useLocation();
   useAudioContext("menu");
 
   const [bots, setBots] = useState(botCounts[0]);
+  const [difficulty, setDifficulty] = useState<SelectableAiDifficulty>(DEFAULT_AI_DIFFICULTY);
   const [editions, setEditions] = useState<JumpstartEdition[]>([]);
   const [editionOverride, setEditionOverride] = useState<string>();
   const [editionFailed, setEditionFailed] = useState(false);
@@ -91,7 +95,6 @@ export function JumpstartPage() {
       edition: dealt.edition,
       picks: [picks[0], picks[1]],
     };
-    const difficulty = "Medium";
     saveActiveGame({
       id: gameId,
       mode: "ai",
@@ -220,6 +223,21 @@ export function JumpstartPage() {
                 >
                   {botCounts.map((count) => <option key={count} value={count}>{count}</option>)}
                 </select>
+              </label>
+              <label className="grid flex-1 gap-2 text-sm text-slate-200">
+                {t("difficulty")}
+                <MenuSelect
+                  ariaLabel={t("difficulty")}
+                  label={tAi(`aiDifficulty.levels.${difficulty}`)}
+                  selectedValue={difficulty}
+                  items={AI_DIFFICULTIES.map((item) => ({ value: item.id, label: tAi(`aiDifficulty.levels.${item.id}`) }))}
+                  onSelect={(value) => setDifficulty(value as SelectableAiDifficulty)}
+                  disabled={opening}
+                  menuLayout="dropdown"
+                  fitContainer
+                  wrapperClassName="w-full min-w-0"
+                  className="min-h-11 rounded-lg border border-white/15 bg-slate-900 px-3 text-white"
+                />
               </label>
               {editionFailed ? (
                 <button

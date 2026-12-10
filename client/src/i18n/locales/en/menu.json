@@ -47,6 +47,7 @@
       "title": "Jumpstart Battle",
       "description": "Combine two Jumpstart boosters into a 40-card deck and play against bots.",
       "bots": "Number of bots",
+      "difficulty": "Bot difficulty",
       "changeSetup": "Change match setup",
       "edition": "Jumpstart edition",
       "freeEdition": "Mixed editions",
