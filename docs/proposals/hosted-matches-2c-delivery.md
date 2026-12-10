@@ -93,3 +93,17 @@ Every decision took the doc's lean:
 - **D2: `ClaimHostedSeat` point reply.** The entrant authenticates with their tournament `player_token` (the `authorize_player` path) and receives `HostedSeatGranted { game_code, reservation_token, your_seat }` as a ToSelf reply. They then join through the unchanged, identity-agnostic `join_with_reservation`.
 - **D3: reaper + tombstone.** The hosting manager keeps `spawned_at` and an "ever attached" bit for each hosted game. `run_background_reaper` reclaims a game when `now - spawned_at > UNCLAIMED_TTL` (minutes) and no seat ever attached. A reclaimed pairing is tombstoned against re-hosting until a new tournament mutation or a backoff expires. The detailed design happens when 2c-ii is planned.
 - **Sequence: split.** 2c-i (wire and delivery, fence off), then 2c-ii (reclamation, fence lift, end-to-end test).
+
+## 2c-i as built: one correction to the design
+
+§2 planned "reserve, don't join", with reservations bound to entrants and a reservation token delivered by the claim. The code rules that out: `reserve_seat` refuses once a game has started, reservations expire after 120 s (`PUBLIC_SEAT_RESERVATION_MS`), and `join_with_reservation` takes a deck from the joiner. A hosted game is created **and started** by the server with the entrants' submitted decks, so no seat is left open to reserve. Instead:
+
+- **The spawn is unchanged.** Both seats are filled at spawn with server-held decks, and each seat keeps its own game player token. `bind` now also records the spawn's entrant → seat map. No secret is copied into the hosting manager.
+- **The claim returns the seat's own credential.** `ClaimHostedSeat { code, player_token }` is a `LobbyClientMessage`. The broker authenticates it (`authorize_player`, so the claimed seat is always the presenter's own) and returns a `HostedSeatClaim` to its adapter. The Full shell resolves the seat (`TournamentHostingManager::seat_for`) and reads the token from the live session, which is the single authority (`HostedSeat::credential`, exact `FullSessionKey` only). It answers `HostedSeatGranted { code, pairing_id, game_code, full_key, player_token, your_player }` to the claimant only. Every refusal is `HostedSeatRefused { code, reason }`. The lobby-worker never hosts games, so it refuses every authenticated claim.
+- **Attach uses the existing `Reconnect { game_code, player_token, full_key }`.** It already admits a never-connected seat (`ReconnectResult::NotFound`).
+
+D2's substance is unchanged: the secret travels only in a point reply, and the Full-game join path stays identity-agnostic.
+
+**D1 as built.** `overlay_hosted_game_codes` runs on every outbound of a broker dispatch (`dispatch_broker_msg`) and fills every `TournamentView`-bearing frame (`TournamentCreated`, `TournamentJoined`, `TournamentUpdate`, `TournamentActionAck`). The hosting lock is taken (lobby → hosting) only when such a frame or a claim is present. Paths that are not dispatches send no hosted code: the expiry sweep forgets its bindings anyway, and spawn and game-over send no view.
+
+**Not in 2c-i.** Frontend UI that calls `claimHostedSeatOver` and attaches (the RPC and types are in place). A `TournamentUpdate` broadcast after a spawn, so subscribers learn the code without polling. Everything in 2c-ii.

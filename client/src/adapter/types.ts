@@ -7147,6 +7147,13 @@ export interface TournamentPairingView {
    * when it is `undefined`.
    */
   report_gate?: ReportGate;
+  /**
+   * Code of the live server-hosted game serving this pairing (hosted-matches
+   * 2c). It is absent when no game hosts the pairing, and every pre-2c server
+   * omits it. Not a secret: the seat credential comes only from
+   * `claimHostedSeatOver`'s point reply.
+   */
+  game_code?: string;
 }
 
 /**

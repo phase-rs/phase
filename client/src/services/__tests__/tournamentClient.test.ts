@@ -18,6 +18,7 @@ import {
   defaultScoringForArity,
   dropFromTournamentOver,
   endTournamentOver,
+  claimHostedSeatOver,
   getTournamentOver,
   joinTournamentOver,
   matchTypeNeedsCapability,
@@ -374,6 +375,54 @@ describe("matchTypeNeedsCapability", () => {
     expect(matchTypeNeedsCapability(2, null)).toBe(false);
     expect(matchTypeNeedsCapability(2, undefined)).toBe(false);
     expect(matchTypeNeedsCapability(4, null)).toBe(false);
+  });
+});
+
+describe("claimHostedSeatOver", () => {
+  const grant = {
+    code: CODE,
+    pairing_id: 3,
+    game_code: "GAME42",
+    full_key: { game_code: "GAME42", generation: 7 },
+    player_token: "seat-secret",
+    your_player: 1,
+  };
+
+  it("sends ClaimHostedSeat and settles granted on this code's HostedSeatGranted", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    expect(ws.send).toHaveBeenCalledWith(
+      `{"type":"ClaimHostedSeat","data":{"code":"${CODE}","player_token":"tok"}}`,
+    );
+    // Another event's grant on the same socket must not settle this claim.
+    ws.deliver(JSON.stringify({ type: "HostedSeatGranted", data: { ...grant, code: "OTHER1" } }));
+    // A malformed grant is ignored rather than trusted.
+    ws.deliver(JSON.stringify({ type: "HostedSeatGranted", data: { ...grant, full_key: null } }));
+    ws.deliver(JSON.stringify({ type: "HostedSeatGranted", data: grant }));
+    await expect(promise).resolves.toEqual({
+      ok: true,
+      value: { kind: "granted", grant },
+    });
+    expect(ws.listenerCount("message")).toBe(0);
+  });
+
+  it("settles refused, not failed, on this code's HostedSeatRefused", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    ws.deliver(
+      JSON.stringify({ type: "HostedSeatRefused", data: { code: CODE, reason: "No hosted game" } }),
+    );
+    await expect(promise).resolves.toEqual({
+      ok: true,
+      value: { kind: "refused", reason: "No hosted game" },
+    });
+  });
+
+  it("settles rejected when a pre-2c server answers with a bare Error", async () => {
+    const ws = new MockWebSocket();
+    const promise = claimHostedSeatOver(makePhaseSocket(ws), CODE, "tok");
+    ws.deliver(JSON.stringify({ type: "Error", data: { message: "unknown tag: ClaimHostedSeat" } }));
+    await expect(promise).resolves.toMatchObject({ ok: false, reason: "rejected" });
   });
 });
 

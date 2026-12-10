@@ -1742,6 +1742,17 @@ pub struct PairingView {
     /// client composes this server-provided fact with its own credential map;
     /// it re-derives no rule.
     pub report_gate: crate::tournament::ReportGate,
+    /// The code of the live server-hosted game serving this pairing, or `None`
+    /// when no game hosts it. Carries no secret: both seats share the code,
+    /// and a code names a room without granting entry. Entry is a seat
+    /// credential delivered only by a point reply to the seated entrant's own
+    /// authenticated `ClaimHostedSeat`, never by this broadcast view.
+    ///
+    /// The tournament core is `game_code`-free by design, so
+    /// [`TournamentView::from`] always projects `None`. A Full server owns the
+    /// pairing-to-game binding and fills this field on every view it sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_code: Option<String>,
 }
 
 /// One row of the tournament list — enough to render a lobby listing without
@@ -1877,6 +1888,7 @@ impl From<&crate::tournament::TournamentMeta> for TournamentView {
                     players: pairing.players.iter().map(player_summary).collect(),
                     outcome: pairing.outcome.clone(),
                     report_gate: meta.report_gate(pairing),
+                    game_code: None,
                 })
                 .collect(),
             standings: meta.standings(),
@@ -2050,6 +2062,17 @@ pub enum LobbyClientMessage {
     GetTournament {
         code: String,
     },
+    /// Player-gated: ask for the seat credential of the presenting entrant's
+    /// live server-hosted game. The broker authenticates `player_token` and
+    /// resolves it to the entrant. It never takes the entrant's identity from
+    /// the payload, so no one can claim another entrant's seat. A Full server
+    /// answers with a point reply carrying the credential. Any refusal is a
+    /// [`LobbyServerMessage::HostedSeatRefused`]. The credential is a secret, so
+    /// it never rides a broadcast.
+    ClaimHostedSeat {
+        code: String,
+        player_token: String,
+    },
     /// Organizer-gated: pair the next round.
     StartTournamentRound {
         code: String,
@@ -2183,6 +2206,9 @@ impl LobbyClientMessage {
             // naming the code and role it answers for, so there is nothing an
             // ambient broadcast could be confused with.
             | Self::RenewTournamentCredential { .. }
+            // A seat claim mutates nothing and is answered by its own point
+            // reply (`HostedSeatGranted` / `HostedSeatRefused`) naming the code.
+            | Self::ClaimHostedSeat { .. }
             | Self::GetTournament { .. } => None,
         }
     }
@@ -2365,6 +2391,18 @@ pub enum LobbyServerMessage {
         /// because the new expiry is measured from now rather than echoed.
         expires_at_ms: u64,
     },
+
+    // --- Hosted seat delivery (hosted-matches 2c) -------------------------
+    /// Point reply refusing a `ClaimHostedSeat`: the credential was not
+    /// accepted, the entrant has no live hosted game, or this server does not
+    /// host tournament games. Carries no token. The grant counterpart,
+    /// `HostedSeatGranted`, is a full-game `ServerMessage`, because its seat
+    /// credential is bound to a Full session identity that this crate does not
+    /// model.
+    HostedSeatRefused {
+        code: String,
+        reason: String,
+    },
 }
 
 impl LobbyServerMessage {
@@ -2467,6 +2505,7 @@ fn is_known_lobby_tag(tag: &str) -> bool {
             | "CreateTournament"
             | "JoinTournament"
             | "GetTournament"
+            | "ClaimHostedSeat"
             | "StartTournamentRound"
             | "ReportMatchResult"
             | "SubmitTournamentDeck"
@@ -2941,6 +2980,10 @@ mod tests {
                 r#"{"type":"GetTournament","data":{"code":"TOUR01"}}"#,
             ),
             (
+                "ClaimHostedSeat",
+                r#"{"type":"ClaimHostedSeat","data":{"code":"TOUR01","player_token":"tok"}}"#,
+            ),
+            (
                 "StartTournamentRound",
                 r#"{"type":"StartTournamentRound","data":{"code":"TOUR01","organizer_token":"tok"}}"#,
             ),
@@ -3053,6 +3096,10 @@ mod tests {
             },
             LobbyClientMessage::GetTournament {
                 code: "TOUR01".to_string(),
+            },
+            LobbyClientMessage::ClaimHostedSeat {
+                code: "TOUR01".to_string(),
+                player_token: "tok".to_string(),
             },
             LobbyClientMessage::StartTournamentRound {
                 code: "TOUR01".to_string(),
@@ -3597,6 +3644,49 @@ mod tests {
                 "{json} leaked a submitted deck"
             );
         }
+    }
+
+    /// `PairingView::game_code` is the shared, non-secret discovery fact for a
+    /// hosted pairing. The core projects `None`, which stays off the wire, so
+    /// a view from a server that hosts nothing is byte-identical to the one
+    /// before the field existed. A server-filled code round-trips, and the
+    /// enriched broadcast still carries no secret.
+    #[test]
+    fn pairing_game_code_is_absent_by_default_and_round_trips_when_hosted() {
+        let meta = meta_fixture();
+        let mut view = TournamentView::from(&meta);
+        assert!(view.pairings.iter().all(|p| p.game_code.is_none()));
+        let json = serde_json::to_string(&view).expect("serializes");
+        assert!(!json.contains("game_code"), "None must be omitted: {json}");
+
+        view.pairings[0].game_code = Some("GAME42".to_string());
+        let msg = LobbyServerMessage::TournamentUpdate {
+            code: meta.code.clone(),
+            view: view.clone(),
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        for secret in [ORGANIZER_SECRET, PLAYER_A_SECRET, PLAYER_B_SECRET] {
+            assert!(!json.contains(secret), "{json} leaked {secret}");
+        }
+        let back: LobbyServerMessage = serde_json::from_str(&json).expect("deserializes");
+        assert_eq!(back, msg);
+    }
+
+    /// A refused seat claim is a point reply, and it still names no secret: it
+    /// tells the claimant why, never whose seat it was or what credential
+    /// would have worked.
+    #[test]
+    fn hosted_seat_refusal_round_trips_and_carries_no_token() {
+        let msg = LobbyServerMessage::HostedSeatRefused {
+            code: "TOUR01".to_string(),
+            reason: "No hosted game is live for you in tournament TOUR01".to_string(),
+        };
+        let json = serde_json::to_string(&msg).expect("serializes");
+        for secret in [ORGANIZER_SECRET, PLAYER_A_SECRET, PLAYER_B_SECRET] {
+            assert!(!json.contains(secret), "{json} leaked {secret}");
+        }
+        let back: LobbyServerMessage = serde_json::from_str(&json).expect("deserializes");
+        assert_eq!(back, msg);
     }
 
     /// `player_count` on a list row counts ACTIVE entrants, and the detail

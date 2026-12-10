@@ -28,12 +28,13 @@ use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::types::format::FormatConfig;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
+use lobby_broker::protocol::TournamentView;
 use lobby_broker::tournament::{HostablePairing, PairingId, TournamentManager};
 use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
 use crate::deck_resolve::{self, deck_data_from_payload};
-use crate::session::{FullSessionKey, SessionManager};
+use crate::session::{FullSessionKey, GameSession, SessionManager};
 
 /// Binds hosted tournament pairings to the game sessions serving them. The
 /// tournament core is deliberately `game_code`-free (see `tournament.rs`
@@ -42,10 +43,48 @@ use crate::session::{FullSessionKey, SessionManager};
 /// the native server may recover after a result-less retirement.
 #[derive(Debug, Default)]
 pub struct TournamentHostingManager {
-    /// `(tournament_code, pairing_id) -> spawned Full lifetime`.
-    active_matches: HashMap<(String, PairingId), FullSessionKey>,
+    /// `(tournament_code, pairing_id) -> the live game serving it`.
+    active_matches: HashMap<(String, PairingId), HostedMatch>,
     /// Pairings for which the server removed a live binding without a result.
     pending_rehosts: HashMap<String, HashSet<PairingId>>,
+}
+
+/// One live binding: the exact Full lifetime serving a pairing, and which
+/// entrant holds which game seat in it. No seat secret is kept here. A grant
+/// reads the credential from the live session itself
+/// ([`HostedSeat::credential`]), so this map can never hold a stale copy.
+#[derive(Debug, Clone)]
+struct HostedMatch {
+    key: FullSessionKey,
+    seats: Vec<TournamentMatchSeat>,
+}
+
+/// The game seat a tournament entrant holds in their live hosted match: what a
+/// `ClaimHostedSeat` resolves to before the credential is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedSeat {
+    pub pairing_id: PairingId,
+    pub full_key: FullSessionKey,
+    pub your_player: PlayerId,
+}
+
+impl HostedSeat {
+    /// The seat's current player token, read from `session`, the single
+    /// authority for seat credentials. `None` unless `session` is this seat's
+    /// exact Full lifetime and the seat holds a credential. A torn-down or
+    /// re-created game under the same code never grants a seat of the
+    /// lifetime it replaced.
+    pub fn credential(&self, session: &GameSession) -> Option<String> {
+        let runtime = session.full_runtime.as_ref()?;
+        if runtime.key != self.full_key {
+            return None;
+        }
+        session
+            .player_tokens
+            .get(usize::from(self.your_player.0))
+            .filter(|token| !token.is_empty())
+            .cloned()
+    }
 }
 
 /// A spawned hosted tournament match.
@@ -75,7 +114,39 @@ impl TournamentHostingManager {
     pub fn game_code_for(&self, code: &str, pairing_id: PairingId) -> Option<&str> {
         self.active_matches
             .get(&(code.to_string(), pairing_id))
-            .map(|key| key.game_code.as_str())
+            .map(|hosted| hosted.key.game_code.as_str())
+    }
+
+    /// The seat `player_key` holds in a live hosted game of tournament `code`,
+    /// if one is bound. `player_key` must come from an authenticated
+    /// credential (the broker's `HostedSeatClaim`), never from a payload.
+    pub fn seat_for(&self, code: &str, player_key: &str) -> Option<HostedSeat> {
+        self.active_matches
+            .iter()
+            .filter(|((c, _), _)| c == code)
+            .find_map(|((_, pairing_id), hosted)| {
+                hosted
+                    .seats
+                    .iter()
+                    .find(|seat| seat.player_key == player_key)
+                    .map(|seat| HostedSeat {
+                        pairing_id: *pairing_id,
+                        full_key: hosted.key.clone(),
+                        your_player: seat.game_player,
+                    })
+            })
+    }
+
+    /// Fill each pairing's `game_code` in a view of tournament `code` from the
+    /// live bindings. The core projects every `game_code` as `None`, because it
+    /// is `game_code`-free by design. This server layer owns the binding and
+    /// is the one place that supplies the code. Every pairing is written,
+    /// including those reset to `None`, so a view reused across sends cannot
+    /// keep a code whose game is gone.
+    pub fn overlay_game_codes(&self, code: &str, view: &mut TournamentView) {
+        for pairing in &mut view.pairings {
+            pairing.game_code = self.game_code_for(code, pairing.id).map(str::to_string);
+        }
     }
 
     /// Read-only code projection. Work belonging to a particular game
@@ -83,7 +154,7 @@ impl TournamentHostingManager {
     pub fn tournament_for_game_code(&self, game_code: &str) -> Option<(String, PairingId)> {
         self.active_matches
             .iter()
-            .find(|(_, key)| key.game_code == game_code)
+            .find(|(_, hosted)| hosted.key.game_code == game_code)
             .map(|((code, pairing_id), _)| (code.clone(), *pairing_id))
     }
 
@@ -91,7 +162,7 @@ impl TournamentHostingManager {
     pub fn tournament_for_session(&self, key: &FullSessionKey) -> Option<(String, PairingId)> {
         self.active_matches
             .iter()
-            .find(|(_, active)| *active == key)
+            .find(|(_, active)| active.key == *key)
             .map(|((code, pairing_id), _)| (code.clone(), *pairing_id))
     }
 
@@ -101,15 +172,25 @@ impl TournamentHostingManager {
     /// only this server-layer binding is dropped.
     pub fn forget(&mut self, key: &FullSessionKey) -> Option<FullSessionKey> {
         let pairing = self.tournament_for_session(key)?;
-        self.active_matches.remove(&pairing)
+        self.active_matches
+            .remove(&pairing)
+            .map(|hosted| hosted.key)
     }
 
     /// Record the `(tournament, pairing) -> game_code` binding for a spawned
     /// match. Called by the caller only AFTER the game's Full runtime is bound
     /// and the pairing is marked hosted, so a binding never outruns a live game.
-    pub fn bind(&mut self, code: &str, pairing_id: PairingId, key: FullSessionKey) {
+    /// `seats` is the spawn's entrant-to-seat map, which seat claims resolve
+    /// against.
+    pub fn bind(
+        &mut self,
+        code: &str,
+        pairing_id: PairingId,
+        key: FullSessionKey,
+        seats: Vec<TournamentMatchSeat>,
+    ) {
         self.active_matches
-            .insert((code.to_string(), pairing_id), key);
+            .insert((code.to_string(), pairing_id), HostedMatch { key, seats });
         if let Some(pending) = self.pending_rehosts.get_mut(code) {
             pending.remove(&pairing_id);
             if pending.is_empty() {
@@ -183,6 +264,7 @@ impl TournamentHostingManager {
             .collect();
         keys.into_iter()
             .filter_map(|key| self.active_matches.remove(&key))
+            .map(|hosted| hosted.key)
             .collect()
     }
 
@@ -608,7 +690,7 @@ mod tests {
         let pairing = ready[0].pairing_id;
         tournaments.begin_hosting("T", pairing, &env).unwrap();
         let old = game_key("OLD", 1);
-        hosting.bind("T", pairing, old.clone());
+        hosting.bind("T", pairing, old.clone(), Vec::new());
 
         assert_eq!(hosting.queue_rehost(&game_key("unrelated", 1)), None);
         assert!(hosting.pending_rehost_tournaments().is_empty());
@@ -634,7 +716,7 @@ mod tests {
         assert_eq!(games.game_count(), 1);
 
         let replacement = game_key(&replacements[0].game_code, 2);
-        hosting.bind("T", pairing, replacement.clone());
+        hosting.bind("T", pairing, replacement.clone(), Vec::new());
         assert!(hosting.pending_rehost_tournaments().is_empty());
         assert_eq!(
             hosting.queue_rehost(&replacement),
@@ -652,6 +734,123 @@ mod tests {
         assert!(hosting.pending_rehost_tournaments().is_empty());
     }
 
+    fn seats(keys: [&str; 2]) -> Vec<TournamentMatchSeat> {
+        keys.iter()
+            .enumerate()
+            .map(|(i, key)| TournamentMatchSeat {
+                player_key: key.to_string(),
+                game_player: PlayerId(i as u8),
+            })
+            .collect()
+    }
+
+    /// A claim resolves only through a live binding, to the claimant's own
+    /// seat, and only within the named tournament. A released binding grants
+    /// nothing.
+    #[test]
+    fn seat_for_resolves_the_claimants_own_seat_in_a_live_binding() {
+        let mut hosting = TournamentHostingManager::new();
+        let key = game_key("GAME1", 3);
+        hosting.bind("T", 7, key.clone(), seats(["p00", "p01"]));
+        hosting.bind("U", 2, game_key("GAME2", 1), seats(["p00", "q01"]));
+
+        assert_eq!(
+            hosting.seat_for("T", "p01"),
+            Some(HostedSeat {
+                pairing_id: 7,
+                full_key: key.clone(),
+                your_player: PlayerId(1),
+            })
+        );
+        assert_eq!(
+            hosting.seat_for("T", "p00").unwrap().your_player,
+            PlayerId(0)
+        );
+        assert_eq!(
+            hosting.seat_for("T", "q01"),
+            None,
+            "another event's entrant"
+        );
+        assert_eq!(hosting.seat_for("T", "absent"), None);
+        assert_eq!(hosting.seat_for("U", "p00").unwrap().pairing_id, 2);
+
+        hosting.forget(&key);
+        assert_eq!(hosting.seat_for("T", "p01"), None);
+    }
+
+    /// The overlay is the one place a view learns its hosted game codes. It
+    /// fills a live pairing, clears a pairing whose binding is gone, and never
+    /// borrows another tournament's binding for the same pairing id.
+    #[test]
+    fn overlay_game_codes_tracks_live_bindings_only() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 4);
+        let meta = tournaments.get("T").expect("tournament");
+        let mut view = TournamentView::from(meta);
+        assert_eq!(view.pairings.len(), 2);
+        let (first, second) = (view.pairings[0].id, view.pairings[1].id);
+
+        let mut hosting = TournamentHostingManager::new();
+        let key = game_key("GAME1", 1);
+        hosting.bind("T", first, key.clone(), seats(["p00", "p01"]));
+        hosting.bind("OTHER", second, game_key("GAME9", 1), Vec::new());
+        hosting.overlay_game_codes("T", &mut view);
+        assert_eq!(view.pairings[0].game_code.as_deref(), Some("GAME1"));
+        assert_eq!(view.pairings[1].game_code, None);
+
+        hosting.forget(&key);
+        hosting.overlay_game_codes("T", &mut view);
+        assert!(view.pairings.iter().all(|p| p.game_code.is_none()));
+    }
+
+    /// The credential is read from the live session and only from the exact
+    /// lifetime the binding names. A session with another generation, or with
+    /// no runtime yet, grants nothing.
+    #[test]
+    fn hosted_seat_credential_reads_only_the_bound_lifetime() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 2);
+        let hosting = TournamentHostingManager::new();
+        let ready = hosting.unserved_ready_matches("T", &tournaments);
+        let mut games = SessionManager::new();
+        let db = forest_db();
+        let combos = ComboTable::default();
+        let spawns =
+            TournamentHostingManager::spawn_ready_matches("T", ready, &mut games, &db, &combos, 4);
+        assert_eq!(spawns.len(), 1);
+        let spawn = &spawns[0];
+        let session = games
+            .session_exclusive(&spawn.game_code)
+            .expect("spawned game");
+
+        let seat = HostedSeat {
+            pairing_id: spawn.pairing_id,
+            full_key: game_key(&spawn.game_code, 5),
+            your_player: PlayerId(1),
+        };
+        assert_eq!(seat.credential(session), None, "no runtime bound yet");
+
+        session.full_runtime = Some(crate::session::FullRuntime {
+            key: game_key(&spawn.game_code, 4),
+            activation_epoch: None,
+        });
+        assert_eq!(seat.credential(session), None, "another lifetime");
+
+        session.full_runtime = Some(crate::session::FullRuntime {
+            key: seat.full_key.clone(),
+            activation_epoch: None,
+        });
+        let token = seat.credential(session).expect("bound seat grants");
+        assert_eq!(session.player_for_token(&token), Some(PlayerId(1)));
+        let host = HostedSeat {
+            your_player: PlayerId(0),
+            ..seat.clone()
+        };
+        let host_token = host.credential(session).expect("both seats grant");
+        assert_ne!(host_token, token, "each seat has its own credential");
+        assert_eq!(session.player_for_token(&host_token), Some(PlayerId(0)));
+    }
+
     fn game_key(code: &str, generation: u64) -> FullSessionKey {
         FullSessionKey {
             game_code: code.to_string(),
@@ -666,7 +865,7 @@ mod tests {
         let mut hosting = TournamentHostingManager::new();
         let previous = game_key("GAME1", 1);
         let current = game_key("GAME1", 2);
-        hosting.bind("T", 7, current.clone());
+        hosting.bind("T", 7, current.clone(), Vec::new());
 
         assert_eq!(hosting.game_code_for("T", 7), Some("GAME1"));
         assert_eq!(

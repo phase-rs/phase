@@ -4,6 +4,7 @@ import type {
   MatchArity,
   MatchType,
   PairingId,
+  PlayerId,
   PodOutcome,
   ScoringPolicy,
   TournamentActionAckReply,
@@ -21,6 +22,7 @@ import {
   MIN_LOBBY_PROTOCOL_FOR_DEFAULT_SCORING,
   MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_ACK,
 } from "../adapter/ws-adapter";
+import type { FullSessionKey } from "./multiplayerSession";
 import type { PhaseSocket } from "./openPhaseSocket";
 
 /**
@@ -718,6 +720,91 @@ export function getTournamentOver(
     socket,
     { type: "GetTournament", data: { code } },
     matchReply<TournamentUpdateReply>("TournamentUpdate", code),
+    opts,
+  );
+}
+
+/**
+ * `ServerMessage::HostedSeatGranted`'s payload: the claimant's own seat in their
+ * live server-hosted game. `player_token` is that game seat's secret. Attach
+ * with the ordinary `Reconnect { game_code, player_token, full_key }`; the
+ * server already started the seat with the entrant's submitted deck. Never
+ * broadcast.
+ */
+export interface HostedSeatGrant {
+  code: string;
+  pairing_id: PairingId;
+  game_code: string;
+  full_key: FullSessionKey;
+  player_token: string;
+  your_player: PlayerId;
+}
+
+/**
+ * The settled answer to a seat claim. A refusal is an expected answer, not a
+ * transport failure: it means the server has no live hosted game for this
+ * entrant, or did not accept the credential.
+ */
+export type HostedSeatClaimReply =
+  | { kind: "granted"; grant: HostedSeatGrant }
+  | { kind: "refused"; reason: string };
+
+/**
+ * `ClaimHostedSeat` → `HostedSeatGranted` / `HostedSeatRefused` (point replies
+ * naming the `code`). Player-gated: the broker resolves `playerToken` to its
+ * owner, so this can only ever claim the caller's own seat. Uncorrelated, like
+ * {@link renewTournamentCredentialOver}. A server that predates the frame
+ * answers with a bare `Error`, which settles as `rejected`.
+ */
+export function claimHostedSeatOver(
+  socket: PhaseSocket,
+  code: string,
+  playerToken: string,
+  opts: TournamentRequestOptions = {},
+): Promise<TournamentRpcResult<HostedSeatClaimReply>> {
+  return requestOver<HostedSeatClaimReply>(
+    socket,
+    { type: "ClaimHostedSeat", data: { code, player_token: playerToken } },
+    (msg) => {
+      // Optional-everything at the trust boundary, as the other matchers here.
+      const data = msg.data as Record<string, unknown> | undefined | null;
+      if (data == null || data.code !== code) return null;
+      if (msg.type === "HostedSeatRefused") {
+        return {
+          kind: "refused",
+          reason: typeof data.reason === "string" ? data.reason : "Seat claim refused",
+        };
+      }
+      if (msg.type !== "HostedSeatGranted") return null;
+      const pairingId = data.pairing_id;
+      const gameCode = data.game_code;
+      const playerToken = data.player_token;
+      const yourPlayer = data.your_player;
+      const fullKey = data.full_key as Partial<FullSessionKey> | undefined | null;
+      const keyCode = fullKey?.game_code;
+      const generation = fullKey?.generation;
+      if (
+        typeof pairingId !== "number"
+        || typeof gameCode !== "string"
+        || typeof playerToken !== "string"
+        || typeof yourPlayer !== "number"
+        || typeof keyCode !== "string"
+        || typeof generation !== "number"
+      ) {
+        return null;
+      }
+      return {
+        kind: "granted",
+        grant: {
+          code,
+          pairing_id: pairingId,
+          game_code: gameCode,
+          full_key: { game_code: keyCode, generation },
+          player_token: playerToken,
+          your_player: yourPlayer,
+        },
+      };
+    },
     opts,
   );
 }

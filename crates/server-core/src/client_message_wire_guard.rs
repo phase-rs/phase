@@ -18,15 +18,15 @@ use lobby_broker::inbound_guard::{
     LookupJoinTargetInbound,
 };
 use lobby_broker::validation::{
-    validate_create_tournament_fields, validate_drop_from_tournament_fields,
-    validate_end_tournament_fields, validate_get_tournament_fields,
-    validate_join_tournament_fields, validate_renew_tournament_credential_fields,
-    validate_report_match_result_fields, validate_start_tournament_round_fields,
-    validate_submit_tournament_deck_fields, validate_unregister_lobby_fields,
-    validate_update_lobby_metadata_fields, CreateTournamentFields, DropFromTournamentFields,
-    EndTournamentFields, JoinTournamentFields, RenewTournamentCredentialFields,
-    ReportMatchResultFields, StartTournamentRoundFields, SubmitTournamentDeckFields,
-    UpdateLobbyMetadataFields,
+    validate_claim_hosted_seat_fields, validate_create_tournament_fields,
+    validate_drop_from_tournament_fields, validate_end_tournament_fields,
+    validate_get_tournament_fields, validate_join_tournament_fields,
+    validate_renew_tournament_credential_fields, validate_report_match_result_fields,
+    validate_start_tournament_round_fields, validate_submit_tournament_deck_fields,
+    validate_unregister_lobby_fields, validate_update_lobby_metadata_fields, ClaimHostedSeatFields,
+    CreateTournamentFields, DropFromTournamentFields, EndTournamentFields, JoinTournamentFields,
+    RenewTournamentCredentialFields, ReportMatchResultFields, StartTournamentRoundFields,
+    SubmitTournamentDeckFields, UpdateLobbyMetadataFields,
 };
 
 use crate::ai_seats_wire_guard::guard_create_ai_seats;
@@ -246,6 +246,9 @@ pub fn guard_client_message_before_dispatch(
             display_name,
         }),
         ClientMessage::GetTournament { code } => validate_get_tournament_fields(code),
+        ClientMessage::ClaimHostedSeat { code, player_token } => {
+            validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token })
+        }
         // `request_id: _` on all four: the gated actions' correlator is an
         // opaque echoed integer with no bounds to check, and binding it
         // explicitly shows it was considered. `ReportMatchResult` gives up its
@@ -461,6 +464,7 @@ pub fn wire_rejection_message(msg: &ClientMessage, reason: String) -> ServerMess
         | ClientMessage::CreateTournament { .. }
         | ClientMessage::JoinTournament { .. }
         | ClientMessage::GetTournament { .. }
+        | ClientMessage::ClaimHostedSeat { .. }
         | ClientMessage::StartTournamentRound { .. }
         | ClientMessage::ReportMatchResult { .. }
         | ClientMessage::SubmitTournamentDeck { .. }
@@ -571,6 +575,9 @@ pub fn guard_broker_projection_inbound(msg: &ClientMessage) -> Result<(), String
             display_name,
         }),
         ClientMessage::GetTournament { code } => validate_get_tournament_fields(code),
+        ClientMessage::ClaimHostedSeat { code, player_token } => {
+            validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token })
+        }
         // `request_id: _` for the same reason as the dispatch guard above: the
         // correlator carries no bound, and binding it explicitly here keeps the
         // two guards reading identically.
@@ -1123,6 +1130,13 @@ mod tests {
                 },
             ),
             (
+                "player_token",
+                ClientMessage::ClaimHostedSeat {
+                    code: "TOUR01".into(),
+                    player_token: long_token.clone(),
+                },
+            ),
+            (
                 "organizer_token",
                 ClientMessage::StartTournamentRound {
                     code: "TOUR01".into(),
@@ -1213,6 +1227,10 @@ mod tests {
             },
             ClientMessage::GetTournament {
                 code: "TOUR01".into(),
+            },
+            ClientMessage::ClaimHostedSeat {
+                code: "TOUR01".into(),
+                player_token: "tok".into(),
             },
             ClientMessage::StartTournamentRound {
                 code: "TOUR01".into(),
