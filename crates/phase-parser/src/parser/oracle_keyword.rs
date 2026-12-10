@@ -112,10 +112,12 @@ pub fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
             } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("and ").parse(lower.as_str())
             {
                 if is_bare_protection_quality(rest) {
-                    // CR 702.11d + CR 702.16i: final Oxford-comma list member
-                    // (", and enchantments" on Nevinyrral, Urborg Tyrant)
+                    // Final Oxford-comma list member: Nevinyrral, Urborg
+                    // Tyrant's printed "Hexproof from artifacts, creatures, and
+                    // enchantments" lists one quality per entry. The entry
                     // continues the prior prefix as a separate ability and
-                    // closes the list.
+                    // closes the list. CR 702.11d: each resulting "hexproof
+                    // from [quality]" is a hexproof ability.
                     push_quality_entry(&mut expanded, pfx, rest);
                     active_prefix = None;
                 } else {
