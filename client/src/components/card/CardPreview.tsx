@@ -368,9 +368,14 @@ function CardPreviewInner({
   const sleeve = useObjectBack(inObjectsGame ? previewObjectId : null);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
-  const obj = useGameStore((s) =>
+  const liveObj = useGameStore((s) =>
     previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] ?? null : null,
   );
+  // A zoom that is still closing after the game was replaced keeps the last object
+  // it showed, so its art and cost do not change while it fades out.
+  const lastObjRef = useRef(liveObj);
+  if (inObjectsGame) lastObjRef.current = liveObj;
+  const obj = inObjectsGame ? liveObj : lastObjRef.current;
   // Catalog previews may inherit legacy inspection metadata, but not owner art.
   const ownerLookup = objectId !== undefined && obj ? cardImageLookup(obj) : undefined;
   const ownerPrinting = ownerLookup?.ownerPrinting;
