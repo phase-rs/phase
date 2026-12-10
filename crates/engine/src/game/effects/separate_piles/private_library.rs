@@ -1,5 +1,6 @@
 use crate::game::engine::EngineError;
 use crate::game::players::{self, SubstituteChooserPreference};
+use crate::game::turn_control;
 use crate::game::visibility::private_view_audience;
 use crate::game::zone_pipeline::{self, MoveActors, ZoneMoveRequest};
 use crate::types::ability::{
@@ -9,8 +10,9 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::{GameEvent, LibraryPileDisclosure, LibraryPileOperation};
 use crate::types::game_state::{
-    BatchCompletion, GameState, PileElectionPurpose, PileLook, PileResolutionContext, PileResult,
-    PileSide, PrivateLibraryPiles, WaitingFor,
+    BatchCompletion, GameState, LibraryPlacementContinuation, PendingBatchDeliveries,
+    PileElectionPurpose, PileLook, PileResolutionContext, PileResult, PileSide,
+    PrivateLibraryPiles, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -93,6 +95,8 @@ pub(super) fn begin(
         substitute_for: None,
         partition: None,
         partition_audience: None,
+        partition_submitter: None,
+        bound_chooser: None,
         face_up: Vec::new(),
         bottom_hand: None,
         chooser,
@@ -149,8 +153,9 @@ fn offer_election(
 ) {
     let frame = frame_mut(state);
     frame.substitute_for = substitute_for;
-    if purpose == PileElectionPurpose::Separator {
-        frame.look = None;
+    match purpose {
+        PileElectionPurpose::Separator => frame.look = None,
+        PileElectionPurpose::Chooser => frame.bound_chooser = None,
     }
     state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
         purpose: Some(purpose),
@@ -189,6 +194,7 @@ fn bind_separator(state: &mut GameState, player: PlayerId) {
 fn bind_chooser(state: &mut GameState, player: PlayerId) {
     let frame = frame_mut(state);
     frame.substitute_for = None;
+    frame.bound_chooser = Some(player);
     state.waiting_for = WaitingFor::SeparatePilesChoice {
         player,
         pending: Default::default(),
@@ -311,6 +317,7 @@ fn partition(
     let names = public_pile_names(state, &face_up);
     let disclosure = partition_disclosure(state, player, pile_a, names.clone());
     let partition_audience = disclosure.audience.clone();
+    let partition_submitter = turn_control::authorized_submitter_for_player(state, player);
     events.push(GameEvent::LibraryPileDisclosed(Box::new(disclosure)));
     if !face_up.is_empty() {
         // Keep this publication unindexed. Occurrences would also be recorded
@@ -330,6 +337,7 @@ fn partition(
         pile_b: face_up.iter().map(|card| card.object_id).collect(),
     });
     frame.partition_audience = Some(partition_audience);
+    frame.partition_submitter = Some(partition_submitter);
     frame.face_up = face_up;
     match frame.chooser {
         PileChooser::Controller => bind_chooser(state, controller),
@@ -479,10 +487,371 @@ pub(crate) fn handle_choice(
     Ok(true)
 }
 
-pub(crate) fn finish(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    let Some(frame) = state.private_library_piles.take() else {
-        return;
+fn same_members<T: Copy + Eq + std::hash::Hash>(
+    left: impl IntoIterator<Item = T>,
+    right: impl IntoIterator<Item = T>,
+) -> bool {
+    fn unique<T: Eq + std::hash::Hash>(items: impl IntoIterator<Item = T>) -> Option<HashSet<T>> {
+        let mut set = HashSet::new();
+        for item in items {
+            if !set.insert(item) {
+                return None;
+            }
+        }
+        Some(set)
+    }
+    unique(left).is_some_and(|left| unique(right) == Some(left))
+}
+
+fn is_private_source(source: PileSource) -> bool {
+    matches!(
+        source,
+        PileSource::RevealedFromLibraryTop {
+            disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+            ..
+        }
+    )
+}
+
+fn batch_matches_partition(
+    owner: &PendingBatchDeliveries,
+    frame: &PrivateLibraryPiles,
+    partition: &PileResult,
+) -> bool {
+    if !same_members(
+        owner
+            .logical_zone_change_group
+            .announced_members()
+            .iter()
+            .copied(),
+        frame.cards.iter().copied(),
+    ) {
+        return false;
+    }
+    let bottom = matches!(
+        frame.other.effect.as_ref(),
+        Effect::PutAtLibraryPosition {
+            position: LibraryPosition::Bottom,
+            ..
+        }
+    );
+    let other_zone = if bottom {
+        Zone::Library
+    } else {
+        Zone::Graveyard
     };
+    let Some(staged) = owner.staged.as_ref() else {
+        return false;
+    };
+    if !same_members(
+        staged.members.iter().map(|member| member.identity),
+        frame.cards.iter().copied(),
+    ) {
+        return false;
+    }
+    let destinations_match = |hand: &im::Vector<ObjectId>, other: &im::Vector<ObjectId>| {
+        same_members(
+            staged
+                .members
+                .iter()
+                .filter(|member| member.request.destination == Zone::Hand)
+                .map(|member| member.identity.object_id),
+            hand.iter().copied(),
+        ) && same_members(
+            staged
+                .members
+                .iter()
+                .filter(|member| member.request.destination == other_zone)
+                .map(|member| member.identity.object_id),
+            other.iter().copied(),
+        ) && match &owner.library_reorder {
+            Some(reorder) if bottom => {
+                reorder
+                    .bottom_placement
+                    .as_ref()
+                    .is_some_and(|(player, order)| {
+                        *player == frame.context.library_owner
+                            && same_members(
+                                order.iter().copied(),
+                                frame
+                                    .cards
+                                    .iter()
+                                    .copied()
+                                    .filter(|card| other.contains(&card.object_id)),
+                            )
+                    })
+            }
+            None => !bottom,
+            Some(_) => false,
+        }
+    };
+    destinations_match(&partition.pile_a, &partition.pile_b)
+        || destinations_match(&partition.pile_b, &partition.pile_a)
+}
+
+/// Validate the prompt or parked delivery against its private pile authority.
+pub(crate) fn validate_restored_authority(state: &GameState) -> Result<(), String> {
+    use crate::types::resolution::ResolutionFrame;
+
+    let waiting = &state.waiting_for;
+    let private_prompt = match waiting {
+        WaitingFor::SeparatePilesChooseOpponent {
+            pile_source,
+            purpose,
+            ..
+        } => is_private_source(*pile_source) || purpose.is_some(),
+        WaitingFor::SeparatePilesPartition { pile_source, .. }
+        | WaitingFor::SeparatePilesChoice { pile_source, .. } => is_private_source(*pile_source),
+        WaitingFor::DigRestSplitChoice {
+            completion: Some(LibraryPlacementContinuation::Requests(completion)),
+            ..
+        } => matches!(completion.as_ref(), BatchCompletion::PrivateLibraryPiles),
+        _ => false,
+    };
+    let mut owners = state
+        .resolution_stack
+        .iter()
+        .filter_map(|entry| match entry {
+            ResolutionFrame::BatchDelivery(owner)
+                if matches!(owner.completion, Some(BatchCompletion::PrivateLibraryPiles)) =>
+            {
+                Some(owner.as_ref())
+            }
+            _ => None,
+        });
+    let owner = owners.next();
+    let invalid = || "inconsistent private library pile resolution authority".to_string();
+    let Some(frame) = &state.private_library_piles else {
+        return if private_prompt || owner.is_some() {
+            Err(invalid())
+        } else {
+            Ok(())
+        };
+    };
+    if owners.next().is_some() || private_prompt == owner.is_some() {
+        return Err(invalid());
+    }
+    let controller = frame.context.controller;
+    let library_owner = frame.context.library_owner;
+    let source = frame.context.source_id;
+    let seat_exists = |seat| state.players.iter().any(|player| player.id == seat);
+    let card_ids = || frame.cards.iter().map(|card| card.object_id);
+    if !is_private_source(frame.source)
+        || controller != library_owner
+        || !seat_exists(controller)
+        || frame.cards.is_empty()
+        // `same_members` also rejects duplicates, so this checks the cards are distinct.
+        || !same_members(card_ids(), card_ids())
+        || frame
+            .look
+            .as_ref()
+            .is_some_and(|look| !seat_exists(look.looker) || look.cards != frame.cards)
+        || frame.bound_chooser.is_some_and(|player| {
+            !seat_exists(player)
+                || (frame.chooser == PileChooser::Controller && player != controller)
+        })
+    {
+        return Err(invalid());
+    }
+
+    if let Some(partition) = &frame.partition {
+        let Some(looker) = frame.look.as_ref().map(|look| look.looker) else {
+            return Err(invalid());
+        };
+        let Some(submitter) = frame.partition_submitter else {
+            return Err(invalid());
+        };
+        let audience = turn_control::decision_audience_for_controller(looker, submitter);
+        if partition.subject != looker
+            || !seat_exists(submitter)
+            || frame.partition_audience.as_ref() != Some(&audience)
+            || !same_members(
+                partition.pile_a.iter().chain(&partition.pile_b).copied(),
+                card_ids(),
+            )
+            || !same_members(
+                frame.face_up.iter().copied(),
+                frame.cards.iter().copied().filter(|card| {
+                    partition.pile_b.contains(&card.object_id)
+                        && (frame.face_up.contains(card)
+                            || state.objects.get(&card.object_id).is_some_and(|object| {
+                                object.zone == Zone::Library
+                                    && object.incarnation == card.incarnation
+                            }))
+                }),
+            )
+        {
+            return Err(invalid());
+        }
+    } else if !frame.face_up.is_empty()
+        || frame.partition_audience.is_some()
+        || frame.partition_submitter.is_some()
+        || frame.bound_chooser.is_some()
+        || frame.bottom_hand.is_some()
+    {
+        return Err(invalid());
+    }
+
+    if let Some(owner) = owner {
+        return if frame.bottom_hand.is_none()
+            && frame.substitute_for.is_none()
+            && frame.bound_chooser.is_some()
+            && frame
+                .partition
+                .as_ref()
+                .is_some_and(|partition| batch_matches_partition(owner, frame, partition))
+        {
+            Ok(())
+        } else {
+            Err(invalid())
+        };
+    }
+
+    // Prompt data doubles as a projection of the execution owner. Reconcile
+    // both before either the action dispatcher or visibility can consume it.
+    let payload_matches =
+        |pile_source, source_id, chosen: &AbilityDefinition, other: Option<&AbilityDefinition>| {
+            pile_source == frame.source
+                && source_id == source
+                && chosen == frame.chosen.as_ref()
+                && other == Some(frame.other.as_ref())
+        };
+    let valid = match waiting {
+        WaitingFor::SeparatePilesChooseOpponent {
+            player,
+            purpose: Some(purpose),
+            candidates,
+            eligible,
+            chooser,
+            chosen_pile_effect,
+            unchosen_pile_effect,
+            source_id,
+            pile_source,
+        } => {
+            *player == controller
+                && *chooser == controller
+                && eligible.is_empty()
+                && payload_matches(
+                    *pile_source,
+                    *source_id,
+                    chosen_pile_effect,
+                    unchosen_pile_effect.as_deref(),
+                )
+                && candidates == &election_candidates(state)
+                && frame.bound_chooser.is_none()
+                && frame.bottom_hand.is_none()
+                && match purpose {
+                    PileElectionPurpose::Separator => {
+                        frame.partition.is_none() && frame.look.is_none()
+                    }
+                    PileElectionPurpose::Chooser => {
+                        frame.partition.is_some() && frame.chooser == PileChooser::ElectedOpponent
+                    }
+                }
+        }
+        WaitingFor::SeparatePilesPartition {
+            player,
+            eligible,
+            remaining_subjects,
+            completed,
+            chooser,
+            chosen_pile_effect,
+            unchosen_pile_effect,
+            source_id,
+            pile_source,
+        } => {
+            frame.partition.is_none()
+                && frame.substitute_for.is_none()
+                && frame
+                    .look
+                    .as_ref()
+                    .is_some_and(|look| look.looker == *player)
+                && *chooser == controller
+                && remaining_subjects.is_empty()
+                && completed.is_empty()
+                && same_members(eligible.iter().copied(), card_ids())
+                && payload_matches(
+                    *pile_source,
+                    *source_id,
+                    chosen_pile_effect,
+                    unchosen_pile_effect.as_deref(),
+                )
+        }
+        WaitingFor::SeparatePilesChoice {
+            player,
+            pending,
+            current,
+            chosen_pile_effect,
+            unchosen_pile_effect,
+            source_id,
+            pile_source,
+        } => {
+            frame.bound_chooser == Some(*player)
+                && frame.substitute_for.is_none()
+                && frame.bottom_hand.is_none()
+                && pending.is_empty()
+                && frame.partition.as_ref() == Some(current)
+                && payload_matches(
+                    *pile_source,
+                    *source_id,
+                    chosen_pile_effect,
+                    unchosen_pile_effect.as_deref(),
+                )
+        }
+        WaitingFor::DigRestSplitChoice {
+            player,
+            library_owner: prompt_owner,
+            cards,
+            top_count,
+            bottom_count,
+            scope,
+            source_id,
+            ..
+        } => {
+            *player == library_owner
+                && *prompt_owner == library_owner
+                && *source_id == Some(source)
+                && *scope == DigRestSplitScope::OrderOnly
+                && *top_count == 0
+                && *bottom_count == cards.len()
+                && cards.len() > 1
+                && frame.bound_chooser.is_some()
+                && frame.substitute_for.is_none()
+                && matches!(
+                    frame.other.effect.as_ref(),
+                    Effect::PutAtLibraryPosition {
+                        position: LibraryPosition::Bottom,
+                        ..
+                    }
+                )
+                && frame
+                    .partition
+                    .as_ref()
+                    .zip(frame.bottom_hand.as_ref())
+                    .is_some_and(|(partition, hand)| {
+                        let matches_sides =
+                            |chosen: &im::Vector<ObjectId>, other: &im::Vector<ObjectId>| {
+                                hand == chosen
+                                    && same_members(cards.iter().copied(), other.iter().copied())
+                            };
+                        matches_sides(&partition.pile_a, &partition.pile_b)
+                            || matches_sides(&partition.pile_b, &partition.pile_a)
+                    })
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+pub(crate) fn finish(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    let frame = state
+        .private_library_piles
+        .take()
+        .expect("private library pile completion owns a frame");
     let still_in_library = frame.face_up.into_iter().filter(|identity| {
         state
             .objects

@@ -18170,6 +18170,10 @@ pub struct PrivateLibraryPiles {
     pub partition: Option<PileResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partition_audience: Option<Vec<PlayerId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_submitter: Option<PlayerId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_chooser: Option<PlayerId>,
     pub face_up: Vec<ObjectIncarnationRef>,
     pub bottom_hand: Option<im::Vector<ObjectId>>,
     pub chooser: super::ability::PileChooser,
@@ -39587,6 +39591,7 @@ impl GameStateDecode {
         validate_trigger_firing_coherence(&state)?;
         validate_owed_spell_final_part_coherence(&state)?;
         validate_return_result_occurrence_coherence(&state)?;
+        crate::game::effects::separate_piles::private_library::validate_restored_authority(&state)?;
         reject_zero_bound_shortcut_offer(&state)?;
         reject_dangling_state_handles(&state, &state_handles)?;
         #[cfg(debug_assertions)]
@@ -39661,6 +39666,9 @@ impl GameStateDecode {
                 frame.validate(&state)?;
             }
             validate_return_result_occurrence_coherence(&state)?;
+            crate::game::effects::separate_piles::private_library::validate_restored_authority(
+                &state,
+            )?;
         }
         // The CR 732.2a bound check IS hosted on both decode entry points, because they
         // are genuinely two ingresses: `decode_persisted_resolution_state` above

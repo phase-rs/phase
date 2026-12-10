@@ -3593,16 +3593,31 @@ pub(crate) fn capture_combat_status(
 /// old occurrence end.
 pub(crate) fn retire_reordered_library_reveals(state: &mut GameState, cards: &[ObjectId]) {
     for &object_id in cards {
-        let is_revealed = state.revealed_cards.contains(&object_id)
+        let Some(occurrence) = state
+            .objects
+            .get(&object_id)
+            .map(ObjectIncarnationRef::from_object)
+        else {
+            continue;
+        };
+        let in_live_pile = state
+            .private_library_piles
+            .as_ref()
+            .is_some_and(|frame| frame.face_up.contains(&occurrence));
+        let is_revealed = in_live_pile
+            || state.revealed_cards.contains(&object_id)
             || state.public_revealed_cards.contains(&object_id)
-            || state.holds_stack_bound_reveal(object_id);
+            || state.holds_stack_bound_reveal(object_id)
+            || state
+                .unindexed_library_pile_reveals
+                .values()
+                .any(|cards| cards.contains(&occurrence));
         if is_revealed {
-            if let Some(obj) = state.objects.get(&object_id) {
-                let occurrence = ObjectIncarnationRef::from_object(obj);
-                // CR 701.20d + CR 701.20a: Clear all reveal information (controller,
-                // public, and stack-bound) for the old occurrence, then bump the
-                // incarnation so the card becomes a new object.
-                state.clear_revealed_information_on_zone_exit(occurrence, Zone::Library);
+            // CR 701.20d + CR 701.20a: Retire the old occurrence from every
+            // publication, including the live pile that can publish at finish.
+            state.clear_revealed_information_on_zone_exit(occurrence, Zone::Library);
+            if let Some(frame) = &mut state.private_library_piles {
+                frame.face_up.retain(|card| *card != occurrence);
             }
             if let Some(obj) = state.objects.get_mut(&object_id) {
                 obj.bump_incarnation();
@@ -3682,6 +3697,7 @@ impl LibraryReorderOperation {
                 return None;
             }
             reorder_within_library(state, owner, &surviving, None);
+            // A singleton is already retired above if its position changed.
             if surviving.len() > 1 {
                 retire_reordered_library_reveals(state, &surviving);
             }

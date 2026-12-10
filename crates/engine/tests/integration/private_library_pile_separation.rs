@@ -12,8 +12,10 @@ use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{PileElectionPurpose, PileSide, StackEntryKind, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::game_state::{
+    GameState, PersistedGameState, PileElectionPurpose, PileSide, StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -93,6 +95,60 @@ fn finished(runner: &GameRunner) {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+fn assert_rejected_pile_saves(state: &GameState, mutations: &[(&str, serde_json::Value)]) {
+    let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone()))).unwrap();
+    let trusted = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    for (save, prefix) in [(&raw, ""), (&trusted, "/state")] {
+        for (path, value) in mutations {
+            let mut mutated = save.clone();
+            let slot = mutated
+                .pointer_mut(&format!("{prefix}{path}"))
+                .unwrap_or_else(|| panic!("missing mutation field {prefix}{path}"));
+            *slot = value.clone();
+            let error = serde_json::from_value::<PersistedGameState>(mutated)
+                .expect_err("mismatched private library pile authority must fail at decode");
+            assert!(
+                error
+                    .to_string()
+                    .contains("private library pile resolution authority"),
+                "{prefix}{path} rejected for the wrong reason: {error}"
+            );
+        }
+    }
+}
+
+fn restore_pile_save(state: &GameState, trusted: bool) -> GameRunner {
+    let save = if trusted {
+        PersistedGameState::capture(state.clone())
+    } else {
+        PersistedGameState::Raw(Box::new(state.clone()))
+    };
+    let saved = serde_json::to_value(save).unwrap();
+    let snapshot = serde_json::from_value::<PersistedGameState>(saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    GameRunner::from_state(snapshot)
+}
+
+fn assert_retired_pile_reveals(state: &GameState, old: &[ObjectIncarnationRef]) {
+    for card in old {
+        assert_ne!(state.objects[&card.object_id].incarnation, card.incarnation);
+        assert!(!state.revealed_cards.contains(&card.object_id));
+        assert!(!state.public_revealed_cards.contains(&card.object_id));
+        assert!(!state.holds_stack_bound_reveal(card.object_id));
+    }
+    let saves = serde_json::to_value(state).unwrap();
+    let publications = saves["unindexed_library_pile_reveals"].as_object();
+    assert!(
+        publications.is_none_or(|publications| publications.values().all(|cards| {
+            let cards: Vec<ObjectIncarnationRef> = serde_json::from_value(cards.clone()).unwrap();
+            old.iter()
+                .all(|old| !cards.iter().any(|card| card.object_id == old.object_id))
+        }))
+    );
 }
 
 fn replay_receipt(
@@ -301,20 +357,44 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
     runner
         .act(GameAction::ChoosePileOpponent { opponent: P3 })
         .unwrap();
-    partition(&mut runner, P3, &cards, &cards[..2]);
-    assert_eq!(runner.state().ring_level.get(&P0), None);
-    let events = choose(&mut runner, P0, PileSide::A);
-    assert_zones(&runner, &cards[..2], Zone::Hand);
-    assert_zones(&runner, &cards[2..], Zone::Graveyard);
-    assert_eq!(runner.state().ring_level.get(&P0), Some(&1));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::RingTemptsYou { .. }))
-            .count(),
-        1
+    use serde_json::{json, Value};
+
+    assert_rejected_pile_saves(
+        runner.state(),
+        &[
+            ("/private_library_piles", Value::Null),
+            ("/waiting_for/data/player", json!(P2)),
+            ("/waiting_for/data/eligible", json!(&cards[..3])),
+            ("/private_library_piles/look/cards", json!([])),
+        ],
     );
-    finished(&runner);
+    for trusted in [false, true] {
+        let mut restored = restore_pile_save(runner.state(), trusted);
+        partition(&mut restored, P3, &cards, &cards[..2]);
+        assert_eq!(restored.state().ring_level.get(&P0), None);
+        assert_rejected_pile_saves(
+            restored.state(),
+            &[
+                ("/private_library_piles", Value::Null),
+                ("/waiting_for/data/player", json!(P1)),
+                ("/waiting_for/data/current/pile_a", json!([])),
+                ("/private_library_piles/partition_audience", json!([P3, P1])),
+            ],
+        );
+        let mut restored = restore_pile_save(restored.state(), trusted);
+        let events = choose(&mut restored, P0, PileSide::A);
+        assert_zones(&restored, &cards[..2], Zone::Hand);
+        assert_zones(&restored, &cards[2..], Zone::Graveyard);
+        assert_eq!(restored.state().ring_level.get(&P0), Some(&1));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, GameEvent::RingTemptsYou { .. }))
+                .count(),
+            1
+        );
+        finished(&restored);
+    }
 }
 
 #[test]
@@ -494,6 +574,23 @@ fn face_up_pile_reveals_names_without_positions_even_when_the_chooser_election_e
         } else {
             first_observations = Some((before, during, at_choice, after));
         }
+        let old: Vec<_> = face_up
+            .iter()
+            .map(|&id| ObjectIncarnationRef::of(id, runner.state().objects[&id].incarnation))
+            .collect();
+        engine::game::library::resolve_and_apply_library_shuffle(
+            runner.state_mut(),
+            P0,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_retired_pile_reveals(runner.state(), &old);
+        let projected = filter_state_for_viewer(runner.state(), P1);
+        assert!(derive_filtered_views(runner.state(), &projected, Some(P1))
+            .stack_revealed_cards
+            .values()
+            .flatten()
+            .all(|name| !expected_names.contains(&name.as_str())));
     }
 }
 
@@ -623,14 +720,40 @@ fn curator_waits_for_both_replacements_then_commits_the_mixed_batch_after_restor
         .unwrap();
     assert_zones(&runner, &cards, Zone::Library);
 
-    let saved = serde_json::to_string(runner.state()).unwrap();
-    let mut runner = GameRunner::from_state(serde_json::from_str(&saved).unwrap());
-    runner
-        .act(GameAction::ChooseReplacement { index: answer })
-        .unwrap();
-    assert_zones(&runner, &cards[..4], Zone::Hand);
-    assert_zones(&runner, &cards[4..], Zone::Exile);
-    finished(&runner);
+    assert_rejected_pile_saves(
+        runner.state(),
+        &[
+            ("/private_library_piles", serde_json::Value::Null),
+            (
+                "/private_library_piles/partition/pile_b",
+                serde_json::json!([]),
+            ),
+            ("/private_library_piles/look/looker", serde_json::json!(P1)),
+        ],
+    );
+    for trusted in [false, true] {
+        let mut restored = restore_pile_save(runner.state(), trusted);
+        let result = restored
+            .act(GameAction::ChooseReplacement { index: answer })
+            .unwrap();
+        assert_zones(&restored, &cards[..4], Zone::Hand);
+        assert_zones(&restored, &cards[4..], Zone::Exile);
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::SeparateIntoPiles,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        finished(&restored);
+    }
 }
 
 #[test]
@@ -643,13 +766,14 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
         (true, 4, PileSide::B),
         (true, 1, PileSide::A),
         (true, 3, PileSide::B),
+        (false, 3, PileSide::A),
     ] {
         let mut format = FormatConfig::archenemy();
         format.archenemy_player = Some(P0);
         let mut scenario = GameScenario::new_with_format(format, 2, 42);
         scenario.at_phase(Phase::Draw);
         let scheme = scenario.add_real_card(P0, "Choose Your Demise", Zone::Command, fixture());
-        let cards = seed(&mut scenario, 5);
+        let cards = seed(&mut scenario, 6);
         let mut runner = scenario.build();
         let state = runner.state_mut();
         state.archenemy = Some(P0);
@@ -677,7 +801,25 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
             PileSide::B => (pile_b, pile_a),
         };
         partition(&mut runner, P0, &top, pile_a);
+        let old_face_up_bottom: Vec<_> = runner
+            .state()
+            .private_library_piles
+            .as_ref()
+            .unwrap()
+            .face_up
+            .iter()
+            .copied()
+            .filter(|card| bottom.contains(&card.object_id))
+            .collect();
         choose(&mut runner, P1, hand_side);
+        if let [single] = bottom {
+            assert_eq!(old_face_up_bottom.len(), 1);
+            assert_eq!(runner.state().library_of(P0).back(), Some(single));
+            assert_zones(&runner, hand, Zone::Hand);
+            assert_retired_pile_reveals(runner.state(), &old_face_up_bottom);
+            finished(&runner);
+            continue;
+        }
         assert!(matches!(
             runner.state().waiting_for,
             WaitingFor::DigRestSplitChoice {
@@ -687,8 +829,19 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
             } if bottom_count == bottom.len()
         ));
         assert_zones(&runner, &top, Zone::Library);
-        let saved = serde_json::to_string(runner.state()).unwrap();
-        let mut runner = GameRunner::from_state(serde_json::from_str(&saved).unwrap());
+        assert_rejected_pile_saves(
+            runner.state(),
+            &[
+                ("/private_library_piles", serde_json::Value::Null),
+                ("/waiting_for/data/player", serde_json::json!(P1)),
+                ("/waiting_for/data/cards/0", serde_json::json!(scheme)),
+                (
+                    "/private_library_piles/bottom_hand",
+                    serde_json::json!([scheme]),
+                ),
+            ],
+        );
+        let mut runner = restore_pile_save(runner.state(), reverse);
         let mut order = bottom.to_vec();
         if reverse {
             order.reverse();
@@ -758,6 +911,7 @@ fn choose_your_demise_sets_in_motion_and_commits_either_private_bottom_order() {
                 first_authorized_replay = Some(authorized_replay.action);
             }
         }
+        assert_retired_pile_reveals(runner.state(), &old_face_up_bottom);
         assert_zones(&runner, hand, Zone::Hand);
         let bottom = runner
             .state()

@@ -4516,6 +4516,7 @@ fn validate_published_merge_proposal(state: &GameState) -> Result<(), String> {
 /// states the terms it was raised on until it is next to be asked
 /// (CR 614.12a).
 pub(crate) fn validate_restored_staged_scheduler(state: &GameState) -> Result<(), String> {
+    super::effects::separate_piles::private_library::validate_restored_authority(state)?;
     validate_published_merge_proposal(state)?;
     // Staged owners are validated at every wire version, including legacy payloads
     // that already contain the new owner. Carrier-free legacy interruptions are
