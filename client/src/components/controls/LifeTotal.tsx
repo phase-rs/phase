@@ -47,7 +47,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
   // Mock-up `.pop`: the engine's change amount floats up from the number.
   // Display only: it is the event's own amount, never a second life total.
-  const [pop, setPop] = useState<{ amount: number; key: number } | null>(null);
+  const [pop, setPop] = useState<{ amount: number; key: number; durationMs: number } | null>(null);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const flashTimerRef = useRef<number | undefined>(undefined);
   const lastFlashedEffectRef = useRef<StepEffect | null>(null);
@@ -62,6 +62,18 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   effectPaceRef.current = effectPace;
 
   useEffect(() => () => clearTimeout(flashTimerRef.current), []);
+
+  // Instant effects end a running flash and amount, so slowing effects again
+  // cannot bring either back.
+  const instantEffects = effectPace <= 0;
+  useEffect(() => {
+    if (!instantEffects) return;
+    clearTimeout(flashTimerRef.current);
+    setFlashColor(null);
+    setPop(null);
+  }, [instantEffects]);
+  // At instant effects the readout pops no amount; the table's number shows it.
+  const ownsAmount = popsAmount && !reducedMotion && !instantEffects;
 
   // Engine-supplied totals are the sole authority for the displayed number —
   // the committed snapshot, or, while its animation is still playing, the
@@ -86,13 +98,17 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
       return stepLandings(activeStep.effects).whenLife(effect, () => {
         if (lastFlashedEffectRef.current === effect) return;
         lastFlashedEffectRef.current = effect;
-        if (effectPaceRef.current > 0) {
-          setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
-          clearTimeout(flashTimerRef.current);
-          flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400 * effectPaceRef.current);
-        }
+        const landedPace = effectPaceRef.current;
+        if (landedPace <= 0) return;
+        setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400 * landedPace);
         if (popsAmount && !reducedMotion && lifeEvent.data.amount !== 0 && lifePopOwnsStep(activeStep.effects, playerId)) {
-          setPop((previous) => ({ amount: lifeEvent.data.amount, key: (previous?.key ?? 0) + 1 }));
+          setPop((previous) => ({
+            amount: lifeEvent.data.amount,
+            key: (previous?.key ?? 0) + 1,
+            durationMs: 900 * landedPace,
+          }));
         }
       });
     }
@@ -109,7 +125,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
       : undefined;
 
   const flashBg =
-    effectPace <= 0
+    instantEffects
       ? "bg-transparent"
       : flashColor === "red"
         ? "bg-red-500/30"
@@ -136,7 +152,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   return (
     <div
       className={`relative flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}
-      data-life-pop-host={popsAmount && !reducedMotion ? playerId : undefined}
+      data-life-pop-host={ownsAmount ? playerId : undefined}
     >
       {!hideLabel && <span className="text-xs text-slate-400">{t("lifeTotal.playerLabel", { seat: playerId + 1 })}</span>}
       <motion.span
@@ -162,6 +178,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
           aria-hidden
           data-testid="life-pop"
           data-pop={pop.amount > 0 ? `+${pop.amount}` : String(pop.amount)}
+          style={{ animationDuration: `${pop.durationMs}ms` }}
           className={`life-pop ${pop.amount < 0 ? "life-pop-loss" : "life-pop-gain"}`}
         />
       ) : null}
