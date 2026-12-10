@@ -2551,9 +2551,20 @@ impl ResourceVector {
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
-            // CR 401: per-player library size.
-            v.library_delta
-                .insert(player.id, state.library_of(player.id).len() as i64);
+            // CR 401: per-player library size (or draw count for shared libraries).
+            let library_delta = if state.shared_zone_holder(Zone::Library).is_some() {
+                // Shared library (CR 400.1): record negative draw count per player.
+                // The delta between snapshots gives the per-period draws, which is the
+                // per-player library drain rate. Only the drawing player loses per CR 704.5b.
+                -(state
+                    .cards_drawn_this_turn
+                    .get(&player.id)
+                    .map_or(0, |v| v.len()) as i64)
+            } else {
+                // Normal library: record library size.
+                state.library_of(player.id).len() as i64
+            };
+            v.library_delta.insert(player.id, library_delta);
             // CR 704.5c / CR 704.6b: poison counters, keyed by the VICTIM's `PlayerId` (its
             // configured threshold ⇒ that player loses) — mirrors the per-player
             // `life`/`library_delta` maps above.
@@ -29383,8 +29394,9 @@ mod tests {
             "reach: P1's container is empty"
         );
         let v = ResourceVector::snapshot(&state);
-        assert_eq!(v.library_delta[&PlayerId(0)], 5);
-        assert_eq!(v.library_delta[&PlayerId(1)], 5);
+        // Shared library: snapshot records negative draw count (0 initially).
+        assert_eq!(v.library_delta[&PlayerId(0)], 0);
+        assert_eq!(v.library_delta[&PlayerId(1)], 0);
 
         let mut standard = GameState::new_two_player(7);
         for (owner, count) in [(PlayerId(0), 3), (PlayerId(1), 5)] {
@@ -29441,6 +29453,25 @@ mod tests {
             v.seat_headroom_bound(&standard, &standard.players[1], &[]),
             Some(4)
         );
+    }
+
+    /// CR 704.5b: under a shared library, only the drawing seat crosses the empty-library
+    /// threshold. The non-drawing seat has infinite headroom (no drain).
+    #[test]
+    fn shared_library_only_drawing_seat_decks() {
+        let state = shared_pile_state(5);
+        // Simulate a period where only P0 draws 1 card per cycle.
+        let mut v = ResourceVector::default();
+        v.library_delta.insert(PlayerId(0), -1); // P0 draws 1
+                                                 // P1 has no library_delta entry (no draw)
+
+        // P0's headroom: 5 cards / 1 draw per cycle = 5 cycles
+        assert_eq!(
+            v.seat_headroom_bound(&state, &state.players[0], &[]),
+            Some(5)
+        );
+        // P1's headroom: infinite (no drain) -> None
+        assert_eq!(v.seat_headroom_bound(&state, &state.players[1], &[]), None);
     }
 
     /// The C1b residual compares STORED containers pairwise: a stray id in the seat
