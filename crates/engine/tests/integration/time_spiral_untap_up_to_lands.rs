@@ -10,7 +10,7 @@
 //! CR 115.10a: without the word "target" the lands are not targets, so nothing
 //! is announced while casting. CR 608.2d: the choice is made while the effect
 //! is applied. CR 109.5: "you" is the spell's controller, who makes that
-//! choice. CR 701.26b: only the chosen lands untap.
+//! choice. CR 701.26b: each chosen tapped land is rotated back upright.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;

@@ -10430,7 +10430,7 @@ pub(crate) fn apply_optional_target_fixup(clause: &mut ParsedEffectClause, claus
     clause.multi_target = Some(spec);
 }
 
-/// CR 115.1d: Recover "verb up to N <filter>" when the phrase omits the word
+/// CR 115.10a + CR 608.2d: Recover "verb up to N <filter>" when the phrase omits the word
 /// "target" — "untap up to five lands" (Peregrine Drake), "You untap up to six
 /// lands" (Time Spiral). Delegates to
 /// `strip_any_number_quantifier`, which is the single authority for that shape.
