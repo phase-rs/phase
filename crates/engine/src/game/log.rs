@@ -2747,7 +2747,7 @@ mod tests {
         );
     }
 
-    /// CR 702.179b: a player's speed change logs possessively ("Bob's speed
+    /// CR 702.179f: a player's speed change logs possessively ("Bob's speed
     /// changes from 2 to 3"), with the player kept as a structured segment.
     #[test]
     fn speed_changed_log_line_is_possessive() {
