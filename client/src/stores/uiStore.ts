@@ -133,6 +133,24 @@ function flushPendingShow(): void {
   apply();
 }
 
+const CLEARED_PREVIEW = {
+  inspectedObjectId: null,
+  inspectedCardName: null,
+  inspectedFaceIndex: 0,
+  previewPlacement: "cursor",
+  previewSource: null,
+  previewSticky: false,
+  altHeld: false,
+} as const;
+
+function cancelPreviewTimers(): void {
+  if (pendingClearTimer != null) {
+    clearTimeout(pendingClearTimer);
+    pendingClearTimer = null;
+  }
+  cancelPendingShow();
+}
+
 // Serial FIFOs for transient game outcomes. Full-screen dice/coin overlays and
 // board-visible scry notices each show one payload at a time, so simultaneous
 // outcomes play in event order instead of clobbering one another. The queues are
@@ -303,6 +321,8 @@ interface UiStoreState {
   /** The subset of hold owners whose desktop drag suppresses the hover
    *  preview. */
   draggingGestureOwners: ReadonlySet<string>;
+  /** Refused returns hide previews without holding the priority decision. */
+  cardReturnPreviewOwners: ReadonlySet<string>;
   /**
    * A board choice layer (a modal prompt) is covering the board. Cards read
    * this to refuse a drag that was already active when the overlay appeared;
@@ -468,6 +488,8 @@ interface UiStoreActions {
   acquireCardGestureHold: (owner: string, options?: { hidesPreview?: boolean }) => void;
   /** Release one owner's hold. Another owner's hold is untouched. */
   releaseCardGestureHold: (owner: string) => void;
+  suppressCardReturnPreview: (owner: string) => void;
+  releaseCardReturnPreview: (owner: string) => void;
   setBoardChoiceLayerActive: (active: boolean) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
   /** Cancel visible and deferred banners at a game-session boundary. */
@@ -578,6 +600,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   isDragging: false,
   cardGestureHoldOwners: new Set(),
   draggingGestureOwners: new Set(),
+  cardReturnPreviewOwners: new Set(),
   boardChoiceLayerActive: false,
   showTurnBanner: false,
   turnBannerText: "",
@@ -622,15 +645,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
   previewRequestMark: () => previewRequestCount,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
+    if (get().cardReturnPreviewOwners.size > 0) return;
     if (id != null) {
       previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
-      if (pendingClearTimer != null) {
-        clearTimeout(pendingClearTimer);
-        pendingClearTimer = null;
-      }
-      cancelPendingShow();
+      cancelPreviewTimers();
       const applyInspect = () =>
         set((s) => ({
           inspectedObjectId: id,
@@ -716,26 +736,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           return;
         }
         cancelPendingShow();
-        set({
-          inspectedObjectId: null,
-          inspectedCardName: null,
-          inspectedFaceIndex: 0,
-          previewPlacement: "cursor",
-          previewSource: null,
-          previewSticky: false,
-          altHeld: false,
-        });
+        set(CLEARED_PREVIEW);
       }, 50);
     }
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
+    if (get().cardReturnPreviewOwners.size > 0) return;
     previewRequestCount += 1;
-    if (pendingClearTimer != null) {
-      clearTimeout(pendingClearTimer);
-      pendingClearTimer = null;
-    }
-    cancelPendingShow();
+    cancelPreviewTimers();
     set({
       inspectedObjectId: id,
       inspectedCardName: fallbackCardName ?? null,
@@ -748,21 +757,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   },
 
   dismissPreview: () => {
-    if (pendingClearTimer != null) {
-      clearTimeout(pendingClearTimer);
-      pendingClearTimer = null;
-    }
-    cancelPendingShow();
-    set({
-      inspectedObjectId: null,
-      inspectedCardName: null,
-      inspectedFaceIndex: 0,
-      previewPlacement: "cursor",
-      previewSource: null,
-      previewSticky: false,
-      altHeld: false,
-      mobileHandGesture: null,
-    });
+    cancelPreviewTimers();
+    set({ ...CLEARED_PREVIEW, mobileHandGesture: null });
   },
 
   addSelectedCard: (cardId) =>
@@ -894,7 +890,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }),
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
-  setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
+  setPreviewSticky: (sticky) => {
+    if (!sticky || get().cardReturnPreviewOwners.size === 0) set({ previewSticky: sticky });
+  },
   acquireCardGestureHold: (owner, options) =>
     set((state) => {
       const holds = new Set(state.cardGestureHoldOwners);
@@ -922,6 +920,21 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         draggingGestureOwners: dragging,
         isDragging: dragging.size > 0,
       };
+    }),
+  suppressCardReturnPreview: (owner) => {
+    // A refusal is not a mouseleave: neither a pinned preview nor a hover
+    // under the pointer should survive, and a delayed hover must not reappear.
+    cancelPreviewTimers();
+    const owners = new Set(get().cardReturnPreviewOwners);
+    owners.add(owner);
+    set({ ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners });
+  },
+  releaseCardReturnPreview: (owner) =>
+    set((state) => {
+      if (!state.cardReturnPreviewOwners.has(owner)) return state;
+      const owners = new Set(state.cardReturnPreviewOwners);
+      owners.delete(owner);
+      return { cardReturnPreviewOwners: owners };
     }),
   setBoardChoiceLayerActive: (active) => {
     if (get().boardChoiceLayerActive !== active) set({ boardChoiceLayerActive: active });

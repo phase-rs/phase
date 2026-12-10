@@ -79,6 +79,7 @@ afterEach(() => {
     isDragging: false,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
     mobileHandGesture: null,
   });
   useGameStore.setState({ pendingUndoId: null, waitingFor: null });

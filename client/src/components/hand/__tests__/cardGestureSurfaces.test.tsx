@@ -265,6 +265,7 @@ beforeEach(() => {
     mobileHandGesture: null,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
   });
 });
 
@@ -445,6 +446,32 @@ describe("hand card surface", () => {
       expect.objectContaining({ duration: 0.45 }));
     expect(adapter.submitAction).not.toHaveBeenCalled();
     expect(useUiStore.getState().cardGestureHoldOwners.size).toBe(0);
+  });
+
+  it("ignores a fresh hand hover during a refused glide, then shows it after settlement", async () => {
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+    const card = setup({ offered: false });
+    let endGlide!: () => void;
+    const glide = new Promise<undefined>((resolve) => { endGlide = () => resolve(undefined); });
+    dragDouble.animate.mockReturnValueOnce(glide);
+    Object.defineProperty(card, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+    });
+    dragDouble.scope.current = card;
+    try {
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      expect(dragDouble.animate).toHaveBeenCalledOnce();
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      endGlide();
+      await settle();
+    }
+    fireEvent.mouseLeave(card);
+    fireEvent.mouseEnter(card);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
   });
 
   it("keeps an unoffered card's sideways drag a plain reorder, with no shake", async () => {

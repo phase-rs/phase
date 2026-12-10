@@ -62,6 +62,7 @@ async function flush(): Promise<void> {
 
 function setup(overrides: {
   disabled?: boolean;
+  eligible?: boolean;
   outcome?: (call: number) => Promise<DispatchOutcome>;
 } = {}) {
   let call = 0;
@@ -84,7 +85,7 @@ function setup(overrides: {
         offset,
         insideHand: false,
         reorderAllowed: true,
-        eligible: true,
+        eligible: overrides.eligible ?? true,
         disabled,
       }),
       commitPlay,
@@ -107,6 +108,7 @@ beforeEach(() => {
     isDragging: false,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
     boardChoiceLayerActive: false,
   });
   useGameStore.setState({ pendingUndoId: null, waitingFor: null });
@@ -114,6 +116,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useUiStore.getState().dismissPreview();
 });
 
 describe("useCardGesture", () => {
@@ -231,6 +234,81 @@ describe("useCardGesture", () => {
     glide.resolve(undefined);
     await flush();
     expect(result.current.refusing).toBe(false);
+  });
+
+  it("blocks previews through a refused release's shake and glide without holding auto-pass", async () => {
+    const shake = deferred<undefined>();
+    const glide = deferred<undefined>();
+    Object.defineProperty(animation.scope.current, "animate", {
+      value: () => ({ finished: shake.promise, cancel: () => {} }),
+    });
+    animation.animate.mockReturnValueOnce(glide.promise);
+    const { result, commitPlay } = setup({ eligible: false });
+    const lift = pan({ x: 0, y: 0 });
+    const flick = pan({ x: 0, y: -90 });
+
+    act(() => useUiStore.getState().inspectObjectSticky(7));
+    expect(useUiStore.getState().inspectedObjectId).toBe(7);
+    act(() => {
+      result.current.surface.onDragStart(pointerEvent("pointerdown"), lift);
+      result.current.surface.onDragEnd(pointerEvent("pointerup"), flick);
+    });
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(result.current.refusing).toBe(true);
+    expect(animation.animate).not.toHaveBeenCalled();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().inspectObject(7));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    shake.resolve(undefined);
+    await flush();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+    act(() => useUiStore.getState().inspectObject(7));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    glide.resolve(undefined);
+    await flush();
+    expect(result.current.refusing).toBe(false);
+    act(() => useUiStore.getState().inspectObject(7));
+    expect(useUiStore.getState().inspectedObjectId).toBe(7);
+  });
+
+  it("replaces the old refusal's suppression without letting its glide settle the new refusal", async () => {
+    const firstGlide = deferred<undefined>();
+    const secondGlide = deferred<undefined>();
+    animation.animate.mockReturnValueOnce(firstGlide.promise).mockReturnValueOnce(secondGlide.promise);
+    const { result } = setup({ eligible: false });
+    const lift = pan({ x: 0, y: 0 });
+    const flick = pan({ x: 0, y: -90 });
+
+    act(() => {
+      result.current.surface.onDragStart(pointerEvent("pointerdown", 1), lift);
+      result.current.surface.onDragEnd(pointerEvent("pointerup", 1), flick);
+    });
+    await flush();
+    expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.refusing).toBe(true);
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), lift));
+    expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set());
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), flick));
+    await flush();
+    expect(animation.animate).toHaveBeenCalledTimes(2);
+
+    firstGlide.resolve(undefined);
+    await flush();
+    expect(result.current.refusing).toBe(true);
+    act(() => useUiStore.getState().inspectObject(7));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    secondGlide.resolve(undefined);
+    await flush();
+    expect(result.current.refusing).toBe(false);
+    act(() => useUiStore.getState().inspectObject(7));
+    expect(useUiStore.getState().inspectedObjectId).toBe(7);
   });
 
   it("never acts on pointercancel", () => {

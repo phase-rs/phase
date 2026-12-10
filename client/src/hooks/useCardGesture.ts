@@ -118,7 +118,7 @@ export interface CardGestureBindings<T extends HTMLElement = HTMLElement> {
 }
 
 interface CardGesture {
-  /** The auto-pass hold owner this gesture claimed. */
+  /** The owner of this gesture's auto-pass hold and any refusal suppression. */
   readonly owner: string;
   /** The primary pointer that started the gesture; a second one cancels it. */
   readonly pointerId: number | null;
@@ -230,6 +230,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gestureRef.current = null;
     }
     endHold(gesture.owner);
+    useUiStore.getState().releaseCardReturnPreview(gesture.owner);
   }, [apply, endHold]);
 
   /**
@@ -238,6 +239,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
    */
   const returnToRest = useCallback((gesture: CardGesture) => {
     endHold(gesture.owner);
+    useUiStore.getState().releaseCardReturnPreview(gesture.owner);
     if (gestureRef.current !== gesture) return;
     apply({ type: "cancel" });
     const element = scope.current;
@@ -258,13 +260,18 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
    * refusal is not a play, so it stops holding auto-pass at once.
    */
   const refuseToRest = useCallback((gesture: CardGesture) => {
-    endHold(gesture.owner);
-    if (gestureRef.current !== gesture) return;
+    if (gestureRef.current !== gesture) {
+      endHold(gesture.owner);
+      return;
+    }
     const element = scope.current;
     if (element === null) {
       returnToRest(gesture);
       return;
     }
+    // Transfer preview suppression before lifting the auto-pass hold.
+    useUiStore.getState().suppressCardReturnPreview(gesture.owner);
+    endHold(gesture.owner);
     setRefusing(true);
     const still = motionOff();
     const shake = playUnplayableShake(element, still);
@@ -279,7 +286,6 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gesture.returnAnimation = glide as unknown as { stop?: () => void };
       const settle = () => {
         if (gestureRef.current !== gesture || gesture.returnAnimation !== glide) return;
-        useUiStore.getState().inspectObject(null);
         finish(gesture);
       };
       void Promise.resolve(glide).then(settle, settle);
@@ -374,6 +380,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (previous !== null && !previous.submitting) {
         stopReturn(previous);
         endHold(previous.owner);
+        useUiStore.getState().releaseCardReturnPreview(previous.owner);
       }
       if (supersededLift) {
         // The old press ended, but Motion still owes us its deferred drag end.
@@ -488,12 +495,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       clearPlaySurface.current();
       const lifted = liveRef.current;
       const pressed = pressRef.current?.down;
+      const gesture = gestureRef.current;
       liveRef.current = false;
       staleEndsRef.current = 0;
       pressRef.current = null;
       gestureRef.current = null;
       if (lifted || pressed) dragControls.cancel();
       if (lifted) optionsRef.current.onCancel?.();
+      if (gesture) useUiStore.getState().releaseCardReturnPreview(gesture.owner);
       // Only the owners this hook claimed: every fan card mounts its own hook.
       for (const owner of heldOwners) {
         useUiStore.getState().releaseCardGestureHold(owner);

@@ -32,6 +32,7 @@ export function GameCardPreview() {
   const inspectedFaceIndex = useUiStore((s) => s.inspectedFaceIndex);
   const previewPlacement = useUiStore((s) => s.previewPlacement);
   const isDragging = useUiStore((s) => s.isDragging);
+  const isReturningRefusal = useUiStore((s) => s.cardReturnPreviewOwners.size > 0);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
   // Card-preview behavior preference. In "shift" mode the preview only renders
@@ -88,7 +89,8 @@ export function GameCardPreview() {
 
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
-  const previewSuppressed = cardPreviewMode === "shift" && !shiftHeld && !previewSticky;
+  const previewSuppressed =
+    isReturningRefusal || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview
