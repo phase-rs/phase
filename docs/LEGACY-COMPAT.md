@@ -50,6 +50,19 @@ created card definitions.
   (`_LEGACY_TAP_COUNT_X_2026Q4`). The checkpoint decoder checks the phase
   and continuation before accepting a parked variable tap selection.
 
+### `LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`
+
+- **Covers:** the `ManaProduction` tags merged into `AnyProduceableBy`
+  (#11883). `"type":"OpponentLandColors"` reads as `AnyProduceableBy` with
+  `measure: Colors` over "a land an opponent controls";
+  `"type":"AnyTypeProduceableBy"` reads as `AnyProduceableBy` with
+  `measure: Types` and its own `land_filter`.
+- **Added in:** 0.142.0.
+- **Removal trigger:** the compile-time check fails after 0.156.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
+  carry the old tags; rewrite them in place when the shim is removed.
+
 ## Removed shims
 
 ### `LEGACY_DESER_TRIGGER_CAUSE_CONTROLLED_CREATURE_2026Q4` — REMOVED after v0.141.0

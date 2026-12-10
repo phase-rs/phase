@@ -998,8 +998,7 @@ fn phased_out_forest_anchors_no_chain_through_the_orchard() {
                 matches!(
                     &*ability.effect,
                     Effect::Mana {
-                        produced: ManaProduction::AnyTypeProduceableBy { .. }
-                            | ManaProduction::OpponentLandColors { .. },
+                        produced: ManaProduction::AnyProduceableBy { .. },
                         ..
                     }
                 )

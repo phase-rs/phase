@@ -470,6 +470,11 @@ pub fn resolve(
     // result when the delayed ability is created. The later upkeep may see an
     // entirely different battlefield, so the token body stores a fixed count.
     if let Some((result_id, spec)) = &ability.reads_return_result {
+        let crate::types::ability::InstructionResultRead::ZoneChanges(spec) = spec else {
+            return Err(EffectError::InvalidParam(
+                "delayed effect requires a zone-change instruction reader".to_string(),
+            ));
+        };
         let occurrence = state
             .active_return_result_occurrence
             .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
@@ -478,6 +483,9 @@ pub fn resolve(
             .get(&occurrence)
             .and_then(|frame| frame.get(result_id))
             .ok_or_else(|| EffectError::MissingParam("settled return result".to_string()))?;
+        let records = records.zone_changes().ok_or_else(|| {
+            EffectError::InvalidParam("expected a zone-change instruction result".to_string())
+        })?;
         if spec.recipient != crate::types::ability::ControllerRef::You {
             return Err(EffectError::InvalidParam(
                 "unsupported return recipient".to_string(),

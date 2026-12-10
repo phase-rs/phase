@@ -1210,6 +1210,7 @@ pub(crate) fn filter_domain(filter: &TargetFilter) -> FilterDomain {
         // A tracked set narrowed by an inner filter — the narrowing decides.
         TargetFilter::TrackedSetFiltered { filter, .. } => filter_domain(filter),
 
+        TargetFilter::ChoiceResult => FilterDomain::SOME_OBJECT,
         TargetFilter::ChoiceAssignment { side } => match side {
             ChoiceAssignmentSide::Objects => FilterDomain::SOME_OBJECT,
             ChoiceAssignmentSide::PlayerForObject => FilterDomain::SOME_PLAYER,
