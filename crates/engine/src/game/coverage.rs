@@ -32,10 +32,10 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageSource, DelayedTriggerCondition, DieRollModifier, DoublePTMode,
-    Duration, EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
-    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
-    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    CounterSourceRider, DamageSource, DelayedTriggerCondition, DelayedTriggerLifetime,
+    DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect, EffectOutcomeSignal,
+    EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
+    LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
     PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
     ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
@@ -2889,20 +2889,38 @@ fn fmt_delayed_condition(cond: &DelayedTriggerCondition) -> String {
             format!("at that granted turn's {}", fmt_phase(phase))
         }
         DelayedTriggerCondition::WhenLeavesPlay { .. } => "when leaves play".into(),
-        DelayedTriggerCondition::WhenDies { .. } => "when dies".into(),
-        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. } => {
-            format!("when {} leaves play", fmt_target(filter))
+        DelayedTriggerCondition::WhenDies { .. } => {
+            format!("when dies{}", fmt_stated_duration(cond))
         }
-        DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => {
-            format!("when {} enters", fmt_target(filter))
+        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. } => format!(
+            "when {} leaves play{}",
+            fmt_target(filter),
+            fmt_stated_duration(cond)
+        ),
+        DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => format!(
+            "when {} enters{}",
+            fmt_target(filter),
+            fmt_stated_duration(cond)
+        ),
+        DelayedTriggerCondition::WhenDiesOrExiled { .. } => {
+            format!("when dies or exiled{}", fmt_stated_duration(cond))
         }
-        DelayedTriggerCondition::WhenDiesOrExiled { .. } => "when dies or exiled".into(),
         DelayedTriggerCondition::WheneverEvent { .. } => "whenever event this turn".into(),
         DelayedTriggerCondition::WhenNextEvent {
             lifetime: crate::types::ability::DelayedTriggerLifetime::Persistent,
             ..
         } => "when next event (persistent)".into(),
         DelayedTriggerCondition::WhenNextEvent { .. } => "when next event this turn".into(),
+    }
+}
+
+/// CR 603.7b: the stated-duration suffix of an event-anchored one-shot delayed
+/// trigger, read through the single lifetime accessor and worded as the
+/// `WhenNextEvent` label words it. No stated duration renders nothing.
+fn fmt_stated_duration(cond: &DelayedTriggerCondition) -> &'static str {
+    match cond.one_shot_lifetime() {
+        Some(DelayedTriggerLifetime::ThisTurn | DelayedTriggerLifetime::Reflexive) => " this turn",
+        Some(DelayedTriggerLifetime::Persistent) | None => "",
     }
 }
 
@@ -19231,6 +19249,56 @@ mod tests {
                 kind: Some(StackAbilityKind::Triggered),
             }),
             "Backup triggered ability target player controls on stack"
+        );
+    }
+
+    /// CR 603.7b: a filter-based delayed condition's stated "this turn"
+    /// duration reaches its coverage label (Virulent Wound's "When that
+    /// creature dies this turn"), and a condition with no stated duration keeps
+    /// its base label byte for byte.
+    #[test]
+    fn delayed_filter_condition_labels_render_stated_duration() {
+        let filter = TargetFilter::ParentTarget;
+        let target = super::fmt_target(&filter);
+        let labels = |lifetime| {
+            [
+                DelayedTriggerCondition::WhenDies {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenLeavesPlayFiltered {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenEntersBattlefield {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+                DelayedTriggerCondition::WhenDiesOrExiled {
+                    filter: filter.clone(),
+                    lifetime,
+                },
+            ]
+            .map(|condition| super::fmt_delayed_condition(&condition))
+        };
+
+        assert_eq!(
+            labels(DelayedTriggerLifetime::ThisTurn),
+            [
+                "when dies this turn".to_string(),
+                format!("when {target} leaves play this turn"),
+                format!("when {target} enters this turn"),
+                "when dies or exiled this turn".to_string(),
+            ]
+        );
+        assert_eq!(
+            labels(DelayedTriggerLifetime::Persistent),
+            [
+                "when dies".to_string(),
+                format!("when {target} leaves play"),
+                format!("when {target} enters"),
+                "when dies or exiled".to_string(),
+            ]
         );
     }
 
