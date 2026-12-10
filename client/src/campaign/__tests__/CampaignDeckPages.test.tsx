@@ -36,7 +36,7 @@ beforeEach(async () => {
 });
 
 async function setup() {
-  const created = (await useCampaignStore.getState().create("Camp"))!;
+  const created = (await useCampaignStore.getState().create("Camp", "TST"))!;
   const deck = (await useCampaignStore.getState().createDeck(created.id, "Meu deck"))!;
   const save = useCampaignStore.getState().saves.find((s) => s.id === created.id)!;
   // Give the player 2 × C1 and 1 × C2 without going through boosters.

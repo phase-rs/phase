@@ -3,16 +3,21 @@ import {
   DECK_FORMAT_RULES,
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
+  WILDCARD_RARITIES,
   SAVE_SCHEMA_VERSION,
+  STARTER_KIT,
   STARTING_GOLD,
 } from "../config/campaignConfig";
 import type { CampaignDeck } from "./deck";
 import { createRng } from "./rng";
+import { grantBoosters } from "./sealed";
 import { CampaignImportError, type CampaignSave } from "./types";
 
 export interface NewCampaignInput {
   id: string;
   name: string;
+  /** Edition the starter kit is opened from. */
+  startEdition: string;
   /** ISO timestamp, supplied by the caller. */
   now: string;
   seed: number;
@@ -24,8 +29,8 @@ export function normalizeCampaignName(raw: string): string | null {
   return name.length > 0 ? name : null;
 }
 
-export function createCampaignSave({ id, name, now, seed }: NewCampaignInput): CampaignSave {
-  return {
+export function createCampaignSave({ id, name, startEdition, now, seed }: NewCampaignInput): CampaignSave {
+  const empty: CampaignSave = {
     schemaVersion: SAVE_SCHEMA_VERSION,
     id,
     name,
@@ -36,7 +41,15 @@ export function createCampaignSave({ id, name, now, seed }: NewCampaignInput): C
     gold: STARTING_GOLD,
     inventory: {},
     decks: [],
+    wildcards: { ...STARTER_KIT.wildcards },
+    sealedBoosters: [],
+    shop: { day: "", purchased: [] },
+    counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0 },
+    godPackPity: 0,
+    claimedEditions: [],
   };
+  // Starter kit: normal boosters of the chosen edition (never a god pack) and some Wildcards.
+  return grantBoosters(empty, Array<string>(STARTER_KIT.boosters).fill(startEdition.toUpperCase()), { kit: true });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +58,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isWallet(value: unknown): boolean {
+  return isRecord(value) && WILDCARD_RARITIES.every((rarity) => isNonNegativeInt(value[rarity]));
+}
+
+function isSealedBooster(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.setCode === "string" &&
+    value.setCode.length > 0 &&
+    isNonNegativeInt(value.seed) &&
+    value.seed <= 0xffffffff
+  );
 }
 
 function isCountMap(value: unknown): boolean {
@@ -92,6 +121,13 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
   for (const [key, count] of Object.entries(value.inventory)) {
     if (key.length === 0 || !isNonNegativeInt(count)) return fail(`inventory entry ${key}`);
   }
+  if (!isWallet(value.wildcards)) return fail("wildcards");
+  if (!Array.isArray(value.sealedBoosters) || !value.sealedBoosters.every(isSealedBooster)) return fail("sealedBoosters");
+  if (!isRecord(value.shop) || typeof value.shop.day !== "string" || !Array.isArray(value.shop.purchased) || !value.shop.purchased.every(isNonNegativeInt)) return fail("shop");
+  const counters = value.counters;
+  if (!isRecord(counters) || !["boostersCreated", "boostersOpened", "recycles"].every((k) => isNonNegativeInt(counters[k]))) return fail("counters");
+  if (!isNonNegativeInt(value.godPackPity)) return fail("godPackPity");
+  if (!Array.isArray(value.claimedEditions) || !value.claimedEditions.every((e) => typeof e === "string")) return fail("claimedEditions");
   if (!Array.isArray(value.decks) || value.decks.length > MAX_DECKS_PER_SAVE) return fail("decks");
   const deckIds = new Set<string>();
   for (const deck of value.decks) {

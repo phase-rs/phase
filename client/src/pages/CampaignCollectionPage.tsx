@@ -9,6 +9,7 @@ import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import { collectionRows, type CollectionFilter } from "../campaign/core/collection";
 import { editionCompletion, eligibleCards } from "../campaign/core/eligibility";
 import type { Rarity } from "../campaign/core/limitedPool";
+import { rarityTier } from "../campaign/core/rarity";
 import { boosterEditions } from "../campaign/persistence/limitedPools";
 import { useCampaignStore } from "../campaign/store/campaignStore";
 import { useLimitedPools } from "../campaign/useLimitedPools";
@@ -36,6 +37,7 @@ export function CampaignCollectionPage() {
   const save = useCampaignStore((s) => s.saves.find((x) => x.id === id));
   const { pools, failed } = useLimitedPools();
   const [edition, setEdition] = useState("");
+  const [message, setMessage] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [filter, setFilter] = useState<CollectionFilter>({ ownership: "all", rarity: "all", text: "" });
 
   useEffect(() => {
@@ -53,6 +55,15 @@ export function CampaignCollectionPage() {
     () => (pool && save ? collectionRows(pool, save.inventory, filter) : []),
     [pool, save, filter],
   );
+  async function buyWithWildcard(key: string, name: string) {
+    const result = await useCampaignStore.getState().spendWildcard(id, key);
+    setMessage(
+      result.ok
+        ? { tone: "ok", text: t("collection.wildcardBought", { name }) }
+        : { tone: "error", text: t(`collection.wildcardRefusal.${result.reason}`) },
+    );
+  }
+
   const missing = status === "ready" && !save;
   const back = () => navigate(`/campaign/${id}`);
 
@@ -93,6 +104,11 @@ export function CampaignCollectionPage() {
                       ))}
                     </select>
                   </label>
+                  {message && (
+                    <p role={message.tone === "error" ? "alert" : "status"} className={`text-sm ${message.tone === "error" ? "text-red-200" : "text-emerald-300"}`}>
+                      {message.text}
+                    </p>
+                  )}
                   {completion && (
                     <p className="text-xs text-white/55">
                       {t("detail.boosters.completion", { owned: completion.owned, total: completion.total })}
@@ -154,6 +170,14 @@ export function CampaignCollectionPage() {
                             ×{have}
                             {row.foil > 0 && <span className="ml-1 text-cyan-300">({t("collection.foilCount", { count: row.foil })})</span>}
                           </span>
+                          <button
+                            type="button"
+                            disabled={save.wildcards[rarityTier(row.rarity)] < 1}
+                            onClick={() => void buyWithWildcard(row.key, row.name)}
+                            className={menuButtonClass({ tone: "cyan", size: "xs", disabled: save.wildcards[rarityTier(row.rarity)] < 1 })}
+                          >
+                            {t("collection.buyWildcard")}
+                          </button>
                         </li>
                       );
                     })}

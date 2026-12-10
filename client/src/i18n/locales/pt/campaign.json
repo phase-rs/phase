@@ -7,7 +7,8 @@
   "new": {
     "label": "Nova campanha",
     "placeholder": "Nome da campanha",
-    "create": "Criar campanha"
+    "create": "Criar campanha",
+    "edition": "Edição inicial"
   },
   "list": {
     "heading": "Suas campanhas",
@@ -80,7 +81,14 @@
     "search": "Buscar pelo nome",
     "searchPlaceholder": "Nome da carta",
     "empty": "Nenhuma carta com esses filtros.",
-    "foilCount": "{{count}} foil"
+    "foilCount": "{{count}} foil",
+    "buyWildcard": "Wildcard",
+    "wildcardBought": "Você comprou {{name}}.",
+    "wildcardRefusal": {
+      "unknown-card": "Essa carta não pode ser comprada.",
+      "no-wildcard": "Sem Wildcard dessa raridade.",
+      "unknown-campaign": "Campanha não encontrada."
+    }
   },
   "deck": {
     "heading": "Decks",
@@ -138,6 +146,72 @@
       "sideboardTooBig": "O sideboard tem {{count}} cartas (limite {{max}}).",
       "wrongSize": "O deck principal tem {{count}} cartas; precisa ter exatamente {{size}}.",
       "mixedEditions": "Cartas de mais de uma edição: {{editions}}."
+    }
+  },
+  "status": {
+    "label": "Recursos da campanha",
+    "gold": "{{gold}} de ouro",
+    "sealed": "{{count}} boosters fechados",
+    "wildcard": {
+      "common": "Wildcards comuns: {{count}}",
+      "uncommon": "Wildcards incomuns: {{count}}",
+      "rare": "Wildcards raras: {{count}}",
+      "mythic": "Wildcards míticas: {{count}}"
+    }
+  },
+  "shelf": {
+    "heading": "Boosters fechados",
+    "empty": "Nenhum booster fechado. Compre na loja.",
+    "openOne": "Abrir 1",
+    "openAll": "Abrir todos",
+    "godPack": "Pacote Divino!",
+    "wildcardFound": "Você achou uma Wildcard {{rarity}}.",
+    "editionComplete": "Edição {{edition}} completa! Prêmio recebido.",
+    "new": "Nova!"
+  },
+  "shop": {
+    "open": "Loja",
+    "title": "Loja",
+    "boosters": "Boosters",
+    "buyOne": "1 booster",
+    "buyTen": "10 boosters",
+    "randomOne": "1 de edição aleatória",
+    "randomTen": "10 de edições aleatórias",
+    "bought": "Você comprou {{count}} booster(s). Eles estão na estante.",
+    "daily": "Loja de cartas do dia",
+    "dailyHint": "Dez cartas, as mesmas o dia inteiro. Foil custa o dobro.",
+    "cardBought": "Você comprou {{name}}.",
+    "sold": "Vendida",
+    "refusal": {
+      "insufficient-gold": "Ouro insuficiente.",
+      "unknown-edition": "Essa edição não está à venda.",
+      "no-editions": "Nenhuma edição disponível.",
+      "no-such-offer": "Essa oferta não existe.",
+      "already-bought": "Já comprada hoje.",
+      "unknown-campaign": "Campanha não encontrada.",
+      "failed": "A compra falhou."
+    }
+  },
+  "recycle": {
+    "open": "Reciclar",
+    "title": "Reciclar",
+    "description": "{{count}} cartas da mesma raridade e edição viram 1 carta aleatória da raridade seguinte.",
+    "do": "Reciclar ({{count}}/{{total}})",
+    "duplicates": "Reciclar repetidas ({{count}} disponíveis)",
+    "none": "Nenhuma carta dessa raridade nesta edição fora dos seus decks.",
+    "received": "Você recebeu {{name}}.",
+    "more": "Mais uma {{name}}",
+    "less": "Menos uma {{name}}",
+    "refusal": {
+      "wrong-count": "Escolha exatamente 10 cartas.",
+      "unknown-card": "Carta desconhecida.",
+      "mixed": "Todas as cartas precisam ter a mesma raridade e a mesma edição.",
+      "mythic": "Cartas míticas não podem ser recicladas.",
+      "not-owned": "Você não tem essas cartas.",
+      "in-deck": "Cartas que estão num deck não podem ser recicladas.",
+      "no-target": "Esta edição não tem cartas da raridade seguinte.",
+      "unknown-campaign": "Campanha não encontrada.",
+      "failed": "A reciclagem falhou."
     }
   }
 }

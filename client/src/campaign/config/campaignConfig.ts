@@ -6,7 +6,7 @@ import type { SelectableAiDifficulty } from "../../constants/ai";
  */
 
 /** Current save-file schema. Bump together with a new entry in `core/migrations.ts`. */
-export const SAVE_SCHEMA_VERSION = 4;
+export const SAVE_SCHEMA_VERSION = 5;
 
 /** Marker written into exported files so imports can reject unrelated JSON. */
 export const EXPORT_FORMAT = "phase-campaign-save";
@@ -82,3 +82,49 @@ export const MAX_DECKS_PER_SAVE = 30;
 
 /** Longest accepted deck name. */
 export const MAX_DECK_NAME_LENGTH = 40;
+
+// --- Phase 4: economy, shop, boosters (reference spec, sections 4, 5, 7, 9, 10) ---
+
+/** Rarities a Wildcard can have; `special`/`bonus` printings count as rare everywhere. */
+export const WILDCARD_RARITIES = ["common", "uncommon", "rare", "mythic"] as const;
+
+/** Shop prices in gold. NOT reduced by the -40% earnings cut. */
+export const SHOP_PRICES = {
+  booster: 250,
+  boosterTen: 2125,
+  randomBooster: 125,
+  randomBoosterTen: 1060,
+  /** Card of the day by rarity; foil costs {@link FOIL_PRICE_MULTIPLIER} times as much. */
+  dailyCard: { common: 200, uncommon: 250, rare: 300, mythic: 350 },
+} as const;
+export const FOIL_PRICE_MULTIPLIER = 2;
+
+/** Cards on sale each local day. */
+export const DAILY_SHOP_SIZE = 10;
+/** Rarity weights of the daily shop: common 50, uncommon 30, rare 15, mythic 5. */
+export const DAILY_SHOP_RARITY_WEIGHTS = { common: 50, uncommon: 30, rare: 15, mythic: 5 } as const;
+export const DAILY_SHOP_FOIL_CHANCE = 0.2;
+
+/** Starter kit of a new campaign: normal boosters (never a god pack) plus Wildcards. */
+export const STARTER_KIT = {
+  boosters: 12,
+  wildcards: { common: 4, uncommon: 2, rare: 1, mythic: 0 },
+} as const;
+
+/** One booster in this many is a god pack; guaranteed once {@link GOD_PACK_PITY_LIMIT} boosters passed without one. */
+export const GOD_PACK_ONE_IN = 100;
+export const GOD_PACK_PITY_LIMIT = 300;
+/**
+ * God pack shape. ASSUMPTION (the spec only says "rares and mythics, some
+ * foil"): a full pack of rares/mythics, 3 of them foil, each card mythic with
+ * the usual 13.5% chance.
+ */
+export const GOD_PACK = { size: 15, foilCount: 3, mythicChance: 0.135 } as const;
+
+/** Recycling: this many same-rarity, same-edition cards make one card of the next rarity. */
+export const RECYCLE_INPUT_COUNT = 10;
+/** "Recycle duplicates" only takes copies above this many of a card. */
+export const RECYCLE_KEEP_COPIES = 4;
+
+/** Reward for owning every eligible card of an edition (once per edition). */
+export const EDITION_COMPLETE_REWARD = { gold: 600, boosters: 3 } as const;

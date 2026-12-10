@@ -18,6 +18,17 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
     ...save,
     decks: Array.isArray(save.decks) ? save.decks.map((deck) => ({ ...(deck as object), format: "limited" })) : save.decks,
   }),
+  // v4 -> v5: wallet, sealed boosters, shop and counters (Phase 4). Boosters can no
+  // longer be opened for free, so older saves keep their cards and start with no gold.
+  4: (save) => ({
+    ...save,
+    wildcards: { common: 0, uncommon: 0, rare: 0, mythic: 0 },
+    sealedBoosters: [],
+    shop: { day: "", purchased: [] },
+    counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0 },
+    godPackPity: 0,
+    claimedEditions: [],
+  }),
 };
 
 /**

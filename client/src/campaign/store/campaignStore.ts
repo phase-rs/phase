@@ -2,12 +2,19 @@ import { create } from "zustand";
 
 import { exportFileName, parseImport, serializeExport } from "../core/exchange";
 import type { BoosterCard } from "../core/boosters";
+import { openSealedBooster } from "../core/boosterOpening";
+import { buildCatalog } from "../core/collection";
+import { buyDailyOffer, type DailyBuyRefusal } from "../core/dailyShop";
+import { claimEditionBonuses } from "../core/editionBonus";
+import type { LimitedSetPool } from "../core/limitedPool";
+import { recycle, type RecycleRefusal } from "../core/recycle";
+import { buyBoosters, type BoosterPurchase, type BuyRefusal } from "../core/shop";
+import { spendWildcard, type WildcardRefusal } from "../core/wildcards";
 import { createDeck, type CampaignDeck } from "../core/deck";
-import { openBoosters } from "../core/openBoosters";
 import { createCampaignSave, normalizeCampaignName } from "../core/save";
 import { deleteDeck, upsertDeck } from "../core/saveDecks";
 import { CampaignImportError, type CampaignSave } from "../core/types";
-import { loadLimitedPools } from "../persistence/limitedPools";
+import { boosterEditions, loadLimitedPools } from "../persistence/limitedPools";
 import {
   deleteCampaignSave,
   listCampaignSaves,
@@ -23,16 +30,17 @@ export interface CampaignStoreState {
   saves: CampaignSave[];
   status: "idle" | "loading" | "ready" | "error";
   hydrate: () => Promise<void>;
-  /** Returns the created save, or `null` when the name is empty. */
-  create: (rawName: string) => Promise<CampaignSave | null>;
+  /** Creates a campaign with its starter kit; returns it, or `null` when the name is empty. */
+  create: (rawName: string, startEdition: string) => Promise<CampaignSave | null>;
   remove: (id: string) => Promise<void>;
   /** Imports a file's text; always stored under a new id so nothing is overwritten. */
   importText: (text: string) => Promise<CampaignSave>;
-  /**
-   * Opens `count` boosters of an edition for a campaign and saves the result.
-   * Returns the cards per booster, or `null` for an unknown campaign.
-   */
-  openBoosters: (id: string, setCode: string, count: number) => Promise<BoosterCard[][] | null>;
+  /** Opens one closed booster; the opening (cards, god pack, Wildcard) and any edition bonus are saved. */
+  openBooster: (id: string, boosterId: string) => Promise<OpenedBooster | null>;
+  buyBoosters: (id: string, purchase: BoosterPurchase) => Promise<ActionResult<BuyRefusal>>;
+  buyDailyCard: (id: string, index: number) => Promise<ActionResult<DailyBuyRefusal>>;
+  spendWildcard: (id: string, cardKey: string) => Promise<ActionResult<WildcardRefusal>>;
+  recycle: (id: string, selection: Record<string, number>) => Promise<ActionResult<RecycleRefusal> & { received?: string }>;
   /** Creates an empty deck; `null` for an unknown campaign, a blank name or a full deck list. */
   createDeck: (id: string, rawName: string) => Promise<CampaignDeck | null>;
   /** Saves an edited deck (replaces the one with the same id). Returns whether it was stored. */
@@ -40,6 +48,37 @@ export interface CampaignStoreState {
   removeDeck: (id: string, deckId: string) => Promise<void>;
   /** File name and contents for downloading a save. */
   exportSave: (id: string) => { filename: string; contents: string } | null;
+}
+
+/** What opening a booster showed, for the opening screen. */
+export interface OpenedBooster {
+  cards: BoosterCard[];
+  godPack: boolean;
+  wildcard: "common" | "uncommon" | "rare" | "mythic" | null;
+  /** Editions that became complete with these cards (their reward is already paid). */
+  completedEditions: string[];
+}
+
+export type ActionResult<Reason extends string> = { ok: true } | { ok: false; reason: Reason | "unknown-campaign" };
+
+/** Local calendar day (`YYYY-MM-DD`): the "day" of the daily shop and the daily bonus. */
+export function localDay(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** Edition code of an inventory key (`SET:number[:foil]`). */
+const setOfKey = (key: string) => key.split(":")[0];
+
+// The catalog covers every edition (tens of thousands of cards): build it once per pools object.
+const catalogs = new WeakMap<Record<string, LimitedSetPool>, ReturnType<typeof buildCatalog>>();
+function catalogFor(pools: Record<string, LimitedSetPool>) {
+  let catalog = catalogs.get(pools);
+  if (!catalog) {
+    catalog = buildCatalog(pools);
+    catalogs.set(pools, catalog);
+  }
+  return catalog;
 }
 
 function newSeed(): number {
@@ -77,12 +116,13 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     }
   },
 
-  async create(rawName) {
+  async create(rawName, startEdition) {
     const name = normalizeCampaignName(rawName);
     if (name === null) return null;
     const save = createCampaignSave({
       id: crypto.randomUUID(),
       name,
+      startEdition,
       now: new Date().toISOString(),
       seed: newSeed(),
     });
@@ -105,16 +145,72 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     return save;
   },
 
-  async openBoosters(id, setCode, count) {
+  async openBooster(id, boosterId) {
     const save = get().saves.find((s) => s.id === id);
-    if (!save) return null;
+    const sealed = save?.sealedBoosters.find((b) => b.id === boosterId);
+    if (!save || !sealed) return null;
     const pools = await loadLimitedPools();
-    const pool = pools[setCode];
-    if (!pool) throw new RangeError(`Unknown edition: ${setCode}`);
-    const opened = openBoosters(save, pool, count, new Date().toISOString());
-    await writeCampaignSave(opened.save);
-    set((s) => ({ saves: s.saves.map((x) => (x.id === id ? opened.save : x)) }));
-    return opened.boosters;
+    const pool = pools[sealed.setCode];
+    if (!pool) throw new RangeError(`Unknown edition: ${sealed.setCode}`);
+    const now = new Date().toISOString();
+    const opened = openSealedBooster(save, pool, boosterId, now);
+    if (!opened) return null;
+    const touched = [...new Set(opened.cards.map((c) => c.setCode.toUpperCase()))];
+    const bonus = claimEditionBonuses(opened.save, catalogFor(pools), touched, now);
+    await commitSave(save, bonus.save);
+    return {
+      cards: opened.cards,
+      godPack: opened.godPack,
+      wildcard: opened.wildcard,
+      completedEditions: bonus.claimed,
+    };
+  },
+
+  async buyBoosters(id, purchase) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const editions = boosterEditions(await loadLimitedPools()).map((e) => e.code);
+    const result = buyBoosters(save, purchase, editions, new Date().toISOString());
+    if (!result.ok) return result;
+    await commitSave(save, result.save);
+    return { ok: true };
+  },
+
+  async buyDailyCard(id, index) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const pools = await loadLimitedPools();
+    const now = new Date();
+    const result = buyDailyOffer(save, localDay(now), index, catalogFor(pools), now.toISOString());
+    if (!result.ok) return result;
+    const changed = Object.keys(result.save.inventory).filter((k) => result.save.inventory[k] !== save.inventory[k]);
+    const bonus = claimEditionBonuses(result.save, catalogFor(pools), changed.map(setOfKey), now.toISOString());
+    await commitSave(save, bonus.save);
+    return { ok: true };
+  },
+
+  async spendWildcard(id, cardKey) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const pools = await loadLimitedPools();
+    const now = new Date().toISOString();
+    const result = spendWildcard(save, cardKey, catalogFor(pools), now);
+    if (!result.ok) return result;
+    const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(cardKey)], now);
+    await commitSave(save, bonus.save);
+    return { ok: true };
+  },
+
+  async recycle(id, selection) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const pools = await loadLimitedPools();
+    const now = new Date().toISOString();
+    const result = recycle(save, selection, catalogFor(pools), now);
+    if (!result.ok) return result;
+    const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(result.received)], now);
+    await commitSave(save, bonus.save);
+    return { ok: true, received: result.received };
   },
 
   async createDeck(id, rawName) {

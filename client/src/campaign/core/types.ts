@@ -1,4 +1,5 @@
 import type { CampaignDeck } from "./deck";
+import type { Rarity } from "./limitedPool";
 import type { Inventory } from "./inventory";
 import type { RngState } from "./rng";
 
@@ -22,7 +23,45 @@ export interface CampaignSave {
   inventory: Inventory;
   /** Decks built from the inventory; kept apart from the app-wide "My Decks". */
   decks: CampaignDeck[];
+  /** Wildcards: one wallet for every edition. */
+  wildcards: Wallet;
+  /** Bought or won boosters still closed. Each has its own seed, fixed when it is created. */
+  sealedBoosters: SealedBooster[];
+  /** Daily shop state. Offers are re-derived from the seed and the day, never stored. */
+  shop: ShopState;
+  counters: Counters;
+  /** Boosters opened since the last god pack (kit boosters do not count). */
+  godPackPity: number;
+  /** Editions already paid for completion. */
+  claimedEditions: string[];
 }
+
+export type WildcardRarity = "common" | "uncommon" | "rare" | "mythic";
+export type Wallet = Record<WildcardRarity, number>;
+
+export interface SealedBooster {
+  id: string;
+  setCode: string;
+  /** Fixed when the booster is created, so reloading the save never re-rolls it. */
+  seed: number;
+  /** Part of the starter kit: never a god pack, outside the pity count. */
+  kit?: boolean;
+}
+
+export interface ShopState {
+  /** Local day (`YYYY-MM-DD`) the purchases below belong to; empty before the first visit. */
+  day: string;
+  /** Indices (into that day's offers) already bought. */
+  purchased: number[];
+}
+
+export interface Counters {
+  boostersCreated: number;
+  boostersOpened: number;
+  recycles: number;
+}
+
+export type { Rarity };
 
 /** Lightweight row for the campaign list; avoids loading whole saves to render it. */
 export type CampaignSummary = Pick<CampaignSave, "id" | "name" | "createdAt" | "updatedAt" | "gold">;

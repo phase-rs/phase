@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
@@ -8,7 +8,9 @@ import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import { MAX_SAVE_NAME_LENGTH } from "../campaign/config/campaignConfig";
 import { CampaignImportError, type CampaignSave } from "../campaign/core/types";
+import { boosterEditions } from "../campaign/persistence/limitedPools";
 import { useCampaignStore } from "../campaign/store/campaignStore";
+import { useLimitedPools } from "../campaign/useLimitedPools";
 import { downloadBlob } from "../services/fileDownload";
 
 /** Campaign home: list, create, import, export and delete campaigns. */
@@ -20,6 +22,10 @@ export function CampaignListPage() {
   const saves = useCampaignStore((s) => s.saves);
   const status = useCampaignStore((s) => s.status);
   const [name, setName] = useState("");
+  const [edition, setEdition] = useState("");
+  const { pools } = useLimitedPools();
+  const editions = useMemo(() => (pools ? boosterEditions(pools) : []), [pools]);
+  const startEdition = edition || editions[0]?.code || "";
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -33,7 +39,7 @@ export function CampaignListPage() {
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
-    const created = await useCampaignStore.getState().create(name);
+    const created = await useCampaignStore.getState().create(name, startEdition);
     if (created) setName("");
   }
 
@@ -96,10 +102,24 @@ export function CampaignListPage() {
                     className="min-h-11 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white placeholder:text-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
                   />
                 </label>
+                <label className="flex flex-col gap-1.5 text-sm text-white/70">
+                  {t("new.edition")}
+                  <select
+                    value={startEdition}
+                    onChange={(e) => setEdition(e.target.value)}
+                    className="min-h-11 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  >
+                    {editions.map((e) => (
+                      <option key={e.code} value={e.code}>
+                        {e.name} ({e.code})
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   type="submit"
-                  disabled={name.trim().length === 0}
-                  className={menuButtonClass({ tone: "emerald", size: "sm", disabled: name.trim().length === 0 })}
+                  disabled={name.trim().length === 0 || !startEdition}
+                  className={menuButtonClass({ tone: "emerald", size: "sm", disabled: name.trim().length === 0 || !startEdition })}
                 >
                   {t("new.create")}
                 </button>

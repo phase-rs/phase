@@ -8,7 +8,7 @@ import { CampaignImportError } from "../core/types";
 
 const NOW = "2026-12-10T12:00:00.000Z";
 const make = (name = "Minha Campanha") =>
-  createCampaignSave({ id: "abc", name, now: NOW, seed: 123 });
+  createCampaignSave({ id: "abc", name, startEdition: "TST", now: NOW, seed: 123 });
 
 describe("campaign save", () => {
   it("creates a valid current-version save from the given inputs", () => {
@@ -17,7 +17,12 @@ describe("campaign save", () => {
     expect(save.createdAt).toBe(NOW);
     expect(save.updatedAt).toBe(NOW);
     expect(save.seed).toBe(123);
-    expect(save.rngState).toBe(123);
+    // The starter kit already drew 12 booster seeds from the sequence.
+    expect(save.rngState).not.toBe(123);
+    expect(save.sealedBoosters).toHaveLength(12);
+    expect(save.sealedBoosters.every((b) => b.kit && b.setCode === "TST")).toBe(true);
+    expect(save.wildcards).toEqual({ common: 4, uncommon: 2, rare: 1, mythic: 0 });
+    expect(save.gold).toBe(0);
     expect(() => assertValidSave(save)).not.toThrow();
   });
 

@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { generateBooster } from "../core/boosters";
-import { addCards, totalCards } from "../core/inventory";
+import { addCards } from "../core/inventory";
 import { editionCompletion, eligibleCards } from "../core/eligibility";
 import { cardKey, baseKey, foilKey, isFoilKey } from "../core/cardKey";
-import { createCampaignSave } from "../core/save";
-import { openBoosters } from "../core/openBoosters";
 import { createRng } from "../core/rng";
 import { testPool } from "./fixtures";
 
@@ -122,31 +120,8 @@ describe("cardKey helpers", () => {
   });
 });
 
-describe("openBoosters", () => {
-  const save = createCampaignSave({ id: "x", name: "N", now: "2026-01-01T00:00:00.000Z", seed: 77 });
-
-  it("adds every opened card to the inventory and advances the rng", () => {
-    const { save: next, boosters } = openBoosters(save, testPool(), 3, "2026-01-02T00:00:00.000Z");
-    expect(boosters).toHaveLength(3);
-    expect(totalCards(next.inventory)).toBe(24);
-    expect(next.rngState).not.toBe(save.rngState);
-    expect(next.updatedAt).toBe("2026-01-02T00:00:00.000Z");
-    expect(save.inventory).toEqual({});
-  });
-
-  it("replays identically from the same save, and continues where it left off", () => {
-    const a = openBoosters(save, testPool(), 2, "t");
-    const b = openBoosters(save, testPool(), 2, "t");
-    expect(a).toEqual(b);
-    const c = openBoosters(openBoosters(save, testPool(), 1, "t").save, testPool(), 1, "t");
-    expect(c.save.inventory).toEqual(a.save.inventory);
-  });
-
-  it("rejects a non-positive count", () => {
-    expect(() => openBoosters(save, testPool(), 0, "t")).toThrow(RangeError);
-  });
-
-  it("addCards never mutates", () => {
+describe("addCards", () => {
+  it("never mutates", () => {
     const inv = { "A:1": 1 };
     expect(addCards(inv, [{ key: "A:1" }, { key: "B:2" }])).toEqual({ "A:1": 2, "B:2": 1 });
     expect(inv).toEqual({ "A:1": 1 });

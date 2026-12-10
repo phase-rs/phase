@@ -10,7 +10,8 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 - **Fase 1 (Fundação): feita.** Config única, RNG com seed, save com validação e migrações, importar/exportar, IndexedDB, tela `/campaign`.
 - **Fase 2 (Cartas e boosters): feita, parcial.** Booster fiel ao `PackGenerator` do motor, cartas elegíveis, inventário (save v2), tela `/campaign/:id` para abrir boosters.
 - **Fase 3 (Coleção e decks): feita.** Save v3 com `decks`, regras de deck, tela da coleção (`/campaign/:id/collection`) e editor (`/campaign/:id/decks/:deckId`). Verificada no navegador com dados reais.
-- **Fases 4 a 8: não começadas.**
+- **Fase 4 (Loja e economia): feita, parcial.** Save v5 (carteira de Wildcards, boosters fechados com seed própria, loja do dia, contadores, pity do god pack, edições premiadas), kit inicial, god pack, Wildcard em booster, loja de boosters, loja do dia, compra com Wildcard, reciclagem e bônus de edição completa. Telas `/campaign/:id/shop` e `/campaign/:id/recycle`.
+- **Fases 5 a 8: não começadas.**
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -36,6 +37,8 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 | `core/inventory.ts`, `core/openBoosters.ts` | Inventário e abertura de boosters no save. |
 | `core/deck.ts` | Deck da campanha: limites (4 cópias por nome, side 15), validação contra o inventário, sugerir terrenos. |
 | `core/saveDecks.ts`, `core/collection.ts` | Criar/apagar deck no save; catálogo de cartas, cartas que o jogador tem, filtros da coleção. |
+| `core/sealed.ts`, `boosterOpening.ts`, `shop.ts`, `dailyShop.ts`, `wildcards.ts`, `recycle.ts`, `editionBonus.ts`, `rarity.ts` | Fase 4, todas puras. Cada booster tem seed própria fixada na criação; loja do dia sai de seed+dia (nada é guardado além do que foi comprado). |
+| `CampaignStatusBar.tsx`, `useLimitedPools.ts` | Barra de ouro/Wildcards e hook que carrega as edições. |
 | `persistence/cardFacts.ts` | Custo de mana/terreno por nome (vem do `scryfall-data.json` gerado). |
 | `persistence/campaignDb.ts` | IndexedDB (migra e valida ao ler). |
 | `persistence/limitedPools.ts` | Carrega `draft-pools.json` uma vez. |
@@ -92,3 +95,14 @@ Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` 
 - Frontend de campanha pode ter lógica (é meta-jogo), mas **regra de Magic nunca**. Se precisar de dado do jogo, o motor tem que expor.
 - Testes novos de i18n: a namespace `campaign` só existe em `en`/`pt` (isenção em `src/i18n/resources.test.ts` e `src/i18n/__tests__/localeParity.test.ts`). Também está registrada em `src/test-setup.ts`, `src/i18n/index.ts` e `src/i18n/react-i18next.d.ts`.
 - Envio para a `main`: este é um fork sem fila de merge; usar PR + merge pelo GitHub (`gh api`, REST).
+
+## Fase 4: o que ficou de fora e suposições
+
+- **Ouro só entra na Fase 5** (partidas). Até lá o jogador não tem como comprar nada; para testar a loja, edite `gold` no save (exportar/importar) ou nos testes.
+- **Lista de desejos** (até 2000 cartas) e **cartas compráveis por Wildcard no editor de deck**: não feitos.
+- **Loja do dia / Wildcard / reciclagem / edição completa** usam o catálogo de `draft-pools.json` (só cartas de booster). A referência quer todas as cartas jogáveis da edição, inclusive as que não saem em booster. Falta fonte de dados (MTGJSON completo por edição) e o filtro de molduras alternativas.
+- **God pack** (`GOD_PACK` na config): 15 cartas raras/míticas, 3 em foil, 13,5% de mítica por carta. É suposição minha; a referência só diz "raras e míticas, algumas em foil".
+- Booster do kit conta para a chance de Wildcard (15%), mas não para o pity do god pack.
+- Reciclar repetidas conta cópias acima de 4 **por impressão** (não por nome) e usa cópias normais antes das foil.
+- Animação de abertura: só lista com "Nova!", "Pacote Divino!" e aviso de Wildcard; leque/rasgar/som ficam para o polimento.
+- Saves v4 antigos migram sem boosters nem kit (começam com ouro e inventário que já tinham). A abertura gratuita por edição foi removida.

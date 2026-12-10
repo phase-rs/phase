@@ -7,7 +7,8 @@
   "new": {
     "label": "New campaign",
     "placeholder": "Campaign name",
-    "create": "Create campaign"
+    "create": "Create campaign",
+    "edition": "Starting edition"
   },
   "list": {
     "heading": "Your campaigns",
@@ -80,7 +81,14 @@
     "search": "Search by name",
     "searchPlaceholder": "Card name",
     "empty": "No cards match these filters.",
-    "foilCount": "{{count}} foil"
+    "foilCount": "{{count}} foil",
+    "buyWildcard": "Wildcard",
+    "wildcardBought": "You bought {{name}}.",
+    "wildcardRefusal": {
+      "unknown-card": "That card cannot be bought.",
+      "no-wildcard": "No Wildcard of that rarity.",
+      "unknown-campaign": "Campaign not found."
+    }
   },
   "deck": {
     "heading": "Decks",
@@ -138,6 +146,72 @@
       "sideboardTooBig": "Sideboard has {{count}} cards (limit {{max}}).",
       "wrongSize": "Main deck has {{count}} cards; it must have exactly {{size}}.",
       "mixedEditions": "Cards from more than one edition: {{editions}}."
+    }
+  },
+  "status": {
+    "label": "Campaign resources",
+    "gold": "{{gold}} gold",
+    "sealed": "{{count}} sealed boosters",
+    "wildcard": {
+      "common": "Common Wildcards: {{count}}",
+      "uncommon": "Uncommon Wildcards: {{count}}",
+      "rare": "Rare Wildcards: {{count}}",
+      "mythic": "Mythic Wildcards: {{count}}"
+    }
+  },
+  "shelf": {
+    "heading": "Sealed boosters",
+    "empty": "No sealed boosters. Buy some in the shop.",
+    "openOne": "Open 1",
+    "openAll": "Open all",
+    "godPack": "God Pack!",
+    "wildcardFound": "You found a {{rarity}} Wildcard.",
+    "editionComplete": "Edition {{edition}} complete! Reward received.",
+    "new": "New!"
+  },
+  "shop": {
+    "open": "Shop",
+    "title": "Shop",
+    "boosters": "Boosters",
+    "buyOne": "1 booster",
+    "buyTen": "10 boosters",
+    "randomOne": "1 random edition",
+    "randomTen": "10 random editions",
+    "bought": "Bought {{count}} booster(s). They are on your shelf.",
+    "daily": "Card shop of the day",
+    "dailyHint": "Ten cards, the same all day. Foil costs double.",
+    "cardBought": "You bought {{name}}.",
+    "sold": "Sold",
+    "refusal": {
+      "insufficient-gold": "Not enough gold.",
+      "unknown-edition": "That edition is not for sale.",
+      "no-editions": "No editions available.",
+      "no-such-offer": "That offer does not exist.",
+      "already-bought": "Already bought today.",
+      "unknown-campaign": "Campaign not found.",
+      "failed": "The purchase failed."
+    }
+  },
+  "recycle": {
+    "open": "Recycle",
+    "title": "Recycle",
+    "description": "{{count}} cards of the same rarity and edition become 1 random card of the next rarity.",
+    "do": "Recycle ({{count}}/{{total}})",
+    "duplicates": "Recycle duplicates ({{count}} available)",
+    "none": "No cards of this rarity in this edition outside your decks.",
+    "received": "You received {{name}}.",
+    "more": "One more {{name}}",
+    "less": "One less {{name}}",
+    "refusal": {
+      "wrong-count": "Pick exactly 10 cards.",
+      "unknown-card": "Unknown card.",
+      "mixed": "All cards must share one rarity and one edition.",
+      "mythic": "Mythic cards cannot be recycled.",
+      "not-owned": "You do not own those cards.",
+      "in-deck": "Cards in a deck cannot be recycled.",
+      "no-target": "This edition has no cards of the next rarity.",
+      "unknown-campaign": "Campaign not found.",
+      "failed": "Recycling failed."
     }
   }
 }

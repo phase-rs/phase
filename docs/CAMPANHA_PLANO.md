@@ -2,7 +2,7 @@
 
 > **Leia primeiro `docs/CAMPAIGN_REFERENCE.md`.** É a especificação original do dono (regras e números do modo) e a base de tudo. Este plano só registra decisões e andamento; se algo aqui divergir da referência, a referência manda, a menos que o dono diga o contrário.
 
-Status: **Fases 1, 2 e 3 implementadas (2 parcial: falta god pack e kit inicial; ouro inicial = 0 e pesos do Wildcard 4/3/2/1 já na config, ainda não usados)**; Fases 4–8 pendentes. Base: o prompt de especificação do Modo Campanha.
+Status: **Fases 1, 2 e 3 implementadas, 4 em parte (sem lista de desejos; ouro só entra na Fase 5) (2 parcial: falta god pack e kit inicial; ouro inicial = 0 e pesos do Wildcard 4/3/2/1 já na config, ainda não usados)**; Fases 5–8 pendentes. Base: o prompt de especificação do Modo Campanha.
 
 ## 1. Decisões já tomadas
 

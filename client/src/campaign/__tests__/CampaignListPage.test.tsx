@@ -5,18 +5,26 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CampaignListPage } from "../../pages/CampaignListPage";
+import { resetLimitedPoolsCache } from "../persistence/limitedPools";
+import { testPool } from "./fixtures";
 import { useCampaignStore } from "../store/campaignStore";
 import { listCampaignSaves, resetCampaignDbHandle } from "../persistence/campaignDb";
 
 vi.mock("../../audio/useAudioContext", () => ({ useAudioContext: () => {} }));
 vi.mock("../../components/chrome/ScreenChrome", () => ({ ScreenChrome: () => null }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(async () => {
   for (const s of await listCampaignSaves()) await useCampaignStore.getState().remove(s.id);
   resetCampaignDbHandle();
   useCampaignStore.setState({ saves: [], status: "idle" });
+  resetLimitedPoolsCache();
+  vi.stubGlobal("__DRAFT_POOLS_URL__", "/draft-pools.json");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ tst: testPool() }))));
 });
 
 function renderPage() {
@@ -33,8 +41,10 @@ describe("CampaignListPage", () => {
     await screen.findByText("No campaigns yet. Create your first one above.");
 
     fireEvent.change(screen.getByPlaceholderText("Campaign name"), { target: { value: "Teste" } });
+    await screen.findByText("Test Set (TST)"); // edition list loaded
     fireEvent.click(screen.getByRole("button", { name: "Create campaign" }));
     await screen.findByText("Teste");
+    expect(useCampaignStore.getState().saves[0].sealedBoosters).toHaveLength(12); // starter kit
 
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Yes, delete" }));

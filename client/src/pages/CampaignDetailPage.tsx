@@ -6,11 +6,11 @@ import { useAudioContext } from "../audio/useAudioContext";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
+import { CampaignStatusBar } from "../campaign/CampaignStatusBar";
 import type { BoosterCard } from "../campaign/core/boosters";
-import { editionCompletion, eligibleCards } from "../campaign/core/eligibility";
+import { baseKey } from "../campaign/core/cardKey";
 import { totalCards } from "../campaign/core/inventory";
-import { boosterEditions, type EditionSummary } from "../campaign/persistence/limitedPools";
-import { useCampaignStore } from "../campaign/store/campaignStore";
+import { useCampaignStore, type OpenedBooster } from "../campaign/store/campaignStore";
 import { useLimitedPools } from "../campaign/useLimitedPools";
 
 const RARITY_TEXT: Record<BoosterCard["rarity"], string> = {
@@ -22,7 +22,12 @@ const RARITY_TEXT: Record<BoosterCard["rarity"], string> = {
   bonus: "text-purple-300",
 };
 
-/** One campaign: collection summary and booster opening. */
+interface OpenedView extends OpenedBooster {
+  /** Keys of cards the player did not own before this booster. */
+  fresh: Set<string>;
+}
+
+/** One campaign: status, closed boosters, decks and the way to the other screens. */
 export function CampaignDetailPage() {
   const { t } = useTranslation("campaign");
   const { id = "" } = useParams();
@@ -31,11 +36,10 @@ export function CampaignDetailPage() {
 
   const status = useCampaignStore((s) => s.status);
   const save = useCampaignStore((s) => s.saves.find((x) => x.id === id));
-  const { pools, failed: poolsFailed } = useLimitedPools();
-  const [edition, setEdition] = useState("");
+  const { pools } = useLimitedPools();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(false);
-  const [opened, setOpened] = useState<BoosterCard[][]>([]);
+  const [opened, setOpened] = useState<OpenedView[]>([]);
   const [deckName, setDeckName] = useState("");
   const [deckError, setDeckError] = useState(false);
 
@@ -43,19 +47,32 @@ export function CampaignDetailPage() {
     if (useCampaignStore.getState().status === "idle") void useCampaignStore.getState().hydrate();
   }, []);
 
-  const editions: EditionSummary[] = useMemo(() => (pools ? boosterEditions(pools) : []), [pools]);
-  const selected = edition || editions[0]?.code || "";
-  const completion = useMemo(() => {
-    const pool = pools?.[selected];
-    return pool && save ? editionCompletion(eligibleCards(pool), save.inventory) : null;
-  }, [pools, selected, save]);
+  const shelf = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const booster of save?.sealedBoosters ?? []) groups.set(booster.setCode, [...(groups.get(booster.setCode) ?? []), booster.id]);
+    return [...groups].map(([setCode, ids]) => ({ setCode, ids, name: pools?.[setCode]?.name ?? setCode }));
+  }, [save?.sealedBoosters, pools]);
 
-  async function open(count: number) {
+  /** Opens boosters one after another, so each opening builds on the previous save. */
+  async function open(ids: string[]) {
     setOpening(true);
     setError(false);
     try {
-      const boosters = await useCampaignStore.getState().openBoosters(id, selected, count);
-      if (boosters) setOpened(boosters);
+      const results: OpenedView[] = [];
+      for (const boosterId of ids) {
+        const before = useCampaignStore.getState().saves.find((s) => s.id === id)?.inventory ?? {};
+        const result = await useCampaignStore.getState().openBooster(id, boosterId);
+        if (!result) continue;
+        const seen = new Set<string>();
+        const fresh = new Set<string>();
+        for (const card of result.cards) {
+          const base = baseKey(card.key);
+          if (!(base in before) && !(`${base}:foil` in before) && !seen.has(base)) fresh.add(card.key);
+          seen.add(base);
+        }
+        results.push({ ...result, fresh });
+      }
+      setOpened((prev) => [...results.reverse(), ...prev]);
     } catch (cause) {
       console.error("[campaign] could not open boosters:", cause);
       setError(true);
@@ -98,14 +115,71 @@ export function CampaignDetailPage() {
             </MenuPanel>
           ) : (
             <div className="flex flex-col gap-5">
+              {save && (
+                <MenuPanel>
+                  <CampaignStatusBar save={save} />
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
+                      {t("collection.open")}
+                    </button>
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/shop`)} className={menuButtonClass({ tone: "amber", size: "sm" })}>
+                      {t("shop.open")}
+                    </button>
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/recycle`)} className={menuButtonClass({ tone: "purple", size: "sm" })}>
+                      {t("recycle.open")}
+                    </button>
+                  </div>
+                </MenuPanel>
+              )}
+
               <MenuPanel>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="text-base font-semibold text-white">{t("collection.title")}</h2>
-                  <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
-                    {t("collection.open")}
-                  </button>
-                </div>
+                <h2 className="mb-3 text-base font-semibold text-white">{t("shelf.heading")}</h2>
+                {shelf.length === 0 ? (
+                  <p className="text-sm text-white/55">{t("shelf.empty")}</p>
+                ) : (
+                  <ul className="flex flex-col divide-y divide-white/6">
+                    {shelf.map((group) => (
+                      <li key={group.setCode} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                        <span className="min-w-0 flex-1 truncate text-white">
+                          {group.name} ({group.setCode}) ×{group.ids.length}
+                        </span>
+                        <button type="button" disabled={opening} onClick={() => void open(group.ids.slice(0, 1))} className={menuButtonClass({ tone: "emerald", size: "xs", disabled: opening })}>
+                          {t("shelf.openOne")}
+                        </button>
+                        {group.ids.length > 1 && (
+                          <button type="button" disabled={opening} onClick={() => void open(group.ids)} className={menuButtonClass({ tone: "emerald", size: "xs", disabled: opening })}>
+                            {t("shelf.openAll")}
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {error && <p role="alert" className="mt-2 text-sm text-red-200">{t("detail.boosters.openError")}</p>}
               </MenuPanel>
+
+              {opened.map((booster, index) => (
+                <MenuPanel key={index}>
+                  <h3 className="mb-1 text-sm font-semibold text-white">{t("detail.boosters.result", { number: opened.length - index })}</h3>
+                  {booster.godPack && <p className="mb-1 text-sm font-semibold text-amber-300">{t("shelf.godPack")}</p>}
+                  {booster.wildcard && <p className="mb-1 text-sm text-cyan-200">{t("shelf.wildcardFound", { rarity: t(`rarity.${booster.wildcard}`) })}</p>}
+                  {booster.completedEditions.map((code) => (
+                    <p key={code} className="mb-1 text-sm text-emerald-300">{t("shelf.editionComplete", { edition: code })}</p>
+                  ))}
+                  <ul className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
+                    {booster.cards.map((card, i) => (
+                      <li key={`${card.key}-${i}`} className="flex items-baseline justify-between gap-2">
+                        <span className="truncate text-white">
+                          {card.name}
+                          {card.foil && <span className="ml-1 text-xs text-cyan-300">({t("detail.boosters.foil")})</span>}
+                          {booster.fresh.has(card.key) && <span className="ml-1 text-xs font-semibold text-emerald-300">{t("shelf.new")}</span>}
+                        </span>
+                        <span className={`shrink-0 text-xs ${RARITY_TEXT[card.rarity]}`}>{t(`rarity.${card.rarity}`)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </MenuPanel>
+              ))}
 
               <MenuPanel>
                 <h2 className="mb-3 text-base font-semibold text-white">{t("deck.heading")}</h2>
@@ -144,68 +218,6 @@ export function CampaignDetailPage() {
                 </form>
                 {deckError && <p role="alert" className="mt-2 text-sm text-red-200">{t("deck.createError")}</p>}
               </MenuPanel>
-
-              <MenuPanel>
-                <h2 className="mb-3 text-base font-semibold text-white">{t("detail.boosters.heading")}</h2>
-                {poolsFailed ? (
-                  <p className="text-sm text-red-200">{t("detail.boosters.loadError")}</p>
-                ) : !pools ? (
-                  <p className="text-sm text-white/55">{t("detail.boosters.loading")}</p>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <label className="flex flex-col gap-1.5 text-sm text-white/70">
-                      {t("detail.boosters.edition")}
-                      <select
-                        value={selected}
-                        onChange={(e) => setEdition(e.target.value)}
-                        className="min-h-11 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
-                      >
-                        {editions.map((e) => (
-                          <option key={e.code} value={e.code}>
-                            {e.name} ({e.code})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {completion && (
-                      <p className="text-xs text-white/55">
-                        {t("detail.boosters.completion", { owned: completion.owned, total: completion.total })}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                      {[1, 3].map((count) => (
-                        <button
-                          key={count}
-                          type="button"
-                          disabled={opening || !selected}
-                          onClick={() => void open(count)}
-                          className={menuButtonClass({ tone: "emerald", size: "sm", disabled: opening || !selected })}
-                        >
-                          {opening ? t("detail.boosters.opening") : t(count === 1 ? "detail.boosters.openOne" : "detail.boosters.openThree")}
-                        </button>
-                      ))}
-                    </div>
-                    {error && <p role="alert" className="text-sm text-red-200">{t("detail.boosters.openError")}</p>}
-                  </div>
-                )}
-              </MenuPanel>
-
-              {opened.map((booster, index) => (
-                <MenuPanel key={index}>
-                  <h3 className="mb-2 text-sm font-semibold text-white">{t("detail.boosters.result", { number: index + 1 })}</h3>
-                  <ul className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
-                    {booster.map((card, i) => (
-                      <li key={`${card.key}-${i}`} className="flex items-baseline justify-between gap-2">
-                        <span className="truncate text-white">
-                          {card.name}
-                          {card.foil && <span className="ml-1 text-xs text-cyan-300">({t("detail.boosters.foil")})</span>}
-                        </span>
-                        <span className={`shrink-0 text-xs ${RARITY_TEXT[card.rarity]}`}>{t(`rarity.${card.rarity}`)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </MenuPanel>
-              ))}
             </div>
           )}
         </MenuShell>
