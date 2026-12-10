@@ -2685,6 +2685,12 @@
     "keep": "Conserver"
   },
   "separatePiles": {
+    "faceDown": "Face cachée",
+    "faceUp": "Face visible",
+    "chooseFaceDown": "Choisir le tas face cachée",
+    "chooseFaceUp": "Choisir le tas face visible",
+    "partitionLibrarySubtitle": "Séparez les cartes en deux tas. {{chooser}} en choisira un.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Joueur {{number}}",
     "partitionTitle": "Séparer en deux tas",
     "partitionSubtitle": "Séparez vos créatures en deux tas. {{chooser}} en choisira un.",

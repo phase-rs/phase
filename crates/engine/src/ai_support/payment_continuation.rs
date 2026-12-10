@@ -353,6 +353,7 @@ fn step_is_information_safe(
                 } | GameEvent::CardDrawn { .. }
                     | GameEvent::CardsDrawn { .. }
                     | GameEvent::Milled { .. }
+                    | GameEvent::LibraryPileDisclosed(_)
                     | GameEvent::HiddenSearchViewed { .. }
                     | GameEvent::Clash { .. }
                     | GameEvent::DieRolled { .. }

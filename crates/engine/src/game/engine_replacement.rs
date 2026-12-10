@@ -6649,6 +6649,7 @@ pub(crate) fn is_entry_event_of(event: &GameEvent, source_id: ObjectId) -> bool 
         | GameEvent::LandPlayed { object_id, .. } => *object_id == source_id,
         GameEvent::Attached { attachment_id, .. } => *attachment_id == source_id,
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -6818,6 +6819,7 @@ fn parked_event_holds(parked: &GameEvent, event: &GameEvent) -> bool {
                     && parked_record.turn_zone_change_index == record.turn_zone_change_index
         ),
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -7266,6 +7268,7 @@ fn parked_entry_is_of_incarnation(event: &GameEvent, entrant: ObjectIncarnationR
                 entry_record_is_of_incarnation(record, entrant.incarnation)
             }
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -7750,6 +7753,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
                 ..
             } if *parked_id == object_id => Some((record.owner, record.arrival.controller)),
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -7919,6 +7923,7 @@ fn parked_entrant_left_the_game(state: &GameState, event: &GameEvent) -> bool {
                 .map(|obj| (obj.owner, obj.controller))
         }),
         GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::ExtraTurnCreated { .. }

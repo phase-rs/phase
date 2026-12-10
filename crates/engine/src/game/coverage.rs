@@ -24711,6 +24711,9 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 AbilityKind::Spell,
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: payload("separate_chosen"),

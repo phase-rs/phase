@@ -4315,6 +4315,9 @@ fn separate_piles_materializes_targetless_coin_children_before_execution() {
             .add_spell_to_hand(P0, "Synthetic pile coin", false)
             .with_ability(Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Typed(TypedFilter::creature()),
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(coin),

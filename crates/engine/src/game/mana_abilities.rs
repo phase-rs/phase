@@ -8906,6 +8906,9 @@ mod tests {
                 "SeparateIntoPiles chosen pile",
                 Effect::SeparateIntoPiles {
                     partition_subject: crate::types::ability::VoterScope::AllPlayers,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Controller,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(link(draw_one())),
@@ -8951,6 +8954,9 @@ mod tests {
             },
             Effect::SeparateIntoPiles {
                 partition_subject: crate::types::ability::VoterScope::AllPlayers,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Controller,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(link(Effect::NoOp)),

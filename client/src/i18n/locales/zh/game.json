@@ -2673,6 +2673,12 @@
     "you": "你"
   },
   "separatePiles": {
+    "faceDown": "牌面朝下",
+    "faceUp": "牌面朝上",
+    "chooseFaceDown": "选择牌面朝下的一堆",
+    "chooseFaceUp": "选择牌面朝上的一堆",
+    "partitionLibrarySubtitle": "将这些牌分成两堆。{{chooser}}将选择其中一堆。",
+    "faceAria": "{{name}} — {{pile}}",
     "choosePileA": "选择牌堆 A",
     "choosePileB": "选择牌堆 B",
     "chooseSubtitle": "选择{{subject}}的其中一个牌堆。",

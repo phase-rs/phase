@@ -2383,6 +2383,10 @@ pub struct ZoneChangeRecord {
     /// with no source says the live departure supplied no attachment copy donor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub departure_copy: Option<DepartureCopyObservation>,
+    /// CR 400.2 + CR 723.4: The hand owner's event-time turn controller,
+    /// or the owner itself. The arrival record supplies the other audience seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pile_hand_controller: Option<PlayerId>,
     /// CR 208.1: Power as of the zone change.
     pub power: Option<i32>,
     /// CR 208.1: Toughness as of the zone change.
@@ -2610,6 +2614,8 @@ struct ZoneChangeRecordWire {
     trigger_source_context: Option<TriggerSourceContext>,
     #[serde(default)]
     departure_copy: Option<DepartureCopyObservation>,
+    #[serde(default)]
+    pile_hand_controller: Option<PlayerId>,
     power: Option<i32>,
     toughness: Option<i32>,
     #[serde(default)]
@@ -2673,6 +2679,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
+            pile_hand_controller,
             power,
             toughness,
             base_power,
@@ -2713,6 +2720,7 @@ impl From<ZoneChangeRecordWire> for ZoneChangeRecord {
             trigger_definitions,
             trigger_source_context,
             departure_copy,
+            pile_hand_controller,
             power,
             toughness,
             base_power,
@@ -3286,6 +3294,7 @@ impl ZoneChangeRecord {
             trigger_definitions: Vec::new(),
             trigger_source_context: None,
             departure_copy: None,
+            pile_hand_controller: None,
             power: None,
             toughness: None,
             base_power: None,
@@ -6594,6 +6603,8 @@ impl PendingZoneChangeDelivery {
 pub struct LibraryReorderOperation {
     pub(crate) members: Vec<ObjectId>,
     pub(crate) libraries: Vec<(PlayerId, Vec<ObjectId>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) bottom_placement: Option<(PlayerId, Vec<ObjectIncarnationRef>)>,
 }
 
 /// CR 614.12b + CR 614.1c + CR 614.13: Resume state for a multi-target
@@ -11660,6 +11671,7 @@ pub struct DigSecondKeepPrompt {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BatchCompletion {
+    PrivateLibraryPiles,
     /// CR 701.6a + CR 608.2f: every physical victim was countered before
     /// consultation. This one group owns all of their terminal reports.
     CounterDelivery {
@@ -11678,11 +11690,15 @@ pub enum BatchCompletion {
     /// object to enchant, and its proposed Battlefield→Graveyard move settled.
     /// The completion event waits for any replacement choice without carrying
     /// redundant move data.
-    ReturnAsAuraNoTargetComplete { source_id: ObjectId },
+    ReturnAsAuraNoTargetComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.44a + CR 701.44b + CR 614.1 + CR 616.1: A revealed explore land's
     /// proposed Library→Hand delivery settled. The explore completion event is
     /// deferred so its trigger boundary cannot precede a replacement choice.
-    ExploreLandDeliveryComplete { explorer_id: ObjectId },
+    ExploreLandDeliveryComplete {
+        explorer_id: ObjectId,
+    },
     /// CR 701.58a + CR 603.10a + CR 614.1 + CR 616.1: A tracked cloak pile's
     /// Battlefield→Exile batch settled. Keep its pre-departure attachment
     /// snapshots so the tail can detach every actual departure and manifest
@@ -11708,7 +11724,9 @@ pub enum BatchCompletion {
     },
     /// CR 406.3 + CR 608.2c: The successful pile's replacement-aware return to
     /// library settled; emit the original effect's completion exactly once.
-    ExileFaceDownPileReturnComplete { source_id: ObjectId },
+    ExileFaceDownPileReturnComplete {
+        source_id: ObjectId,
+    },
     /// CR 614.1 + CR 616.1 + CR 611.2a: A `CastFromZone` current-zone-to-Exile
     /// batch settled. Keep the resolved ability and its two target partitions
     /// so the permission is recorded only after the exile delivery, while
@@ -11755,11 +11773,15 @@ pub enum BatchCompletion {
     },
     /// CR 701.57a + CR 616.1: A no-hit Discover's randomized bottom batch has
     /// settled, so the discover resolution completes exactly once.
-    DiscoverBottomComplete { source_id: ObjectId },
+    DiscoverBottomComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.57a + CR 616.1: A Discover that found a card has finished placing
     /// every miss after its cast/hand decision. Its resolution event waits for
     /// that batch.
-    DiscoverPlacementComplete { source_id: ObjectId },
+    DiscoverPlacementComplete {
+        source_id: ObjectId,
+    },
     /// CR 701.57a + CR 616.1: A declined Discover's miss batch settled; carry
     /// the printed hit-to-hand instruction through its own replacement-aware
     /// delivery before the Discover completion tail.
@@ -11802,7 +11824,9 @@ pub enum BatchCompletion {
     },
     /// CR 614.1 + CR 616.1: A PutOnTopOrBottom object's Library delivery has settled, so
     /// its chained resolution tail may run exactly once.
-    TopOrBottomComplete { player: PlayerId },
+    TopOrBottomComplete {
+        player: PlayerId,
+    },
     /// CR 401.4 + CR 614.1 + CR 616.1 + CR 608.2c: The selected non-Library
     /// cards have settled through their replaceable Library deliveries. Reorder
     /// the cards that began in their libraries and then run the one resolution
@@ -12066,7 +12090,9 @@ pub enum BatchCompletion {
     /// selected card has entered, continue with the once-after-all-searches
     /// tail; the tail retains its `PlayerFilter::PerformedActionThisWay` ledger
     /// and therefore shuffles only players who actually searched.
-    LibrarySearchDeliverySettled { resume: LibrarySearchDeliveryResume },
+    LibrarySearchDeliverySettled {
+        resume: LibrarySearchDeliveryResume,
+    },
     /// CR 701.23a + CR 616.1: The primary pile of a split search has settled.
     /// Route the second, destination-uniform pile through its own replacement-
     /// aware batch, then settle the shared search visibility exactly once.
@@ -12087,7 +12113,9 @@ pub enum BatchCompletion {
     /// CR 701.42 + CR 616.1: both selected meld referents have completed their
     /// simultaneous exile attempts. The typed context survives any replacement
     /// ordering pauses so physical-pair validation runs exactly once afterward.
-    MeldExile { context: MeldSelection },
+    MeldExile {
+        context: MeldSelection,
+    },
     /// CR 701.42 + CR 508.4: the meld result's battlefield entry paused on an
     /// as-enters replacement. Finish result layers/combat placement and emit the
     /// resolution marker exactly once after delivery.
@@ -12099,7 +12127,9 @@ pub enum BatchCompletion {
     /// CR 400.6 + CR 614.5: finish a redirected meld instruction after the
     /// second physical card has completed its independently replaceable move,
     /// carrying the originating event's applied-set through every pause.
-    MeldRedirect { source_id: ObjectId },
+    MeldRedirect {
+        source_id: ObjectId,
+    },
     /// CR 701.17a + CR 603.2c + CR 616.1: a mill batch settled. One `Milled`
     /// event is emitted per card that actually left the library, after the whole
     /// batch has been delivered. A CR 616.1 per-card ordering choice parks the
@@ -18105,6 +18135,47 @@ pub struct PileResult {
     pub pile_a: im::Vector<ObjectId>,
     /// CR 700.3a: `eligible \ pile_a`, derived by the partition handler.
     pub pile_b: im::Vector<ObjectId>,
+}
+
+/// CR 700.3: Frozen controller and library for a private partition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PileResolutionContext {
+    pub controller: PlayerId,
+    pub library_owner: PlayerId,
+    pub source_id: ObjectId,
+}
+
+/// CR 608.2d: The role being filled by a pile election.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileElectionPurpose {
+    Separator,
+    Chooser,
+}
+
+/// CR 701.20e: The current separator's private look at exact library occurrences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PileLook {
+    pub looker: PlayerId,
+    pub cards: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 700.3: State carried across the prompts of a private library partition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrivateLibraryPiles {
+    pub context: PileResolutionContext,
+    pub reveal_anchor: ObjectId,
+    pub cards: Vec<ObjectIncarnationRef>,
+    pub look: Option<PileLook>,
+    pub substitute_for: Option<PlayerId>,
+    pub partition: Option<PileResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_audience: Option<Vec<PlayerId>>,
+    pub face_up: Vec<ObjectIncarnationRef>,
+    pub bottom_hand: Option<im::Vector<ObjectId>>,
+    pub chooser: super::ability::PileChooser,
+    pub source: PileSource,
+    pub chosen: Box<super::ability::AbilityDefinition>,
+    pub other: Box<super::ability::AbilityDefinition>,
 }
 
 /// CR 118.9: Identifies which keyword ability granted an alternative casting
@@ -28690,6 +28761,9 @@ pub enum WaitingFor {
     SeparatePilesChooseOpponent {
         /// The controller making the choice.
         player: PlayerId,
+        /// Which role the elected player will perform. Absent for legacy partitions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<PileElectionPurpose>,
         /// Non-eliminated opponents eligible to be chosen.
         candidates: Vec<PlayerId>,
         /// The revealed card pool to be partitioned.
@@ -36030,6 +36104,15 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_look_player: Option<PlayerId>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_library_piles: Option<Box<PrivateLibraryPiles>>,
+
+    /// CR 701.20a: Durable identity-only publications from face-up library piles.
+    /// Unlike ordinary positional library knowledge, these facts never unhide a slot.
+    #[serde(default, skip_serializing_if = "stack_bound_reveals_is_empty")]
+    pub(crate) unindexed_library_pile_reveals: Box<BTreeMap<ObjectId, Vec<ObjectIncarnationRef>>>,
+
+
     /// ObjectIds of objects moved by the most recent zone-change effect.
     /// Used by AbilityCondition::ZoneChangedThisWay to gate sub_abilities on
     /// whether the parent effect moved an object matching a type filter.
@@ -38435,6 +38518,7 @@ fn visit_batch_completion_chains<'a>(
         }
         BatchCompletion::CounterDelivery { .. }
         | BatchCompletion::RecordInstructionZoneResult { .. }
+        | BatchCompletion::PrivateLibraryPiles
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -45361,6 +45445,10 @@ impl GameState {
         occurrence: ObjectIncarnationRef,
         destination: Zone,
     ) {
+        self.unindexed_library_pile_reveals.retain(|_, revealed| {
+            revealed.retain(|identity| *identity != occurrence);
+            !revealed.is_empty()
+        });
         let (controller, owner) = self
             .objects
             .get(&occurrence.object_id)
@@ -46631,6 +46719,8 @@ impl GameState {
             last_parent_target_missing_reason: None,
             private_look_ids: Vec::new(),
             private_look_player: None,
+            private_library_piles: None,
+            unindexed_library_pile_reveals: Default::default(),
             last_zone_changed_ids: Vec::new(),
             exile_rider_countered_ids: Vec::new(),
             last_vote_ballots: im::Vector::new(),
@@ -48917,6 +49007,7 @@ impl GameState {
                 }
                 | GameEvent::ZoneChanged { .. }
                 | GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -49098,6 +49189,7 @@ impl GameState {
                 trigger_definitions,
                 trigger_source_context,
                 departure_copy: _,
+                pile_hand_controller: _,
                 power: _,
                 toughness: _,
                 base_power: _,
@@ -49301,6 +49393,7 @@ impl GameState {
                     record_entered_incarnation(record, f);
                 }
                 GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -49488,6 +49581,7 @@ impl GameState {
                     trigger_source_context_incarnations(saga, incarnations, grant_generations);
                 }
                 GameEvent::GameStarted
+                | GameEvent::LibraryPileDisclosed(_)
                 | GameEvent::HiddenSearchViewed { .. }
                 | GameEvent::TurnStarted { .. }
                 | GameEvent::ExtraTurnCreated { .. }
@@ -50017,7 +50111,11 @@ impl GameState {
                 present.entry(object_id).or_default().push(*incarnation);
             });
         }
-        for rows in self.stack_bound_reveals.values() {
+        for rows in self
+            .stack_bound_reveals
+            .values()
+            .chain(self.unindexed_library_pile_reveals.values())
+        {
             for reference in rows {
                 present
                     .entry(reference.object_id)
@@ -50397,7 +50495,11 @@ impl GameState {
                 *incarnation = canonical(object_id, *incarnation);
             });
         }
-        for rows in self.stack_bound_reveals.values_mut() {
+        for rows in self
+            .stack_bound_reveals
+            .values_mut()
+            .chain(self.unindexed_library_pile_reveals.values_mut())
+        {
             for reference in rows.iter_mut() {
                 rank_incarnation(reference);
             }
@@ -50540,6 +50642,7 @@ impl GameState {
             modal_modes_chosen_this_game: _,
             attacker_declarations_this_turn: _,
             stack_bound_reveals: _,
+            unindexed_library_pile_reveals: _,
             triggers_fired_this_turn: _,
             trigger_fire_counts_this_turn: _,
             triggers_fired_this_turn_per_opponent: _,
@@ -50591,6 +50694,9 @@ impl GameState {
             // and `is_loop_comparable` requires them empty.
             unsettled_entry_batch_events: _,
             pending_attack_trigger_events: _,
+            // An active pile owns a private, exact-incarnation look, and is not sampled.
+            // See `is_loop_comparable`.
+            private_library_piles: _,
             // The hero-event batch is likewise excluded by `is_loop_comparable`.
             pending_hero_event: _,
             // NOT CARRIED AT A SAMPLE — layer-derived control changes awaiting
@@ -51137,6 +51243,7 @@ impl GameState {
     /// settled Priority position (CR 104.4b + CR 732.2a).
     pub(crate) fn is_loop_comparable(&self) -> bool {
         self.resolution_stack.is_empty()
+            && self.private_library_piles.is_none()
             && self.pending_die_roll_instruction.is_none()
             && self.payment_transaction.is_none()
             && self.pending_cast.is_none()
@@ -52579,6 +52686,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_parent_target_missing_reason: _,
         private_look_ids: _,
         private_look_player: _,
+        private_library_piles: _,
+        unindexed_library_pile_reveals: _,
         last_zone_changed_ids: _,
         exile_rider_countered_ids: _,
         last_vote_ballots: _,
@@ -53337,6 +53446,8 @@ impl PartialEq for GameState {
             && self.last_revealed_ids == other.last_revealed_ids
             && self.private_look_ids == other.private_look_ids
             && self.private_look_player == other.private_look_player
+            && self.private_library_piles == other.private_library_piles
+            && self.unindexed_library_pile_reveals == other.unindexed_library_pile_reveals
             && self.last_zone_changed_ids == other.last_zone_changed_ids
             && self.exile_rider_countered_ids == other.exile_rider_countered_ids
             && self.last_vote_ballots == other.last_vote_ballots

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::actions::GameAction;
+use super::events::{GameEvent, LibraryPileDisclosure};
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
@@ -79,6 +80,21 @@ pub struct RecordedAction {
     /// legacy ordinary-action spelling.
     #[serde(default, skip_serializing_if = "RecordedActionKind::is_submitted")]
     pub kind: RecordedActionKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pile_disclosures: Vec<LibraryPileDisclosure>,
+}
+
+impl RecordedAction {
+    /// A viewer-facing history entry. The authoritative action retained for
+    /// deterministic reconstruction is projected with its emission-time stamp.
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut entry = self.clone();
+        for disclosure in &mut entry.pile_disclosures {
+            *disclosure = disclosure.for_viewer(viewer);
+            disclosure.project_action(&mut entry.action);
+        }
+        entry
+    }
 }
 
 /// Replay-time authority for a successfully recorded action. Keeping the AI
@@ -143,12 +159,29 @@ impl ReplayLog {
     /// only record actions after `apply` returned `Ok` — a rejected action
     /// never touched game state and replaying it would desync reconstruction.
     pub fn push_action(&mut self, actor: PlayerId, action: GameAction) {
+        self.push_action_with_events(actor, action, &[]);
+    }
+
+    pub fn push_action_with_events(
+        &mut self,
+        actor: PlayerId,
+        action: GameAction,
+        events: &[GameEvent],
+    ) {
         let seq = self.actions.len() as u32;
+        let pile_disclosures = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LibraryPileDisclosed(disclosure) => Some(disclosure.as_ref().clone()),
+                _ => None,
+            })
+            .collect();
         self.actions.push(RecordedAction {
             seq,
             actor,
             action,
             kind: RecordedActionKind::Submitted,
+            pile_disclosures,
         });
     }
 
@@ -163,6 +196,7 @@ impl ReplayLog {
             actor,
             action: GameAction::PassPriority,
             kind: RecordedActionKind::VerifiedAiPriorityPass { semantic_owner },
+            pile_disclosures: Vec::new(),
         });
     }
 

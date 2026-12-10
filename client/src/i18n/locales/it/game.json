@@ -2685,6 +2685,12 @@
     "keep": "Mantieni"
   },
   "separatePiles": {
+    "faceDown": "A faccia in giù",
+    "faceUp": "A faccia in su",
+    "chooseFaceDown": "Scegli la pila a faccia in giù",
+    "chooseFaceUp": "Scegli la pila a faccia in su",
+    "partitionLibrarySubtitle": "Dividi le carte in due pile. {{chooser}} ne sceglierà una.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Giocatore {{number}}",
     "partitionTitle": "Separa in due pile",
     "partitionSubtitle": "Separa le tue creature in due pile. {{chooser}} ne sceglierà una.",

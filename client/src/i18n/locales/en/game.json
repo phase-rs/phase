@@ -2726,6 +2726,12 @@
     "keep": "Keep"
   },
   "separatePiles": {
+    "faceDown": "Face down",
+    "faceUp": "Face up",
+    "chooseFaceDown": "Choose Face Down",
+    "chooseFaceUp": "Choose Face Up",
+    "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",

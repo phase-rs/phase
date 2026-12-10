@@ -2685,6 +2685,12 @@
     "keep": "Behalten"
   },
   "separatePiles": {
+    "faceDown": "Verdeckt",
+    "faceUp": "Offen",
+    "chooseFaceDown": "Verdeckten Stapel wählen",
+    "chooseFaceUp": "Offenen Stapel wählen",
+    "partitionLibrarySubtitle": "Teile die Karten in zwei Stapel. {{chooser}} wählt einen aus.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Spieler {{number}}",
     "partitionTitle": "In zwei Stapel aufteilen",
     "partitionSubtitle": "Teile deine Kreaturen in zwei Stapel auf. {{chooser}} wird einen wählen.",

@@ -9775,7 +9775,7 @@ fn parse_normalized_oracle_ir(
             // parsing would mis-parse "Each opponent separates ..." as
             // Unimplemented{separate} followed by a stray Sacrifice
             // sub-ability with a `repeat_for` rider.
-            let mut ability_ir = if let Some(pile) =
+            let mut ability_ir = if let Some((pile, tail)) =
                 crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                     parse_line,
                     AbilityKind::Spell,
@@ -9783,7 +9783,15 @@ fn parse_normalized_oracle_ir(
                 ) {
                 AbilityIr {
                     source_text: parse_line.to_string(),
-                    body: pile.effect_chain(AbilityKind::Spell),
+                    body: if tail.is_empty() {
+                        pile.effect_chain(AbilityKind::Spell)
+                    } else {
+                        crate::parser::oracle_effect::parse_effect_chain_ir_ability_root(
+                            parse_line,
+                            AbilityKind::Spell,
+                            &mut ctx,
+                        )
+                    },
                     shell: AbilityShellIr::default(),
                     die_results: vec![],
                     root_transforms: vec![],
@@ -15624,6 +15632,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(failure()),
@@ -15640,6 +15651,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15716,6 +15730,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             AbilityKind::Spell,
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: Box::new(clean()),
@@ -15787,6 +15804,9 @@ mod has_unimplemented_wrapper_recursion_tests {
             },
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Any,
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: payload("chosen"),

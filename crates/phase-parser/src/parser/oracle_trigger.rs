@@ -2630,14 +2630,24 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // CR 700.3 + CR 701.20a: Pile-separation (Fact or Fiction / Sphinx of
         // Uthuun family). The multi-sentence block must be consumed as a single
         // unit — chain parsing would fragment it into Unimplemented chunks.
-        } else if let Some(pile) =
+        } else if let Some((pile, tail)) =
             crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
                 &effect_for_parse,
                 AbilityKind::Spell,
                 &effect_ctx,
             )
         {
-            Some(TriggerBody::Pile(Box::new(pile)))
+            if tail.is_empty() {
+                Some(TriggerBody::Pile(Box::new(pile)))
+            } else {
+                Some(TriggerBody::EffectChain(
+                    parse_effect_chain_ir_ability_root(
+                        &effect_for_parse,
+                        AbilityKind::Spell,
+                        &mut effect_ctx,
+                    ),
+                ))
+            }
         } else {
             // CR 608.2c + CR 613.1f + CR 701.3a + CR 701.21a: whole-body
             // reanimator-Aura ETB effect (Animate Dead / Dance of the Dead) —

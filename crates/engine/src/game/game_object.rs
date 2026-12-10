@@ -3326,6 +3326,7 @@ impl GameObject {
             keywords: self.keywords.clone(),
             trigger_definitions: self.trigger_definitions.iter_all().cloned().collect(),
             departure_copy: None,
+            pile_hand_controller: None,
             trigger_source_context: Some(TriggerSourceContext {
                 identity: ObjectIdentityBinding::new(
                     ObjectIncarnationRef::from_object(self),

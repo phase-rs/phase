@@ -3170,7 +3170,7 @@ fn submit_action_inner(actor: PlayerId, action: GameAction) -> Result<SubmittedA
             Ok(result) => result,
             Err(rejection) => return SubmittedAction::Rejected { rejection },
         };
-        record_replay_action(is_debug_action, actor, action.clone());
+        record_replay_action(is_debug_action, actor, action.clone(), &result.events);
         invalidate_ai_proposals();
         let (result, takeback) = hosted_record(state, actor, capture, &action, result);
         SubmittedAction::Applied {
@@ -3437,7 +3437,7 @@ fn submit_interaction_inner(
         let applied = submit_interaction_with_rejection(state, actor, submission)?;
         // No vote is open here (refused above), so no resolution can arise.
         let (result, _) = hosted_record(state, actor, capture, &applied.action, applied.result);
-        record_replay_action(false, actor, applied.action);
+        record_replay_action(false, actor, applied.action, &result.events);
         invalidate_ai_proposals();
         Ok(result)
     })
@@ -3493,14 +3493,19 @@ fn preview_interaction_inner(
 /// Factored out of `submit_action` so it's testable under plain `cargo test`
 /// without going through `to_js`, which requires a JS runtime (see
 /// `handle_debug_create_card`'s doc comment for the same split).
-fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_replay: GameAction) {
+fn record_replay_action(
+    is_debug_action: bool,
+    actor: PlayerId,
+    action_for_replay: GameAction,
+    events: &[GameEvent],
+) {
     REPLAY_LOG.with(|cell| {
         if is_debug_action {
             cell.set(None);
         } else {
             let mut log = cell.take();
             if let Some(log) = log.as_mut() {
-                log.push_action(actor, action_for_replay);
+                log.push_action_with_events(actor, action_for_replay, events);
             }
             cell.set(log);
         }
@@ -11172,7 +11177,7 @@ fn submit_ai_action_proposal_inner(
             }
         }
         Ok(AiProposalApplication::AppliedAction { result }) => {
-            record_replay_action(false, actor, action);
+            record_replay_action(false, actor, action, &result.events);
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
@@ -13406,7 +13411,7 @@ mod replay_bridge_tests {
                 applied,
                 "passing priority while waiting on it is always legal"
             );
-            record_replay_action(false, player, GameAction::PassPriority);
+            record_replay_action(false, player, GameAction::PassPriority, &[]);
         }
 
         let replay_json =
@@ -13890,7 +13895,7 @@ mod replay_bridge_tests {
             player_id: PlayerId(0),
             count: 1,
         });
-        record_replay_action(true, PlayerId(0), debug_action);
+        record_replay_action(true, PlayerId(0), debug_action, &[]);
 
         assert!(
             !has_replay_recording(),

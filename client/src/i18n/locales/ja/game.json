@@ -2726,6 +2726,12 @@
     "keep": "維持"
   },
   "separatePiles": {
+    "faceDown": "裏向き",
+    "faceUp": "表向き",
+    "chooseFaceDown": "裏向きの束を選ぶ",
+    "chooseFaceUp": "表向きの束を選ぶ",
+    "partitionLibrarySubtitle": "カードを2つの束に分ける。{{chooser}}が一方を選ぶ。",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "プレイヤー{{number}}",
     "partitionTitle": "2つの束に分ける",
     "partitionSubtitle": "あなたのクリーチャーを2つの束に分ける。{{chooser}}が1つを選ぶ。",

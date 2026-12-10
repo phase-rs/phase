@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useState } from "react";
+import { Fragment, useCallback, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 
+import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { CardImage } from "../card/CardImage.tsx";
 import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -66,6 +67,7 @@ export function SeparatePilesPartitionModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const pileDisplay = useGameStore((s) => s.gameState?.derived?.private_library_pile);
   const hoverProps = useInspectHoverProps();
   const isCompactHeight = useIsCompactHeight();
   const { isBelowLg, hasSwitched } = useChoiceCardLayout();
@@ -94,7 +96,12 @@ export function SeparatePilesPartitionModal({
   // is announced so the partitioner understands who decides the outcome.
   const chooserName = t("separatePiles.chooserName", { number: data.chooser + 1 });
   const remaining = data.remaining_subjects.length;
-  const subtitle = remaining > 0
+  const faceDownFirst = pileDisplay?.faces === "FaceDownFirst";
+  const faceDownLabel = t("separatePiles.faceDown");
+  const faceUpLabel = t("separatePiles.faceUp");
+  const subtitle = faceDownFirst
+    ? t("separatePiles.partitionLibrarySubtitle", { chooser: chooserName })
+    : remaining > 0
     ? t("separatePiles.partitionSubtitleRemaining", { chooser: chooserName, count: remaining })
     : t("separatePiles.partitionSubtitle", { chooser: chooserName });
 
@@ -107,7 +114,9 @@ export function SeparatePilesPartitionModal({
     return (
       <motion.button
         type="button"
-        aria-label={t("separatePiles.pileAria", { name: obj.name, pile: inA ? "A" : "B" })}
+        aria-label={faceDownFirst
+          ? t("separatePiles.faceAria", { name: obj.name, pile: inA ? faceDownLabel : faceUpLabel })
+          : t("separatePiles.pileAria", { name: obj.name, pile: inA ? "A" : "B" })}
         className={`relative flex flex-col items-center gap-2 rounded-lg transition ${
           inA
             ? "ring-2 ring-emerald-400/80"
@@ -127,7 +136,9 @@ export function SeparatePilesPartitionModal({
               : "bg-sky-500/70 text-white"
           }`}
         >
-          {t("separatePiles.pileBadge", { pile: inA ? "A" : "B" })}
+          {faceDownFirst
+            ? (inA ? faceDownLabel : faceUpLabel)
+            : t("separatePiles.pileBadge", { pile: inA ? "A" : "B" })}
         </span>
       </motion.button>
     );
@@ -138,10 +149,10 @@ export function SeparatePilesPartitionModal({
     <>
       <div className="mb-4 flex justify-center gap-6 text-sm text-slate-300">
         <span className="rounded bg-emerald-900/40 px-3 py-1">
-          {t("separatePiles.pileALabel")} <span className="font-bold text-emerald-300">{pileA.size}</span>
+          {faceDownFirst ? faceDownLabel : t("separatePiles.pileALabel")} <span className="font-bold text-emerald-300">{pileA.size}</span>
         </span>
         <span className="rounded bg-sky-900/40 px-3 py-1">
-          {t("separatePiles.pileBLabel")} <span className="font-bold text-sky-300">{pileBCount}</span>
+          {faceDownFirst ? faceUpLabel : t("separatePiles.pileBLabel")} <span className="font-bold text-sky-300">{pileBCount}</span>
         </span>
       </div>
       {isBelowLg ? (
@@ -221,6 +232,7 @@ export function SeparatePilesChoiceModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const pileDisplay = useGameStore((s) => s.gameState?.derived?.private_library_pile);
   const hoverProps = useInspectHoverProps();
   const isCompactHeight = useIsCompactHeight();
   const { isBelowLg } = useChoiceCardLayout();
@@ -252,64 +264,83 @@ export function SeparatePilesChoiceModal({
     [objects, hoverProps],
   );
 
-  const renderPile = useCallback(
-    (ids: ObjectId[], label: "A" | "B", tone: PileTone) => {
-      const toneClasses = PILE_TONE_CLASSES[tone];
-      return (
-        <div
-          className={`flex flex-1 flex-col gap-3 rounded-lg ${toneClasses.background} p-4 ring-2 ${toneClasses.ring}`}
-        >
-          <div className={`text-center text-lg font-bold ${toneClasses.header}`}>
-            {t("separatePiles.pileHeader", { pile: label, count: ids.length })}
-          </div>
-          {ids.length === 0 ? (
-            <div className="my-6 text-center text-sm italic text-slate-400">
-              {t("separatePiles.empty")}
-            </div>
-          ) : (
-            <div className="flex flex-wrap justify-center gap-3">
-              {ids.map((id) => (
-                <Fragment key={id}>{renderPileCard(id)}</Fragment>
-              ))}
-            </div>
-          )}
-        </div>
-      );
-    },
-    [renderPileCard, t],
-  );
-
   if (!objects) return null;
 
-  // On a phone each pile fills its share of the screen with its own grid of
-  // larger cards that scrolls down. The piles sit side by side on a phone
-  // turned sideways and stacked on one held upright, so each grid keeps the
-  // width for two columns. A pile is marked by its ring and header alone: the
-  // grid's scroll fades are the overlay's color, which a tinted pile would show.
-  const renderPhonePile = (ids: ObjectId[], label: "A" | "B", tone: PileTone) => (
-    <div className={`flex min-h-0 flex-1 flex-col gap-1 rounded-lg p-2 ring-2 ${PILE_TONE_CLASSES[tone].ring}`}>
-      <div className={`text-center font-bold ${PILE_TONE_CLASSES[tone].header}`}>
-        {t("separatePiles.pileHeader", { pile: label, count: ids.length })}
-      </div>
-      {ids.length === 0 ? (
-        <div className="my-6 text-center text-sm italic text-slate-400">
-          {t("separatePiles.empty")}
+  const faceDownFirst = pileDisplay?.faces === "FaceDownFirst";
+  const aLabel = faceDownFirst ? t("separatePiles.chooseFaceDown") : t("separatePiles.choosePileA");
+  const bLabel = faceDownFirst ? t("separatePiles.chooseFaceUp") : t("separatePiles.choosePileB");
+
+  const renderPile = (
+    ids: ObjectId[],
+    header: string,
+    tone: PileTone,
+    renderCard: (id: ObjectId) => ReactElement | null,
+  ) => {
+    const colors = PILE_TONE_CLASSES[tone];
+    const layout = isBelowLg
+      ? "min-h-0 gap-1 p-2"
+      : `gap-3 p-4 ${colors.background}`;
+    return (
+      <div className={`flex flex-1 flex-col rounded-lg ring-2 ${colors.ring} ${layout}`}>
+        <div className={`text-center font-bold ${isBelowLg ? "" : "text-lg"} ${colors.header}`}>
+          {header}
         </div>
-      ) : (
-        <ChoiceCardGrid cards={ids} renderCard={renderPileCard} />
-      )}
+        {ids.length === 0 ? (
+          <div className="my-6 text-center text-sm italic text-slate-400">
+            {t("separatePiles.empty")}
+          </div>
+        ) : isBelowLg ? (
+          <ChoiceCardGrid cards={ids} renderCard={renderCard} />
+        ) : (
+          <div className="flex flex-wrap justify-center gap-3">
+            {ids.map((id) => <Fragment key={id}>{renderCard(id)}</Fragment>)}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderPublicCard = (name: string) => (
+    <div role="group" aria-label={name}>
+      <CardImage cardName={name} size="normal" />
     </div>
   );
 
-  const body = isBelowLg ? (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 landscape:flex-row">
-      {renderPhonePile(data.current.pile_a, "A", "emerald")}
-      {renderPhonePile(data.current.pile_b, "B", "sky")}
-    </div>
-  ) : (
-    <div className="flex flex-col gap-4 sm:flex-row">
-      {renderPile(data.current.pile_a, "A", "emerald")}
-      {renderPile(data.current.pile_b, "B", "sky")}
+  const body = (
+    <div className={isBelowLg
+      ? "flex min-h-0 flex-1 flex-col gap-3 landscape:flex-row"
+      : "flex flex-col gap-4 sm:flex-row"}>
+      {faceDownFirst ? (
+        <>
+          {renderPile(
+            Array.from({ length: pileDisplay.face_down_count }, (_, index) => index),
+            t("separatePiles.faceDown"),
+            "emerald",
+            () => <CardBackFallback className="w-[var(--card-w)] h-[var(--card-h)] rounded-lg shadow-lg" />,
+          )}
+          {renderPile(
+            pileDisplay.face_up_names.map((_, index) => index),
+            t("separatePiles.faceUp"),
+            "sky",
+            (index) => renderPublicCard(pileDisplay.face_up_names[index]),
+          )}
+        </>
+      ) : (
+        <>
+          {renderPile(
+            data.current.pile_a,
+            t("separatePiles.pileHeader", { pile: "A", count: data.current.pile_a.length }),
+            "emerald",
+            renderPileCard,
+          )}
+          {renderPile(
+            data.current.pile_b,
+            t("separatePiles.pileHeader", { pile: "B", count: data.current.pile_b.length }),
+            "sky",
+            renderPileCard,
+          )}
+        </>
+      )}
     </div>
   );
 
@@ -326,8 +357,8 @@ export function SeparatePilesChoiceModal({
         maxWidthClassName="max-w-5xl"
         headerActions={
           <>
-            <ChoiceHeaderConfirm onClick={chooseA} label={t("separatePiles.choosePileA")} />
-            <ChoiceHeaderConfirm onClick={chooseB} label={t("separatePiles.choosePileB")} />
+            <ChoiceHeaderConfirm onClick={chooseA} label={aLabel} />
+            <ChoiceHeaderConfirm onClick={chooseB} label={bLabel} />
           </>
         }
       >
@@ -345,10 +376,10 @@ export function SeparatePilesChoiceModal({
       footer={
         <div className="mx-auto flex w-full max-w-xl gap-3">
           <div className="flex-1">
-            <ConfirmButton onClick={chooseA} label={t("separatePiles.choosePileA")} />
+            <ConfirmButton onClick={chooseA} label={aLabel} />
           </div>
           <div className="flex-1">
-            <ConfirmButton onClick={chooseB} label={t("separatePiles.choosePileB")} />
+            <ConfirmButton onClick={chooseB} label={bLabel} />
           </div>
         </div>
       }

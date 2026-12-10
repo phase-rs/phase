@@ -2685,6 +2685,12 @@
     "keep": "Manter"
   },
   "separatePiles": {
+    "faceDown": "Voltado para baixo",
+    "faceUp": "Voltado para cima",
+    "chooseFaceDown": "Escolher o monte voltado para baixo",
+    "chooseFaceUp": "Escolher o monte voltado para cima",
+    "partitionLibrarySubtitle": "Separe os cards em dois montes. {{chooser}} escolherá um.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Jogador {{number}}",
     "partitionTitle": "Separar em Duas Pilhas",
     "partitionSubtitle": "Separe suas criaturas em duas pilhas. {{chooser}} escolherá uma.",

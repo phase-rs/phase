@@ -2685,6 +2685,12 @@
     "keep": "Zachowaj"
   },
   "separatePiles": {
+    "faceDown": "Zakryty",
+    "faceUp": "Odkryty",
+    "chooseFaceDown": "Wybierz zakryty stos",
+    "chooseFaceUp": "Wybierz odkryty stos",
+    "partitionLibrarySubtitle": "Rozdziel karty na dwa stosy. {{chooser}} wybierze jeden.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Gracz {{number}}",
     "partitionTitle": "Rozdziel na dwa stosy",
     "partitionSubtitle": "Rozdziel swoje stwory na dwa stosy. {{chooser}} wybierze jeden.",

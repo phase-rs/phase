@@ -419,6 +419,13 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+            .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if durable_pact_routes {
         retain_live_pact_route(state, ai_player, session);
     }
@@ -2895,9 +2902,10 @@ pub fn fallback_action(
                 pile_a: engine::ai_support::balanced_pile_partition(state, &eligible),
             })
         }
-        WaitingFor::SeparatePilesChoice { .. } => Some(GameAction::ChoosePile {
-            pile: engine::types::game_state::PileSide::A,
-        }),
+        WaitingFor::SeparatePilesChoice { .. } => {
+            crate::policies::pile_partition::choose_private_library_pile(state, contract.semantic_owner)
+                .or(Some(GameAction::ChoosePile { pile: engine::types::game_state::PileSide::A }))
+        }
         WaitingFor::MoveCountersDistribution { .. } => {
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
@@ -3069,6 +3077,18 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    // Both scored and direct decisions evaluate the original public piles.
+    // A determinized library can replace an unindexed reveal with a random face.
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        let contract = AiDecisionContract::issue(state, ai_player);
+        return contract
+            .contains_action(state, &action)
+            .then_some((action, 1.0))
+            .into_iter()
+            .collect();
+    }
     // A certified lethal line — its next step at priority, or the mode, X, and
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
@@ -4643,6 +4663,11 @@ pub(crate) fn deterministic_choice(
     actions: &[GameAction],
     context: Option<&AiContext>,
 ) -> Option<GameAction> {
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        return Some(action);
+    }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
         .or_else(|| {
@@ -18168,6 +18193,74 @@ mod tests {
                 pile_a: vec![eligible[0], eligible[3], eligible[4]],
             }),
             "MVs 5,4,3,2,1 balance as 5+2+1 against 4+3"
+        );
+    }
+
+    #[test]
+    fn private_library_pile_choice_is_independent_of_hidden_cards() {
+        use engine::types::ability::{LibraryTopDisclosure, PileSource};
+        use engine::types::game_state::{PileResult, PileSide};
+
+        let mut state = GameState::new_two_player(42);
+        let hidden = create_object(&mut state, CardId(600), P0, "Hidden".into(), Zone::Library);
+        let revealed = create_object(
+            &mut state,
+            CardId(601),
+            P0,
+            "Revealed".into(),
+            Zone::Library,
+        );
+        let cost = |generic| ManaCost::Cost {
+            shards: Vec::new(),
+            generic,
+        };
+        state.objects.get_mut(&revealed).unwrap().mana_cost = cost(6);
+        state.waiting_for = WaitingFor::SeparatePilesChoice {
+            player: P0,
+            pending: Default::default(),
+            current: PileResult {
+                subject: P1,
+                pile_a: [hidden].into_iter().collect(),
+                pile_b: [revealed].into_iter().collect(),
+            },
+            chosen_pile_effect: Box::new(AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp)),
+            unchosen_pile_effect: None,
+            source_id: ObjectId(0),
+            pile_source: PileSource::RevealedFromLibraryTop {
+                count: 2,
+                disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+            },
+        };
+        let mut config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        config.search.determinization_samples = 2;
+        for (name, generic) in [("Cheap secret", 1), ("Expensive secret", 20)] {
+            let mut world = state.clone();
+            let hidden_card = world.objects.get_mut(&hidden).unwrap();
+            hidden_card.name = name.into();
+            hidden_card.mana_cost = cost(generic);
+            assert_eq!(
+                choose_action(
+                    &world,
+                    P0,
+                    &config,
+                    &mut rand::rngs::StdRng::seed_from_u64(42)
+                ),
+                Some(GameAction::ChoosePile { pile: PileSide::B }),
+            );
+            assert_eq!(
+                score_candidates(&world, P0, &config),
+                [(GameAction::ChoosePile { pile: PileSide::B }, 1.0)],
+            );
+        }
+        state.objects.get_mut(&revealed).unwrap().mana_cost = cost(1);
+        assert_eq!(
+            choose_action(
+                &state,
+                P0,
+                &config,
+                &mut rand::rngs::StdRng::seed_from_u64(42)
+            ),
+            Some(GameAction::ChoosePile { pile: PileSide::A }),
         );
     }
 

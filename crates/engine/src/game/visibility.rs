@@ -616,6 +616,19 @@ fn privately_looked_at_ids_for_scope(
         }
         _ => HashSet::new(),
     };
+    if let Some(look) = state
+        .private_library_piles
+        .as_ref()
+        .and_then(|frame| frame.look.as_ref())
+        .filter(|look| can_view_private_for_player(look.looker))
+    {
+        visible.extend(look.cards.iter().filter_map(|identity| {
+            state.objects.get(&identity.object_id).and_then(|card| {
+                (card.zone == Zone::Library && card.incarnation == identity.incarnation)
+                    .then_some(card.id)
+            })
+        }));
+    }
     for (_, search) in state.active_library_searches.iter() {
         if viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)) {
             for (owner, zone, identity) in search.looked_at() {
@@ -2569,8 +2582,10 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // CR 601.2h + CR 113.7a: the same carriers latch their source's payment snapshots in
     // `ResolvedAbility::trigger_source`; a hidden mana source's entry is blanked there too,
     // and a hidden linked-exile member's mana value is zeroed (CR 406.3).
-    let mut redact_lookback =
-        |event: &mut GameEvent| redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+    let mut redact_lookback = |event: &mut GameEvent| {
+        project_retained_pile_event(event, viewer);
+        redact_hidden_zone_change_event(event, &hidden_zone_change_ids);
+    };
     for trigger in &mut filtered.delayed_triggers {
         trigger
             .ability
@@ -2642,6 +2657,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     .is_some_and(|ctx| ctx.face_down)
                     || (matches!(record.from_zone, Some(Zone::Library | Zone::Hand))
                         && matches!(record.to_zone, Zone::Hand | Zone::Library | Zone::Exile)));
+            project_pile_hand_history(&mut record, viewer);
             if hidden_zone_change_ids.contains(&record.object_id) || face_down_hidden_transition {
                 redact_zone_change_record(&mut record);
             } else {
@@ -3285,6 +3301,37 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         filtered.private_look_ids.clear();
     }
+    if let Some(frame) = &state.private_library_piles {
+        // CR 401.2 + CR 701.20e: Preserve counts. A committed partition
+        // carries the audience that actually observed it when it was made.
+        let hide_ids = |ids: &mut im::Vector<ObjectId>| {
+            *ids = ids.iter().map(|_| ObjectId(0)).collect();
+        };
+        match &mut filtered.waiting_for {
+            WaitingFor::SeparatePilesPartition { eligible, .. }
+                if frame
+                    .look
+                    .as_ref()
+                    .is_none_or(|look| !can_view_private_for_player(look.looker)) =>
+            {
+                hide_ids(eligible);
+            }
+            WaitingFor::SeparatePilesChoice { current, .. }
+                if viewer.is_none_or(|viewer| {
+                    frame.partition_audience.as_ref().map_or_else(
+                        || frame.look.as_ref().is_none_or(|look| look.looker != viewer),
+                        |audience| !audience.contains(&viewer),
+                    )
+                }) =>
+            {
+                hide_ids(&mut current.pile_a);
+                hide_ids(&mut current.pile_b);
+            }
+            _ => {}
+        }
+    }
+    filtered.private_library_piles = None;
+    filtered.unindexed_library_pile_reveals.clear();
 
     // CR 701.20e: the looked-at cards are known only to the looking player, so
     // every other viewer gets placeholder ids (same shape as `ScryChoice`).
@@ -4399,6 +4446,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // The projected state also keeps cast causes independently of the event list.
     // Apply the same cast mask to retained events and rebuilt prompt copies.
     let mut redact_retained_event = |event: &mut GameEvent| {
+        project_retained_pile_event(event, viewer);
         redact_spell_cast_event(event, state, viewer);
         redact_observed_face_down_stack_to_battlefield_event(event, &face_down_observed_ids);
     };
@@ -4561,6 +4609,14 @@ pub(crate) fn viewer_has_private_access_to_player(
     player == viewer || turn_control::authorized_submitter_for_player(state, player) == viewer
 }
 
+/// CR 723.4: Snapshot the seats that can see a player's private information.
+pub(crate) fn private_view_audience(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    turn_control::decision_audience_for_controller(
+        player,
+        turn_control::authorized_submitter_for_player(state, player),
+    )
+}
+
 /// Returns a viewer-safe copy of `events` for wire broadcast.
 ///
 /// `StateUpdate` / `GameStarted` carry a parallel `events` array alongside the
@@ -4715,6 +4771,9 @@ pub fn filter_events_for_viewer(
             event_visible_to_viewer(event, state, viewer, hidden_search_viewers)
         })
         .map(|(event, _)| match event {
+            GameEvent::LibraryPileDisclosed(disclosure) => GameEvent::LibraryPileDisclosed(
+                Box::new(disclosure.for_viewer((!spectator).then_some(viewer))),
+            ),
             // CR 401.2: a revealed card that now sits in a library at a hidden
             // position keeps its name (reveal order, no position) but loses the
             // object id that would locate it in the projected library order.
@@ -4760,7 +4819,10 @@ pub fn filter_events_for_viewer(
         .map(|mut event| {
             match &mut event {
                 GameEvent::ZoneChanged { record, .. }
-                | GameEvent::CreatureExploited { record, .. } => record.departure_copy = None,
+                | GameEvent::CreatureExploited { record, .. } => {
+                    record.departure_copy = None;
+                    record.pile_hand_controller = None;
+                }
                 _ => {}
             }
             redact_face_down_zone_change_event(&mut event, state, viewer, spectator);
@@ -4785,6 +4847,9 @@ fn event_visible_to_viewer(
     };
 
     match event {
+        GameEvent::ZoneChanged { record, .. } if record.pile_hand_controller.is_some() => record
+            .pile_hand_controller
+            .is_some_and(|controller| viewer == record.arrival.owner || viewer == controller),
         GameEvent::HiddenSearchViewed { audience, .. } => audience.contains(&viewer),
         // Individual draws identify the exact library card — only viewers with
         // private-zone authority for the drawer may see them.
@@ -5373,6 +5438,40 @@ fn redact_spell_cast_event(event: &mut GameEvent, state: &GameState, viewer: Opt
         GameEvent::AbilityTriggered { causes, .. } => {
             for cause in causes {
                 redact_spell_cast_event(cause, state, viewer);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// CR 400.2 + CR 723.4: Remove private hand arrival linkage from retained event
+/// history before it can follow a live visibility grant.
+fn project_pile_hand_history(record: &mut ZoneChangeRecord, viewer: Option<PlayerId>) {
+    if record
+        .pile_hand_controller
+        .take()
+        .is_some_and(|controller| {
+            viewer.is_none_or(|viewer| viewer != record.arrival.owner && viewer != controller)
+        })
+    {
+        record.object_id = ObjectId(0);
+        record.entered_incarnation = None;
+        redact_zone_change_record(record);
+    }
+}
+
+fn project_retained_pile_event(event: &mut GameEvent, viewer: Option<PlayerId>) {
+    match event {
+        GameEvent::LibraryPileDisclosed(disclosure) => **disclosure = disclosure.for_viewer(viewer),
+        GameEvent::ZoneChanged {
+            object_id, record, ..
+        } if record.pile_hand_controller.is_some() => {
+            project_pile_hand_history(record, viewer);
+            *object_id = record.object_id;
+        }
+        GameEvent::AbilityTriggered { causes, .. } => {
+            for cause in causes {
+                project_retained_pile_event(cause, viewer);
             }
         }
         _ => {}

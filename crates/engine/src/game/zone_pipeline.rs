@@ -2072,6 +2072,57 @@ pub(crate) fn move_countered_population(
 enum BatchAdmission {
     Ordinary,
     CounteredSpells,
+    PileDisposition,
+}
+
+fn settle_batch_library_reorder(
+    state: &mut GameState,
+    reorder: crate::types::game_state::LibraryReorderOperation,
+    events: &mut Vec<GameEvent>,
+) {
+    if let Some((player, private_cards)) = reorder.finish(state) {
+        use crate::types::events::{LibraryPileDisclosure, LibraryPileOperation};
+        events.push(GameEvent::LibraryPileDisclosed(Box::new(
+            LibraryPileDisclosure {
+                operation: LibraryPileOperation::BottomPlacement,
+                player,
+                face_up_names: Vec::new(),
+                private_cards,
+                audience: super::visibility::private_view_audience(state, player),
+            },
+        )));
+    }
+}
+
+/// CR 608.2f + CR 616.1: Consult all physical moves for a library pile
+/// disposition before delivering any. The batch finalizer settles the owner's
+/// private bottom placement as one library operation before running the tail.
+pub(crate) fn deliver_library_pile_disposition(
+    state: &mut GameState,
+    requests: Vec<ZoneMoveRequest>,
+    bottom_order: Option<(PlayerId, &[ObjectId])>,
+    events: &mut Vec<GameEvent>,
+) -> BatchMoveResult {
+    let reorder = bottom_order.map(|(owner, order)| {
+        crate::game::zones::LibraryReorderOperation::deferred_bottom(state, owner, order)
+    });
+    let mut completion = Some(BatchCompletion::PrivateLibraryPiles);
+    match deliver_simultaneous_batch(
+        state,
+        requests,
+        BatchAdmission::PileDisposition,
+        Vec::new(),
+        reorder,
+        &mut completion,
+        None,
+        None,
+        events,
+    ) {
+        BatchDeliveryResult::Done(_) => completion.map_or(BatchMoveResult::Done, |completion| {
+            run_batch_completion(state, completion, events)
+        }),
+        BatchDeliveryResult::NeedsChoice(_) => BatchMoveResult::NeedsChoice,
+    }
 }
 
 /// CR 603.10a + CR 616.1: As [`move_objects_simultaneously`], but runs a typed
@@ -2249,8 +2300,26 @@ fn deliver_simultaneous_batch(
     let mut departure_snapshot = merged_departure
         .and_then(|identity| zones::simultaneous_departure_combat(state, identity))
         .cloned();
-    let staged_entry = if (admission == BatchAdmission::CounteredSpells
-        || staged_batch_admission(state, &reqs))
+    let admits_staging = match admission {
+        BatchAdmission::Ordinary => staged_batch_admission(state, &reqs),
+        BatchAdmission::CounteredSpells => true,
+        BatchAdmission::PileDisposition => {
+            !reqs.is_empty()
+                && reqs.iter().all(|request| {
+                    state.objects.get(&request.object_id).is_some_and(|object| {
+                        object.zone == Zone::Library
+                            && (matches!(request.to, Zone::Hand | Zone::Graveyard)
+                                || (request.to == Zone::Library
+                                    && request.placement == Some(LibraryPosition::Bottom)
+                                    && library_reorder.as_ref().is_some_and(|reorder| {
+                                        reorder.members.contains(&request.object_id)
+                                    })))
+                            && !request.cause.is_exempt()
+                    })
+                })
+        }
+    };
+    let staged_entry = if admits_staging
         && (!delegated || component_family)
         && (!component_family
             || component_arrangement_admission(
@@ -2279,9 +2348,14 @@ fn deliver_simultaneous_batch(
             lead_with_merge_survivor(&mut reqs, departure.object_id);
         }
         let mut staged = new_staged_batch(state, &reqs, arrangements);
-        if admission == BatchAdmission::CounteredSpells {
+        let expected_origin = match admission {
+            BatchAdmission::Ordinary => None,
+            BatchAdmission::CounteredSpells => Some(Zone::Stack),
+            BatchAdmission::PileDisposition => Some(Zone::Library),
+        };
+        if let Some(origin) = expected_origin {
             for member in &mut staged.members {
-                member.expected_origin = Some(Zone::Stack);
+                member.expected_origin = Some(origin);
             }
         }
         if let Some(departure) = merged_departure {
@@ -2414,7 +2488,7 @@ fn deliver_simultaneous_batch(
             // now in place, so the whole-library reorder it performed settles
             // before the completion's reveal cleanup / reveal-marker retirement.
             if let Some(library_reorder) = library_reorder {
-                library_reorder.finish(state);
+                settle_batch_library_reorder(state, library_reorder, events);
             }
             BatchDeliveryResult::Done(logical_zone_change_group)
         }
@@ -4887,6 +4961,18 @@ fn consult_staged_member(
     // CR 701.20b + CR 701.20d: a library card put into its own library is reordered, not
     // moved: no proposal, no replacement consult (the same authority the legacy mover uses).
     if object.zone == Zone::Library && request.to == Zone::Library {
+        // A staged member with a frozen library origin has no zone change.
+        // Its owner's LibraryReorderOperation settles the position at commit.
+        if member.expected_origin == Some(Zone::Library) {
+            mark_staged_member_terminal(
+                state,
+                owner,
+                member.announcement_index as usize,
+                ZoneMoveCompletion::Remained,
+                events,
+            );
+            return StagedConsult::Continue;
+        }
         let identity = ObjectIncarnationRef::from_object(object);
         let completion = library_to_library_completion(
             state,
@@ -7643,6 +7729,7 @@ fn settle_batch_owner(
         | Some(
             BatchCompletion::CounterDelivery { .. }
             | BatchCompletion::RecordInstructionZoneResult { .. }
+            | BatchCompletion::PrivateLibraryPiles
             | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
             | BatchCompletion::ExploreLandDeliveryComplete { .. }
             | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -7706,7 +7793,7 @@ fn settle_batch_owner(
     // the whole-library reorder it performed settles before the completion (reveal-marker
     // cleanup / continuation) runs.
     if let Some(library_reorder) = pending.library_reorder.take() {
-        library_reorder.finish(state);
+        settle_batch_library_reorder(state, library_reorder, events);
     }
     if let (Some(_), Some(audiences)) = (
         paused_current.as_ref(),

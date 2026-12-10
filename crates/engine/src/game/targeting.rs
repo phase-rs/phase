@@ -434,7 +434,9 @@ pub fn player_is_legal_target_with_source_name(
 /// half its restriction dropped.
 fn denotes_player_predicate_target(filter: &TargetFilter) -> bool {
     match filter {
-        TargetFilter::PlayerMatching { .. } => true,
+        // CR 115.1: when an instruction declares this filter as a slot,
+        // its opponent is a player target governed by the shared seat matcher.
+        TargetFilter::Opponent | TargetFilter::PlayerMatching { .. } => true,
         TargetFilter::And { filters } => {
             filters.iter().all(TargetFilter::is_player_scope)
                 && filters
@@ -4212,6 +4214,7 @@ pub(crate) fn extract_target_object_from_event(
         }
         | GameEvent::GameStarted
         | GameEvent::MulliganStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::TurnStarted { .. }
         | GameEvent::PhaseChanged { .. }

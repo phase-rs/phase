@@ -1285,6 +1285,17 @@ pub fn resolve_and_apply_zone_change(
         zone_change_record.install_rebound_arrival(installed_owner);
     }
 
+    if from == Zone::Library
+        && to == Zone::Hand
+        && state
+            .private_library_piles
+            .as_ref()
+            .is_some_and(|frame| frame.cards.contains(&occurrence))
+    {
+        zone_change_record.pile_hand_controller = Some(
+            super::turn_control::authorized_submitter_for_player(state, installed_owner),
+        );
+    }
     let command = ResolvedZoneChangeCommand {
         object: occurrence,
         resulting_incarnation,
@@ -3626,7 +3637,20 @@ impl LibraryReorderOperation {
         Self {
             members: members.to_vec(),
             libraries,
+            bottom_placement: None,
         }
+    }
+
+    /// CR 401.4: Capture a private bottom order without altering the library.
+    /// The batch finalizer applies it after the other destinations settle.
+    pub(crate) fn deferred_bottom(
+        state: &GameState,
+        owner: PlayerId,
+        ordered: &[ObjectId],
+    ) -> Self {
+        let mut operation = Self::begin(state, ordered);
+        operation.bottom_placement = Some((owner, state.disclosed_occurrences(ordered)));
+        operation
     }
 
     /// CR 701.20d: Settle the completed operation. When a library's order
@@ -3638,7 +3662,31 @@ impl LibraryReorderOperation {
     /// CR 401.4 + CR 701.20d: A library owner may arrange simultaneously placed
     /// cards privately. Retire reveals for two or more members present before
     /// and after placement, even when the chosen order matches the input.
-    pub(crate) fn finish(self, state: &mut GameState) {
+    pub(crate) fn finish(self, state: &mut GameState) -> Option<(PlayerId, Vec<ObjectId>)> {
+        if let Some((owner, ordered)) = self.bottom_placement {
+            let surviving: Vec<_> = ordered
+                .into_iter()
+                .filter(|identity| {
+                    state
+                        .objects
+                        .get(&identity.object_id)
+                        .is_some_and(|object| {
+                            object.zone == Zone::Library
+                                && object.owner == owner
+                                && object.incarnation == identity.incarnation
+                        })
+                })
+                .map(|identity| identity.object_id)
+                .collect();
+            if surviving.is_empty() {
+                return None;
+            }
+            reorder_within_library(state, owner, &surviving, None);
+            if surviving.len() > 1 {
+                retire_reordered_library_reveals(state, &surviving);
+            }
+            return Some((owner, surviving));
+        }
         for (player, before) in self.libraries {
             let after: Vec<ObjectId> = state.library_of(player).iter().copied().collect();
             let reordered: Vec<ObjectId> = self
@@ -3654,6 +3702,7 @@ impl LibraryReorderOperation {
                 retire_reordered_library_reveals(state, &reordered);
             }
         }
+        None
     }
 }
 

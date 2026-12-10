@@ -1671,6 +1671,21 @@ pub(crate) fn eliminate_players(
             restore_rebuilt_fanout_mode_labels(state, labels);
         }
 
+        let pile_event_start = events.len();
+        let private_pile_settlement =
+            super::effects::separate_piles::private_library::reconcile_departure(state, events);
+        if departure_triggers == DepartureTriggers::CollectedByDeparture
+            && private_pile_settlement
+                == super::engine_resolution_choices::DepartureSettlement::Settled
+        {
+            super::triggers::collect_unclaimed_triggers_into_deferred(
+                state,
+                events,
+                pile_event_start,
+                None,
+            );
+        }
+
         super::merge::reconcile_mutate_choice(state, events);
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
@@ -1792,6 +1807,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    private_pile_settlement,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     departed_seat_zone_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -1863,6 +1882,7 @@ pub(crate) fn eliminate_players(
                 resolution_object_choice,
                 entry_attack_choice,
                 resolution_player_choice,
+                private_pile_settlement,
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
@@ -4533,6 +4553,7 @@ pub(super) fn end_game(
     events: &mut Vec<GameEvent>,
 ) {
     state.game_end = Some(GameEnd { winner });
+    state.private_library_piles = None;
     // CR 702.106e: at the end of the game, every face-down conspiracy card is
     // revealed to all players.
     super::conspiracy::reveal_face_down_conspiracies_at_game_end(state, events);

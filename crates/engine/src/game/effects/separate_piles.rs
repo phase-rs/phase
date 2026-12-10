@@ -15,9 +15,12 @@
 //! `engine_resolution_choices.rs`. The chosen-pile sub-effect is fanned out
 //! from the choice handler.
 
+pub(crate) mod private_library;
+
 use crate::game::players::apnap_order_from;
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, PileSource, PlayerScope, ResolvedAbility, VoterScope,
+    Effect, EffectError, EffectKind, LibraryTopDisclosure, PileSource, PlayerScope,
+    ResolvedAbility, VoterScope,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PileResult, WaitingFor};
@@ -34,6 +37,9 @@ pub fn resolve(
 ) -> Result<(), EffectError> {
     let Effect::SeparateIntoPiles {
         partition_subject,
+        separator,
+        pile_chooser,
+        pile_faces,
         object_filter,
         chooser,
         chosen_pile_effect,
@@ -45,6 +51,39 @@ pub fn resolve(
             "separate_piles::resolve called with non-SeparateIntoPiles effect".into(),
         ));
     };
+
+    if let (
+        PileSource::RevealedFromLibraryTop {
+            count,
+            disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+        },
+        Some(crate::types::ability::PileFaceAssignment::FaceDownFirst),
+        Some(separator),
+        Some(chooser),
+        Some(other),
+    ) = (
+        pile_source,
+        pile_faces,
+        separator,
+        pile_chooser,
+        unchosen_pile_effect,
+    ) {
+        return private_library::begin(
+            state,
+            ability,
+            *count,
+            separator,
+            *chooser,
+            chosen_pile_effect,
+            other,
+        );
+    }
+
+    if separator.is_some() || pile_chooser.is_some() || pile_faces.is_some() {
+        return Err(EffectError::InvalidParam(
+            "private library pile resolution is unavailable".into(),
+        ));
+    }
 
     let controller = ability.controller;
     let chooser_id = resolve_chooser(state, ability, chooser.clone()).unwrap_or(controller);
@@ -60,7 +99,10 @@ pub fn resolve(
             chosen_pile_effect,
             unchosen_pile_effect,
         ),
-        PileSource::RevealedFromLibraryTop { count } => resolve_revealed_from_library_top(
+        PileSource::RevealedFromLibraryTop {
+            count,
+            disclosure: LibraryTopDisclosure::Revealed,
+        } => resolve_revealed_from_library_top(
             state,
             ability,
             events,
@@ -69,6 +111,12 @@ pub fn resolve(
             chosen_pile_effect,
             unchosen_pile_effect,
         ),
+        PileSource::RevealedFromLibraryTop {
+            disclosure: LibraryTopDisclosure::LookedAtBySeparator,
+            ..
+        } => Err(EffectError::InvalidParam(
+            "private library pile resolution is unavailable".into(),
+        )),
         PileSource::ExiledThisWay => resolve_exiled_this_way(
             state,
             ability,
@@ -246,10 +294,14 @@ fn resolve_revealed_from_library_top(
 
     let eligible: crate::im::Vector<ObjectId> = revealed_ids.into_iter().collect();
 
-    let ps = PileSource::RevealedFromLibraryTop { count };
+    let ps = PileSource::RevealedFromLibraryTop {
+        count,
+        disclosure: Default::default(),
+    };
     if candidates.len() >= 2 {
         // Multiplayer: surface a choice prompt for the controller.
         state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
+            purpose: None,
             player: controller,
             candidates,
             eligible,
@@ -325,6 +377,7 @@ fn resolve_exiled_this_way(
 
     if candidates.len() >= 2 {
         state.waiting_for = WaitingFor::SeparatePilesChooseOpponent {
+            purpose: None,
             player: controller,
             candidates,
             eligible,
@@ -519,6 +572,9 @@ mod tests {
         ResolvedAbility::new(
             Effect::SeparateIntoPiles {
                 partition_subject: VoterScope::EachOpponent,
+                separator: None,
+                pile_chooser: None,
+                pile_faces: None,
                 object_filter: TargetFilter::Typed(crate::types::ability::TypedFilter::creature()),
                 chooser: PlayerScope::Controller,
                 chosen_pile_effect: sacrifice_sub(),
@@ -637,6 +693,9 @@ mod tests {
             ResolvedAbility::new(
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Typed(
                         crate::types::ability::TypedFilter::creature(),
                     ),
@@ -672,7 +731,10 @@ mod tests {
             let ability = pile_ability(
                 ObjectId(100),
                 caster,
-                PileSource::RevealedFromLibraryTop { count: 1 },
+                PileSource::RevealedFromLibraryTop {
+                    count: 1,
+                    disclosure: Default::default(),
+                },
             );
             let mut events = Vec::new();
             resolve(&mut state, &ability, &mut events).expect("resolves");

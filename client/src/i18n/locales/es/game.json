@@ -2685,6 +2685,12 @@
     "keep": "Conservar"
   },
   "separatePiles": {
+    "faceDown": "Boca abajo",
+    "faceUp": "Boca arriba",
+    "chooseFaceDown": "Elegir boca abajo",
+    "chooseFaceUp": "Elegir boca arriba",
+    "partitionLibrarySubtitle": "Separa las cartas en dos montones. {{chooser}} elegirá uno.",
+    "faceAria": "{{name}} — {{pile}}",
     "chooserName": "Jugador {{number}}",
     "partitionTitle": "Separar en dos montones",
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",

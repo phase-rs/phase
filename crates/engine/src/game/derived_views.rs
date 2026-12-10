@@ -1053,6 +1053,9 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_revealed_cards: BTreeMap<ObjectId, Vec<String>>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_library_pile: Option<PrivateLibraryPileDisplay>,
+
     /// CR 702.40a: the public number of copies the current Storm trigger will
     /// create, or that a newly cast Storm spell would create when no Storm
     /// trigger is pending. It is table-wide; spell copies never increment it.
@@ -1369,6 +1372,37 @@ pub struct DerivedViews {
     /// draw, and between games of a match. Viewer-independent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_winners: Vec<PlayerId>,
+}
+
+/// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateLibraryPileDisplay {
+    pub faces: crate::types::ability::PileFaceAssignment,
+    pub face_down_count: usize,
+    pub face_up_names: Vec<String>,
+}
+
+fn private_library_pile_display(
+    state: &GameState,
+    waiting_for: &WaitingFor,
+) -> Option<PrivateLibraryPileDisplay> {
+    let frame = state.private_library_piles.as_ref()?;
+    let (face_down_count, face_up_names) = match waiting_for {
+        WaitingFor::SeparatePilesPartition { .. } => (0, Vec::new()),
+        WaitingFor::SeparatePilesChoice { current, .. } => (
+            current.pile_a.len(),
+            super::effects::separate_piles::private_library::public_pile_names(
+                state,
+                &frame.face_up,
+            ),
+        ),
+        _ => return None,
+    };
+    Some(PrivateLibraryPileDisplay {
+        faces: crate::types::ability::PileFaceAssignment::FaceDownFirst,
+        face_down_count,
+        face_up_names,
+    })
 }
 
 /// Serialize-only wrapper. The wire shape is
@@ -2180,6 +2214,7 @@ fn derive_views_with_authority(
         views.stack_entry_details = stack_entry_details(state);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
+    views.private_library_pile = private_library_pile_display(state, &state.waiting_for);
 
     // CR 303.4 + CR 702.5: Walk the battlefield once and bucket Player-host
     // attachments by their host PlayerId. Object-host attachments are skipped
@@ -2915,6 +2950,8 @@ pub fn derive_filtered_views(
     // channel), so the public presentation is rebuilt from rules state, and
     // the stack grouping keeps entries with different reveals apart.
     views.stack_revealed_cards = stack_revealed_card_names(authoritative_state);
+    views.private_library_pile =
+        private_library_pile_display(authoritative_state, &filtered_state.waiting_for);
     if !filtered_state.stack.is_empty() {
         views.stack_display_groups =
             stack_display_groups_revealing(filtered_state, &views.stack_revealed_cards);
@@ -4096,7 +4133,7 @@ fn stack_trigger_context(state: &GameState, entry: &StackEntry) -> Vec<TriggerCo
 
 fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<TriggerContextDisplay> {
     match event {
-        GameEvent::HiddenSearchViewed { .. } => None,
+        GameEvent::LibraryPileDisclosed(_) | GameEvent::HiddenSearchViewed { .. } => None,
         GameEvent::ZoneChanged {
             object_id,
             record,
@@ -7802,6 +7839,7 @@ mod tests {
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
                 departure_copy: None,
+                pile_hand_controller: None,
                 power: None,
                 toughness: None,
                 base_power: None,

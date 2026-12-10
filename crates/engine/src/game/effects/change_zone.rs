@@ -5287,7 +5287,7 @@ pub(super) fn resolve_all_with_arrivals(
         }
     }
     if let Some(library_reorder) = library_reorder {
-        library_reorder.finish(state);
+        let _ = library_reorder.finish(state);
     }
     // CR 614.13a: the whole co-entry event completed without pausing — clear the
     // pre-entry Devour snapshot (its lifetime = this one ChangeZone-to-battlefield

@@ -5416,6 +5416,7 @@ mod tests {
             depth: 0,
             prompt: PromptClass::Other,
             next_object_id: 0,
+            pile_disclosure: None,
         };
         let remembered = |seat| entry(seat, EntryKind::Remembered { asked_by: None });
         let (p0, p1) = (PlayerId(0), PlayerId(1));

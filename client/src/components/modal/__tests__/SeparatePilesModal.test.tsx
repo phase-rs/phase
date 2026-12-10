@@ -83,6 +83,24 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
     });
   });
 
+  it("labels the two faces according to the engine assignment", () => {
+    const waitingFor = useGameStore.getState().waitingFor!;
+    useGameStore.setState({
+      gameState: {
+        ...baseState(waitingFor),
+        derived: { private_library_pile: { faces: "FaceDownFirst", face_down_count: 0, face_up_names: [] } },
+      },
+    });
+    render(<CardChoiceModal />);
+    fireEvent.click(screen.getByLabelText("Llanowar Elves — Face up"));
+    expect(screen.getByLabelText("Llanowar Elves — Face down")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "SubmitPilePartition",
+      data: { pile_a: [11] },
+    });
+  });
+
   it("toggles cards into pile A in engine-provided order", () => {
     render(<CardChoiceModal />);
     // Toggle Llanowar Elves (id 11) and Birds of Paradise (id 12) into pile A;
@@ -124,6 +142,31 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("renders every projected card back and the unindexed public identities", () => {
+    const waitingFor = useGameStore.getState().waitingFor!;
+    useGameStore.setState({
+      gameState: {
+        ...baseState(waitingFor),
+        derived: {
+          private_library_pile: {
+            faces: "FaceDownFirst",
+            face_down_count: 3,
+            face_up_names: ["Birds of Paradise"],
+          },
+        },
+      },
+    });
+    render(<CardChoiceModal />);
+    expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(3);
+    expect(screen.getByRole("group", { name: "Birds of Paradise" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Grizzly Bears" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose Face Up" }));
+    expect(dispatchMock).toHaveBeenCalledWith({
+      type: "ChoosePile",
+      data: { pile: { type: "B" } },
+    });
   });
 
   it("dispatches ChoosePile A", () => {
