@@ -286,3 +286,63 @@ fn soul_sculptor_effect_keeps_projection() {
         .iter()
         .any(|effect| effect.id == effect_id));
 }
+
+#[test]
+fn shadowspear_removal_ends_when_the_permanent_blinks() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shadowspear = scenario.add_real_card(P0, "Shadowspear", Zone::Battlefield, db);
+    let bogle = scenario.add_real_card(P1, "Slippery Bogle", Zone::Battlefield, db);
+    let flicker = scenario.add_real_card(P0, "Flicker of Fate", Zone::Hand, db);
+    let spear = scenario.add_real_card(P0, "Searing Spear", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+
+    runner.activate(shadowspear, 0).resolve();
+    assert!(!has_keyword(
+        &runner.state().objects[&bogle],
+        &Keyword::Hexproof
+    ));
+
+    // CR 400.7: the blinked Bogle is a new object, so Shadowspear's removal,
+    // bound to the old one, no longer applies to it.
+    runner.cast(flicker).target_object(bogle).resolve();
+    assert!(runner.state().stack.is_empty());
+    let returned = runner
+        .state()
+        .battlefield_phased_in_ids()
+        .into_iter()
+        .find(|id| runner.state().objects[id].name == "Slippery Bogle")
+        .expect("Bogle returns to the battlefield");
+    assert!(has_keyword(
+        &runner.state().objects[&returned],
+        &Keyword::Hexproof
+    ));
+    // CR 702.11b: a hexproof permanent can't be the target of its opponent's spell.
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spear,
+            card_id: runner.state().objects[&spear].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("announce Searing Spear");
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Player(P1)));
+    assert!(!target_slots[0]
+        .legal_targets
+        .contains(&TargetRef::Object(returned)));
+}
