@@ -642,7 +642,7 @@ pub enum TargetObjectCategory {
     Object,
 }
 
-/// CR 707.10c: a visible keep button and its exact copy-target answer.
+/// A copy-target keep control with its label and reducer action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyRetargetKeepControl {
     pub label: CopyRetargetKeepLabel,
@@ -1017,8 +1017,8 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_target_kind: Option<TargetChoiceKind>,
 
-    /// CR 707.10c + CR 723.5: ordered keep buttons for the copy-target prompt's
-    /// authorized submitter, with the exact actions to dispatch.
+    /// Ordered keep controls and their reducer actions for the copy-target
+    /// prompt's authorized submitter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copy_retarget_keep_controls: Vec<CopyRetargetKeepControl>,
 
@@ -1834,8 +1834,9 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     target_choice_kind(state, &selection.current_legal_targets)
 }
 
-/// CR 707.10c: present the permissions of the displayed target walk. At the
-/// final position either accepted keep advances through the entire remainder.
+/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// its authorized submitter. At the final position, either accepted keep
+/// action completes the walk, so the view offers at most one control.
 fn copy_retarget_keep_controls(
     state: &GameState,
     authority: &GameState,
