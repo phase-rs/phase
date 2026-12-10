@@ -5293,6 +5293,24 @@ impl AdvanceOperands for WaitingFor {
             } => {
                 context.operands(f);
             }
+            // CR 605.3b + CR 608.2d: a recipient prompt carries its paid mana ability as the
+            // color prompt does; the rest of the prompt is compared whole.
+            WaitingFor::NamedChoice {
+                player: _,
+                choice_type: _,
+                options: _,
+                source,
+                persist_player: _,
+                free_entry: _,
+                decision_subject_id: _,
+            } => {
+                if let Some(pending) = source
+                    .as_mut()
+                    .and_then(|source| source.pending_mana_ability.as_deref_mut())
+                {
+                    pending.operands(f);
+                }
+            }
             WaitingFor::PayCost {
                 player: _,
                 kind: _,
@@ -5482,7 +5500,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
             | WaitingFor::ChooseDrawStepOrder { .. }
-            | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
             | WaitingFor::DamageSourceChoice { .. }

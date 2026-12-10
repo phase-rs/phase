@@ -777,6 +777,14 @@ COMMITTED_CLONES = frozenset(
         ("crates/engine/src/game/engine_casting.rs", "restore_legacy_cast_timing_routes", "next"),
     }
 )
+# A `state` binding that only ever holds a copy: the castability probe's owned clone, and the
+# client and viewer projections, whose callers hold the live state behind `&GameState`.
+NON_LIVE_STATE_BINDINGS = frozenset(
+    {
+        ("crates/engine/src/game/casting.rs", "exact_cast_payment_mana_successors", "state"),
+        ("crates/engine/src/game/visibility.rs", "redact_mana_recipient_prompt_authority", "state"),
+    }
+)
 
 
 def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
@@ -786,7 +794,8 @@ def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
         if s["family"] != "write" or s.get("field") not in out:
             continue
         receiver = s.get("receiver", "")
-        if receiver in LIVE_RECEIVERS or (s["file"], s["fn"], receiver) in COMMITTED_CLONES:
+        key = (s["file"], s["fn"], receiver)
+        if (receiver in LIVE_RECEIVERS and key not in NON_LIVE_STATE_BINDINGS) or key in COMMITTED_CLONES:
             continue
         out[s["field"]].append(f'{s["file"]}:{s["line"]}:{s["fn"]}:{receiver}:{s["pattern"]}')
     return {field: sorted(ids) for field, ids in out.items()}

@@ -21,6 +21,7 @@ use engine::game::interaction::{
 use engine::game::keywords::effective_foretell_cost;
 use engine::game::log::resolve_log_entries;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::perf_counters::play_trace_counters;
 use engine::game::period_confirm::{
     confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
@@ -9288,7 +9289,18 @@ fn a_period_fed_by_an_each_opponent_drain_is_offered_inside_its_step() {
             assert_eq!(i64::from(count), life / 3, "{case} at {life}");
         }
         let offer: GameState = first_offer.expect("an offer");
-        let (_, counted) = take_both_ways(&offer, 6);
+        let (taken, counted) = take_both_ways(&offer, 6);
+        let paid = |state: &GameState| {
+            let player = &state.players[0];
+            (
+                state.phase,
+                player.life,
+                player.mana_pool.count_color(ManaType::Red),
+            )
+        };
+        let (phase, life, red) = paid(&offer);
+        // CR 119.4 + CR 605.3b: six activations pay 18 life and add six {R} inside the step.
+        assert_eq!(paid(&taken), (phase, life - 18, red + 6), "{case}");
         assert!(counted.applied > 0, "{case}");
         engine::game::perf_counters::take_repetition_captures();
         engine::game::perf_counters::arm_repetition_capture();
@@ -10631,22 +10643,43 @@ fn measured_settles(offer: &GameState) -> (Vec<GameState>, engine::game::period_
     (starts, settles)
 }
 
-/// The take of `n` from `offer` with the period batch counters it moved, asserting it reaches
-/// what performing every repetition reaches.
+/// The take of `n` from `offer` with the period batch counters it moved, asserting that it and
+/// the take performing every repetition each delivered all `n` repetitions and reach one state.
 fn take_both_ways(
     offer: &GameState,
     n: u32,
 ) -> (GameState, engine::game::perf_counters::PeriodBatchCounters) {
     use engine::analysis::repetition_delta::repetition_state_diff;
-    let mut normal = offer.clone();
-    let counted = engine::game::perf_counters::period_batch_counters();
-    take_recorded(&mut normal, n);
-    let counted = engine::game::perf_counters::period_batch_counters().since(counted);
-    let mut performed = offer.clone();
-    {
-        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
-        take_recorded(&mut performed, n);
-    }
+    let leg = |every: bool| {
+        let mut state = offer.clone();
+        let takes = engine::game::perf_counters::take_cost_records().len();
+        let counted = engine::game::perf_counters::period_batch_counters();
+        {
+            let _every = every.then(engine::game::period_batch::PerformEveryRepetition::enter);
+            take_recorded(&mut state, n);
+        }
+        let counted = engine::game::perf_counters::period_batch_counters().since(counted);
+        let delivered: Vec<_> = engine::game::perf_counters::take_cost_records()
+            .split_off(takes)
+            .iter()
+            .map(|take| {
+                (
+                    take.count,
+                    take.delivered,
+                    take.cycles.len() as u32 + take.applied,
+                )
+            })
+            .collect();
+        // CR 732.2c: the game advances with every choice of the proposal taken.
+        assert_eq!(
+            delivered,
+            [(n, n, n)],
+            "take of {n}, every repetition: {every}"
+        );
+        (state, counted)
+    };
+    let (normal, counted) = leg(false);
+    let (performed, _) = leg(true);
     assert_eq!(
         repetition_state_diff(&normal, &performed),
         vec![],
@@ -13887,6 +13920,88 @@ fn an_isochron_take_grows_swiftspear_and_the_pool_each_cycle() {
     assert_eq!(state.players[0].mana_pool.total(), pool + 10);
     let (auto, _) = isochron_drive(false, db);
     assert!(!is_offer(auto.state()));
+}
+
+/// CR 605.3b + CR 608.2d: Victory Chimes ("{T}: A player of your choice adds {C}.") asks for its
+/// recipient as it resolves, inside each cycle of Isochron Scepter imprinting Dramatic Reversal
+/// ("Untap all nonland permanents you control.") beside Sol Ring ("{T}: Add {C}{C}."). The recipient
+/// prompt carries its paid activation as a color prompt does, so a take of four applies a stretch
+/// and adds one {C} a cycle: Sol Ring's two and the Chimes' one, less the Scepter's {2}.
+#[test]
+fn a_recipient_choice_inside_an_isochron_cycle_is_applied() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let scepter = scenario.add_real_card(P0, "Isochron Scepter", Zone::Hand, db);
+    let reversal = scenario.add_real_card(P0, "Dramatic Reversal", Zone::Hand, db);
+    let rings = [
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
+        scenario.add_real_card(P0, "Sol Ring", Zone::Battlefield, db),
+    ];
+    let chimes = scenario
+        .add_artifact_from_oracle(
+            P0,
+            "Victory Chimes",
+            "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+        )
+        .id();
+    for seat in [P0, P1] {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Forest", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let score = |action: &GameAction| {
+        2 * names(&[reversal])(action)
+            + i32::from(matches!(
+                action,
+                GameAction::DecideOptionalEffect { accept: true }
+            ))
+            + i32::from(matches!(action, GameAction::ChooseOption { choice } if choice == "0"))
+    };
+    cast(&mut runner, scepter, vec![], CastPaymentMode::Auto);
+    settle(&mut runner, &score);
+    let mut recipient_prompts = 0;
+    for _ in 0..8 {
+        for ring in rings {
+            if !runner.state().objects[&ring].tapped && !is_offer(runner.state()) {
+                let index = ability(runner.state(), ring, true);
+                activate(&mut runner, ring, index);
+                settle(&mut runner, &score);
+            }
+        }
+        if !runner.state().objects[&chimes].tapped && !is_offer(runner.state()) {
+            let selection = activatable_mana_source_selections(runner.state(), P0)
+                .into_iter()
+                .find(|selection| selection.source.object_id == chimes)
+                .expect("Victory Chimes is activated directly");
+            act(&mut runner, GameAction::ActivateManaSource { selection });
+            if matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }) {
+                recipient_prompts += 1;
+            }
+            settle(&mut runner, &score);
+        }
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), scepter, false);
+        activate(&mut runner, scepter, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    let offered = runner.state();
+    assert!(is_offer(offered), "{:?}", latest_verdict(offered));
+    assert!(
+        recipient_prompts > 0,
+        "reach: the Chimes asked for its recipient"
+    );
+    let pool = offered.players[0].mana_pool.total();
+    let (state, counted) = take_both_ways(offered, 4);
+    assert_eq!(state.players[0].mana_pool.total(), pool + 4);
+    assert!(counted.applied > 0, "{counted:?}");
 }
 
 /// CR 601.2h: Isochron Scepter's ("{2}, {T}: You may copy the exiled card. …") first cycle pays
