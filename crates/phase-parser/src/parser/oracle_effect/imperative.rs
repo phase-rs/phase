@@ -33210,7 +33210,10 @@ mod tests {
     /// (Hex Magic, Serum Powder: "from your hand"; Mirror of Fate: "from your
     /// library") lowers exactly as the article-free "exile all cards <from|in>
     /// <zone>", and both name every card in the controller's zone. The article
-    /// is English usage, not a back-reference to an earlier object.
+    /// is English usage, not a back-reference to an earlier object. The "in your
+    /// hand" row is synthetic: no printed card says "exile all the cards in your
+    /// hand"; the nearest printed wording is Tolarian Winds' "Discard all the
+    /// cards in your hand, then draw that many cards."
     #[test]
     fn exile_all_the_cards_zone_population_matches_article_free_form() {
         for (article, article_free, zone, from) in [
@@ -33266,7 +33269,9 @@ mod tests {
 
     /// CR 608.2c: the article after the mass quantifier is admitted only before a
     /// plural "cards" that a zone phrase qualifies. Every other "the cards …" stays
-    /// for the target grammar's anaphor arms.
+    /// for the target grammar's anaphor arms, and an operand with no article is
+    /// left unchanged. The "in your hand" row is synthetic (see
+    /// `exile_all_the_cards_zone_population_matches_article_free_form`).
     #[test]
     fn mass_zone_population_article_admits_only_zone_populations() {
         for (text, remainder) in [
@@ -33291,7 +33296,7 @@ mod tests {
         ] {
             assert!(
                 parse_mass_zone_population_article(text).is_err(),
-                "{text:?} must stay an anaphor"
+                "{text:?}: the article gate must leave the operand unchanged"
             );
         }
     }
