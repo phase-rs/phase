@@ -1099,9 +1099,17 @@ impl Broker {
 
             LobbyClientMessage::GetTournament { code } => self.handle_get_tournament(code),
 
-            LobbyClientMessage::ClaimHostedSeat { code, player_token } => {
-                self.handle_claim_hosted_seat(code, player_token, env, hosted_seat_claim)
-            }
+            LobbyClientMessage::ClaimHostedSeat {
+                code,
+                player_token,
+                request_id,
+            } => self.handle_claim_hosted_seat(
+                code,
+                player_token,
+                request_id,
+                env,
+                hosted_seat_claim,
+            ),
 
             LobbyClientMessage::RenewTournamentCredential {
                 code,
@@ -2246,17 +2254,33 @@ impl Broker {
         &self,
         code: String,
         player_token: String,
+        request_id: TournamentRequestId,
         env: &impl BrokerEnv,
         hosted_seat_claim: &mut Option<HostedSeatClaim>,
     ) -> Vec<Outbound> {
         match self.authorize_player(&code, &player_token, env) {
             Ok(player_key) => {
-                *hosted_seat_claim = Some(HostedSeatClaim { code, player_key });
+                // The tournament core alone decides which pairing the
+                // entrant is still playing on a hosted table. A pairing
+                // settled by a forfeit, or a finished event, resolves to none,
+                // whatever game the server layer still holds for it.
+                let pairing_id = self
+                    .tournaments
+                    .get(&code)
+                    .and_then(|meta| meta.live_hosted_pairing(&player_key))
+                    .map(|pairing| pairing.id);
+                *hosted_seat_claim = Some(HostedSeatClaim {
+                    code,
+                    player_key,
+                    pairing_id,
+                    request_id,
+                });
                 Vec::new()
             }
             Err(reason) => {
                 warn!(tournament = %code, %reason, "ClaimHostedSeat rejected — player not authorized");
                 vec![Outbound::ToSelf(LobbyServerMessage::HostedSeatRefused {
+                    request_id,
                     code,
                     reason,
                 })]
@@ -2503,12 +2527,20 @@ pub struct Handled {
 pub struct HostedSeatClaim {
     pub code: String,
     pub player_key: String,
+    /// The entrant's live hosted pairing, as the tournament core resolves it
+    /// ([`crate::tournament::TournamentMeta::live_hosted_pairing`]). `None`
+    /// when the entrant is not playing on a hosted table right now. The
+    /// adapter grants a seat only in this pairing's game.
+    pub pairing_id: Option<PairingId>,
+    /// The claim's correlator, echoed on whichever reply answers it.
+    pub request_id: TournamentRequestId,
 }
 
 impl HostedSeatClaim {
     /// The point reply for a claim that the adapter cannot grant.
     pub fn refusal(&self, reason: impl Into<String>) -> LobbyServerMessage {
         LobbyServerMessage::HostedSeatRefused {
+            request_id: self.request_id,
             code: self.code.clone(),
             reason: reason.into(),
         }
@@ -4639,42 +4671,88 @@ mod tests {
         let mut broker = Broker::new();
         let mut conn = ConnState::default();
         let (code, organizer_token, token_a, token_b) = started_event(&mut conn, &mut broker, &env);
-        let claim = |code: &str, token: &str| LobbyClientMessage::ClaimHostedSeat {
+        let claim = |code: &str, token: &str, id: u64| LobbyClientMessage::ClaimHostedSeat {
             code: code.to_owned(),
             player_token: token.to_owned(),
+            request_id: TournamentRequestId(id),
         };
+        let pairing_id = broker.tournaments().get(&code).expect("event").pairings[0].id;
 
-        for (token, key) in [(&token_a, "key-a"), (&token_b, "key-b")] {
-            let handled = broker.handle_reporting(&mut conn, claim(&code, token), &env);
-            assert!(
-                handled.outbounds.is_empty(),
-                "the adapter owns the reply: {:?}",
-                handled.outbounds
-            );
-            assert_eq!(handled.persisted, PersistedChange::Unchanged);
-            assert_eq!(handled.tournament_to_host, None);
-            assert_eq!(
-                handled.hosted_seat_claim,
-                Some(HostedSeatClaim {
-                    code: code.clone(),
-                    player_key: key.to_string(),
-                })
-            );
+        // Authenticated, before and after the pairing is hosted: the claim
+        // names the live hosted pairing only once there is one.
+        for (hosted, live_pairing) in [(false, None), (true, Some(pairing_id))] {
+            if hosted {
+                broker
+                    .tournaments_mut()
+                    .begin_hosting(&code, pairing_id, &env)
+                    .expect("host the pairing");
+            }
+            for (id, (token, key)) in [(&token_a, "key-a"), (&token_b, "key-b")]
+                .into_iter()
+                .enumerate()
+            {
+                let id = id as u64 + 1;
+                let handled = broker.handle_reporting(&mut conn, claim(&code, token, id), &env);
+                assert!(
+                    handled.outbounds.is_empty(),
+                    "the adapter owns the reply: {:?}",
+                    handled.outbounds
+                );
+                assert_eq!(handled.persisted, PersistedChange::Unchanged);
+                assert_eq!(handled.tournament_to_host, None);
+                assert_eq!(
+                    handled.hosted_seat_claim,
+                    Some(HostedSeatClaim {
+                        code: code.clone(),
+                        player_key: key.to_string(),
+                        pairing_id: live_pairing,
+                        request_id: TournamentRequestId(id),
+                    })
+                );
+            }
         }
 
-        for (claim_code, token) in [
+        for (id, (claim_code, token)) in [
             (code.as_str(), "unknown"),
             (code.as_str(), organizer_token.as_str()),
             ("NOPE99", token_a.as_str()),
-        ] {
-            let handled = broker.handle_reporting(&mut conn, claim(claim_code, token), &env);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = TournamentRequestId(id as u64 + 10);
+            let handled = broker.handle_reporting(&mut conn, claim(claim_code, token, id.0), &env);
             assert_eq!(handled.hosted_seat_claim, None);
             match handled.outbounds.as_slice() {
-                [Outbound::ToSelf(LobbyServerMessage::HostedSeatRefused { code: c, .. })] => {
+                [Outbound::ToSelf(LobbyServerMessage::HostedSeatRefused {
+                    request_id,
+                    code: c,
+                    ..
+                })] => {
                     assert_eq!(c, claim_code);
+                    assert_eq!(*request_id, id, "a refusal answers its own claim");
                 }
                 other => panic!("expected one HostedSeatRefused, got {other:?}"),
             }
+        }
+
+        // A claim refused at the bounds guard still answers its correlator.
+        let id = TournamentRequestId(20);
+        let handled = broker.handle_reporting(
+            &mut conn,
+            claim(
+                &code,
+                &"t".repeat(crate::validation::MAX_TOKEN_LEN + 1),
+                id.0,
+            ),
+            &env,
+        );
+        assert_eq!(handled.hosted_seat_claim, None);
+        match handled.outbounds.as_slice() {
+            [Outbound::ToSelf(LobbyServerMessage::TournamentActionRejected {
+                request_id, ..
+            })] => assert_eq!(*request_id, id),
+            other => panic!("expected a correlated rejection, got {other:?}"),
         }
     }
 

@@ -246,7 +246,9 @@ pub fn guard_client_message_before_dispatch(
             display_name,
         }),
         ClientMessage::GetTournament { code } => validate_get_tournament_fields(code),
-        ClientMessage::ClaimHostedSeat { code, player_token } => {
+        ClientMessage::ClaimHostedSeat {
+            code, player_token, ..
+        } => {
             validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token })
         }
         // `request_id: _` on all four: the gated actions' correlator is an
@@ -410,10 +412,15 @@ pub fn wire_rejection_message(msg: &ClientMessage, reason: String) -> ServerMess
         ClientMessage::SubmitTournamentDeck {
             request_id: Some(request_id),
             ..
-        } => ServerMessage::TournamentActionRejected {
-            request_id: *request_id,
-            message: reason,
-        },
+        }
+        // A seat claim is always correlated, and its claimant settles only on
+        // that correlator, so a bounds refusal answers it here.
+        | ClientMessage::ClaimHostedSeat { request_id, .. } => {
+            ServerMessage::TournamentActionRejected {
+                request_id: *request_id,
+                message: reason,
+            }
+        }
         // A native draft command carries its own request id, and every refusal
         // it receives, before dispatch or in it, answers that id on the
         // requesting socket, so the client settles that one command.
@@ -464,7 +471,6 @@ pub fn wire_rejection_message(msg: &ClientMessage, reason: String) -> ServerMess
         | ClientMessage::CreateTournament { .. }
         | ClientMessage::JoinTournament { .. }
         | ClientMessage::GetTournament { .. }
-        | ClientMessage::ClaimHostedSeat { .. }
         | ClientMessage::StartTournamentRound { .. }
         | ClientMessage::ReportMatchResult { .. }
         | ClientMessage::SubmitTournamentDeck { .. }
@@ -575,9 +581,9 @@ pub fn guard_broker_projection_inbound(msg: &ClientMessage) -> Result<(), String
             display_name,
         }),
         ClientMessage::GetTournament { code } => validate_get_tournament_fields(code),
-        ClientMessage::ClaimHostedSeat { code, player_token } => {
-            validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token })
-        }
+        ClientMessage::ClaimHostedSeat {
+            code, player_token, ..
+        } => validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token }),
         // `request_id: _` for the same reason as the dispatch guard above: the
         // correlator carries no bound, and binding it explicitly here keeps the
         // two guards reading identically.
@@ -1134,6 +1140,7 @@ mod tests {
                 ClientMessage::ClaimHostedSeat {
                     code: "TOUR01".into(),
                     player_token: long_token.clone(),
+                    request_id: crate::protocol::TournamentRequestId(1),
                 },
             ),
             (
@@ -1231,6 +1238,7 @@ mod tests {
             ClientMessage::ClaimHostedSeat {
                 code: "TOUR01".into(),
                 player_token: "tok".into(),
+                request_id: crate::protocol::TournamentRequestId(1),
             },
             ClientMessage::StartTournamentRound {
                 code: "TOUR01".into(),
@@ -1352,17 +1360,31 @@ mod tests {
 
     /// The declared rejection channel: a tournament frame is not a game
     /// action, so it answers on the operational-error channel, never
-    /// `ActionRejected`.
+    /// `ActionRejected`. The one exception is the always-correlated seat
+    /// claim, which answers its own correlator.
     #[test]
     fn tournament_wire_rejections_answer_on_the_operational_error_channel() {
         for (_, msg) in oversized_tournament_frames() {
             let reason = guard_client_message_before_dispatch(&msg, ServerMode::Full).unwrap_err();
-            match wire_rejection_message(&msg, reason.clone()) {
-                ServerMessage::Error { message, code } => {
+            match (&msg, wire_rejection_message(&msg, reason.clone())) {
+                (
+                    ClientMessage::ClaimHostedSeat { request_id, .. },
+                    ServerMessage::TournamentActionRejected {
+                        request_id: got,
+                        message,
+                    },
+                ) => {
+                    assert_eq!(got, *request_id);
+                    assert_eq!(message, reason);
+                }
+                (ClientMessage::ClaimHostedSeat { .. }, other) => {
+                    panic!("a seat claim must answer its correlator, not {other:?}")
+                }
+                (_, ServerMessage::Error { message, code }) => {
                     assert_eq!(message, reason);
                     assert!(code.is_none());
                 }
-                other => panic!("a tournament frame must not answer as {other:?}"),
+                (_, other) => panic!("a tournament frame must not answer as {other:?}"),
             }
         }
     }

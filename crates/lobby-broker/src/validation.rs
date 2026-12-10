@@ -564,7 +564,9 @@ pub fn validate_lobby_message(msg: &crate::protocol::LobbyClientMessage) -> Resu
         M::GetTournament { code } => {
             validate_get_tournament_fields(code)?;
         }
-        M::ClaimHostedSeat { code, player_token } => {
+        M::ClaimHostedSeat {
+            code, player_token, ..
+        } => {
             validate_claim_hosted_seat_fields(ClaimHostedSeatFields { code, player_token })?;
         }
         // `request_id: _` on all four: the correlator is an opaque integer the
@@ -1263,6 +1265,7 @@ mod tests {
             M::ClaimHostedSeat {
                 code: "TOUR01".into(),
                 player_token: "tok".into(),
+                request_id: crate::protocol::TournamentRequestId(1),
             },
             M::StartTournamentRound {
                 code: "TOUR01".into(),

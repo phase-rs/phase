@@ -750,11 +750,17 @@ export type HostedSeatClaimReply =
   | { kind: "refused"; reason: string };
 
 /**
- * `ClaimHostedSeat` → `HostedSeatGranted` / `HostedSeatRefused` (point replies
- * naming the `code`). Player-gated: the broker resolves `playerToken` to its
- * owner, so this can only ever claim the caller's own seat. Uncorrelated, like
- * {@link renewTournamentCredentialOver}. A server that predates the frame
- * answers with a bare `Error`, which settles as `rejected`.
+ * `ClaimHostedSeat` → `HostedSeatGranted` / `HostedSeatRefused`, both point
+ * replies echoing the `request_id` this call minted. Player-gated: the broker
+ * resolves `playerToken` to its owner, so this can only ever claim the caller's
+ * own seat.
+ *
+ * Correlated, so two claims in flight on one socket, or a retry after an
+ * aborted claim, each settle only on their own answer. A claim whose fields
+ * fail the server's bounds is refused with this id's `TournamentActionRejected`,
+ * which settles as `rejected`. A bare `Error` is ignored, as for every
+ * correlated request; a server that predates the claim answers with one, so a
+ * claim against it times out.
  */
 export function claimHostedSeatOver(
   socket: PhaseSocket,
@@ -762,13 +768,19 @@ export function claimHostedSeatOver(
   playerToken: string,
   opts: TournamentRequestOptions = {},
 ): Promise<TournamentRpcResult<HostedSeatClaimReply>> {
+  const requestId = nextRequestId++;
   return requestOver<HostedSeatClaimReply>(
     socket,
-    { type: "ClaimHostedSeat", data: { code, player_token: playerToken } },
+    {
+      type: "ClaimHostedSeat",
+      data: { code, player_token: playerToken, request_id: requestId },
+    },
     (msg) => {
       // Optional-everything at the trust boundary, as the other matchers here.
       const data = msg.data as Record<string, unknown> | undefined | null;
-      if (data == null || data.code !== code) return null;
+      if (data == null || data.request_id !== requestId || data.code !== code) {
+        return null;
+      }
       if (msg.type === "HostedSeatRefused") {
         return {
           kind: "refused",
@@ -806,6 +818,7 @@ export function claimHostedSeatOver(
       };
     },
     opts,
+    { matchRejection: matchRejection(requestId), unanswerable: false },
   );
 }
 

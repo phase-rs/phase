@@ -771,6 +771,9 @@ pub enum ClientMessage {
     ClaimHostedSeat {
         code: String,
         player_token: String,
+        /// Echoed on the grant and on every refusal. Same position as the
+        /// lobby mirror's field, for the canonical round trip.
+        request_id: TournamentRequestId,
     },
     // The four GATED actions each mirror `lobby_broker`'s optional
     // `request_id`, in the same position with the same serde attributes. The
@@ -1356,6 +1359,8 @@ pub enum ServerMessage {
     /// full_key }`. The seat was started by the server with the entrant's
     /// submitted deck, so there is nothing to join and no deck to send.
     HostedSeatGranted {
+        /// The claim's own correlator.
+        request_id: TournamentRequestId,
         code: String,
         pairing_id: lobby_broker::tournament::PairingId,
         game_code: String,
@@ -1368,6 +1373,7 @@ pub enum ServerMessage {
     /// Point reply refusing a `ClaimHostedSeat`. Mirrors
     /// [`lobby_broker::LobbyServerMessage::HostedSeatRefused`].
     HostedSeatRefused {
+        request_id: TournamentRequestId,
         code: String,
         reason: String,
     },

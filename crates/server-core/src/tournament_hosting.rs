@@ -29,7 +29,7 @@ use engine::types::format::FormatConfig;
 use engine::types::match_config::{MatchConfig, MatchType};
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::TournamentView;
-use lobby_broker::tournament::{HostablePairing, PairingId, TournamentManager};
+use lobby_broker::tournament::{HostablePairing, PairingId, TournamentManager, TournamentMeta};
 use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
@@ -117,35 +117,54 @@ impl TournamentHostingManager {
             .map(|hosted| hosted.key.game_code.as_str())
     }
 
-    /// The seat `player_key` holds in a live hosted game of tournament `code`,
-    /// if one is bound. `player_key` must come from an authenticated
-    /// credential (the broker's `HostedSeatClaim`), never from a payload.
-    pub fn seat_for(&self, code: &str, player_key: &str) -> Option<HostedSeat> {
-        self.active_matches
+    /// The seat `player_key` holds in the game bound to `(code, pairing_id)`.
+    /// The caller names the pairing: it is the claimant's live hosted pairing
+    /// as the tournament core resolves it
+    /// ([`TournamentMeta::live_hosted_pairing`]), so a binding left behind by
+    /// a settled pairing is never chosen. `player_key` must come from an
+    /// authenticated credential (the broker's `HostedSeatClaim`), never from a
+    /// payload.
+    pub fn seat_for(
+        &self,
+        code: &str,
+        pairing_id: PairingId,
+        player_key: &str,
+    ) -> Option<HostedSeat> {
+        let hosted = self.active_matches.get(&(code.to_string(), pairing_id))?;
+        hosted
+            .seats
             .iter()
-            .filter(|((c, _), _)| c == code)
-            .find_map(|((_, pairing_id), hosted)| {
-                hosted
-                    .seats
-                    .iter()
-                    .find(|seat| seat.player_key == player_key)
-                    .map(|seat| HostedSeat {
-                        pairing_id: *pairing_id,
-                        full_key: hosted.key.clone(),
-                        your_player: seat.game_player,
-                    })
+            .find(|seat| seat.player_key == player_key)
+            .map(|seat| HostedSeat {
+                pairing_id,
+                full_key: hosted.key.clone(),
+                your_player: seat.game_player,
             })
     }
 
     /// Fill each pairing's `game_code` in a view of tournament `code` from the
     /// live bindings. The core projects every `game_code` as `None`, because it
     /// is `game_code`-free by design. This server layer owns the binding and
-    /// is the one place that supplies the code. Every pairing is written,
-    /// including those reset to `None`, so a view reused across sends cannot
-    /// keep a code whose game is gone.
-    pub fn overlay_game_codes(&self, code: &str, view: &mut TournamentView) {
+    /// is the one place that supplies the code, but only for a pairing the
+    /// core still plays on a hosted table ([`TournamentMeta::is_live_hosted`]):
+    /// a pairing settled by a forfeit, or any pairing of a finished or unknown
+    /// event, shows no code even while its binding remains. Every pairing is
+    /// written, including those reset to `None`, so a view reused across sends
+    /// cannot keep a code whose game is gone.
+    pub fn overlay_game_codes(
+        &self,
+        meta: Option<&TournamentMeta>,
+        code: &str,
+        view: &mut TournamentView,
+    ) {
         for pairing in &mut view.pairings {
-            pairing.game_code = self.game_code_for(code, pairing.id).map(str::to_string);
+            let live = meta
+                .and_then(|meta| meta.pairing(pairing.id).map(|core| (meta, core)))
+                .is_some_and(|(meta, core)| meta.is_live_hosted(core));
+            pairing.game_code = live
+                .then(|| self.game_code_for(code, pairing.id))
+                .flatten()
+                .map(str::to_string);
         }
     }
 
@@ -744,63 +763,102 @@ mod tests {
             .collect()
     }
 
-    /// A claim resolves only through a live binding, to the claimant's own
-    /// seat, and only within the named tournament. A released binding grants
-    /// nothing.
+    /// A claim resolves only through the binding of the pairing it names, to
+    /// the claimant's own seat, and only within the named tournament. A
+    /// released binding, or another pairing's binding, grants nothing.
     #[test]
-    fn seat_for_resolves_the_claimants_own_seat_in_a_live_binding() {
+    fn seat_for_resolves_the_claimants_own_seat_in_the_named_binding() {
         let mut hosting = TournamentHostingManager::new();
         let key = game_key("GAME1", 3);
         hosting.bind("T", 7, key.clone(), seats(["p00", "p01"]));
+        // An earlier binding that still seats p00, as a forfeited round-one
+        // table would: it is never chosen for a claim naming pairing 7.
+        hosting.bind("T", 3, game_key("STALE", 1), seats(["p00", "p02"]));
         hosting.bind("U", 2, game_key("GAME2", 1), seats(["p00", "q01"]));
 
         assert_eq!(
-            hosting.seat_for("T", "p01"),
+            hosting.seat_for("T", 7, "p01"),
             Some(HostedSeat {
                 pairing_id: 7,
                 full_key: key.clone(),
                 your_player: PlayerId(1),
             })
         );
+        let seat = hosting.seat_for("T", 7, "p00").unwrap();
+        assert_eq!(seat.full_key, key, "the named pairing's game, not STALE");
+        assert_eq!(seat.your_player, PlayerId(0));
         assert_eq!(
-            hosting.seat_for("T", "p00").unwrap().your_player,
-            PlayerId(0)
-        );
-        assert_eq!(
-            hosting.seat_for("T", "q01"),
+            hosting.seat_for("T", 7, "p02"),
             None,
-            "another event's entrant"
+            "seated only in another pairing"
         );
-        assert_eq!(hosting.seat_for("T", "absent"), None);
-        assert_eq!(hosting.seat_for("U", "p00").unwrap().pairing_id, 2);
+        assert_eq!(
+            hosting.seat_for("T", 2, "q01"),
+            None,
+            "another event's binding"
+        );
+        assert_eq!(hosting.seat_for("T", 7, "absent"), None);
+        assert_eq!(hosting.seat_for("U", 2, "p00").unwrap().pairing_id, 2);
 
         hosting.forget(&key);
-        assert_eq!(hosting.seat_for("T", "p01"), None);
+        assert_eq!(hosting.seat_for("T", 7, "p01"), None);
     }
 
     /// The overlay is the one place a view learns its hosted game codes. It
-    /// fills a live pairing, clears a pairing whose binding is gone, and never
-    /// borrows another tournament's binding for the same pairing id.
+    /// fills a pairing the core still plays on a hosted table, and nothing
+    /// else: not a bound pairing the core never hosted, not one a forfeit
+    /// settled, not any pairing of a finished or unknown event, and never
+    /// another tournament's binding for the same pairing id.
     #[test]
-    fn overlay_game_codes_tracks_live_bindings_only() {
+    fn overlay_game_codes_tracks_live_hosted_pairings_only() {
         let env = FakeEnv::new();
-        let tournaments = ready_tournament(&env, 4);
-        let meta = tournaments.get("T").expect("tournament");
-        let mut view = TournamentView::from(meta);
-        assert_eq!(view.pairings.len(), 2);
-        let (first, second) = (view.pairings[0].id, view.pairings[1].id);
+        let mut tournaments = ready_tournament(&env, 4);
+        let (first, second) = {
+            let meta = tournaments.get("T").expect("tournament");
+            assert_eq!(meta.pairings.len(), 2);
+            (meta.pairings[0].id, meta.pairings[1].id)
+        };
+        tournaments.begin_hosting("T", first, &env).unwrap();
 
         let mut hosting = TournamentHostingManager::new();
         let key = game_key("GAME1", 1);
         hosting.bind("T", first, key.clone(), seats(["p00", "p01"]));
         hosting.bind("OTHER", second, game_key("GAME9", 1), Vec::new());
-        hosting.overlay_game_codes("T", &mut view);
-        assert_eq!(view.pairings[0].game_code.as_deref(), Some("GAME1"));
-        assert_eq!(view.pairings[1].game_code, None);
+        let overlay =
+            |hosting: &TournamentHostingManager, tournaments: &TournamentManager, code: &str| {
+                let meta = tournaments.get("T").expect("tournament");
+                let mut view = TournamentView::from(meta);
+                hosting.overlay_game_codes(tournaments.get(code), "T", &mut view);
+                view.pairings
+                    .iter()
+                    .map(|p| p.game_code.clone())
+                    .collect::<Vec<_>>()
+            };
+        assert_eq!(
+            overlay(&hosting, &tournaments, "T"),
+            [Some("GAME1".to_string()), None]
+        );
+        assert_eq!(
+            overlay(&hosting, &tournaments, "UNKNOWN"),
+            [None, None],
+            "no core record, no code"
+        );
+
+        // A binding the core does not consider hosted shows nothing.
+        hosting.bind("T", second, game_key("GAME2", 1), Vec::new());
+        assert_eq!(
+            overlay(&hosting, &tournaments, "T"),
+            [Some("GAME1".to_string()), None]
+        );
+
+        // A forfeit settles the hosted pairing; its binding remains.
+        let dropped = tournaments.get("T").unwrap().pairings[0].players[1].clone();
+        tournaments.drop_player("T", &dropped, &env).unwrap();
+        assert_eq!(hosting.game_code_for("T", first), Some("GAME1"));
+        assert_eq!(overlay(&hosting, &tournaments, "T"), [None, None]);
 
         hosting.forget(&key);
-        hosting.overlay_game_codes("T", &mut view);
-        assert!(view.pairings.iter().all(|p| p.game_code.is_none()));
+        assert_eq!(overlay(&hosting, &tournaments, "T"), [None, None]);
     }
 
     /// The credential is read from the live session and only from the exact
