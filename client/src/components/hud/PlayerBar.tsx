@@ -150,8 +150,8 @@ interface PlayerBarProps {
 /**
  * The desktop local bar (mock-up `look: 'slim'`): one 54px row docked under
  * the hand — avatar, turn owner over the life total and life bar, the ten
- * phase tiles, then everything the old plate showed. The bar is content-sized
- * and never wider or taller than its content.
+ * phase tiles, then everything the old plate showed. The frame has a fixed
+ * base width and shrinks to fit its slot.
  *
  * The tiles are the `PhaseDot` authority, so the amber `PhaseTick`, click-to-
  * cycle stops, the done underline and the dimmed-later read all stay identical
