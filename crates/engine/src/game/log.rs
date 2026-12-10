@@ -1520,9 +1520,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" life to mana burn"),
         ],
 
-        // CR 702.179b + CR 702.179f: speed is a per-player value (none until a
-        // rule or effect sets it, read as 0 when absent), so the line names it
-        // as that player's speed.
+        // CR 702.179b: speed belongs to a player, who has none until a rule or
+        // effect sets it, so the line names it as that player's speed. The log
+        // shows an absent speed as 0, the value CR 702.179f gives it for effects
+        // that refer to speed.
         GameEvent::SpeedChanged {
             player,
             old_speed,
@@ -2747,8 +2748,8 @@ mod tests {
         );
     }
 
-    /// CR 702.179f: a player's speed change logs possessively ("Bob's speed
-    /// changes from 2 to 3"), with the player kept as a structured segment.
+    /// A player's speed change logs possessively ("Bob's speed changes from 2
+    /// to 3"), with the player kept as a structured segment.
     #[test]
     fn speed_changed_log_line_is_possessive() {
         let mut state = GameState::new_two_player(42);
@@ -2778,7 +2779,7 @@ mod tests {
             ]
         );
 
-        // CR 704.5aa + CR 702.179f: a first-time gain has no prior speed, shown as 0.
+        // CR 704.5aa + CR 702.179b: a first-time gain starts from no speed, shown as 0.
         let entries = resolve_log_entries(
             &[GameEvent::SpeedChanged {
                 player: PlayerId(0),
