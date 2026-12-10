@@ -5684,7 +5684,10 @@ fn parse_source_deals_double_instead(input: &str) -> Option<&str> {
     Some(rest)
 }
 
+/// CR 614.1a: Install the printed damage recipient relative to the triggering player.
 fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
+    use crate::types::ability::{DamageTargetFilter, DamageTargetPlayerScope, SourceExclusion};
+
     let (rest, _) = nom::combinator::opt(tag::<_, _, OracleError<'_>>("if "))
         .parse(lower)
         .ok()?;
@@ -5698,7 +5701,12 @@ fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
     parse_optional_period_and_end(rest)?;
 
     let replacement = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-        .damage_modification(DamageModification::Double);
+        .damage_modification(DamageModification::Double)
+        .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+            player: DamageTargetPlayerScope::InstallTarget,
+            permanent_type: None,
+            source_scope: SourceExclusion::Include,
+        });
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),

@@ -13,6 +13,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, PtValue, QuantityExpr, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
@@ -547,4 +548,61 @@ fn song_of_blood_milling_an_empty_library_keeps_zero_after_an_earlier_publicatio
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&attacker].power, Some(2));
+}
+
+/// CR 616.1: The affected player orders the two count replacements. A mill of
+/// one becomes six if Bruvac applies first, or ten if The Water Crystal does.
+#[test]
+fn bruvac_and_water_crystal_order_the_same_mill_event() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    for (first, expected) in [("Bruvac the Grandiloquent", 6), ("The Water Crystal", 10)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bruvac = scenario.add_real_card(P0, "Bruvac the Grandiloquent", Zone::Battlefield, db);
+        let crystal = scenario.add_real_card(P0, "The Water Crystal", Zone::Battlefield, db);
+        let held_card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        scenario.with_mana_pool(P0, pool(ManaType::Blue, 6));
+        for _ in 0..12 {
+            stage_spell(&mut scenario, P1);
+        }
+        let mut runner = scenario.build();
+        let outcome = runner.activate(crystal, 0).resolve();
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::Order,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = outcome.final_waiting_for()
+        else {
+            panic!(
+                "expected P1's order prompt, got {:?}",
+                outcome.final_waiting_for()
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == bruvac));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == crystal));
+        assert_eq!(outcome.zone_count(P1, Zone::Library), 12);
+        outcome.assert_zone(&[held_card], Zone::Hand);
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_name == first)
+            .expect("chosen source appears in the prompt");
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+        runner.advance_until_stack_empty();
+
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.state().players[1].graveyard.len(), expected);
+        assert_eq!(runner.state().players[1].library.len(), 12 - expected);
+        assert!(runner.state().players[0].graveyard.is_empty());
+    }
 }

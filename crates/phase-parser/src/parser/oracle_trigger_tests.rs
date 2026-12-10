@@ -6771,7 +6771,16 @@ fn trigger_combat_damage_installs_until_next_turn_damage_doubler() {
         replacement.damage_modification,
         Some(DamageModification::Double)
     );
-    assert!(replacement.damage_target_filter.is_none());
+    assert_eq!(
+        replacement.damage_target_filter,
+        Some(
+            crate::types::ability::DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: crate::types::ability::DamageTargetPlayerScope::InstallTarget,
+                permanent_type: None,
+                source_scope: crate::types::ability::SourceExclusion::Include,
+            }
+        )
+    );
 }
 
 #[test]

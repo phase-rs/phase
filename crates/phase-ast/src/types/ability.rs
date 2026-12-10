@@ -47090,6 +47090,8 @@ pub enum DamageTargetPlayerScope {
     /// replacement source by a linked persisted choice, or a permanent that
     /// player controls for `PlayerOrPermanentsControlledBy`.
     SourceChosenPlayer,
+    /// The player this replacement is installed on. Bound to `Specific` at install.
+    InstallTarget,
     Specific(PlayerId),
 }
 

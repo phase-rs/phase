@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Serialize explicit recipient scope and structured mill counts for replacement effects"
+}

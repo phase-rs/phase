@@ -10213,6 +10213,7 @@ fn damage_target_filter_to_prevent_target(
             DamageTargetPlayerScope::Controller => Some(TargetFilter::Controller),
             DamageTargetPlayerScope::Opponent
             | DamageTargetPlayerScope::SourceChosenPlayer
+            | DamageTargetPlayerScope::InstallTarget
             | DamageTargetPlayerScope::Specific(_) => None,
         },
         Some(DamageTargetFilter::CreatureOnly) => None,
@@ -13040,8 +13041,9 @@ enum MillReplacementSubject {
     Opponent,
 }
 
+/// CR 614.1a + CR 701.17a: Modify the count of the proposed mill.
 fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<ReplacementDefinition> {
-    let ((subject, count), rest) = nom_on_lower(lower, lower, |input| {
+    let ((subject, modification), rest) = nom_on_lower(lower, lower, |input| {
         let (input, _) = tag("if ").parse(input)?;
         let (input, subject) = alt((
             value(MillReplacementSubject::Opponent, tag("an opponent")),
@@ -13051,25 +13053,17 @@ fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<Repl
         .parse(input)?;
         let (input, _) = tag(" would mill one or more cards, ").parse(input)?;
         let (input, _) = alt((tag("they mill "), tag("you mill "))).parse(input)?;
-        let (input, count) = parse_mill_replacement_count.parse(input)?;
+        let (input, modification) = parse_mill_replacement_count.parse(input)?;
         let (input, _) = alt((tag(" cards instead"), tag(" instead"))).parse(input)?;
         let (input, _) = opt(char('.')).parse(input)?;
-        Ok((input, (subject, count)))
+        Ok((input, (subject, modification)))
     })?;
     if !rest.trim().is_empty() {
         return None;
     }
 
     let mut def = ReplacementDefinition::new(ReplacementEvent::Mill)
-        .execute(AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Mill {
-                count,
-                target: TargetFilter::Controller,
-                destination: Zone::Graveyard,
-                position: LibraryPosition::Top,
-            },
-        ))
+        .quantity_modification(modification)
         .description(original_text.to_string());
 
     if matches!(subject, MillReplacementSubject::Opponent) {
@@ -13079,31 +13073,14 @@ fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<Repl
     Some(def)
 }
 
-fn parse_mill_replacement_count(input: &str) -> nom::IResult<&str, QuantityExpr, OracleError<'_>> {
+fn parse_mill_replacement_count(
+    input: &str,
+) -> nom::IResult<&str, QuantityModification, OracleError<'_>> {
     alt((
-        value(
-            QuantityExpr::Multiply {
-                factor: 2,
-                inner: Box::new(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                }),
-            },
-            tag("twice that many"),
-        ),
+        value(QuantityModification::DOUBLE, tag("twice that many")),
         nom::combinator::map(
             preceded(tag("that many cards plus "), nom_primitives::parse_number),
-            |value| QuantityExpr::Offset {
-                inner: Box::new(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                }),
-                offset: value as i32,
-            },
-        ),
-        value(
-            QuantityExpr::Ref {
-                qty: QuantityRef::EventContextAmount,
-            },
-            tag("that many"),
+            |value| QuantityModification::Plus { value },
         ),
     ))
     .parse(input)
@@ -33869,28 +33846,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
         assert_eq!(def.event, ReplacementEvent::Mill);
         assert_eq!(def.valid_player, Some(ReplacementPlayerScope::Opponent));
-        let execute = def.execute.as_ref().expect("mill replacement must execute");
-        match &*execute.effect {
-            Effect::Mill {
-                count,
-                target,
-                destination,
-                ..
-            } => {
-                assert_eq!(target, &TargetFilter::Controller);
-                assert_eq!(destination, &Zone::Graveyard);
-                assert_eq!(
-                    count,
-                    &QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount
-                        })
-                    }
-                );
-            }
-            other => panic!("expected Mill execute, got {other:?}"),
-        }
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::DOUBLE)
+        );
+        assert!(def.execute.is_none());
     }
 
     #[test]
@@ -33901,19 +33861,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
         assert_eq!(def.event, ReplacementEvent::Mill);
         assert_eq!(def.valid_player, Some(ReplacementPlayerScope::Opponent));
-        let execute = def.execute.as_ref().expect("mill replacement must execute");
-        match &*execute.effect {
-            Effect::Mill { count, .. } => assert_eq!(
-                count,
-                &QuantityExpr::Offset {
-                    inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount
-                    }),
-                    offset: 4
-                }
-            ),
-            other => panic!("expected Mill execute, got {other:?}"),
-        }
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::Plus { value: 4 })
+        );
+        assert!(def.execute.is_none());
     }
 
     /// CR 614.1a: Rain of Gore — "If a spell or ability would cause its
