@@ -4,6 +4,7 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
+import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { HandBadge } from "../hand/HandBadge.tsx";
 import { DayNightBadge } from "../hud/HudBadges.tsx";
 import { TurnStatusLine } from "../hud/TurnStatusLine.tsx";
@@ -24,7 +25,7 @@ interface ActionRailStatusRowProps {
  * hand, day/night, and the standing yield and auto-choice summaries. Portrait docks the same chips on the rail's left instead.
  *
  * On short landscape screens the rail and the player HUD share the bottom edge,
- * and a row with no bound grew left over Undo, Manual and the life total. There
+ * and a row with no bound grew left over Undo and the life total. There
  * the chips go compact, the row is bounded to the room right of the HUD cluster,
  * and it wraps upward (`flex-wrap-reverse`) instead of sliding left. The rail and
  * the HUD are both draggable Flex Layout widgets, so the bound is measured from
@@ -46,13 +47,26 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-testid="action-rail-status-row"
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
-          PlayerHud, which are hidden on mobile. */}
-      <MobilePhaseChip className="lg:hidden" compact={compact} />
-      <TurnStatusLine compact={compact} />
+          PlayerHud, which are hidden on mobile. On short landscape the phase
+          chip and the mode pair are the row's own chips, so each can wrap
+          clear of the HUD. */}
+      {compact ? (
+        <>
+          <MobilePhaseChip compact />
+          <PriorityModeChip />
+        </>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+          <MobilePhaseChip compact={isMobile} />
+          {isMobile && <PriorityModeChip />}
+        </div>
+      )}
+      {/* One width on the desktop, so a longer name moves no chip. */}
+      <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
       <HandBadge compact={compact} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
@@ -162,7 +176,7 @@ function useHudClearanceWidth(
   return maxWidth;
 }
 
-/** The plate plus the Manual / Undo column, which hangs off the plate's right
+/** The plate plus the Undo column, which hangs off the plate's right
  *  edge outside the HUD root's own box. */
 function measureHudCluster(
   playerHud: HTMLElement,

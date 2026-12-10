@@ -85,13 +85,20 @@ describe("StateLight", () => {
     const emerald = declarations('.state-light[data-state-tone="emerald"]');
     expect(emerald.get("background")).toContain("var(--state-who) 30%");
     expect(emerald.get("background")).toContain("rgb(2 20 14 / 0.3) 45%");
-    const edge = declarations('.state-light[data-state-tone="emerald"]::after');
-    expect(edge.get("background")).toBe("rgb(52 211 153 / 0.5)");
-    expect(edge.get("box-shadow")).toContain("rgb(52 211 153 / 0.3)");
     expect(
       declarations('.state-light[data-state-tone="emerald"][data-state-lit="true"]')
         .get("animation"),
     ).toContain("state-light-breathe");
   });
 
+  it("draws no edge line, only a fade that carries on below the box", () => {
+    const css = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
+    const generated = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)]
+      .map((rule) => rule[1].trim())
+      .filter((selector) => selector.includes(".state-light") && /::?(before|after)\b/.test(selector));
+    const fade = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before';
+    expect(generated).toEqual([fade]);
+    expect(declarations(fade).get("top")).toBe("100%");
+    expect(declarations(fade).get("background")).toContain("transparent 92%");
+  });
 });

@@ -33,7 +33,7 @@
     "commandZone": "Strefa dowodzenia",
     "autoPass": "Auto-Pass",
     "skipLowUsePriorityWindows": "Pomijaj rzadko używane okna priorytetu (eksperymentalne)",
-    "skipLowUsePriorityWindowsDescription": "Automatycznie pomijaj własne okna priorytetu przy pustym stosie podczas kroku utrzymania, dobierania i końcowego. Zatrzymania faz oraz Pełna kontrola nadal wstrzymują grę.",
+    "skipLowUsePriorityWindowsDescription": "Pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet jeśli możesz rzucić natychmiastowy czar lub użyć zdolności. Zatrzymania faz i Pełna kontrola nadal wstrzymują grę.",
     "priorityAlerts": "Powiadomienia o priorytecie",
     "priorityAlertVisual": "Poświata",
     "priorityAlertSound": "Dźwięk",

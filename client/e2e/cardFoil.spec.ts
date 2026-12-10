@@ -2,10 +2,15 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 
 const contract = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")) as {
   data: { state: Record<string, unknown> };
 };
+
+// The shard prefix width this build declares; the printings route serves the
+// full catalog and every shard of that width from one map.
+const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 
 // Exact Scryfall rows and Oracle text from the local card exports.
 const cards = [
@@ -366,7 +371,10 @@ async function loadBoard(page: Page) {
   }]));
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: names }));
-  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: catalog }));
+  await page.route((url) => /^\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/.test(url.pathname), (route) => {
+    const fileName = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    return route.fulfill({ json: printingsFixtureBody(catalog, fileName, width) ?? {} });
+  });
   await page.route((url) => url.pathname === "/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route((url) => url.pathname === "/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://cards.scryfall.io/**", (route) => {
@@ -644,7 +652,12 @@ test("foil layers align with a centered preview image at a nonzero offset", asyn
   for (const recipe of ["fracture", "surge"] as const) {
     const index = cards.findIndex((card) => card.recipe === recipe);
     const card = cards[index];
-    await boardImage(page, index).hover();
+    // Hover only once the exact art has painted. Until then the board shows
+    // text fallbacks, and the art loading in reflows the cards out from under
+    // a pointer that is already resting there, so the preview never opens.
+    const boardCard = boardImage(page, index);
+    await expectExactImage(boardCard, card);
+    await boardCard.hover();
     const image = page.locator("[data-card-preview]").getByRole("img", { name: card.name, exact: true });
     await expectExactImage(image, card);
     const overlay = foilOverlay(image);

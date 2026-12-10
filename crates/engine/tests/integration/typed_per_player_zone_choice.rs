@@ -3,20 +3,22 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ContinuousModification,
-    ControllerRef, Duration, Effect, EffectError, EffectKind, FilterProp, PerPlayerScope,
-    QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneOwner,
+    ControllerRef, DistributedZoneChoice, Duration, Effect, EffectError, EffectKind, FilterProp,
+    PerPlayerScope, QuantityExpr, SubAbilityLink, TargetFilter, TargetRef, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, PersistedGameState, PersistedRestoreError,
     PersistedRestoreFinalization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use engine::types::identifiers::{ObjectId, TrackedSetId};
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -29,7 +31,7 @@ const P3: PlayerId = PlayerId(3);
 
 fn choice(scope: PerPlayerScope, zone: Zone, up_to: bool) -> Effect {
     Effect::ChooseFromZone {
-        chooser: ZoneChoiceChooser::Each(scope),
+        chooser: ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(scope)),
         zone_owner: ZoneOwner::Each(scope),
         zone,
         count: 1,
@@ -78,7 +80,7 @@ fn ordered_ability_source(
         head
     });
     ability.kind = AbilityKind::Activated;
-    ability.starting_with = starting_with;
+    ability.starting_with = starting_with.map(Into::into);
     scenario
         .add_artifact_from_oracle(controller, "Choice source", "")
         .with_ability_definition(ability.cost(AbilityCost::Tap))
@@ -705,7 +707,8 @@ fn restore_rejects_a_mismatched_active_actor_and_resumes_valid_picks_or_departur
         .unwrap()
         .unwrap();
     if let Effect::ChooseFromZone { chooser, .. } = &mut frame.ability.effect {
-        *chooser = ZoneChoiceChooser::Each(PerPlayerScope::AllPlayers);
+        *chooser =
+            ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::AllPlayers));
     }
     broken.push_per_player_zone_choice(frame);
     assert!(
@@ -846,6 +849,7 @@ fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
         match value {
             Value::Object(fields) => {
                 usize::from(fields.remove("prior_choices").is_some())
+                    + usize::from(fields.remove("completed_players").is_some())
                     + fields.values_mut().map(strip_history).sum::<usize>()
             }
             Value::Array(values) => values.iter_mut().map(strip_history).sum(),
@@ -863,7 +867,7 @@ fn legacy_accumulated_frame_keeps_only_subsequent_public_answers() {
     assert_eq!(state.tracked_object_sets[&set], [graves[0]]);
     assert_public_history(state, &[answer(P0, graves[0], Some("Grave of 0"))]);
     let mut save = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
-    assert_eq!(strip_history(&mut save), 2);
+    assert_eq!(strip_history(&mut save), 3);
     let mut state = serde_json::from_value::<PersistedGameState>(save)
         .unwrap()
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -1140,7 +1144,7 @@ fn existing_single_chooser_order_and_hidden_owning_player_routes_stay_available(
             expect_complete(state, before, set, &[two, one]);
         }
     }
-    let role = ZoneChoiceChooser::Each(PerPlayerScope::Opponents);
+    let role = ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::Opponents));
     let encoded = serde_json::to_value(role).unwrap();
     assert_eq!(encoded, json!({"Each":"Opponents"}));
     assert_eq!(
@@ -1190,7 +1194,7 @@ fn an_ordinary_opponent_nomination_cannot_run_a_distributed_choice_as_one_player
         panic!("expected the ordinary nomination");
     };
     if let Effect::ChooseFromZone { chooser, .. } = &mut ability.effect {
-        *chooser = ZoneChoiceChooser::Each(PerPlayerScope::Opponents);
+        *chooser = ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(PerPlayerScope::Opponents));
     }
     let nominate = || GameAction::ChooseZoneOpponentChooser { opponent: P2 };
     assert!(apply(&mut malformed, P0, nominate()).is_err());
@@ -1202,4 +1206,1818 @@ fn an_ordinary_opponent_nomination_cannot_run_a_distributed_choice_as_one_player
     let before = runner.life(P0);
     pick(runner.state_mut(), P2, &[card]);
     assert_eq!(runner.life(P0), before + 1);
+}
+
+fn begin_printed_choice(
+    mut scene: GameScenario,
+    controller: PlayerId,
+    active: PlayerId,
+    direction: TurnDirection,
+    card_name: &str,
+) -> GameRunner {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let face = db
+        .get_face_by_name(card_name)
+        .unwrap_or_else(|| panic!("{card_name} is missing from the fixture"));
+    let oracle = face.oracle_text.as_deref().expect("printed Oracle text");
+    scene.at_phase(Phase::PreCombatMain);
+    let mut spell = scene.add_spell_to_hand_from_oracle(controller, card_name, false, oracle);
+    if controller != active {
+        // A casting permission lets the nonactive controller cast the printed sorcery.
+        spell.flash();
+    }
+    let id = spell.id();
+    let mut runner = scene.build();
+    let state = runner.state_mut();
+    state.active_player = active;
+    state.turn_direction = direction;
+    state.priority_player = controller;
+    state.waiting_for = WaitingFor::Priority { player: controller };
+
+    let mut cast = runner.cast(id).commit();
+    for _ in 0..8 {
+        if !matches!(cast.state().waiting_for, WaitingFor::Priority { .. }) {
+            return runner;
+        }
+        assert!(
+            !cast.state().stack.is_empty(),
+            "spell resolved without a choice"
+        );
+        cast.act(GameAction::PassPriority).unwrap();
+    }
+    panic!("printed spell did not reach its resolution choice");
+}
+
+#[test]
+fn rejoin_uses_the_anchored_shared_graveyard_and_rejects_a_forged_repeat() {
+    for (direction, order) in [
+        (TurnDirection::Normal, [P3, P0, P1]),
+        (TurnDirection::Reversed, [P1, P0, P3]),
+    ] {
+        let mut scene = scenario();
+        let first = grave(&mut scene, P2, "First original card");
+        let second = grave(&mut scene, P2, "Second original card");
+        let third = grave(&mut scene, P2, "Third original card");
+        let db = crate::support::shared_card_db().expect("printed card fixture");
+        let milled = scene.add_real_card(P2, "Grizzly Bears", Zone::Library, db);
+        for player in [P0, P1, P3] {
+            grave(&mut scene, player, "Opponent's decoy");
+        }
+        let runner = begin_printed_choice(scene, P2, P0, direction, "Rejoin the Fight");
+        let mut state = restored(runner.state());
+        let anchor = engine::types::ability::TurnOrderAnchor::NEXT_OPPONENT;
+        assert_eq!(
+            state
+                .active_per_player_zone_choice()
+                .unwrap()
+                .ability
+                .starting_with,
+            Some(anchor)
+        );
+        prompt(&state, order[0], vec![first, second, third, milled]);
+        pick(&mut state, order[0], &[first]);
+        let mut state = restored(&state);
+        prompt(&state, order[1], vec![second, third, milled]);
+        assert_public_history(
+            &state,
+            &[answer(order[0], first, Some("First original card"))],
+        );
+        assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+
+        let original = state.waiting_for.clone();
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut state.waiting_for else {
+            unreachable!()
+        };
+        cards.push(first);
+        let error = apply(
+            &mut state,
+            order[1],
+            GameAction::SelectCards { cards: vec![first] },
+        )
+        .unwrap_err();
+        assert!(format!("{error:?}").contains("invalid answer for the current public choice"));
+        state.waiting_for = original;
+
+        pick(&mut state, order[1], &[milled]);
+        prompt(&state, order[2], vec![second, third]);
+        assert_eq!(state.objects[&milled].zone, Zone::Graveyard);
+        let final_choice = apply(
+            &mut state,
+            order[2],
+            GameAction::SelectCards {
+                cards: vec![second],
+            },
+        )
+        .unwrap();
+        let batch = [first, milled, second];
+        assert_batch(
+            &final_choice.events,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            &batch,
+        );
+        for id in batch {
+            assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&id].controller, P2);
+        }
+        assert_eq!(state.objects[&third].zone, Zone::Graveyard);
+        assert!(state.active_per_player_zone_choice().is_none());
+    }
+}
+
+#[test]
+fn saved_explicit_anchor_keeps_the_legacy_controller_reference_wire_shape() {
+    for reference in [ControllerRef::You, ControllerRef::SpecificPlayer { id: P2 }] {
+        let mut scene = scenario();
+        let graves = four_graves(&mut scene);
+        let runner = start_ordered(
+            scene,
+            P0,
+            P1,
+            TurnDirection::Normal,
+            Some(reference.clone()),
+        );
+        let expected_wire = json!(reference);
+        let frame = runner.state().active_per_player_zone_choice().unwrap();
+        assert_eq!(json!(frame.ability)["starting_with"], expected_wire);
+        let mut state = restored(runner.state());
+        let frame = state.active_per_player_zone_choice().unwrap();
+        assert_eq!(json!(frame.ability)["starting_with"], expected_wire);
+        let first = match reference {
+            ControllerRef::You => P0,
+            ControllerRef::SpecificPlayer { id } => id,
+            _ => unreachable!("this test names the legacy explicit anchors"),
+        };
+        take_own(&mut state, first, &graves);
+    }
+}
+
+#[test]
+fn rejoin_starts_at_the_opposing_side_and_skips_exhausted_pools() {
+    for (first_chooser, have_second_card) in [(P3, false), (P2, true)] {
+        let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+        let first = grave(&mut scene, P1, "First candidate");
+        let second = have_second_card.then(|| grave(&mut scene, P1, "Second candidate"));
+        let mut runner =
+            begin_printed_choice(scene, P1, P0, TurnDirection::Normal, "Rejoin the Fight");
+        let state = runner.state_mut();
+        let pool = std::iter::once(first).chain(second).collect();
+        // CR 805.6: the opposing team picks which teammate chooses first.
+        election(state, P2, &[P2, P3]);
+        elect(state, P2, first_chooser);
+        prompt(state, first_chooser, pool);
+        pick(state, first_chooser, &[first]);
+        if let Some(second) = second {
+            assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+            prompt(state, P3, vec![second]);
+            pick(state, P3, &[second]);
+            assert_eq!(state.objects[&second].zone, Zone::Battlefield);
+        }
+        assert_eq!(state.objects[&first].zone, Zone::Battlefield);
+        assert!(state.active_per_player_zone_choice().is_none());
+    }
+}
+
+fn assert_batch(events: &[GameEvent], from: Zone, to: Zone, members: &[ObjectId]) {
+    let mut seen = Vec::new();
+    for event in events {
+        let GameEvent::ZoneChanged {
+            object_id,
+            from: Some(origin),
+            to: destination,
+            record,
+        } = event
+        else {
+            continue;
+        };
+        if *origin != from || *destination != to || !members.contains(object_id) {
+            continue;
+        }
+        let observed = if to == Zone::Battlefield {
+            &record.co_entered
+        } else {
+            &record.co_departed
+        };
+        let mut expected: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|id| id != object_id)
+            .collect();
+        let mut observed = observed.clone();
+        observed.sort();
+        expected.sort();
+        assert_eq!(observed, expected);
+        seen.push(*object_id);
+    }
+    let mut members = members.to_vec();
+    members.sort();
+    seen.sort();
+    assert_eq!(seen, members);
+}
+
+#[test]
+fn sadistic_allows_repeats_and_destroys_only_after_every_player_chooses() {
+    let mut scene = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 53);
+    let own = scene.add_creature(P0, "Caster's own creature", 2, 2).id();
+    let teammate = scene.add_creature(P1, "Teammate's creature", 2, 2).id();
+    let resistant = scene
+        .add_creature(P2, "Indestructible creature", 2, 2)
+        .indestructible()
+        .id();
+    let second = scene.add_creature(P3, "Second creature", 2, 2).id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    scene.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    let pool = vec![teammate, resistant, second];
+
+    // CR 805.6: the opposing team can elect its nonrepresentative first.
+    election(state, P2, &[P2, P3]);
+    elect(state, P2, P3);
+    prompt(state, P3, pool.clone());
+    pick(state, P3, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    prompt(state, P2, pool.clone());
+    assert_public_history(state, &[answer(P3, teammate, Some("Teammate's creature"))]);
+    pick(state, P2, &[teammate]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    election(state, P0, &[P0, P1]);
+    elect(state, P0, P1);
+    prompt(state, P1, pool.clone());
+    pick(state, P1, &[resistant]);
+    assert_eq!(state.objects[&teammate].zone, Zone::Battlefield);
+    prompt(state, P0, pool);
+    let final_choice = apply(
+        state,
+        P0,
+        GameAction::SelectCards {
+            cards: vec![second],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &final_choice.events,
+        Zone::Battlefield,
+        Zone::Exile,
+        &[teammate, second],
+    );
+
+    assert_eq!(state.objects[&teammate].zone, Zone::Exile);
+    assert_eq!(state.objects[&second].zone, Zone::Exile);
+    assert_eq!(state.objects[&resistant].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&own].zone, Zone::Battlefield);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+#[test]
+fn sadistic_recursively_replaces_a_departed_substitute() {
+    let mut scene = scenario();
+    let survivor = scene.add_creature(P3, "Surviving pool", 2, 2).id();
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    prompt(state, P1, vec![survivor]);
+    let concede = |state: &mut GameState, player| {
+        apply(state, player, GameAction::Concede { player_id: player }).unwrap();
+    };
+    concede(state, P1);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P2, P3])
+    );
+    // Forging the displayed list reaches the live election authority.
+    let original = state.waiting_for.clone();
+    let WaitingFor::ChooseFromZoneOpponentChooser { candidates, .. } = &mut state.waiting_for
+    else {
+        unreachable!()
+    };
+    candidates.push(P0);
+    let error = apply(
+        state,
+        P0,
+        GameAction::ChooseZoneOpponentChooser { opponent: P0 },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("not eligible for the current substitute election"));
+    state.waiting_for = original;
+    elect(state, P0, P2);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneChoice {
+        player: P2, cards, ..
+    } if cards == &[survivor])
+    );
+    concede(state, P2);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P3])
+    );
+    elect(state, P0, P3);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P1)
+    );
+    pick(state, P3, &[survivor]);
+    assert_eq!(state.objects[&survivor].zone, Zone::Battlefield);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+fn cast_with_commandeer(
+    scene: GameScenario,
+    thief: PlayerId,
+    spell_name: &str,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId) {
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, thief, spell_name, spell_mana);
+    cast_prepared_commandeered_spell(&mut runner, thief, spell, commandeer);
+    (runner, spell)
+}
+
+fn prepare_commandeered_cast(
+    mut scene: GameScenario,
+    thief: PlayerId,
+    spell_name: &str,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    scene.at_phase(Phase::PreCombatMain);
+    let spell = scene.add_real_card(P0, spell_name, Zone::Hand, db);
+    let (runner, commandeer) = prepare_commandeer(scene, thief, ManaType::Black, spell_mana);
+    (runner, spell, commandeer)
+}
+
+fn prepare_commandeer(
+    mut scene: GameScenario,
+    thief: PlayerId,
+    spell_color: ManaType,
+    spell_mana: usize,
+) -> (GameRunner, ObjectId) {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let commandeer = scene.add_real_card(thief, "Commandeer", Zone::Hand, db);
+    for (player, mana, count) in [(P0, spell_color, spell_mana), (thief, ManaType::Blue, 7)] {
+        scene.with_mana_pool(
+            player,
+            (0..count)
+                .map(|_| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+    }
+    (scene.build(), commandeer)
+}
+
+fn cast_prepared_commandeered_spell(
+    runner: &mut GameRunner,
+    thief: PlayerId,
+    spell: ObjectId,
+    commandeer: ObjectId,
+) {
+    runner.cast(spell).commit();
+    for _ in 0..runner.state().players.len() {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == thief)
+        {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == thief)
+    );
+    runner.cast(commandeer).target_object(spell).commit();
+    for _ in 0..10 {
+        if runner.state().objects[&commandeer].zone == Zone::Graveyard {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::OptionalEffectChoice { .. } => runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap(),
+            ref other => panic!("unexpected Commandeer prompt: {other:?}"),
+        };
+    }
+    assert_eq!(runner.state().objects[&commandeer].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&spell].controller, thief);
+    for _ in 0..5 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+#[test]
+fn sadistic_prefers_live_controllers_opponents_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let own = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let earlier = scene.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let final_pick = scene.add_creature(P2, "Second creature", 2, 2).id();
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+
+    let state = runner.state_mut();
+    for actor in [P2, P0] {
+        prompt(state, actor, vec![own, earlier, final_pick]);
+        pick(state, actor, &[earlier]);
+    }
+    prompt(state, P1, vec![own, earlier, final_pick]);
+    assert_eq!(
+        state
+            .active_per_player_zone_choice()
+            .unwrap()
+            .ability
+            .controller,
+        P1
+    );
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 800.4g: the spell returns to P0, so P0 elects another
+    // opponent to make P1's pending choice.
+    assert_eq!(state.objects[&spell].controller, P0);
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P0, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P2])
+    );
+    elect(state, P0, P2);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
+        panic!(
+            "expected the substitute's choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = [earlier, final_pick];
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P1)
+    );
+    assert_public_history(
+        state,
+        &[
+            answer(P2, earlier, Some("Grizzly Bears")),
+            answer(P0, earlier, Some("Grizzly Bears")),
+        ],
+    );
+
+    let mut forged = state.clone();
+    let WaitingFor::ChooseFromZoneChoice { cards, .. } = &mut forged.waiting_for else {
+        unreachable!()
+    };
+    cards.push(own);
+    let error = apply(
+        &mut forged,
+        P2,
+        GameAction::SelectCards { cards: vec![own] },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("invalid answer for the current public choice"));
+
+    let result = apply(
+        state,
+        P2,
+        GameAction::SelectCards {
+            cards: vec![final_pick],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &result.events,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        &[earlier, final_pick],
+    );
+    assert_eq!(state.objects[&own].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&earlier].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&final_pick].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert!(state.stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn sadistic_uses_the_next_elector_when_the_controller_leaves_at_their_pick() {
+    let mut scene = scenario();
+    let survivor = scene.add_creature(P3, "Surviving creature", 2, 2).id();
+    let mut runner =
+        begin_printed_choice(scene, P0, P0, TurnDirection::Normal, "Sadistic Shell Game");
+    let state = runner.state_mut();
+    for actor in [P1, P2, P3] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    prompt(state, P0, vec![survivor]);
+    apply(state, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P1, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+    } if candidates == &[P1, P2, P3])
+    );
+    elect(state, P1, P2);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P0)
+    );
+    let final_choice = apply(
+        state,
+        P2,
+        GameAction::SelectCards {
+            cards: vec![survivor],
+        },
+    )
+    .unwrap();
+    assert_batch(
+        &final_choice.events,
+        Zone::Battlefield,
+        Zone::Graveyard,
+        &[survivor],
+    );
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+    assert!(state.active_per_player_zone_choice().is_none());
+}
+
+#[test]
+fn rejoin_returns_chosen_card_under_live_controller_after_commandeer_ends() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let unchosen_bear = scene.add_real_card(P0, "Runeclaw Bear", Zone::Graveyard, db);
+    let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let milled = ["First mill", "Second mill", "Third mill"]
+        .map(|name| scene.add_card_to_library_top(P1, name));
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+
+    let state = runner.state_mut();
+    // CR 109.5: the stolen spell mills for P1 and offers P1's graveyard to P2.
+    for id in milled {
+        assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+    }
+    prompt(state, P2, vec![thief_bear]);
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    // CR 800.4a + CR 109.5: the spell returns to P0, so both the pool and
+    // the return instruction's "under your control" refer to P0.
+    assert_eq!(state.objects[&spell].controller, P0);
+    prompt(state, P2, vec![caster_bear, unchosen_bear]);
+    pick(state, P2, &[caster_bear]);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "P2's pick should finish resolution, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&caster_bear].controller, P0);
+    assert_eq!(state.objects[&unchosen_bear].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.stack.is_empty());
+}
+
+fn assert_commandeered_resolution_drained(state: &GameState, spell: ObjectId) {
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "expected resolution to drain, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    assert!(state.stack.is_empty());
+}
+
+#[test]
+fn rejoin_closes_the_returned_casters_open_opponent_pick() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let chosen = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let unchosen = scene.add_real_card(P1, "Runeclaw Bear", Zone::Graveyard, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![chosen, unchosen]);
+    pick(state, P2, &[chosen]);
+    prompt(state, P0, vec![unchosen]);
+    assert_public_history(state, &[answer(P2, chosen, Some("Grizzly Bears"))]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Graveyard);
+    // CR 400.3 + CR 800.4a: P1 owns the cards in P1's graveyard, so even
+    // the card P2 chose has left the game before Rejoin can return it.
+    assert_eq!(state.objects[&chosen].zone, Zone::Exile);
+    assert_eq!(state.objects[&unchosen].zone, Zone::Exile);
+}
+
+#[test]
+fn rejoin_admits_the_returned_archenemys_opponents_in_team_order() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = heroes();
+    let first = scene.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    let second = scene.add_real_card(P0, "Runeclaw Bear", Zone::Graveyard, db);
+    let thief_bear = scene.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Rejoin the Fight", 6);
+    let state = runner.state_mut();
+    prompt(state, P0, vec![thief_bear]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    election(state, P2, &[P2, P3]);
+    elect(state, P2, P3);
+    prompt(state, P3, vec![first, second]);
+    pick(state, P3, &[second]);
+    prompt(state, P2, vec![first]);
+    pick(state, P2, &[first]);
+    assert_commandeered_resolution_drained(state, spell);
+    for id in [first, second] {
+        assert_eq!(state.objects[&id].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&id].controller, P0);
+    }
+}
+
+#[test]
+fn sadistic_keeps_the_returned_casters_open_all_players_pick() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(3, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let chosen = scene.add_real_card(P2, "Grizzly Bears", Zone::Battlefield, db);
+    let next = scene.add_real_card(P2, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![caster_bear, chosen, next]);
+    pick(state, P2, &[chosen]);
+    prompt(state, P0, vec![caster_bear, chosen, next]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    prompt(state, P0, vec![chosen, next]);
+    assert_public_history(state, &[answer(P2, chosen, Some("Grizzly Bears"))]);
+    assert_eq!(state.objects[&spell].controller, P0);
+    pick(state, P0, &[next]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&chosen].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&next].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_reorders_an_unanswered_live_prompt_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let survivor = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P2, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P3, vec![survivor]);
+    assert_public_history(state, &[]);
+
+    let mut broken = state.clone();
+    let frame = broken
+        .take_active_per_player_zone_choice()
+        .unwrap()
+        .unwrap();
+    let mut frame = json!(frame);
+    frame["completed_players"] = json!([P3]);
+    broken.push_per_player_zone_choice(serde_json::from_value(frame).unwrap());
+    assert!(matches!(
+        persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
+        Err(PersistedRestoreError::InvalidPerPlayerChoice(reason)) if reason.contains("completed seats")
+    ));
+    *state = restored(state);
+    prompt(state, P3, vec![survivor]);
+    assert_public_history(state, &[]);
+
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    let mut history = Vec::new();
+    for actor in [P1, P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        assert_public_history(state, &history);
+        pick(state, actor, &[survivor]);
+        history.push(answer(actor, survivor, Some("Grizzly Bears")));
+    }
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_keeps_a_substitutes_own_slot_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let first = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let second = scene.add_real_card(P3, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![first, second]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    elect(state, P1, P0);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+    pick(state, P0, &[first]);
+    prompt(state, P3, vec![first, second]);
+
+    let mut state = restored(state);
+    apply(&mut state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    prompt(&state, P3, vec![first, second]);
+    pick(&mut state, P3, &[first]);
+    prompt(&state, P0, vec![first, second]);
+    pick(&mut state, P0, &[second]);
+    assert_commandeered_resolution_drained(&state, spell);
+    assert_eq!(state.objects[&first].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&second].zone, Zone::Graveyard);
+}
+
+fn substitute_election(state: &GameState, elector: PlayerId, offered: &[PlayerId]) {
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+            player, candidates, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, ..
+        } if *player == elector && candidates == offered),
+        "got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+}
+
+fn substitute_prompt(state: &GameState, nominee: PlayerId, offered: &[ObjectId]) {
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
+        panic!(
+            "expected a substitute's zone choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, nominee);
+    let mut cards = cards.clone();
+    cards.sort();
+    let mut offered = offered.to_vec();
+    offered.sort();
+    assert_eq!(cards, offered);
+    assert_eq!(
+        state.active_per_player_zone_choice().unwrap().current,
+        Some(P2)
+    );
+}
+
+#[test]
+fn sadistic_rebuilds_an_unanswered_substitute_election_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let survivor = scene.add_real_card(P3, "Grizzly Bears", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![survivor]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    substitute_election(state, P0, &[P3]);
+    elect(state, P0, P3);
+    substitute_prompt(state, P3, &[survivor]);
+    pick(state, P3, &[survivor]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+#[test]
+fn sadistic_keeps_a_living_nominee_and_refreshes_the_pool_after_control_returns() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let caster_bear = scene.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let survivor = scene.add_real_card(P3, "Runeclaw Bear", Zone::Battlefield, db);
+    let (mut runner, spell) = cast_with_commandeer(scene, P1, "Sadistic Shell Game", 5);
+    let state = runner.state_mut();
+    prompt(state, P2, vec![caster_bear, survivor]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+    elect(state, P1, P0);
+    substitute_prompt(state, P0, &[caster_bear, survivor]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_eq!(state.objects[&spell].controller, P0);
+    for actor in [P3, P0] {
+        prompt(state, actor, vec![survivor]);
+        pick(state, actor, &[survivor]);
+    }
+    substitute_prompt(state, P0, &[survivor]);
+    pick(state, P0, &[survivor]);
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.objects[&caster_bear].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&survivor].zone, Zone::Graveyard);
+}
+
+const MANIFOLD_ORACLE: &str = "Reveal the top ten cards of your library. Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them. Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
+
+fn cast_manifold(
+    scene: GameScenario,
+    direction: TurnDirection,
+    public_decoy: Option<ObjectId>,
+) -> (GameRunner, ObjectId) {
+    let (runner, spell, _) = cast_manifold_with_prefix(scene, direction, public_decoy, None);
+    (runner, spell)
+}
+
+fn cast_manifold_with_prefix(
+    mut scene: GameScenario,
+    direction: TurnDirection,
+    public_decoy: Option<ObjectId>,
+    prefix: Option<Effect>,
+) -> (GameRunner, ObjectId, Vec<GameEvent>) {
+    use engine::database::card_db::CardDatabase;
+    use engine::parser::oracle::parse_oracle_text;
+    use engine::types::card::CardFace;
+    use engine::types::card_type::{CardType, CoreType};
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+
+    let printed = crate::support::shared_card_db().expect("printed card fixture");
+    let quicken = scene.add_real_card(P2, "Quicken", Zone::Hand, printed);
+    let parsed = parse_oracle_text(
+        MANIFOLD_ORACLE,
+        "Manifold Insights",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let mut abilities = parsed.abilities;
+    if let Some(prefix) = prefix {
+        let mut manifold = abilities.pop().expect("Manifold has a spell ability");
+        assert!(abilities.is_empty());
+        manifold.sub_link = SubAbilityLink::SequentialSibling;
+        let mut root = AbilityDefinition::new(AbilityKind::Spell, prefix);
+        root.sub_ability = Some(Box::new(manifold));
+        abilities.push(root);
+    }
+    let face = CardFace {
+        name: "Manifold Insights".into(),
+        mana_cost: parse_mtgjson_mana_cost("{2}{U}"),
+        card_type: CardType {
+            core_types: vec![CoreType::Sorcery],
+            ..Default::default()
+        },
+        oracle_text: Some(MANIFOLD_ORACLE.into()),
+        scryfall_oracle_id: Some("9c793037-6ba8-400a-b24d-6032141e8dae".into()),
+        abilities,
+        ..Default::default()
+    };
+    let db =
+        CardDatabase::from_json_str(&json!({ "manifold insights": face }).to_string()).unwrap();
+    let manifold = scene.add_real_card(P2, "Manifold Insights", Zone::Hand, &db);
+    scene.with_mana_pool(
+        P2,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scene.build();
+    let state = runner.state_mut();
+    state.turn_direction = direction;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+
+    runner.cast(quicken).commit();
+    assert_eq!(runner.state().objects[&quicken].zone, Zone::Stack);
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&quicken].zone, Zone::Graveyard);
+    for _ in 0..4 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P2 }
+        ) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert_eq!(runner.state().active_player, P0);
+    if let Some(decoy) = public_decoy {
+        use engine::types::resolved_commands::{
+            ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+        };
+        runner
+            .state_mut()
+            .resolve_and_apply_information(
+                &[decoy],
+                ResolvedInformationAudience::Public,
+                ResolvedInformationLifetime::UntilZoneChange,
+                ResolvedInformationEdit::Reveal,
+            )
+            .unwrap();
+    }
+    runner.cast(manifold).commit();
+    assert_eq!(runner.state().objects[&manifold].zone, Zone::Stack);
+    assert_eq!(runner.state().stack.len(), 1);
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    (runner, manifold, events)
+}
+
+#[test]
+fn manifold_insights_keeps_the_revealed_cohort_when_commandeer_ends() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let mut scene = scenario();
+    scene.add_creature_to_library_top(P0, "Owner's lower card", 1, 1);
+    scene.add_creature_to_library_top(P0, "Owner's top card", 1, 1);
+    let land = scene.add_land_to_library_top(P1, "Thief's land").id();
+    let unchosen = scene
+        .add_creature_to_library_top(P1, "Thief's unchosen card", 1, 1)
+        .id();
+    let chosen = scene
+        .add_creature_to_library_top(P1, "Thief's chosen card", 1, 1)
+        .id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let spell = scene.add_real_card(P0, "Manifold Insights", Zone::Hand, db);
+    let (mut runner, commandeer) = prepare_commandeer(scene, P1, ManaType::Blue, 3);
+    cast_prepared_commandeered_spell(&mut runner, P1, spell, commandeer);
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&spell].owner, P0);
+    assert_eq!(state.objects[&spell].controller, P1);
+    assert_eq!(state.resolving_stack_entry.as_ref().unwrap().id, spell);
+    assert_eq!(state.objects[&spell].zone, Zone::Stack);
+    assert_eq!(state.players[P1.0 as usize].mana_pool.total(), 0);
+    prompt(state, P2, vec![chosen, unchosen]);
+    assert!([chosen, unchosen, land]
+        .iter()
+        .all(|id| state.revealed_cards.contains(id)));
+    pick(state, P2, &[chosen]);
+    prompt(state, P3, vec![unchosen]);
+
+    let owner_library = state.library_of(P0).clone();
+    let owner_cards: Vec<_> = owner_library
+        .iter()
+        .map(|id| ObjectIncarnationRef::from_object(&state.objects[id]))
+        .collect();
+    assert!(owner_library
+        .iter()
+        .all(|id| !state.revealed_cards.contains(id)));
+    let rng_position = state.rng.get_word_pos();
+
+    // CR 800.4a + CR 109.5: Commandeer's control effect ends and the spell
+    // returns to its owner, so "your" now refers to P0. The earlier reveal
+    // fixed the cohort in P1's library, and those cards leave with P1.
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_eq!(state.lki_cache[&spell].controller, P0);
+    assert!(state.graveyard_of(P0).contains(&spell));
+    for id in [chosen, unchosen, land] {
+        assert_eq!(state.objects[&id].zone, Zone::Exile);
+    }
+    assert_eq!(state.library_of(P0), &owner_library);
+    assert!(owner_cards.iter().all(|pin| pin.is_current(state)));
+    assert_eq!(state.rng.get_word_pos(), rng_position);
+}
+
+#[test]
+fn manifold_insights_anchors_exact_distinct_cohort_and_retires_reveal() {
+    use engine::types::game_state::RandomDraw;
+    use rand::seq::SliceRandom;
+
+    for (direction, first, second) in [
+        (TurnDirection::Normal, P3, P0),
+        (TurnDirection::Reversed, P1, P0),
+    ] {
+        let mut scene = scenario();
+        let outsider = scene
+            .add_creature_to_library_top(P2, "Below reveal", 1, 1)
+            .id();
+        let lands: Vec<_> = (0..8)
+            .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+            .collect();
+        let other = scene.add_creature_to_library_top(P2, "Second", 1, 1).id();
+        let chosen = scene.add_creature_to_library_top(P2, "First", 1, 1).id();
+        let draw = scene
+            .add_creature_to_library_top(P2, "Quicken draw", 1, 1)
+            .id();
+        let foreign = scene
+            .add_creature_to_library_top(P1, "Other library", 1, 1)
+            .id();
+
+        let (runner, manifold) = cast_manifold(scene, direction, Some(foreign));
+        prompt(runner.state(), first, vec![chosen, other]);
+        let mut state = restored(runner.state());
+        assert!(apply(&mut state, first, GameAction::PassPriority).is_err());
+        for invalid in [outsider, foreign, lands[0]] {
+            assert!(apply(
+                &mut state,
+                first,
+                GameAction::SelectCards {
+                    cards: vec![invalid]
+                }
+            )
+            .is_err());
+        }
+        pick(&mut state, first, &[chosen]);
+        prompt(&state, second, vec![other]);
+        let mut state = restored(&state);
+        let revealed_lands: Vec<_> = lands
+            .iter()
+            .map(|id| {
+                assert!(
+                    state.revealed_cards.contains(id),
+                    "reveals survive between picks"
+                );
+                (*id, state.objects[id].incarnation)
+            })
+            .collect();
+        let reveal_order: Vec<_> = lands.iter().rev().copied().collect();
+        let mut randomized = reveal_order.clone();
+        randomized.shuffle(state.rng.clone().draw(RandomDraw::Placement));
+        assert_ne!(randomized, reveal_order);
+        pick(&mut state, second, &[other]);
+
+        assert!(state.active_per_player_zone_choice().is_none());
+        assert!(state.return_result_frames.is_empty());
+        assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+        let mut hand = state.players[P2.0 as usize]
+            .hand
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        hand.sort_unstable();
+        let mut expected = vec![draw, chosen, other];
+        expected.sort_unstable();
+        assert_eq!(hand, expected);
+        let library: Vec<_> = state.library_of(P2).iter().copied().collect();
+        assert_eq!(library[0], outsider);
+        let mut bottom = library[1..].to_vec();
+        bottom.sort_unstable();
+        let mut lands_sorted = lands.clone();
+        lands_sorted.sort_unstable();
+        assert_eq!(bottom, lands_sorted);
+        assert_eq!(&library[1..], randomized.as_slice());
+        assert!(lands.iter().all(|id| !state.revealed_cards.contains(id)));
+        for (id, incarnation) in revealed_lands {
+            assert_ne!(state.objects[&id].incarnation, incarnation);
+        }
+        assert!(state.public_revealed_cards.contains(&foreign));
+    }
+}
+
+#[test]
+fn manifold_insights_bottoms_the_unchosen_nonland_after_all_opponents_pick() {
+    use engine::types::game_state::RandomDraw;
+    use rand::seq::SliceRandom;
+
+    let mut scene = scenario();
+    let outsider = scene.add_land_to_library_top(P2, "Below reveal").id();
+    let lands: Vec<_> = (0..6)
+        .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+        .collect();
+    let unchosen = scene.add_creature_to_library_top(P2, "Unchosen", 1, 1).id();
+    let third = scene.add_creature_to_library_top(P2, "Third", 1, 1).id();
+    let second = scene.add_creature_to_library_top(P2, "Second", 1, 1).id();
+    let first = scene.add_creature_to_library_top(P2, "First", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+
+    prompt(&state, P3, vec![first, second, third, unchosen]);
+    pick(&mut state, P3, &[first]);
+    prompt(&state, P0, vec![second, third, unchosen]);
+    pick(&mut state, P0, &[second]);
+    prompt(&state, P1, vec![third, unchosen]);
+
+    // CR 608.2c: the fourth nonland is part of the same random placement as
+    // the lands. Compute its exact position from the seed and reveal order.
+    let reveal_remainder: Vec<_> = std::iter::once(unchosen)
+        .chain(lands.iter().rev().copied())
+        .collect();
+    let mut bottom = reveal_remainder.clone();
+    bottom.shuffle(state.rng.clone().draw(RandomDraw::Placement));
+    assert_ne!(bottom, reveal_remainder);
+    pick(&mut state, P1, &[third]);
+
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    for card in [first, second, third] {
+        assert!(state.players[P2.0 as usize].hand.contains(&card));
+    }
+    let expected_library: Vec<_> = std::iter::once(outsider).chain(bottom).collect();
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        expected_library
+    );
+}
+
+#[test]
+fn manifold_insights_disposes_zero_pick_and_empty_cohorts_without_a_prompt() {
+    for count in [0, 10] {
+        let mut scene = scenario();
+        let outsider = (count == 10).then(|| {
+            scene
+                .add_creature_to_library_top(P2, "Below reveal", 1, 1)
+                .id()
+        });
+        let lands: Vec<_> = (0..count)
+            .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+            .collect();
+        let draw = scene
+            .add_creature_to_library_top(P2, "Quicken draw", 1, 1)
+            .id();
+        let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+        let state = runner.state();
+        assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert!(state.active_per_player_zone_choice().is_none());
+        assert_eq!(
+            state.players[P2.0 as usize]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [draw]
+        );
+        assert_eq!(state.library_of(P2).front().copied(), outsider);
+        assert_eq!(
+            state.library_of(P2).len(),
+            lands.len() + usize::from(outsider.is_some())
+        );
+        assert!(lands.iter().all(|id| !state.revealed_cards.contains(id)));
+    }
+}
+
+#[test]
+fn manifold_insights_rejects_incoherent_collector_stamps_and_ignores_stale_occurrences() {
+    use engine::types::game_state::ReturnResultOccurrenceId;
+
+    let mut scene = scenario();
+    let remainder = scene.add_land_to_library_top(P2, "Remainder").id();
+    let stale = scene
+        .add_creature_to_library_top(P2, "Stale occurrence", 1, 1)
+        .id();
+    let chosen = scene.add_creature_to_library_top(P2, "Chosen", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, _) = cast_manifold(scene, TurnDirection::Normal, None);
+    prompt(runner.state(), P3, vec![stale, chosen]);
+
+    for (remove_declaration, remove_stamp) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let mut broken = runner.state().clone();
+        let other = ReturnResultOccurrenceId(broken.next_return_result_occurrence_id);
+        broken.next_return_result_occurrence_id += 1;
+        broken.active_return_result_occurrence = Some(other);
+        broken
+            .return_result_frames
+            .insert(other, Default::default());
+        drop(restored(&broken));
+
+        let mut frame = broken
+            .take_active_per_player_zone_choice()
+            .unwrap()
+            .unwrap();
+        if remove_declaration {
+            frame.ability.declares_return_result = None;
+        }
+        if remove_stamp {
+            frame.choice_result = None;
+        } else if !remove_declaration {
+            frame.choice_result.as_mut().unwrap().producer.0 = other;
+        }
+        broken.push_per_player_zone_choice(frame);
+        let result = serde_json::from_value::<GameState>(json!(broken));
+        let error = result
+            .expect_err("invalid producer stamp accepted")
+            .to_string();
+        let expected = if remove_declaration || remove_stamp {
+            "invalid per-player choice-result producer stamp"
+        } else {
+            "choice-result publisher disagrees with its disposition continuation"
+        };
+        assert!(error.contains(expected), "{error}");
+    }
+
+    let mut state = restored(runner.state());
+    state.objects.get_mut(&stale).unwrap().incarnation += 1;
+    assert!(apply(
+        &mut state,
+        P3,
+        GameAction::SelectCards { cards: vec![stale] }
+    )
+    .is_err());
+    pick(&mut state, P3, &[chosen]);
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [stale, remainder]
+    );
+}
+
+#[test]
+fn choice_result_disposition_checks_kind_even_with_an_empty_library() {
+    use engine::game::effects::change_zone::resolve_all;
+    use engine::types::ability::{
+        ChoiceResultSide, InstructionResultRead, LibraryInstructionActor, ResolvedAbility,
+        ReturnResultId,
+    };
+    use engine::types::game_state::{
+        ChoiceResultBinding, InstructionResult, ReturnResultOccurrenceId,
+    };
+
+    let mut state = GameState::new_two_player(1);
+    let mut ability = ResolvedAbility::new(
+        Effect::ChangeZoneAll {
+            actor: LibraryInstructionActor::Controller,
+            origin: Some(Zone::Library),
+            destination: Zone::Hand,
+            target: TargetFilter::ChoiceResult,
+            enters_under: None,
+            enter_tapped: Default::default(),
+            enters_attacking: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            library_position: None,
+            library_shuffle: Default::default(),
+            random_order: false,
+            host_restriction: None,
+        },
+        vec![],
+        ObjectId(100),
+        P0,
+    );
+    let mut events = vec![];
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::MissingParam(_))
+    ));
+    let id = ReturnResultId(1);
+    let occurrence = ReturnResultOccurrenceId(1);
+    ability.reads_return_result = Some((
+        id,
+        InstructionResultRead::Choice {
+            side: ChoiceResultSide::Chosen,
+        },
+    ));
+    state.active_return_result_occurrence = Some(occurrence);
+    state
+        .return_result_frames
+        .insert(occurrence, Default::default());
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::MissingParam(_))
+    ));
+
+    state
+        .return_result_frames
+        .get_mut(&occurrence)
+        .unwrap()
+        .insert(id, InstructionResult::ZoneChanges(vec![]));
+    assert!(matches!(
+        resolve_all(&mut state, &ability, &mut events),
+        Err(EffectError::InvalidParam(_))
+    ));
+    assert!(events.is_empty());
+
+    state
+        .return_result_frames
+        .get_mut(&occurrence)
+        .unwrap()
+        .insert(
+            id,
+            InstructionResult::Choice(ChoiceResultBinding::default()),
+        );
+    resolve_all(&mut state, &ability, &mut events).expect("a published empty choice is valid");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::EffectResolved {
+            kind: EffectKind::ChangeZoneAll,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn manifold_insights_departure_finishes_when_the_outstanding_pool_empties() {
+    let mut scene = scenario();
+    let land = scene.add_land_to_library_top(P2, "Remainder").id();
+    let stale = scene
+        .add_creature_to_library_top(P2, "Outstanding choice", 1, 1)
+        .id();
+    let chosen = scene.add_creature_to_library_top(P2, "Chosen", 1, 1).id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = restored(runner.state());
+    prompt(&state, P3, vec![stale, chosen]);
+    pick(&mut state, P3, &[chosen]);
+    prompt(&state, P0, vec![stale]);
+
+    let mut state = restored(&state);
+    state.objects.get_mut(&stale).unwrap().incarnation += 1;
+    let result = apply(&mut state, P0, GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(state.active_per_player_zone_choice().is_none());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::EffectResolved { kind: EffectKind::ChooseFromZone, source_id, .. } if *source_id == manifold)));
+    let state = restored(&state);
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [stale, land]
+    );
+}
+
+// The Grand Calcutron is the closest printed hand replacement. Its program
+// placement is unsupported, so these fixtures substitute a typed zone redirect
+// to exercise Manifold's disposition after a chosen-to-hand event is replaced.
+fn redirect_manifold_pick(
+    destination: Zone,
+    description: &str,
+    after: Option<AbilityDefinition>,
+) -> engine::types::ability::ReplacementDefinition {
+    use engine::types::{
+        ability::{LibraryInstructionActor, ReplacementDefinition},
+        replacements::ReplacementEvent,
+    };
+    let mut redirect = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChangeZone {
+            actor: LibraryInstructionActor::Controller,
+            library_shuffle: Default::default(),
+            destination,
+            origin: None,
+            target: TargetFilter::SelfRef,
+            owner_library: false,
+            enter_transformed: false,
+            enters_under: None,
+            enter_tapped: Default::default(),
+            enters_attacking: false,
+            up_to: false,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            face_down_profile: None,
+            enters_modified_if: None,
+        },
+    );
+    redirect.sub_ability = after.map(Box::new);
+    ReplacementDefinition::new(ReplacementEvent::Moved)
+        .active_zones(vec![Zone::Library])
+        .destination_zone(Zone::Hand)
+        .valid_card(TargetFilter::SelfRef)
+        .description(description.to_string())
+        .execute(redirect)
+}
+
+#[test]
+fn manifold_insights_restores_at_a_hand_replacement_and_does_not_bottom_the_pick() {
+    for remainder_count in [0, 4] {
+        assert_manifold_hand_replacement(remainder_count);
+    }
+}
+
+fn assert_manifold_hand_replacement(remainder_count: usize) {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::game_state::{ChoiceResultBinding, InstructionResult};
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let mut scene = scenario();
+    let remainder: Vec<_> = (0..remainder_count)
+        .map(|_| {
+            scene
+                .add_land_to_library_top(P2, "Selected for bottom")
+                .id()
+        })
+        .collect();
+    let redirected = scene
+        .add_creature_to_library_top(P2, "Protected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Library,
+            "Leave in library",
+            None,
+        ))
+        .with_replacement_definition(redirect_manifold_pick(Zone::Exile, "Exile instead", None))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, _) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![redirected]);
+    let (occurrence, id) = state
+        .active_per_player_zone_choice()
+        .unwrap()
+        .choice_result
+        .as_ref()
+        .unwrap()
+        .producer;
+    let pin = |card| ObjectIncarnationRef::from_object(&state.objects[&card]);
+    let expected_partition = ChoiceResultBinding {
+        chosen: vec![pin(redirected)],
+        unchosen: remainder.iter().rev().copied().map(pin).collect(),
+    };
+    pick(&mut state, P3, &[redirected]);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected competing hand-move replacements, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, P2);
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.description == "Leave in library")
+        .expect("keeping the chosen card is offered");
+    let assert_partition = |state: &GameState| {
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ));
+        let InstructionResult::Choice(actual) = &state.return_result_frames[&occurrence][&id]
+        else {
+            panic!("expected the collector's published choice partition");
+        };
+        assert_eq!(actual, &expected_partition);
+        assert!(actual
+            .chosen
+            .iter()
+            .chain(&actual.unchosen)
+            .all(|pin| pin.is_current(state)));
+    };
+    assert_partition(&state);
+    let mut state = restored(&state);
+    assert_partition(&state);
+    assert!(state
+        .library_of(P2)
+        .iter()
+        .all(|id| state.revealed_cards.contains(id)));
+    let mut expected = state.clone();
+    let result = apply(&mut state, P2, GameAction::ChooseReplacement { index }).unwrap();
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::ReplacementApplied { source_id, .. } if *source_id == redirected)));
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+
+    // Reproduce only the positionless library redirect on the saved state.
+    // Its shuffle makes all reveal pins stale. This fixture verifies the saved
+    // partition and the stale remainder path after replacement choice resumes.
+    use engine::types::events::PlayerActionKind;
+    let shuffles = result
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P2,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(shuffles, 1);
+    let mut expected_events = Vec::new();
+    engine::game::zones::move_to_zone(
+        &mut expected,
+        redirected,
+        Zone::Library,
+        &mut expected_events,
+    );
+    engine::game::effects::change_zone::shuffle_library(&mut expected, P2, &mut expected_events);
+    assert_eq!(state.library_of(P2), expected.library_of(P2));
+    assert_eq!(state.rng.get_word_pos(), expected.rng.get_word_pos());
+    for id in state.library_of(P2) {
+        assert_eq!(
+            state.objects[id].incarnation, expected.objects[id].incarnation,
+            "{id:?}, {remainder_count} unchosen cards"
+        );
+    }
+}
+
+#[test]
+fn manifold_insights_excludes_a_current_chosen_pin_from_the_bottom_batch() {
+    use engine::game::game_object::ObjectIncarnationRefExt;
+    use engine::types::events::PlayerActionKind;
+    use engine::types::identifiers::ObjectIncarnationRef;
+
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = scenario();
+    scene.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, db);
+    let outsider = scene.add_land_to_library_top(P2, "Below reveal").id();
+    let lands: Vec<_> = (0..9)
+        .map(|_| scene.add_land_to_library_top(P2, "Island").id())
+        .collect();
+    // CR 614.6 + CR 614.17d: redirect the hand move into a battlefield entry
+    // that Grafdigger's Cage forbids. The chosen creature stays at the top of
+    // the library with its original pin, even while the remainder is bottomed.
+    let chosen = scene
+        .add_creature_to_library_top(P2, "Redirected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Battlefield,
+            "Enter the battlefield instead",
+            None,
+        ))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![chosen]);
+    let pin = ObjectIncarnationRef::from_object(&state.objects[&chosen]);
+
+    let result = apply(
+        &mut state,
+        P3,
+        GameAction::SelectCards {
+            cards: vec![chosen],
+        },
+    )
+    .unwrap();
+    assert!(result.events.iter().any(|event| matches!(event,
+        GameEvent::ReplacementApplied { source_id, .. } if *source_id == chosen)));
+    assert!(!result.events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::ShuffledLibrary,
+            ..
+        }
+    )));
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert!(state.stack.is_empty());
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&chosen].zone, Zone::Library);
+    let mut library = state.library_of(P2).iter().copied();
+    assert_eq!(library.next(), Some(chosen));
+    assert_eq!(library.next(), Some(outsider));
+    let mut bottom: Vec<_> = library.collect();
+    bottom.sort_unstable();
+    assert_eq!(bottom, lands);
+    assert!(pin.is_current(&state));
+}
+
+#[test]
+fn manifold_insights_keeps_its_result_across_a_nested_replacement_root_with_the_same_id() {
+    use engine::types::ability::InstructionResultDeclaration;
+    let parsed =
+        engine::parser::oracle_effect::parse_effect_chain(MANIFOLD_ORACLE, AbilityKind::Spell);
+    let outer = parsed
+        .sub_ability
+        .as_deref()
+        .expect("reveal is followed by collector");
+    let Some(InstructionResultDeclaration::Choice { id }) = outer.declares_return_result else {
+        panic!("collector did not declare its result");
+    };
+
+    let mut scene = scenario();
+    let nested_target = scene.add_creature(P2, "Nested target", 1, 1).id();
+    // Evacuation is the printed bounce shape. This synthetic hand replacement
+    // attaches a bounce that writes the same local result id to prove that a
+    // nested occurrence cannot overwrite Manifold's choice partition.
+    let mut nested = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::BounceAll {
+            target: TargetFilter::SpecificObject { id: nested_target },
+            destination: None,
+            count: None,
+        },
+    );
+    nested.declares_return_result = Some(InstructionResultDeclaration::ZoneChanges(id));
+    let outside = scene
+        .add_creature_to_library_top(P2, "Outside the batch", 1, 1)
+        .id();
+    let bottom: Vec<_> = (0..9)
+        .map(|_| scene.add_land_to_library_top(P2, "Unchosen").id())
+        .collect();
+    let redirected = scene
+        .add_creature_to_library_top(P2, "Redirected pick", 1, 1)
+        .with_replacement_definition(redirect_manifold_pick(
+            Zone::Exile,
+            "Exile and return creature",
+            Some(nested),
+        ))
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = runner.state().clone();
+    prompt(&state, P3, vec![redirected]);
+    let frame = state.active_per_player_zone_choice().unwrap();
+    assert_eq!(frame.choice_result.as_ref().unwrap().producer.1, id);
+    let next_root = state.next_return_result_occurrence_id;
+    pick(&mut state, P3, &[redirected]);
+    assert!(state.next_return_result_occurrence_id > next_root);
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(state.objects[&nested_target].zone, Zone::Hand);
+    assert_eq!(state.objects[&redirected].zone, Zone::Exile);
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    let mut final_library = state.library_of(P2).iter().copied();
+    assert_eq!(final_library.next(), Some(outside));
+    let mut actual = final_library.collect::<Vec<_>>();
+    actual.sort_unstable();
+    assert_eq!(actual, bottom);
+    assert!(bottom
+        .iter()
+        .all(|card| !state.revealed_cards.contains(card)));
+    assert!(state.return_result_frames.is_empty());
+}
+
+#[test]
+fn instruction_result_zone_change_wire_payloads_round_trip_unchanged() {
+    use engine::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+    use engine::types::game_state::InstructionResult;
+
+    let declaration = json!(42);
+    let decoded: InstructionResultDeclaration =
+        serde_json::from_value(declaration.clone()).unwrap();
+    assert_eq!(json!(decoded), declaration);
+
+    let read = json!({
+        "noun": { "type": "Any" },
+        "destination": "Hand",
+        "recipient": "You"
+    });
+    let decoded: InstructionResultRead = serde_json::from_value(read.clone()).unwrap();
+    assert_eq!(json!(decoded), read);
+
+    let records = json!([]);
+    let decoded: InstructionResult = serde_json::from_value(records.clone()).unwrap();
+    assert_eq!(json!(decoded), records);
+}
+
+#[test]
+fn manifold_insights_replaces_a_departed_chooser_before_disposing_its_cohort() {
+    let mut scene = scenario();
+    let land = scene.add_land_to_library_top(P2, "Remainder").id();
+    let chosen = scene
+        .add_creature_to_library_top(P2, "Chosen by substitute", 1, 1)
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    let (runner, manifold) = cast_manifold(scene, TurnDirection::Normal, None);
+    let mut state = restored(runner.state());
+    prompt(&state, P3, vec![chosen]);
+    apply(&mut state, P3, GameAction::Concede { player_id: P3 }).unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P2, purpose: ZoneOpponentChooserPurpose::SubstituteChooser, candidates, ..
+    } if candidates.contains(&P1))
+    );
+    apply(
+        &mut state,
+        P2,
+        GameAction::ChooseZoneOpponentChooser { opponent: P1 },
+    )
+    .unwrap();
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. } if cards == &[chosen])
+    );
+    pick(&mut state, P1, &[chosen]);
+    assert_eq!(state.objects[&manifold].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&chosen].zone, Zone::Hand);
+    assert_eq!(
+        state.library_of(P2).iter().copied().collect::<Vec<_>>(),
+        [land]
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
+fn empty_manifold_reveal_does_not_read_a_prior_instruction_set() {
+    let mut scene = scenario();
+    let unrelated = scene
+        .add_creature_to_library_top(P1, "Other reveal", 1, 1)
+        .id();
+    scene.add_creature_to_library_top(P2, "Quicken draw", 1, 1);
+    // Psychotic Episode reveals another player's top card before a choice.
+    // Inject a separate reveal to prove an empty Manifold reveal cannot read
+    // the previous instruction's tracked set.
+    let prefix = Effect::RevealTop {
+        player: TargetFilter::SpecificPlayer { id: P1 },
+        count: 1,
+    };
+    let (runner, source, events) =
+        cast_manifold_with_prefix(scene, TurnDirection::Normal, None, Some(prefix));
+    let state = runner.state();
+    assert_eq!(state.objects[&source].zone, Zone::Graveyard);
+    assert!(state
+        .tracked_object_sets
+        .values()
+        .any(|set| set == &[unrelated]));
+    assert_eq!(state.library_of(P1).front().copied(), Some(unrelated));
+    assert!(state.library_of(P2).is_empty());
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::EffectResolved { kind: EffectKind::ChangeZoneAll, source_id, .. } if *source_id == source)).count(), 2);
+}
+
+#[test]
+fn sadistic_reorders_a_departed_seat_and_preserves_its_nominee() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scene = GameScenario::new_n_player(4, 11682);
+    let instigator = scene.add_real_card(P3, "Goblin Instigator", Zone::Hand, db);
+    scene.with_mana_pool(
+        P3,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 2],
+    );
+    let (mut runner, spell, commandeer) =
+        prepare_commandeered_cast(scene, P1, "Sadistic Shell Game", 5);
+
+    // Set up P3's preceding main phase, then begin the witness on P0's turn.
+    {
+        let state = runner.state_mut();
+        state.active_player = P3;
+        state.priority_player = P3;
+        state.waiting_for = WaitingFor::Priority { player: P3 };
+    }
+    runner.cast(instigator).resolve();
+    assert!(runner.state().stack.is_empty());
+    let state = runner.state_mut();
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    let mut tokens = state.objects.values().filter(|object| {
+        object.is_token
+            && object.zone == Zone::Battlefield
+            && object.controller == P3
+            && object.name == "Goblin"
+    });
+    let token = tokens.next().expect("Goblin Instigator's token").id;
+    assert!(tokens.next().is_none());
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    cast_prepared_commandeered_spell(&mut runner, P1, spell, commandeer);
+
+    let state = runner.state_mut();
+    let pool = [instigator, token];
+    prompt(state, P2, pool.to_vec());
+    assert_public_history(state, &[]);
+    apply(state, P2, GameAction::Concede { player_id: P2 }).unwrap();
+    substitute_election(state, P1, &[P0, P3]);
+    assert_public_history(state, &[]);
+    elect(state, P1, P0);
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &[]);
+
+    apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(state.objects[&spell].controller, P0);
+    // CR 101.4b: P3 starts the rebuilt order with no previous creature pick.
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    let mut broken = state.clone();
+    let frame = broken
+        .take_active_per_player_zone_choice()
+        .unwrap()
+        .unwrap();
+    let mut wire = json!(frame);
+    wire["deferred_substitutes"] =
+        serde_json::to_value(std::collections::BTreeMap::from([(P3, Some(P0))])).unwrap();
+    broken.push_per_player_zone_choice(serde_json::from_value(wire).unwrap());
+    assert!(matches!(
+        persisted(broken).prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated),
+        Err(PersistedRestoreError::InvalidPerPlayerChoice(reason)) if reason.contains("deferred substitutes")
+    ));
+    *state = restored(state);
+    prompt(state, P3, pool.to_vec());
+    assert_public_history(state, &[]);
+    pick(state, P3, &[instigator]);
+
+    prompt(state, P0, pool.to_vec());
+    let mut history = vec![answer(P3, instigator, Some("Goblin Instigator"))];
+    assert_public_history(state, &history);
+    pick(state, P0, &[instigator]);
+    history.push(answer(P0, instigator, Some("Goblin Instigator")));
+
+    // CR 800.4g: P0's earlier designation applies to P2's slot.
+    substitute_prompt(state, P0, &pool);
+    assert_public_history(state, &history);
+    assert_eq!(state.objects[&instigator].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&token].zone, Zone::Battlefield);
+    let result = apply(state, P0, GameAction::SelectCards { cards: vec![token] }).unwrap();
+
+    assert_commandeered_resolution_drained(state, spell);
+    assert_batch(&result.events, Zone::Battlefield, Zone::Graveyard, &pool);
+    // CR 701.8a + CR 111.7: destruction sends both creatures to the
+    // graveyard, where the token ceases to exist.
+    assert_eq!(state.objects[&instigator].zone, Zone::Graveyard);
+    assert!(!state.objects.contains_key(&token));
 }

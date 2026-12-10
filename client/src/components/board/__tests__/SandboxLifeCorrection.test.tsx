@@ -203,41 +203,37 @@ describe("SandboxLifeCorrection", () => {
     }
   });
 
-  it("starts and cleans up overlay and measurement listeners with eligibility", async () => {
+  it("starts and cleans up overlay observation and slot following with eligibility", async () => {
     const harness = makeHarness();
     act(() => useGameStore.setState({ gameState: null }));
     const observerSpy = vi.spyOn(MutationObserver.prototype, "observe");
     const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
-    const addListenerSpy = vi.spyOn(window, "addEventListener");
-    const removeListenerSpy = vi.spyOn(window, "removeEventListener");
+    const frameSpy = vi.spyOn(window, "requestAnimationFrame");
+    const cancelSpy = vi.spyOn(window, "cancelAnimationFrame");
 
     try {
       render(<SandboxLifeCorrection />);
       expect(observerSpy).not.toHaveBeenCalled();
-      expect(addListenerSpy.mock.calls.some(([type]) => type === "resize" || type === "scroll")).toBe(false);
+      expect(frameSpy).not.toHaveBeenCalled();
 
       act(() => useGameStore.setState({ gameState: harness.initialState }));
       await waitFor(() => {
         expect(observerSpy).toHaveBeenCalled();
-        expect(addListenerSpy.mock.calls.some(([type]) => type === "resize")).toBe(true);
-        expect(addListenerSpy.mock.calls.some(([type]) => type === "scroll")).toBe(true);
+        expect(frameSpy).toHaveBeenCalled();
       });
 
-      const addedMeasurements = addListenerSpy.mock.calls.filter(([type]) => type === "resize" || type === "scroll");
       act(() => {
         useGameStore.setState({ gameState: { ...harness.initialState, debug_mode: false } });
       });
       await waitFor(() => {
         expect(disconnectSpy).toHaveBeenCalled();
-        expect(removeListenerSpy.mock.calls.filter(([type]) => type === "resize" || type === "scroll")).toEqual(
-          expect.arrayContaining(addedMeasurements),
-        );
+        expect(cancelSpy).toHaveBeenCalled();
       });
     } finally {
       observerSpy.mockRestore();
       disconnectSpy.mockRestore();
-      addListenerSpy.mockRestore();
-      removeListenerSpy.mockRestore();
+      frameSpy.mockRestore();
+      cancelSpy.mockRestore();
     }
   });
 
@@ -297,28 +293,20 @@ describe("SandboxLifeCorrection", () => {
     }
   });
 
-  it("keeps the body portal aligned while the draggable HUD transform moves", async () => {
+  it("keeps the body portal on its slot when the slot moves without resizing", async () => {
     makeHarness();
-    const { container } = render(
-      <div data-flex-zone="playerHud">
-        <SandboxLifeCorrection />
-      </div>,
-    );
+    const { container } = render(<SandboxLifeCorrection />);
     const anchor = container.querySelector<HTMLElement>("[data-sandbox-life-correction-anchor]");
-    const flexWidget = container.querySelector<HTMLElement>('[data-flex-zone="playerHud"]');
     expect(anchor).not.toBeNull();
-    expect(flexWidget).not.toBeNull();
 
     let left = 32;
     vi.spyOn(anchor!, "getBoundingClientRect").mockImplementation(() => positionedRect(left, 64));
     const trigger = screen.getByRole("button", { name: "Life correction" });
-    left = 172;
-    await act(async () => {
-      flexWidget!.setAttribute("style", "transform: translate(140px, 0px)");
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await waitFor(() => expect(trigger.style.left).toBe("32px"));
 
-    expect(trigger.style.left).toBe("172px");
+    // Moved with no event, style change or size change to announce it.
+    left = 172;
+    await waitFor(() => expect(trigger.style.left).toBe("172px"));
     expect(trigger.style.top).toBe("64px");
   });
 

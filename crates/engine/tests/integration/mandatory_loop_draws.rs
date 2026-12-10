@@ -28,8 +28,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState, LoopDecision,
-    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, RandomDraw, StackEntryKind,
-    WaitingFor, YieldScope,
+    LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState, PriorityPassingMode,
+    RandomDraw, StackEntryKind, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -110,6 +110,10 @@ struct Board {
     bears: bool,
     /// P1 has a Mountain on the battlefield and a Lightning Bolt in hand.
     optional: bool,
+    /// A Stifle in P1's hand.
+    p1_stifle: bool,
+    /// P1 selects Auto-pass after the kickoff spell is cast.
+    p1_auto_pass: bool,
     /// Leonin Snarecaster on P0's battlefield.
     snarecaster: Option<May>,
     /// Gibbering Fiend on P0's battlefield and Battletide Alchemist on P1's, whose
@@ -305,6 +309,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
         scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
     }
+    if board.p1_stifle {
+        scenario.add_real_card(P1, "Stifle", Zone::Hand, db);
+    }
     if board.snarecaster.is_some() {
         scenario.add_real_card(P0, "Leonin Snarecaster", Zone::Battlefield, db);
     }
@@ -465,6 +472,16 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         }
         drop(runner.cast(murder).target_object(dragon).commit());
         watched = dragon;
+    }
+    if board.p1_auto_pass {
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+            },
+        )
+        .expect("P1 may set its own mode");
     }
     Some(Built {
         runner,
@@ -745,6 +762,7 @@ fn until_turn_boundary() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: Default::default(),
+            first_pass: Default::default(),
         },
     }
 }
@@ -762,6 +780,8 @@ const PLAIN: Board = Board {
     pick: Pick::First,
     bears: false,
     optional: false,
+    p1_stifle: false,
+    p1_auto_pass: false,
     snarecaster: None,
     fiend: false,
     banisher: None,
@@ -1517,12 +1537,14 @@ fn a_choice_tree_past_the_budget_is_not_offered() {
         banisher: Some(3),
         ..PLAIN
     };
-    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+    // In measured runs a cycle was 11 beats, and each from the second on repeated the same proof
+    // work: 45 beats hold four target choices and three of those cycles.
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 45) else {
         return;
     };
     assert_runs_on(&run, "Pass");
     assert!(
-        run.prompted("TriggerTargetSelection") >= 3,
+        run.prompted("TriggerTargetSelection") >= 4,
         "reach: a target was chosen across cycles"
     );
     assert!(
@@ -1675,6 +1697,56 @@ fn an_opponents_out_legal_only_mid_period_is_offered() {
         );
         if run_off(board, drive, 60).is_none() {
             return;
+        }
+    }
+}
+
+/// CR 117.3d + CR 732.5: P1 holds Stifle with an untapped Island, so the loop holds an out
+/// whether or not P1 stands on Auto-pass. On Auto-pass the engine passes P1's windows and P0 is
+/// still offered a draw without end; on Standard P1 holds those windows.
+#[test]
+fn an_auto_pass_opponent_holding_stifle_is_passed_through_the_loop() {
+    for p1_auto_pass in [true, false] {
+        let board = Board {
+            p1_stifle: true,
+            p1_auto_pass,
+            p1_cards: &["Island"],
+            ..PLAIN
+        };
+        let leg = format!("p1_auto_pass={p1_auto_pass}");
+        let (mut p1_frames, mut castable) = (0, false);
+        let Some(run) = run_observed(
+            board,
+            LoopDetectionMode::Interactive,
+            Drive::Pass,
+            80,
+            |state| {
+                if matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1) {
+                    p1_frames += 1;
+                    castable |= legal_actions(state).iter().any(|action| {
+                        matches!(action, GameAction::CastSpell { object_id, .. }
+                            if state.objects[object_id].name == "Stifle")
+                    });
+                }
+            },
+        ) else {
+            return;
+        };
+        assert_out_offer(&run, &leg);
+        if p1_auto_pass {
+            assert_eq!(p1_frames, 0, "{leg}: P1 is never left a window");
+            assert!(run.entries >= 1, "{leg}: reach: the Dragon re-entered");
+            let state = run.state();
+            assert!(
+                state.players[1]
+                    .hand
+                    .iter()
+                    .any(|id| state.objects[id].name == "Stifle"),
+                "{leg}: Stifle is still in P1's hand"
+            );
+        } else {
+            assert!(p1_frames >= 1, "{leg}: reach: P1 held priority");
+            assert!(castable, "{leg}: reach: P1 could cast Stifle");
         }
     }
 }
@@ -1907,59 +1979,72 @@ const SNUFFERS_BESIDE_A_TOKEN: Board = Board {
 /// keeps the loop from being drawn until the token dies and ceases to exist, after which the loop
 /// recurs exactly and is drawn; Mazirek's +1/+1 counters on P1's creatures, at each sacrifice
 /// Animate Dead makes, annihilate Grief Tyrant's -1/-1 counters, and the loop is drawn only once
-/// that annihilation has run its course.
-#[test]
-fn counter_growth_toward_a_state_based_action_is_not_a_draw() {
+/// that annihilation has run its course. One test per drive of `EVERY_DRIVE`.
+fn counter_growth_is_not_drawn_early_on(drive: Drive) {
+    // A drive added to `EVERY_DRIVE` needs its own test below.
+    const _: () = assert!(EVERY_DRIVE.len() == 3);
     let annihilating = Board {
         p1_cards: &["Mazirek, Kraul Death Priest", "Grief Tyrant"],
         ..PLAIN
     };
-    for drive in EVERY_DRIVE {
-        let mut shrunk_to = 0;
-        let Some(shrunk) = run_observed(
-            SNUFFERS_BESIDE_A_TOKEN,
-            LoopDetectionMode::Interactive,
-            drive,
-            120,
-            |state| most_counters(&mut shrunk_to, state, "Token", CounterType::Minus1Minus1),
-        ) else {
-            return;
-        };
-        assert_eq!(shrunk.terminal, Terminal::GameOver(None), "{drive:?}");
-        assert!(
-            shrunk.on_battlefield("Token").is_empty(),
-            "{drive:?}: drawn while the token was shrinking"
-        );
-        assert!(
-            shrunk_to >= 3,
-            "{drive:?}: reach: the token held {shrunk_to} -1/-1 counters"
-        );
-        assert_eq!(
-            shrunk.prompted("OrderTriggers"),
-            1,
-            "{drive:?}: reach: the order was asked once and then saved"
-        );
+    let mut shrunk_to = 0;
+    let Some(shrunk) = run_observed(
+        SNUFFERS_BESIDE_A_TOKEN,
+        LoopDetectionMode::Interactive,
+        drive,
+        120,
+        |state| most_counters(&mut shrunk_to, state, "Token", CounterType::Minus1Minus1),
+    ) else {
+        return;
+    };
+    assert_eq!(shrunk.terminal, Terminal::GameOver(None), "{drive:?}");
+    assert!(
+        shrunk.on_battlefield("Token").is_empty(),
+        "{drive:?}: drawn while the token was shrinking"
+    );
+    assert!(
+        shrunk_to >= 3,
+        "{drive:?}: reach: the token held {shrunk_to} -1/-1 counters"
+    );
+    assert_eq!(
+        shrunk.prompted("OrderTriggers"),
+        1,
+        "{drive:?}: reach: the order was asked once and then saved"
+    );
 
-        let Some(annihilated) = run(annihilating, LoopDetectionMode::Interactive, drive, 120)
-        else {
-            return;
-        };
-        assert_eq!(annihilated.terminal, Terminal::GameOver(None), "{drive:?}");
-        assert!(
-            annihilated.counters_on("Grief Tyrant", CounterType::Minus1Minus1) <= 1,
-            "{drive:?}: declared before the annihilation ran its course"
-        );
-        assert!(
-            annihilated.counters_on("Mazirek, Kraul Death Priest", CounterType::Plus1Plus1) >= 1,
-            "{drive:?}: reach: Mazirek grew"
-        );
+    let Some(annihilated) = run(annihilating, LoopDetectionMode::Interactive, drive, 120) else {
+        return;
+    };
+    assert_eq!(annihilated.terminal, Terminal::GameOver(None), "{drive:?}");
+    assert!(
+        annihilated.counters_on("Grief Tyrant", CounterType::Minus1Minus1) <= 1,
+        "{drive:?}: declared before the annihilation ran its course"
+    );
+    assert!(
+        annihilated.counters_on("Mazirek, Kraul Death Priest", CounterType::Plus1Plus1) >= 1,
+        "{drive:?}: reach: Mazirek grew"
+    );
 
-        for board in [SNUFFERS_BESIDE_A_TOKEN, annihilating] {
-            if run_off(board, drive, 60).is_none() {
-                return;
-            }
+    for board in [SNUFFERS_BESIDE_A_TOKEN, annihilating] {
+        if run_off(board, drive, 60).is_none() {
+            return;
         }
     }
+}
+
+#[test]
+fn counter_growth_toward_a_state_based_action_is_not_a_draw_passing() {
+    counter_growth_is_not_drawn_early_on(Drive::Pass);
+}
+
+#[test]
+fn counter_growth_toward_a_state_based_action_is_not_a_draw_until_turn_boundary() {
+    counter_growth_is_not_drawn_early_on(Drive::UntilTurnBoundary);
+}
+
+#[test]
+fn counter_growth_toward_a_state_based_action_is_not_a_draw_until_stack_empty() {
+    counter_growth_is_not_drawn_early_on(Drive::UntilStackEmpty);
 }
 
 /// CR 704.5g + CR 111.7: Chaos Maw deals 3 damage to P1's 4/12 token each cycle, so the loop is
@@ -3858,40 +3943,54 @@ fn assert_counted_take_performs(offered: &GameState, leg: &str) {
 
 /// CR 732.2b + CR 732.2c: on the Lightning Bolt board, beside P0's Soul Warden with its trigger
 /// ordered first or not, and over Wood Elves' shuffle, a counted take performs on every drive.
+/// One test per board.
+fn a_counted_take_performs_on_every_drive(board: Board) {
+    for drive in EVERY_DRIVE {
+        let leg = format!(
+            "warden={:?} first={:?} wood_elves={:?} {drive:?}",
+            board.soul_warden, board.first, board.wood_elves
+        );
+        let Some(offered) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
+            return;
+        };
+        assert_out_offer(&offered, &leg);
+        assert_counted_take_performs(offered.state(), &leg);
+    }
+}
+
+const BOLT_AND_WARDEN: Board = Board {
+    optional: true,
+    soul_warden: Some(P0),
+    ..PLAIN
+};
+
 #[test]
 fn a_without_end_offer_the_drain_delimits_takes_every_count() {
-    let warden = Board {
+    a_counted_take_performs_on_every_drive(Board {
         optional: true,
-        soul_warden: Some(P0),
         ..PLAIN
-    };
-    for board in [
-        Board {
-            optional: true,
-            ..PLAIN
-        },
-        warden,
-        Board {
-            first: Some("Soul Warden"),
-            ..warden
-        },
-        Board {
-            p1_cards: P1_SHORTENER,
-            ..WOOD_ELVES
-        },
-    ] {
-        for drive in EVERY_DRIVE {
-            let leg = format!(
-                "warden={:?} first={:?} wood_elves={:?} {drive:?}",
-                board.soul_warden, board.first, board.wood_elves
-            );
-            let Some(offered) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
-                return;
-            };
-            assert_out_offer(&offered, &leg);
-            assert_counted_take_performs(offered.state(), &leg);
-        }
-    }
+    });
+}
+
+#[test]
+fn a_without_end_offer_beside_soul_warden_takes_every_count() {
+    a_counted_take_performs_on_every_drive(BOLT_AND_WARDEN);
+}
+
+#[test]
+fn a_without_end_offer_with_soul_warden_ordered_first_takes_every_count() {
+    a_counted_take_performs_on_every_drive(Board {
+        first: Some("Soul Warden"),
+        ..BOLT_AND_WARDEN
+    });
+}
+
+#[test]
+fn a_without_end_offer_over_wood_elves_shuffle_takes_every_count() {
+    a_counted_take_performs_on_every_drive(Board {
+        p1_cards: P1_SHORTENER,
+        ..WOOD_ELVES
+    });
 }
 
 /// CR 732.2a: a declined offer hands P0 priority; P1 may then use its out, after which the loop
@@ -4379,14 +4478,26 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_7_and_8() {
     a_coin_flip_no_player_can_stop_is_drawn_on(7..=8);
 }
 
+// One test per seed for 9 to 12: seeds 9 and 12 run long enough that a pair hit CI's 240 s limit
+// (see their override in .config/nextest.toml).
 #[test]
-fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_9_and_10() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(9..=10);
+fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_9() {
+    a_coin_flip_no_player_can_stop_is_drawn_on(9..=9);
 }
 
 #[test]
-fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_11_and_12() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(11..=12);
+fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_10() {
+    a_coin_flip_no_player_can_stop_is_drawn_on(10..=10);
+}
+
+#[test]
+fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
+    a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
+}
+
+#[test]
+fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_12() {
+    a_coin_flip_no_player_can_stop_is_drawn_on(12..=12);
 }
 
 /// CR 706.1 + CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll

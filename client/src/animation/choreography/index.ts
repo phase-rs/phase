@@ -3,11 +3,14 @@
 // on an event itself; it calls `presentEffect`, which offers the event to the
 // card VFX layer first and otherwise runs the event's Classic choreography.
 
+import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
+import { showsDamageNumber } from "../lifePop.ts";
+import { stepLandings } from "../stepLandings.ts";
 import { presentCardsRevealed } from "./cardsRevealed.ts";
 import { presentDamageDealt } from "./damageDealt.ts";
 import { presentDestruction } from "./destruction.ts";
@@ -35,7 +38,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   CardsRevealed: presentCardsRevealed,
 };
 
-function presentClassicEffect(effect: StepEffect, context: ChoreographyContext): void {
+function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {
   CHOREOGRAPHIES[effect.event.type]?.(effect, context);
 }
 
@@ -52,10 +55,14 @@ function stepEventsOf(stepEffects: readonly StepEffect[]): AnimationEvent[] {
  *  each effect is shown exactly once. */
 export function presentEffect(effect: StepEffect, context: ChoreographyContext): void {
   const { event } = effect;
+  const landings = stepLandings(context.stepEffects);
   const offeredAtMs = performance.now();
-  const classic = () =>
-    presentClassicEffect(effect, { ...context, elapsedMs: performance.now() - offeredAtMs });
-  const spec = context.cardVfx.available
+  const classic = () => {
+    if (context.presentationLifetime?.aborted) return;
+    if (event.type === "DamageDealt" && !landings.isPending(effect)) return;
+    presentClassicEffect(effect, { ...context, landings, elapsedMs: performance.now() - offeredAtMs });
+  };
+  const specFor = ({ event }: StepEffect) => context.cardVfx.available
     ? cardVfxSpecFor(event, {
         pre: useGameStore.getState().gameState,
         post: useAnimationStore.getState().animationNewState,
@@ -65,14 +72,39 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
         stepEvents: stepEventsOf(context.stepEffects),
       })
     : null;
-  const onImpact =
-    event.type === "DamageDealt"
-      ? () => context.classic.landDamageHit(
-          context.classic.damageTargetPosition(event.data.target),
+  // A pair is one exchange, regardless of which presenter takes its lead hit.
+  // Never launch a second flight or guess when the first one will land.
+  const lead = event.type === "DamageDealt"
+    ? landings.pairLead(effect, (hit) => specFor(hit) !== null)
+    : undefined;
+  const onImpact = event.type === "DamageDealt"
+    ? landings.registerHit(effect, () => {
+        const position = context.classic.damageTargetPosition(event.data.target);
+        if (lead) {
+          // The exchange shakes once, with its lead.
+          audioManager.playSfx("DamageDealt");
+          context.classic.spawnFloat(position, -event.data.amount, "#ef4444");
+          return;
+        }
+        context.classic.landDamageHit(
+          position,
           event.data.amount,
           "Player" in event.data.target,
-        )
-      : undefined;
-  if (spec) context.cardVfx.present(spec, classic, onImpact);
-  else classic();
+          showsDamageNumber(context.stepEffects, event.data.target),
+          landings.exchangeAmount(effect),
+        );
+      })
+    : undefined;
+  if (lead && onImpact) {
+    landings.whenHit(lead, onImpact);
+    return;
+  }
+  const spec = specFor(effect);
+  // Every damage presenter reports through the same once-only landing.
+  if (!spec) classic();
+  else context.cardVfx.present(
+    spec.kind === "damage" ? { ...spec, awaited: () => landings.isPending(effect) } : spec,
+    classic,
+    onImpact,
+  );
 }

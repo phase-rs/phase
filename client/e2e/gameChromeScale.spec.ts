@@ -29,7 +29,9 @@ const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Arti
 // opponent controls only its Forest. "commanders": each opponent has only its
 // commander, Isamaru, Hound of Konda, in the command zone. "planeswalker": each
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
-type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
+// "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
+// so its two bears group, drawn staggered.
+type ReviewScene = "stack" | "stack-creature" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "planeswalker";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -66,15 +68,18 @@ function boardState(seats: 2 | 4 = 4, withBattle = false, scene?: ReviewScene, a
         ...(scene && seat === 0 ? { tapped: true, counters: { Stun: 1 } } : {}),
         ...(scene === "combat" && seat === 1 ? { tapped: true } : {}),
       })),
+    ...(scene === "pair" ? opponents.map((seat) => boardObject("grizzly bears", 170 + seat, seat, "Battlefield", {
+      entered_battlefield_turn: 0,
+    })) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
-      ...(scene === "tapped" ? { tapped: true } : {}),
+      ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
       attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
     }))),
     ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
       boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
         attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
       }))),
-    ...((scene === "tapped" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
+    ...((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
         attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
@@ -887,7 +892,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (settledAuraCount > 1) await land.click();
+      // Expand without a pointer click: while the fit is still settling, a
+      // pointer click retries with forced scroll alignments, which scroll the
+      // table's own overflow-hidden box before this test reads its origin.
+      if (settledAuraCount > 1) await land.dispatchEvent("click");
       await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
       await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
       const support = area.locator('[data-permanent-card="121"]');
@@ -1400,6 +1408,56 @@ test("4-seat split: a first-run hint over an opponent's veiled creature yields o
   await expect(hint).toHaveCount(1);
 });
 
+test("4-seat split: a first-run hint shows over an opponent's staggered pair of veiled creatures, its count button clear, and yields once one is revealed", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "pair", layout: "split" });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator("[data-rail-nudge]");
+  const area = page.getByTestId("player-area-3");
+  // Seat 3's two Grizzly Bears, grouped and drawn staggered: both faces
+  // positioned over the group, which the spacer under them sizes.
+  const faces = [104, 173].map((id) => area.locator(`[data-permanent-card="${id}"]`));
+  // `has` is matched inside each candidate, so its locators must not start from the area.
+  const group = area.locator("[data-board-surface]")
+    .filter({ has: page.locator('[data-permanent-card="104"]') })
+    .filter({ has: page.locator('[data-permanent-card="173"]') })
+    .last();
+  const count = group.getByRole("button", { name: "Expand Grizzly Bears group" });
+  await expect(hint).toHaveCount(1);
+  for (const face of faces) await expect(face).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toHaveCount(1);
+  const hintBox = (await hint.boundingBox())!;
+  const groupBox = (await group.boundingBox())!;
+  const centre = { x: groupBox.x + groupBox.width / 2, y: groupBox.y + groupBox.height / 2 };
+  expect(centre.x).toBeGreaterThan(hintBox.x + 8);
+  expect(centre.x).toBeLessThan(hintBox.x + hintBox.width - 8);
+  expect(hintBox.y).toBeGreaterThan(groupBox.y + groupBox.height + 40);
+
+  // Both faces veiled as a flight veils them. Drag up until the shown hint
+  // covers the group's centre: nothing painted is there, so it stays.
+  for (const face of faces) {
+    await face.evaluate((element) => {
+      (element as HTMLElement).style.visibility = "hidden";
+    });
+  }
+  await dragRail(page, centre.y - 20 - hintBox.y);
+  await expect(hint).toHaveCount(1);
+  expect(new Set(await railHintCountsOverFrames(page)), "the hint stays over the veiled pair").toEqual(new Set([1]));
+  const over = (await hint.boundingBox())!;
+  const countBox = (await count.boundingBox())!;
+  expect(over.y, "premise: the shown hint covers the group's centre").toBeLessThan(centre.y);
+  expect(over.y + over.height).toBeGreaterThan(centre.y);
+  expect(over.y, "premise: the count button is clear of the hint").toBeGreaterThan(countBox.y + countBox.height);
+
+  // The top face is revealed where it was: the hint yields.
+  await faces[1].evaluate((element) => {
+    (element as HTMLElement).style.visibility = "";
+  });
+  await expect(hint).toHaveCount(0);
+  expect(new Set(await railHintCountsOverFrames(page)), "the yielded hint stays hidden").toEqual(new Set([0]));
+});
+
 test("4-seat split, collapsed lands: a first-run hint yields over an opponent's lands summary, which stays tappable, and returns with room", async ({ page }) => {
   // Each opponent controls only a Forest, and lands are collapsed: seat 3's
   // middle row holds its lands summary button and no permanent card.
@@ -1623,6 +1681,44 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
+// On a touch tablet every pass control is at least a 44px target in both axes.
+test.describe("touch tablet", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }, { width: 768, height: 1024 }]) {
+    // "tapped" is a board with an empty stack.
+    for (const scene of ["stack-creature", "tapped"] as const) {
+      const window = scene === "tapped" ? "empty-stack" : "spell";
+      test(`${viewport.width}x${viewport.height}: the ${window} window's pass controls are 44px targets`, async ({ page }) => {
+        await page.setViewportSize(viewport);
+        await loadBoard(page, { seats: 4, scene, layout: "split" });
+        const controls = page.locator("[data-action-button-panel] button");
+        await expect(controls).toHaveCount(scene === "tapped" ? 2 : 3);
+        for (const box of await controls.evaluateAll((buttons) => buttons.map((button) => {
+          const { width, height } = button.getBoundingClientRect();
+          return { width, height };
+        }))) {
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.height).toBeGreaterThanOrEqual(44);
+        }
+      });
+    }
+  }
+});
+
+// A system font wider than the one this runs with (DejaVu Sans) wrapped "Pass
+// turn" and made the spell window's corner taller than the empty-stack one, so
+// the corner moved when the stack emptied. The extra letter spacing stands in
+// for that font.
+test("a wider font keeps the spell window's three pass controls on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split" });
+  const controls = page.locator("[data-action-button-panel] button");
+  await expect(controls).toHaveCount(3);
+  await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
+  const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(heights).toEqual([36, 36, 36]);
+});
+
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
   // The hint's footprint at this size, from a board where it shows (the same
@@ -1747,18 +1843,17 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
 });
 
 // A narrow-rail board against a wide-rail one that is wider (700 x 740, then
-// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 850): the
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 885): the
 // hint's footprint follows the viewport's height as well as its width. At each
 // pair the wide hint's column is clear of the opponent's creatures, so one park
 // position meets all three conditions below. The room depends on how the wide
-// hint wraps, so on the font: measured 80 px and 63.9 px with Noto Sans, 60 px
-// and 45.9 px with DejaVu Sans (the hosted runner's), where the wide hint is
-// 20 px taller. At 900 x 800 DejaVu Sans leaves 3.8 px. At 760 x 740 the wide
-// column takes in a creature the narrow one does not, and no park position
-// exists.
+// hint wraps, so on the font: with Noto Sans it measures 50 px and 45 px, and
+// DejaVu Sans (the hosted runner's), whose wide hint is taller, leaves less. At
+// 760 x 740 the wide column takes in a creature the narrow one does not, and no
+// park position exists.
 const orientationCases = [
   { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
-  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 850 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 885 } },
 ] as const;
 for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
   // The rail keeps one Customize Layout offset across viewport sizes. Where
@@ -2184,7 +2279,9 @@ test.describe("compact opponent scroll-region input", () => {
       const x = Math.round(band.x + 6);
       const start = Math.round(band.y + band.height - 4);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
-      for (let step = 1; step <= 15; step++) {
+      // 85px: the browser keeps the first 15px as touch slop, and the pan alone
+      // must reveal the card, since the fling after it depends on frame timing.
+      for (let step = 1; step <= 17; step++) {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 5 }] });
         await page.waitForTimeout(16);
       }
