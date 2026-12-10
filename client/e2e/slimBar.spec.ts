@@ -945,18 +945,69 @@ for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2
 }
 
 // The wash that shows who the table waits on starts at the true bottom of the
-// screen, under the hand and the bar, not at the board's edge.
+// screen, under the hand and the bar, in every bottom-side tone: the box ends at
+// the screen's edge and the paint reaches it (an ancestor's clip can cut a box
+// that sits where it should).
+const BOTTOM_TONES = ["emerald", "amber", "rose"] as const;
 for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
-  test(`the table wash starts at the bottom of the screen at ${width}x${height}`, async ({ page }) => {
-    await load(page, width, height, "closed");
-    await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
-    await page.waitForTimeout(600);
-    const wash = (await page.locator('.state-light[data-state-lit="true"]').boundingBox())!;
-    const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-    expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
-    expect(wash.y).toBeLessThan(board.y + board.height);
-  });
+  for (const tone of BOTTOM_TONES) {
+    test(`the ${tone} table wash starts at the bottom of the screen at ${width}x${height}`, async ({ page }) => {
+      await load(page, width, height, "closed");
+      await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
+      // Light the tone under test on the bottom side, and no other.
+      await page.evaluate((lit) => {
+        for (const wash of document.querySelectorAll<HTMLElement>(".state-light")) {
+          const on = wash.dataset.stateTone === lit;
+          wash.style.transition = "none";
+          wash.dataset.stateLit = on ? "true" : "false";
+          if (on) wash.dataset.stateSide = "bottom";
+        }
+      }, tone);
+      await page.waitForTimeout(600);
+      const wash = (await page.locator(`.state-light[data-state-tone="${tone}"]`).boundingBox())!;
+      const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+      expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
+      expect(wash.y).toBeLessThan(board.y + board.height);
+      // Paint: a strip at the very bottom of the screen, clear of the hand and the
+      // bar, differs with the wash and without it.
+      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 10, width: width * 0.1, height: 8 } });
+      const lit = await strip();
+      await page.addStyleTag({ content: ".state-light { display: none !important }" });
+      expect((await strip()).equals(lit)).toBe(false);
+    });
+  }
 }
+
+// Reset in Customize Layout moves the board rows back without resizing the board
+// row, so the wash has to measure again: it must still reach the screen's edge.
+test("the table wash still reaches the bottom of the screen after Customize Layout is reset", async ({ page }) => {
+  await load(page, 1920, 1080, "closed");
+  const wash = page.locator('.state-light[data-state-lit="true"]');
+  await expect(wash).toHaveCount(1);
+  const gap = async () => { const box = (await wash.boundingBox())!; return Math.abs(box.y + box.height - 1080); };
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Control+Shift+L");
+  const drag = async (side: "top" | "bottom", dy: number) => {
+    const handle = page.locator(`[data-flex-splitter="${side}"]`);
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + dy, { steps: 6 });
+    await page.mouse.up();
+  };
+  const battlefield = page.locator('[data-flex-zone="battlefield"]');
+  const home = (await battlefield.boundingBox())!;
+  await drag("top", 30);
+  await drag("bottom", 30);
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeGreaterThan(5);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Reset layout", exact: true }).click();
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(500);
+  expect(await gap()).toBeLessThanOrEqual(1);
+});
 
 // The bar's width follows the chrome scale like the rest of the chrome: 800px
 // times `--screen-scale`, and it gives way only to the slot it sits in.

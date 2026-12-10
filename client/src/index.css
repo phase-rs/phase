@@ -1262,15 +1262,16 @@ select.select-dark option {
 
 /* The wash that lights the local seat starts at the true bottom of the screen,
    not at the board's edge: `--wash-below` is the room between the board row
-   and the screen's bottom, published by the page. The fade reaches as far up
-   as it did, plus that room. */
+   and the screen's bottom, published by the page. Every bottom-side tone puts
+   its gradient origin on that edge and reaches as far up as it did, plus that
+   room: 50% of the board row for amber and rose, 58% for emerald. */
 .state-light[data-state-side="bottom"] {
-  bottom: calc(-8% - var(--wash-below, 0px));
-  height: calc(58% + var(--wash-below, 0px));
+  bottom: calc(0px - var(--wash-below, 0px));
+  height: calc(50% + var(--wash-below, 0px));
 }
 
 .state-light[data-state-tone="emerald"][data-state-side="bottom"] {
-  bottom: calc(0px - var(--wash-below, 0px));
+  height: calc(58% + var(--wash-below, 0px));
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {
