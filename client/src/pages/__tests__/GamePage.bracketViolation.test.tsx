@@ -298,6 +298,14 @@ vi.mock("../../components/board/GameBoard", () => ({
   },
 }));
 
+// The slim bar mounts the local HUD under GamePage itself (it used to ride
+// inside the board, which is mocked above). The HUD has its own tests; this
+// file is about the page's modals and wiring, so it gets a marker, not the
+// store-heavy plate.
+vi.mock("../../components/hud/PlayerHud", () => ({
+  PlayerHud: () => <div data-testid="player-hud-stub" />,
+}));
+
 vi.mock("../../components/hand/PlayerHand", () => ({
   PlayerHand: ({ interactionDisabled = false }: { interactionDisabled?: boolean }) => (
     <div
@@ -1505,11 +1513,26 @@ class FakeWebSocketAdapter extends WebSocketAdapter {
   }
 }
 
-describe("GamePage — the priority control mount", () => {
-  it("mounts the one priority control for a seated player", () => {
+describe("GamePage — priority mode chips", () => {
+  it("keeps inline mode buttons and the separate Manual toggle out of the normal desktop action rail", () => {
     renderGamePage("/game/test-game-123?mode=ai");
+    const column = screen.getByTestId("action-column");
+    expect(column.querySelector('button[aria-pressed]')).toBeNull();
+    expect(column.querySelector('[data-testid="bar-mode-chip"]')).toBeNull();
+  });
 
-    expect(screen.getByTestId("priority-control")).toBeInTheDocument();
+  it("puts the two chips above the pass button in a short desktop window", () => {
+    const height = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 450 });
+    try {
+      renderGamePage("/game/test-game-123?mode=ai");
+      const chip = screen.getByTestId("bar-mode-chip");
+      expect(screen.getByTestId("action-column")).toContainElement(chip);
+      expect(screen.getByRole("button", { name: "Manual" })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    }
   });
 
   it("withholds it from a spectator, who has no priority to pass", () => {
@@ -1520,7 +1543,8 @@ describe("GamePage — the priority control mount", () => {
       // Reach guard: the page itself rendered (the spectator branch of the
       // action rail), so the missing control is the gate, not an empty page.
       expect(capturedGameMenuProps).toBeDefined();
-      expect(screen.queryByTestId("priority-control")).toBeNull();
+      expect(screen.queryByTestId("bar-mode-chip")).toBeNull();
+      expect(screen.queryByTestId("bar-manual")).toBeNull();
 
       // The F shortcut is the control's other way in: a spectator pressing it
       // must not replace the mode saved for the next game they join.

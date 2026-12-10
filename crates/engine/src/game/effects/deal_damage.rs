@@ -1133,8 +1133,14 @@ pub(crate) fn apply_damage_after_replacement(
                 }
             } else {
                 // CR 120.3a: Damage to a player causes life loss.
-                if super::life::apply_damage_life_loss(state, *player_id, actual_amount, events)
-                    .is_err()
+                if super::life::apply_damage_life_loss(
+                    state,
+                    *player_id,
+                    ctx.source_id,
+                    actual_amount,
+                    events,
+                )
+                .is_err()
                 {
                     // CR 616.1: the loss paused — co-applicable life-loss
                     // replacements, or the Horde damage→mill redirect parking a

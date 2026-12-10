@@ -5552,7 +5552,8 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
-                } if *player_id == PlayerId(1) => Some((*amount, new_total.0)),
+                    ..
+                } if *player_id == PlayerId(1) => Some((*amount, new_total.total())),
                 _ => None,
             })
             .collect();

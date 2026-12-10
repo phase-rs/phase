@@ -40,6 +40,7 @@ import {
 } from "./handInsertionSlot.ts";
 import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useRestingHover } from "../../hooks/useRestingHover.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
@@ -53,6 +54,7 @@ import {
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
 import { MobileHeldHandCard } from "./MobileHeldHandCard.tsx";
 import { StormCopyBadge } from "./StormCopyBadge.tsx";
+import { GAME_Z } from "../../constants/ui.ts";
 
 // Stable empty lookup so an undefined `objects` (pre-game) never busts the
 // organizer's filter memo with a fresh `{}` each render.
@@ -79,11 +81,27 @@ const DROP_ARROW_PX = 28;
 // stays on the gap center for any fan tilt.
 const ARROW_TIP_FRAC = 20 / 24;
 
-interface PlayerHandProps {
-  interactionDisabled?: boolean;
+/** A lifted slim-hand card leaves space behind it down to the bar. The card
+ *  keeps that space as its own, or a pointer resting low on it would be left on
+ *  nothing: the card would drop, be hovered again and bob. Never into the bar. */
+function hoverSkirtPx(card: Element, lift: number) {
+  const box = card.getBoundingClientRect();
+  const bar = document.querySelector("[data-player-bar-layout]")?.getBoundingClientRect();
+  if (!bar) return 0;
+  // Half of the hover's 8% growth reaches below the lifted card.
+  const liftedBottom = box.bottom - lift + box.height * 0.04;
+  return Math.max(0, (bar.top - liftedBottom) / 1.08);
 }
 
-export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
+interface PlayerHandProps {
+  interactionDisabled?: boolean;
+  /** The desktop slim bar is docked under this hand: resting cards run on
+   *  behind it, and hover/selection lift a card in front of it. Off everywhere
+   *  else. */
+  slimBar?: boolean;
+}
+
+export function PlayerHand({ interactionDisabled = false, slimBar = false }: PlayerHandProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   const handContainerRef = useRef<HTMLDivElement | null>(null);
@@ -582,7 +600,9 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
   const exileCount = exileCards.length;
   const totalFanCards = exileCount + handSize + graveyardCards.length + companionCount;
   const verticalMetrics = handFanVerticalMetrics(isCompactHeight);
-  const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale);
+  const fanSections = [exileCount, handSize, graveyardCards.length, companionCount]
+    .filter((count) => count > 0).length;
+  const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale, fanSections);
 
   return (
     <>
@@ -591,11 +611,16 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
       data-player-hand
       className={`relative flex items-end justify-center overflow-visible px-4 py-1 ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
-      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none" : ""}`}
+      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none" : slimBar ? "pointer-events-auto" : ""}`}
       style={{
-        perspective: "800px",
-        ...playerHandFanSizingStyle(totalFanCards),
-        zIndex: draggingCardId != null || expanded ? 40 : undefined,
+        // With the slim bar the container must not be a stacking context: a
+        // `perspective` (or a z-index) here would trap every card's layer below
+        // the docked bar, and a hovered or carried card could never be drawn in
+        // front of it. An expanded hand instead lifts each resting card into
+        // `GAME_Z.handLifted`'s band (above the battlefield row, below the bar).
+        perspective: slimBar ? undefined : "800px",
+        ...playerHandFanSizingStyle(totalFanCards, fanSections),
+        zIndex: slimBar ? undefined : (draggingCardId != null || expanded ? 40 : undefined),
       }}
       {...handScrubHandlers}
       onClick={handleContainerClick}
@@ -648,8 +673,11 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
           so pointer-move updates never re-render these memoized cards — do not
           lift the hovered slot into React state. */}
       <motion.div
-        className="flex items-end justify-center"
-        animate={{ y: expanded ? -50 : 0 }}
+        data-hand-lift=""
+        // With the slim bar the lift moves `top`: a transform would trap every
+        // card's layer, a carried one included, under the docked bar.
+        className={`flex items-end justify-center ${slimBar ? "relative" : ""}`}
+        animate={slimBar ? { top: expanded ? -50 : 0, y: 0 } : { top: 0, y: expanded ? -50 : 0 }}
         transition={{ duration: 0.25 }}
       >
         <AnimatePresence>
@@ -679,6 +707,8 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
                 theme={ZONE_THEME.exile}
                 hasPriority={hasPriority}
                 isSelected={selectedCardId === obj.id}
+                slimBar={slimBar}
+                expanded={expanded}
                 onPlay={playCard}
                 onDragStart={previewManaPayment}
                 onDragStop={handleDragStop}
@@ -718,6 +748,8 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
               isPlayable={isPlayable}
               showPlayableGlow={priorityPauseLit}
               isSelected={selectedCardId === obj.id}
+                slimBar={slimBar}
+                expanded={expanded}
               hasPriority={hasPriority}
               isMobile={isMobile}
               stormCopyCount={prospectiveStormCounts[String(obj.id)]}
@@ -757,6 +789,8 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
                 theme={ZONE_THEME.graveyard}
                 hasPriority={hasPriority}
                 isSelected={selectedCardId === obj.id}
+                slimBar={slimBar}
+                expanded={expanded}
                 onPlay={playCard}
                 onDragStart={previewManaPayment}
                 onDragStop={handleDragStop}
@@ -796,9 +830,9 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
       {!isMobile && (
         <motion.div
           aria-hidden
-          // Above the dragged card (whileDrag z-9999), which shares this
-          // container's stacking context, so the drop arrow is never occluded.
-          className="pointer-events-none absolute left-0 top-0 z-[10000]"
+          // Above the dragged card (whileDrag z-9999, or `GAME_Z.handDrag` under
+          // the slim bar), so the drop arrow is never occluded.
+          className={`pointer-events-none absolute left-0 top-0 ${slimBar ? "" : "z-[10000]"}`}
           // Pivot the tilt around the arrow's TIP (chevron point, ARROW_TIP_FRAC
           // down the box), not its center. framer-motion manages the transform,
           // so the pivot must be set via originX/originY (a `transformOrigin`
@@ -806,6 +840,7 @@ export function PlayerHand({ interactionDisabled = false }: PlayerHandProps) {
           // sideways off the gap; pinning the tip keeps it on the gap-center for
           // any fan angle while the body leans with the fan.
           style={{
+            ...(slimBar ? { zIndex: GAME_Z.handDrag + 1 } : {}),
             x: arrowX,
             y: arrowY,
             rotate: arrowRotate,
@@ -878,6 +913,8 @@ interface HandCardProps {
   isPlayable: boolean;
   showPlayableGlow: boolean;
   isSelected: boolean;
+  slimBar: boolean;
+  expanded: boolean;
   isDragging: boolean;
   hasPriority: boolean;
   isMobile: boolean;
@@ -914,6 +951,8 @@ const HandCard = memo(function HandCard({
   isPlayable,
   showPlayableGlow,
   isSelected,
+  slimBar,
+  expanded,
   isDragging,
   hasPriority,
   isMobile,
@@ -1004,6 +1043,32 @@ const HandCard = memo(function HandCard({
   // `fanGeometry` (sized by hand + wing count) so the hand stays continuous with
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
+  // With the slim bar the card's own layer decides what the bar hides: resting
+  // cards stay below it (clamped under `GAME_Z.slimBar` whatever the hand size),
+  // and hovering, selecting or carrying lifts this card above it. An expanded
+  // hand raises the resting cards into `GAME_Z.handLifted`'s band, because the
+  // container deliberately takes no layer of its own. `-arcOffset` cancels the
+  // fan's downward arc and 28/36 clear the bar plus the hover scale, so an
+  // active card paints whole. Below `lg` there is no bar and the old hover lift
+  // and stacking are untouched.
+  const restingZ = (position: number) => slimBar
+    ? (expanded
+        ? Math.min(GAME_Z.handLifted + position, GAME_Z.slimBar - 1)
+        : Math.min(position, GAME_Z.slimBar - 1))
+    : position;
+  const dragZ = slimBar ? GAME_Z.handDrag : 9999;
+  // Over the slim bar the hand lies between the board and the bar, so a pointer
+  // on its way there crosses the cards: one lifts and previews only when the
+  // pointer slows or stops on it.
+  const [skirt, setSkirt] = useState(0);
+  const hover = useRestingHover((card) => {
+    if (!slimBar) return;
+    const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
+    setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
+    onMouseEnter(objectId);
+  });
+  const lifted = slimBar && hover.resting;
+
   return (
     <motion.div
       // On mobile the card takes taps only to pass them to the hand surface (which
@@ -1016,14 +1081,16 @@ const HandCard = memo(function HandCard({
       initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
       animate={{
         opacity: 1,
-        y: restingY + arcOffset,
+        y: lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset,
+        scale: lifted ? 1.08 : 1,
         rotate: rotation,
       }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={isMobile ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
+      whileHover={isMobile || slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
+      whileDrag={{ scale: 1.05, zIndex: dragZ }}
       transition={{
-        delay: index * 0.03,
+        // The deal-in stagger must not hold back a card the pointer has visited.
+        delay: slimBar && hover.visited.current ? 0 : index * 0.03,
         duration: 0.25,
         layout: { duration: 0.15, delay: 0 },
       }}
@@ -1063,7 +1130,10 @@ const HandCard = memo(function HandCard({
         e.stopPropagation();
         onDoubleClick(objectId);
       }}
-      onMouseEnter={isMobile ? undefined : () => onMouseEnter(objectId)}
+      onMouseEnter={isMobile ? undefined : () => {
+        // A mouse or pen over the slim hand waits for `hover` to see it rest.
+        if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+      }}
       onMouseLeave={isMobile ? undefined : onMouseLeave}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
@@ -1077,11 +1147,33 @@ const HandCard = memo(function HandCard({
         // Selected card sits above every non-selected hand card. Offset by
         // handSize (not a fixed 20) so it still wins in a Commander-sized hand
         // whose plain indices can exceed 20.
-        zIndex: isDragging ? 9999 : isSelected ? handSize + 20 : index,
+        zIndex: isDragging
+          ? dragZ
+          : isSelected || lifted
+            ? (slimBar ? GAME_Z.handActive : handSize + 20)
+            : restingZ(index),
         visibility: flightHidden ? "hidden" : undefined,
       }}
-      {...(isMobile ? {} : longPressHandlers)}
+      {...(isMobile ? {} : {
+        ...longPressHandlers,
+        onPointerEnter: hover.handlers.onPointerEnter,
+        onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
+          longPressHandlers.onPointerDown(event);
+          hover.handlers.onPointerDown();
+        },
+        onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
+          longPressHandlers.onPointerMove(event);
+          hover.handlers.onPointerMove(event);
+        },
+        onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => {
+          longPressHandlers.onPointerLeave(event);
+          hover.handlers.onPointerLeave();
+        },
+      })}
     >
+      {lifted && skirt > 0 && (
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+      )}
       <motion.div
         className={`relative rounded-lg ${glowClass} ${isSelected && !choosing ? "ring-2 ring-cyan-400" : ""}`}
         style={{ x: displaceX }}
@@ -1147,6 +1239,8 @@ interface ZoneFanCardProps {
   theme: ZoneTheme;
   hasPriority: boolean;
   isSelected: boolean;
+  slimBar: boolean;
+  expanded: boolean;
   onPlay: (objectId: number) => void;
   onDragStart: (objectId: number) => void;
   onDragStop: () => void;
@@ -1181,6 +1275,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
   theme,
   hasPriority,
   isSelected,
+  slimBar,
+  expanded,
   onPlay,
   onDragStart,
   onDragStop,
@@ -1205,6 +1301,25 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // Suppress dragSnapToOrigin only when the flick actually cast the card, so a
   // short/sideways drag springs back into the wing instead of flying off.
   const playedRef = useRef(false);
+  // Same slim-bar layering as the hand's own cards: resting wings stay under
+  // the bar, a hovered, selected or carried one rises above it.
+  const restingZ = slimBar
+    ? (expanded
+        ? Math.min(GAME_Z.handLifted + zIndex, GAME_Z.slimBar - 1)
+        : Math.min(zIndex, GAME_Z.slimBar - 1))
+    : zIndex;
+  const dragZ = slimBar ? GAME_Z.handDrag : 9999;
+  // Over the slim bar the hand lies between the board and the bar, so a pointer
+  // on its way there crosses the cards: one lifts and previews only when the
+  // pointer slows or stops on it.
+  const [skirt, setSkirt] = useState(0);
+  const hover = useRestingHover((card) => {
+    if (!slimBar) return;
+    const from = isSelected ? -arcOffset - 28 : restingY + arcOffset;
+    setSkirt(hoverSkirtPx(card, from - (-arcOffset - 36)));
+    onMouseEnter(objectId);
+  });
+  const lifted = slimBar && hover.resting;
 
   return (
     <motion.div
@@ -1220,10 +1335,15 @@ const ZoneFanCard = memo(function ZoneFanCard({
       data-card-hover
       layout
       initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: restingY + arcOffset, rotate: rotation }}
+      animate={{
+        opacity: 1,
+        y: lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset,
+        scale: lifted ? 1.08 : 1,
+        rotate: rotation,
+      }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={{ y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
+      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
+      whileDrag={{ scale: 1.05, zIndex: dragZ }}
       transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
       drag
       dragConstraints={false}
@@ -1254,14 +1374,33 @@ const ZoneFanCard = memo(function ZoneFanCard({
         e.stopPropagation();
         onDoubleClick(objectId);
       }}
-      onMouseEnter={() => onMouseEnter(objectId)}
+      onMouseEnter={() => {
+        // A mouse or pen over the slim hand waits for `hover` to see it rest.
+        if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+      }}
       onMouseLeave={onMouseLeave}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
-      style={{ marginLeft, zIndex, visibility: flightHidden ? "hidden" : undefined }}
+      style={{ marginLeft, zIndex: lifted ? GAME_Z.handActive : restingZ, visibility: flightHidden ? "hidden" : undefined }}
       {...longPressHandlers}
+      onPointerEnter={hover.handlers.onPointerEnter}
+      onPointerDown={(event) => {
+        longPressHandlers.onPointerDown(event);
+        hover.handlers.onPointerDown();
+      }}
+      onPointerMove={(event) => {
+        longPressHandlers.onPointerMove(event);
+        hover.handlers.onPointerMove(event);
+      }}
+      onPointerLeave={(event) => {
+        longPressHandlers.onPointerLeave(event);
+        hover.handlers.onPointerLeave();
+      }}
     >
+      {lifted && skirt > 0 && (
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+      )}
       <div
-        className={`relative overflow-hidden rounded-lg border ${theme.cardBorder} ${
+        className={`relative overflow-hidden rounded-lg ${
           isSelected ? "ring-2 ring-cyan-400" : ""
         }`}
       >
@@ -1275,8 +1414,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
           unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
-        {/* Per-zone translucent wash marking "castable from elsewhere". */}
-        <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
+        {/* Per-zone translucent wash marking "castable from elsewhere". It draws
+            the zone's border over the face, so the card keeps a hand card's
+            width, which is what the row's width budget counts. */}
+        <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
       </div>
       {/* Per-zone castable glow ring (sibling of the clipped image so it isn't cropped). */}
       <div className={`pointer-events-none absolute inset-0 rounded-lg ${choosing ? "" : theme.ring}`} />

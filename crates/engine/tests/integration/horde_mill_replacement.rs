@@ -170,7 +170,7 @@ fn horde_redirect_mill_doubles_under_bruvac() {
     );
 
     let mut events = Vec::new();
-    let lost = apply_damage_life_loss(&mut state, HORDE, 3, &mut events)
+    let lost = apply_damage_life_loss(&mut state, HORDE, ObjectId(100), 3, &mut events)
         .expect("no competing replacement — the redirect must settle");
 
     // The settle still reports the loss amount as milled (the standing
@@ -226,7 +226,7 @@ fn horde_redirect_basic_mill_pause_propagates_as_deferred() {
     let library_before = state.players[HORDE.0 as usize].library.len();
 
     let mut events = Vec::new();
-    let result = apply_damage_life_loss(&mut state, HORDE, 3, &mut events);
+    let result = apply_damage_life_loss(&mut state, HORDE, ObjectId(100), 3, &mut events);
 
     // DISCRIMINATOR: the pause must reach the caller as a deferral.
     assert_eq!(
@@ -372,7 +372,7 @@ fn horde_redirect_advanced_mill_pause_defers_then_phases_out_on_resume() {
 
     let mut runner = GameRunner::from_state(state);
     let mut events = Vec::new();
-    let result = apply_damage_life_loss(runner.state_mut(), HORDE, 3, &mut events);
+    let result = apply_damage_life_loss(runner.state_mut(), HORDE, ObjectId(100), 3, &mut events);
 
     // The pause propagates through the advanced branch too.
     assert_eq!(
