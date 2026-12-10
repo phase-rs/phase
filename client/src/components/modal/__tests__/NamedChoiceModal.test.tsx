@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
@@ -11,8 +11,37 @@ import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 
 const dispatchMock = vi.fn();
 
+// Alphabetical, as card-names.json is. Eleven names that merely contain
+// "dragon" sort ahead of the names that start with it — more than the search
+// shows at once.
+const { CONTAINS_DRAGON_BEFORE_PREFIX, CARD_NAMES } = vi.hoisted(() => {
+  const containsDragon = [
+    "Ancient Brass Dragon",
+    "Ancient Copper Dragon",
+    "Ancient Gold Dragon",
+    "Ancient Silver Dragon",
+    "Archwing Dragon",
+    "Avaricious Dragon",
+    "Balefire Dragon",
+    "Bogardan Dragonheart",
+    "Broodmate Dragon",
+    "Clockwork Dragon",
+    "Covetous Dragon",
+  ];
+  return {
+    CONTAINS_DRAGON_BEFORE_PREFIX: containsDragon,
+    CARD_NAMES: [
+      ...containsDragon,
+      "Dragonlord Atarka",
+      "Dragonlord Ojutai",
+      "Grizzly Bears",
+      "Runeclaw Bear",
+    ],
+  };
+});
+
 vi.mock("../../../services/cardNames.ts", () => ({
-  getCardNames: () => Promise.resolve(["Grizzly Bears", "Runeclaw Bear"]),
+  getCardNames: () => Promise.resolve(CARD_NAMES),
 }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -204,6 +233,23 @@ describe("NamedChoiceModal", () => {
       type: "ChooseOption",
       data: { choice: "Black Lotus" },
     });
+  });
+
+  // The open card-name prompt ranks suggestions from the loaded catalog.
+  it("lists names that start with the query ahead of names that only contain it", async () => {
+    render(<NamedChoiceModal data={{ player: 0, choice_type: "CardName", options: [] }} />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "dragon" } });
+
+    // Read text content: the highlighted match splits each accessible name.
+    const results = () => screen.getAllByRole("button")
+      .map((button) => button.textContent)
+      .filter((label) => label !== "Confirm");
+    await waitFor(() => expect(results()).toEqual([
+      "Dragonlord Atarka",
+      "Dragonlord Ojutai",
+      ...CONTAINS_DRAGON_BEFORE_PREFIX.slice(0, 8),
+    ]));
   });
 
   it("does not fade in every option in a searchable long list", () => {
