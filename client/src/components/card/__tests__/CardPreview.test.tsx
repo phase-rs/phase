@@ -17,6 +17,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
     isRotated: false,
     isFlip: false,
   })),
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
 }));
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
@@ -795,6 +796,50 @@ describe("CardPreview activate labels", () => {
     // Pre-fix the two raw labels differ => 2 rows, one showing `~`.
     expect(screen.getAllByText(/Activate/)).toHaveLength(1);
     expect(container.textContent).not.toContain("~");
+  });
+});
+
+describe("CardPreview card back sleeve", () => {
+  // A face-down permanent previews as its owner's sleeve. The lookup is by
+  // object id, so it must follow the game the preview was opened in and stop
+  // once a different game has reused the id.
+  const sleeve = { type: "Pattern", pattern: "Orbit", color: "#336699" } as const;
+
+  function sleevedState() {
+    const object = battlefieldObject({ face_down: true, name: "Pithing Needle" });
+    const state = gameStateWithObject(object);
+    state.players[0] = { ...state.players[0], sleeve };
+    state.card_back_seats = { [object.id]: 0 };
+    return { object, state };
+  }
+
+  it("shows the owner's sleeve on a face-down permanent's preview", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {} });
+
+    render(<CardPreview cardName="Pithing Needle" objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    expect(screen.getAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"))).toBe(true);
+  });
+
+  it("does not look the sleeve up in a game that replaced the one the preview belongs to", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
+    const hasSleeve = () => screen.queryAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"));
+
+    render(
+      <CardPreview cardName="Pithing Needle" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    expect(hasSleeve()).toBe(true);
+
+    // A new game reuses the id for a card whose seat has a different sleeve.
+    const replacement = sleevedState();
+    replacement.state.players[0] = { ...replacement.state.players[0], sleeve: { type: "Pattern", pattern: "Waves", color: "#cc3333" } };
+    act(() => {
+      useGameStore.setState({ gameState: replacement.state, gameSessionGeneration: 6 });
+    });
+
+    expect(hasSleeve()).toBe(false);
   });
 });
 
