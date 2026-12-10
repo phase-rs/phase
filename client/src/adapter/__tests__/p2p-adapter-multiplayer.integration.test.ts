@@ -1696,7 +1696,8 @@ it.each([
   "expires without a pod visit", "expires after an on-time proof without a pod visit",
   "shows departure received by the game route during lazy loading",
   "shows departure received during the blocked room read",
-  "shows departure received before the game route reconnect ACK",
+  "shows departure received before the game route reconnect ACK for a closed room",
+  "returns home on departure before the game route reconnect ACK for an open room",
   "shows departure received by the destination after responder expiry",
   "shows retryable recovery when the host departs inside the route gap",
   "retires an initially revoked destination seat",
@@ -1705,6 +1706,7 @@ it.each([
   "shows completed standings from the reconnect ACK and answers the opponent",
   "settles an opponent concession before the open room runtime installs",
   "clears the departed room after acknowledged standings exit",
+  "clears the departed room when host departure acknowledges standings exit",
   "keeps the recovered pod while its lazy route loads past responder expiry",
   "refuses the recovered seat after its original coordinator grace expires",
   "answers the opponent after abandoning the lazy pod route before expiry",
@@ -1766,7 +1768,9 @@ it.each([
     const proofWindow = connection.RECONNECT_DIAL_TIMEOUT_MS;
     const proofMargin = proofWindow / 3;
     const hostLeftBeforeEntry = scenario === "shows departure received by the game route during lazy loading";
-    const hostLeftBeforeAck = scenario === "shows departure received before the game route reconnect ACK";
+    const hostLeftWithOpenRoom = scenario === "returns home on departure before the game route reconnect ACK for an open room";
+    const hostLeftBeforeAck = hostLeftWithOpenRoom
+      || scenario === "shows departure received before the game route reconnect ACK for a closed room";
     const hostLeftDuringRead = scenario === "shows departure received during the blocked room read";
     const hostLeftAfterExpiry = scenario === "shows departure received by the destination after responder expiry";
     const departsInGap = scenario === "shows retryable recovery when the host departs inside the route gap";
@@ -1774,7 +1778,8 @@ it.each([
     const establishedRevoked = scenario === "retires an established destination seat after revocation";
     const retriesAfterExpiry = scenario === "redials after an established NoReconnectWindow refusal";
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
-    const leavesStandings = scenario === "clears the departed room after acknowledged standings exit";
+    const departureAcknowledgesLeave = scenario === "clears the departed room when host departure acknowledges standings exit";
+    const leavesStandings = departureAcknowledgesLeave || scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
     const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
     const returnsFromHome = scenario === "keeps the recovered pod when Back returns directly from Home";
@@ -1810,11 +1815,11 @@ it.each([
       if (!token) throw new Error("Expected the opponent's retained game token");
       first.host.close();
       firstGuest.dispose();
-      if (concedesBeforeInstall) host.dispose();
+      if (concedesBeforeInstall || hostLeftWithOpenRoom) host.dispose();
       else await host.terminateGame();
       const saved = await gamePersistence.loadP2PHostSessionStrict(gameId);
       if (!saved?.draftRoom) throw new Error("Expected the room's recovery deadline");
-      expect(saved.draftRoom.closed === true).toBe(!concedesBeforeInstall);
+      expect(saved.draftRoom.closed === true).toBe(!concedesBeforeInstall && !hostLeftWithOpenRoom);
       const { recoverUntil } = saved.draftRoom;
       const coordinatorDeadline = recoverUntil + 2 * proofWindow;
 
@@ -1849,7 +1854,8 @@ it.each([
       });
       const destinationConnection = {
         conn: Object.assign(destinationLink, { peer: peer.id }) as unknown as TransportConnection,
-        peer, closeConn: () => destinationLink.close(), destroyPeer: destroyDestination,
+        peer: leavesStandings ? { ...peer, destroy: destroyDestination } : peer,
+        closeConn: () => destinationLink.close(), destroyPeer: destroyDestination,
       };
       if (!departsInGap && !abandonsBeforeExpiry && !graceExpiredBeforeEntry) {
         dial.mockResolvedValueOnce(destinationConnection);
@@ -1929,12 +1935,15 @@ it.each([
         expect(destroyPod).not.toHaveBeenCalled();
         expect(useMultiplayerDraftStore.getState()).toMatchObject({ phase: "connecting", seatIndex: null });
         await sendHostLeft(podLink);
-        await vi.waitFor(() => expect(page!.getByText("Host left the draft")).toBeInTheDocument());
-        expect(page.getByRole("button", { name: "Browser Back" })).toHaveAttribute("data-pathname", "/draft-pod");
+        unblockRead?.();
+        await vi.waitFor(() => expect(page!.getByRole("button", { name: "Browser Back" })).toHaveAttribute(
+          "data-pathname", hostLeftWithOpenRoom ? "/" : "/draft-pod",
+        ));
+        if (hostLeftWithOpenRoom) expect(page.queryByText("Host left the draft")).not.toBeInTheDocument();
+        else expect(page.getByText("Host left the draft")).toBeInTheDocument();
         expect(destroyPod).toHaveBeenCalledOnce();
         expect(dial).toHaveBeenCalledOnce();
         expect(openMatch).not.toHaveBeenCalled();
-        expect(readClosure).not.toHaveBeenCalled();
         return;
       }
       if (!realCoordinator) {
@@ -2312,16 +2321,21 @@ it.each([
         const successorKey = roomTokenKey(successor);
         await p2pSession.saveP2PSessionStrict(successorKey, token);
         try {
-          await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
-            type: "draft_leave_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
-            draftToken: matchHost.draftToken,
-          }));
+          if (departureAcknowledgesLeave) {
+            await sendHostLeft(destinationLink);
+          } else {
+            await destinationLink.simulateData(await draftProtocol.encodeDraftWireMessage({
+              type: "draft_leave_ack", draftProtocolVersion: draftProtocol.DRAFT_PROTOCOL_VERSION,
+              draftToken: matchHost.draftToken,
+            }));
+          }
           await vi.waitFor(() => expect(page?.getByRole("link", { name: "Pod Draft" })).toBeInTheDocument());
           expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toBeNull();
           expect(await loadP2PSession(tokenKey)).toBeNull();
           expect(await draftPersistence.loadDraftRoomLaunch(successor, gameId)).toEqual(hostLaunch);
           expect(await loadP2PSession(successorKey)).not.toBeNull();
           expect(draftPersistence.loadActiveDraftGuest()).toMatchObject({ capabilityId: successor.capabilityId });
+          expect(destroyDestination).toHaveBeenCalledOnce();
         } finally {
           await clearP2PSession(successorKey);
         }

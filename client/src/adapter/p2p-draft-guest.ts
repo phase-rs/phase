@@ -1207,9 +1207,6 @@ export class P2PDraftGuest {
     this.terminated = true;
     await this.revokeRecovery();
     this.dispose();
-    try {
-      this.guestPeer.destroy();
-    } catch { /* best-effort */ }
   }
 
   private resolveLeaveAcknowledgement(session: DraftPeerSession, draftToken?: string): void {

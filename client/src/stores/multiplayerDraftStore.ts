@@ -61,7 +61,7 @@ import { processRemoteUpdate } from "../game/dispatch";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
-import { assertDraftRoomHostBinding, loadDraftRoomHostSessionStrict } from "../services/gamePersistence";
+import { assertDraftRoomHostBinding, hasRetainedDraftRoomClosure, loadDraftRoomHostSessionStrict } from "../services/gamePersistence";
 import { clearP2PSession, loadP2PSessionStrict } from "../services/p2pSession";
 import { loadP2PTerminalResult } from "../services/p2pTerminalResult";
 import { debugLog } from "../game/debugLog";
@@ -843,8 +843,12 @@ export function presentRedirectedHostDeparture(reason: string, signal: AbortSign
 /** Observe the route's guest from its first live coordinator frame. */
 async function captureDraftMatchDeparture(
   signal: AbortSignal,
-  recover: () => Promise<DraftMatchRecoveryOutcome>,
+  recover: (rememberLaunch: (launch: DraftMatchLaunch | null) => void) => Promise<DraftMatchRecoveryOutcome>,
 ): Promise<DraftMatchRecoveryOutcome> {
+  let room: Extract<DraftMatchLaunch, { type: "HumanHost" }> | undefined;
+  const rememberLaunch = (launch: DraftMatchLaunch | null) => {
+    if (launch?.type === "HumanHost" && launch.roomAdmission) room = launch;
+  };
   const visit = crypto.randomUUID();
   const hostLeft: DraftMatchHostDeparture = { status: "hostLeft", destinationVisit: visit };
   let reportDeparture!: () => void;
@@ -854,8 +858,15 @@ async function captureDraftMatchDeparture(
   const destination = { visit, onHostLeft: reportDeparture };
   draftMatchDestinations.set(signal, destination);
   try {
-    const result = await Promise.race([recover(), departure]);
-    if (redirectedHostDeparture?.visit === visit) return hostLeft;
+    const result = await Promise.race([recover(rememberLaunch), departure]);
+    if (redirectedHostDeparture?.visit === visit) {
+      const admission = room?.roomAdmission;
+      const closed = room && admission && (hasRetainedDraftRoomClosure(draftMatchGameId(room), admission.binding.lifetime)
+        || (await loadDraftGameHost(room).catch(() => null))?.draftRoom?.closed);
+      if (closed && !signal.aborted && redirectedHostDeparture?.visit === visit) return hostLeft;
+      if (redirectedHostDeparture?.visit === visit) redirectedHostDeparture = null;
+      return { status: "unavailable" };
+    }
     if (result.status === "closed" && !signal.aborted && draftMatchDestinations.get(signal) === destination
       && installedDraftOwner?.role === "guest" && installedDraftOwner.lifetime.route?.signal === signal) {
       draftMatchDestinations.set(signal, { visit });
@@ -1054,6 +1065,7 @@ const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
  */
 const leftHostAdapters = new WeakMap<DraftPodHostAdapter, string | null>();
 const disposedGuestAdapters = new WeakSet<DraftPodGuestAdapter>();
+const pendingGuestLeaves = new WeakMap<AbortSignal, Promise<void>>();
 /** A native adapter is disposed once: a leave disposes it in its wait and a successor's retire again. */
 const disposedNativeAdapters = new WeakSet<ServerDraftAdapter>();
 const retainedDraftSessionTeardowns = new Map<string, Promise<void>>();
@@ -1658,8 +1670,18 @@ function leaveWait(owner: InstalledDraftOwner | null, preserveRecovery: boolean)
   switch (owner.role) {
     case "host":
       return disposeHostAdapter(owner.adapter, preserveRecovery);
-    case "guest":
-      return installedDraftOwner === owner ? owner.adapter.dispose({ preserveRecovery }) : null;
+    case "guest": {
+      if (installedDraftOwner !== owner) return null;
+      if (preserveRecovery) return owner.adapter.dispose({ preserveRecovery });
+      const lifetime = owner.lifetime.controller.signal;
+      const pending = pendingGuestLeaves.get(lifetime);
+      if (pending) return pending;
+      const leaving = owner.adapter.dispose({ preserveRecovery }).finally(() => {
+        pendingGuestLeaves.delete(lifetime);
+      });
+      pendingGuestLeaves.set(lifetime, leaving);
+      return leaving;
+    }
     case "native":
       if (installedDraftOwner !== owner) return null;
       void disposeNativeAdapter(owner.adapter);
@@ -4159,7 +4181,7 @@ export const useMultiplayerDraftStore = create<
     await get().leave(false);
   },
 
-  recoverDraftMatch: (gameId, signal) => captureDraftMatchDeparture(signal, async () => {
+  recoverDraftMatch: (gameId, signal) => captureDraftMatchDeparture(signal, async (rememberLaunch) => {
     if (!gameId.startsWith("draft-match-") || signal.aborted) return { status: "unavailable" };
     const responder = draftCloseResponders.get(gameId);
     const launch = get().matchPairing;
@@ -4184,13 +4206,17 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    if (activeWorkspaceAdapter() && matchesRoute()) return get().startMatchAttempt(signal);
+    if (activeWorkspaceAdapter() && matchesRoute()) {
+      rememberLaunch(launch);
+      return get().startMatchAttempt(signal);
+    }
     const guest = inspectActiveDraftGuest();
     if (guest.type === "present") {
       const owner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
       if (!owner || !isCurrent()) return { status: "unavailable" };
       const retained = await loadDraftRoomLaunch(owner, gameId);
       if (!isCurrent()) return { status: "unavailable" };
+      rememberLaunch(retained);
       if (retained?.type === "HumanGuest" && !installedDraftOwner) {
         set((state) => ({ ...matchStartState(state, retained), seatIndex: owner.seatIndex }));
         return get().startMatchAttempt(signal, owner);
@@ -4229,7 +4255,9 @@ export const useMultiplayerDraftStore = create<
           throw error;
         }
       }
-      return isCurrent() && !deadline.aborted ? get().startMatchAttempt(signal) : { status: "unavailable" };
+      if (!isCurrent() || deadline.aborted) return { status: "unavailable" };
+      rememberLaunch(get().matchPairing);
+      return get().startMatchAttempt(signal);
     }
     const meta = loadActiveDraftPod();
     if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
@@ -5300,13 +5328,17 @@ function publishGuestRecoveryPointer(
   }
 }
 
-function retireTerminalGuest(owner: InstalledGuestOwner, set: SetFn): void {
+function retireTerminalGuest(
+  owner: InstalledGuestOwner, set: SetFn, outcome: "departure" | "refusal",
+): void {
   if (installedDraftOwner !== owner) return;
   pendingGuestPick?.resolve(terminatedGuestPick);
   pendingGuestPick = null;
   exclusivePickToken = null;
-  retireInstalledDraftOwner();
   set({ pendingPickIntent: null, pickInteractionLocked: false });
+  // Host departures and kicks acknowledge a pending Leave on this session.
+  if (outcome === "departure" && pendingGuestLeaves.has(owner.lifetime.controller.signal)) return;
+  retireInstalledDraftOwner();
   bindTerminalPresentation(set, draftPodVisit ?? owner.lifetime.route?.signal, owner.lifetime.controller.signal);
 }
 
@@ -5413,7 +5445,7 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
     }
     case "kicked":
       set({ phase: "kicked", error: event.reason });
-      retireTerminalGuest(owner, set);
+      retireTerminalGuest(owner, set, "departure");
       break;
     case "hostLeft":
       {
@@ -5425,7 +5457,7 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
         }
       }
       set({ phase: "hostLeft", error: event.reason });
-      retireTerminalGuest(owner, set);
+      retireTerminalGuest(owner, set, "departure");
       break;
     case "error":
       if (pendingGuestPick?.generation === lifecycleGeneration) {
@@ -5439,7 +5471,7 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
       break;
     case "reconnectFailed":
       set({ error: event.failure.message, guestRecoveryFailure: event.failure });
-      if (event.failure.kind !== "retryable") retireTerminalGuest(owner, set);
+      if (event.failure.kind !== "retryable") retireTerminalGuest(owner, set, "refusal");
       break;
     case "bo3SideboardPrompt":
       useMultiplayerDraftStore.getState().handleBetweenGamesPrompt(event);
