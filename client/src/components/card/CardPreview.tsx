@@ -334,6 +334,36 @@ function useRetainedWhileStale<T>(live: T, current: boolean): T {
   return current ? live : retained.current;
 }
 
+/**
+ * Everything a preview reads from the live game besides its own object, read in one place.
+ * A preview that outlives the game it was opened in must keep ALL of these from that game
+ * together, so a restore can never set one game's price, counters or combat next to another's
+ * power and toughness. Add any new game-store read for the preview HERE, not in a child.
+ */
+function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: ManaCost | undefined) {
+  const objectId = obj?.id;
+  const key = objectId == null ? undefined : String(objectId);
+  return {
+    spellCost: useGameStore((s) => (key == null ? undefined : s.spellCosts[key])),
+    backFaceCost: useBackFaceSpellCost(objectId, printedBackFaceCost),
+    legalActionsByObject: useGameStore((s) => s.legalActionsByObject),
+    attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
+    objects: useGameStore((s) => s.gameState?.objects),
+    transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    counterDisplay: useCounterDisplay(objectId ?? -1),
+    attacker: useGameStore((s) =>
+      objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
+    ),
+    attackTarget: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
+    ),
+    gameId: useGameStore((s) => s.gameId),
+    gameMode: useGameStore((s) => s.gameMode),
+  };
+}
+
+type PreviewGameReads = ReturnType<typeof useLivePreviewGameReads>;
+
 function CardPreviewInner({
   cardName,
   objectId,
@@ -391,8 +421,11 @@ function CardPreviewInner({
   // builder) has no zone and a possibly-stale `gameMode`, `gameId == null` means
   // no game at all, and spectators don't report — building no context in these
   // cases keeps both the event and the button's wrapper elements out entirely.
-  const gameId = useGameStore((s) => s.gameId);
-  const gameMode = useGameStore((s) => s.gameMode);
+  const gameReads = useRetainedWhileStale(
+    useLivePreviewGameReads(obj, obj?.back_face?.mana_cost),
+    inObjectsGame,
+  );
+  const { gameId, gameMode } = gameReads;
 
   // Auto-derive back face name from " // " separator when not explicitly provided
   // (e.g., deck builder passes "Delver of Secrets // Insectile Aberration" as cardName)
@@ -1058,7 +1091,7 @@ function CardPreviewInner({
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview}
             obj={obj}
-            inObjectsGame={inObjectsGame}
+            gameReads={gameReads}
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
@@ -1336,7 +1369,7 @@ function CardImagePreview({
   showFooter,
   compactDesktop,
   obj,
-  inObjectsGame,
+  gameReads,
   showOtherFace,
   otherFaceCost,
   art,
@@ -1352,8 +1385,8 @@ function CardImagePreview({
   showFooter?: boolean;
   compactDesktop?: boolean;
   obj: GameObject | null;
-  /** False once the game the preview opened in was replaced: costs then stay as last shown. */
-  inObjectsGame: boolean;
+  /** The game reads, kept with the preview's own object once its game was replaced. */
+  gameReads: PreviewGameReads;
   showOtherFace?: boolean;
   otherFaceCost?: ManaCost | null;
   art: CardPreviewArt;
@@ -1406,23 +1439,11 @@ function CardImagePreview({
   // cost only applies to the active face, so for the back face we use its printed
   // mana cost (e.g. The Prismatic Bridge's {W}{U}{B}{R}{G} instead of Esika's
   // {1}{G}{G}). See cardImageLookup / back_face wiring.
-  // While the zoom closes after the game was replaced, these keep what it last showed
-  // for the card it was opened for, never the new game's cost for the same id.
-  const effectiveCost = useRetainedWhileStale(
-    useGameStore((s) => obj ? s.spellCosts[String(obj.id)] : undefined),
-    inObjectsGame,
-  );
-  // CR 709.3 + CR 712.11b: the other castable spell face's live cost, when
-  // the engine published one; only the cast-cost badge shows it, never the
-  // Ctrl "other face" view, which already IS that face.
-  const backFaceCost = useRetainedWhileStale(
-    useBackFaceSpellCost(obj?.id, obj?.back_face?.mana_cost),
-    inObjectsGame,
-  );
-  const legalActionsByObject = useRetainedWhileStale(
-    useGameStore((s) => s.legalActionsByObject),
-    inObjectsGame,
-  );
+  // CR 709.3 + CR 712.11b: `backFaceCost` is the other castable spell face's live cost, when
+  // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
+  // view, which already IS that face. All of these come from `gameReads`, which holds the
+  // game the preview opened in.
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1523,6 +1544,7 @@ function CardImagePreview({
           obj={obj}
           altAvailable={altAvailable}
           activateLabels={activateLabels}
+          gameReads={gameReads}
         />
       )}
       {showFooter && backFaceHint && (
@@ -1733,10 +1755,12 @@ function CardInfoPanel({
   obj,
   altAvailable,
   activateLabels,
+  gameReads,
 }: {
   obj: GameObject;
   altAvailable: boolean;
   activateLabels: ActivateLabel[];
+  gameReads: PreviewGameReads;
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
@@ -1750,28 +1774,19 @@ function CardInfoPanel({
   // characteristic. The engine writes these refs into `state.attribution`
   // during layer application; the FE only dereferences. See
   // `viewmodel/attribution.ts` for the resolution logic.
-  const attribution = useGameStore((s) => s.gameState?.attribution?.[String(obj.id)]);
-  const objects = useGameStore((s) => s.gameState?.objects);
-  const transientContinuousEffects = useGameStore(
-    (s) => s.gameState?.transient_continuous_effects,
-  );
+  const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
   // a row silently drops in one of them. The loyalty TOTAL is already partitioned out by the
   // engine; this site renders no loyalty badge, so it takes the pills alone.
-  const counterDisplay = useCounterDisplay(obj.id);
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
   const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
-  const attacker = useGameStore((s) =>
-    s.gameState?.combat?.attackers.find((a) => a.object_id === obj.id),
-  );
-  // CR 506.4c: the engine's current target of this creature's attack; absent once that relation
-  // has ended, while the creature is still attacking.
-  const attackTarget = useGameStore((s) => s.gameState?.derived?.attack_targets?.[String(obj.id)]);
+  // CR 506.4c: `attackTarget` is the engine's current target of this creature's attack; absent
+  // once that relation has ended, while the creature is still attacking.
   const myId = usePlayerId();
   // `usePlayerId()` answers seat 0 in spectate mode, so the second-person arms are gated on
   // `useSpectatorMode()`: a spectator reads the third-person copy, never "you".

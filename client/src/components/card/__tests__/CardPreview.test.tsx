@@ -843,6 +843,91 @@ describe("CardPreview card back sleeve", () => {
   });
 });
 
+// A preview that outlives its game (a restore replaces the game while the preview fades out)
+// must keep every field it shows from that game: no field may switch to the replacement game's
+// value for the same object id, whichever panel it is in. One row per field the battlefield
+// preview reads from the game; each row changes only that field in the replacement.
+describe("CardPreview keeps every displayed field through a restore", () => {
+  const ID = 409;
+  const ATTACK = { type: "Player", data: 1 } as const;
+  const combat = {
+    attackers: [{ object_id: ID, defending_player: 1, attack_target: ATTACK }],
+    blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+    pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+    damage_step_index: null, pending_damage: [], regular_damage_done: false,
+  };
+  const ability = {
+    description: "{4}: Put a +1/+1 counter on ~.",
+    effects: [], targets: [], cost: { type: "Tap" }, timing: "AnyTime", kind: "Activated",
+  } as const;
+
+  type Position = {
+    objects: GameObject[];
+    pills: ObjectCounterDisplay["pills"];
+    attacking: boolean;
+    actions: number[];
+  };
+  const old: Position = {
+    objects: [
+      battlefieldObject({
+        id: ID, name: "Walking Ballista", power: 5, toughness: 6, abilities: [ability],
+        blocked_abilities: [{ ability_index: 0, sources: [201], type: "CantBeActivated" }],
+      }),
+      battlefieldObject({ id: 201, name: "Pithing Needle" }),
+    ],
+    pills: [{ counter: "+1/+1", count: 1 }],
+    attacking: true,
+    actions: [0],
+  };
+
+  function open(position: Position) {
+    useGameStore.setState({
+      gameState: buildGameState({
+        objects: buildObjectMap(...position.objects),
+        battlefield: position.objects.map((o) => o.id),
+        combat: position.attacking ? combat : null,
+        derived: {
+          counter_display: { [ID]: { pills: position.pills } },
+          attack_targets: position.attacking ? { [ID]: ATTACK } : {},
+        },
+      }),
+      legalActionsByObject: {
+        [String(ID)]: position.actions.map((ability_index) => ({
+          type: "ActivateAbility" as const,
+          data: { source_id: ID, ability_index },
+        })),
+      },
+      spellCosts: {},
+      gameSessionGeneration: 5,
+    });
+  }
+
+  const rows: { field: string; kept: RegExp; replacement: Partial<Position> }[] = [
+    { field: "power and toughness", kept: /5\/6/, replacement: { objects: [battlefieldObject({ id: ID, name: "Walking Ballista", power: 7, toughness: 8, abilities: [ability], blocked_abilities: old.objects[0].blocked_abilities }), old.objects[1]] } },
+    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { pills: [{ counter: "+1/+1", count: 2 }] } },
+    { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
+    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
+    { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
+  ];
+
+  it.each(rows)("$field", ({ kept, replacement }) => {
+    open(old);
+    const { container } = render(
+      <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    // Reach guard: the row shows before the restore, so keeping it below is not vacuous.
+    expect(container.textContent).toMatch(kept);
+    const before = container.textContent;
+
+    act(() => {
+      open({ ...old, ...replacement });
+      useGameStore.setState({ gameSessionGeneration: 6 });
+    });
+
+    expect(container.textContent).toBe(before);
+  });
+});
+
 describe("CardPreview nameless permanent", () => {
   // CR 709.5: a permanent with a shared type line doesn't have the name of a
   // half it hasn't unlocked, and CR 709.5d gives a copy of a Room neither
