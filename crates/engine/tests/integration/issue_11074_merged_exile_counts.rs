@@ -361,7 +361,7 @@ fn abdel_adrian_exiling_a_merged_permanent_creates_one_soldier() {
             panic!("Abdel Adrian's enters trigger must park on its exile choice, got {other:?}")
         }
     };
-    // CR 730.2b: the mutated pile is one permanent; only its survivor is offered.
+    // CR 730.2b: The merged pile is one permanent. Select its survivor.
     assert!(
         offered.contains(&grizzly),
         "the choice offers the merged permanent's survivor: {offered:?}"
