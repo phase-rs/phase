@@ -3095,6 +3095,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     cleanup,
                     repetition_growth.clone(),
                     takes,
+                    &events[first_from..second_from],
                 ) {
                     // A declared order the offer cannot state leaves the record's offer standing.
                     Err(_) if run > 0 => continue,

@@ -7885,6 +7885,7 @@ pub(crate) fn replay_bounded_offer(
         Vec<(PlayerId, i64)>,
     ),
     measured: crate::analysis::resource::MeasuredTakes,
+    period_events: &[GameEvent],
 ) -> Result<Option<super::period_confirm::BoundedOfferParts>, OfferRefusal> {
     let (growth, seat_life_charge_growth) = growth;
     let (seat_takes, zero_lifetimes) = measured;
@@ -7899,7 +7900,7 @@ pub(crate) fn replay_bounded_offer(
         forced_aims: Vec::new(),
         seat_life_charge: Vec::new(),
         cleanup,
-        instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current),
+        instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current, Some(period_events)),
         growth,
         seat_life_charge_growth,
         seat_takes,

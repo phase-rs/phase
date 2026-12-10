@@ -27,6 +27,7 @@ use crate::types::ability::{
     AbilityDefinition, AbilityUseTally, ActivationRestriction, CastingPermission,
     DamageModification, QuantityRef, TargetRef,
 };
+use crate::types::events::GameEvent;
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
@@ -382,6 +383,13 @@ pub struct ResourceVector {
     /// **State-readable** (absolute library size at snapshot time).
     #[serde(with = "map_key_pairs")]
     pub library_delta: BTreeMap<PlayerId, i64>,
+
+    /// CR 121.1 + CR 704.5b: per-seat draws from the shared library pile.
+    /// Only populated for shared-library formats (Dandân); empty for normal libraries.
+    /// **Event-fed** — populated from replay events during `PeriodicDelta` construction,
+    /// left empty by `snapshot`.
+    #[serde(default, with = "map_key_pairs")]
+    pub library_draws: BTreeMap<PlayerId, i64>,
 
     /// CR 122.1 + CR 704.5c / CR 704.6b: poison counters keyed by VICTIM `PlayerId` (its
     /// configured threshold ⇒ that player loses). Per-victim so a multiplayer poison ∞
@@ -1737,19 +1745,29 @@ impl PeriodicDelta {
         // Each non-life axis crosses where `first_rate_crossing` says, over its own headroom.
         // CR 701.17a + CR 121.1 + CR 704.5b: milling an empty library loses nothing, so the
         // library crosses only on a draw; each repetition mills first, so the draw that finds it
-        // empty comes in the repetition the whole per-repetition loss exhausts it.
-        let mills = self
-            .instructed_mills
-            .as_ref()
-            .and_then(|mills| mills.get(&p.id))
-            .map_or(0, |mill| mill.per_repetition);
-        let library_rate = |at: &PeriodicDelta| {
-            let library_loss = -at.delta.library_delta.get(&p.id).copied().unwrap_or(0);
-            if library_loss - mills > 0 {
-                library_loss
-            } else {
-                0
-            }
+        // empty comes in the repetition the whole per-repetition draw exhausts it.
+        let is_shared_library = state.shared_zone_holder(Zone::Library).is_some();
+        let library_rate: Box<dyn Fn(&PeriodicDelta) -> i64> = if is_shared_library {
+            // Shared library (Dandân format override): the crossing is driven by this seat's
+            // draws per repetition. Mills deplete the pile but don't cause a loss.
+            // The per-repetition draw count is in `library_draws` (event-fed from replay).
+            Box::new(|at: &PeriodicDelta| at.delta.library_draws.get(&p.id).copied().unwrap_or(0))
+        } else {
+            // Normal library: crosses on draws; mills deplete the library but don't cause a loss.
+            // The draw portion is total library loss minus mills.
+            let mills = self
+                .instructed_mills
+                .as_ref()
+                .and_then(|mills| mills.get(&p.id))
+                .map_or(0, |mill| mill.per_repetition);
+            Box::new(move |at: &PeriodicDelta| {
+                let library_loss = -at.delta.library_delta.get(&p.id).copied().unwrap_or(0);
+                if library_loss - mills > 0 {
+                    library_loss
+                } else {
+                    0
+                }
+            })
         };
         let poison = crate::game::players::LossPool::poison(state, p.id).and_then(|pool| {
             self.first_rate_crossing(pool.to_threshold - 1, horizon, |at| {
@@ -2551,15 +2569,19 @@ impl ResourceVector {
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
-            // CR 401: per-player library size (or draw count for shared libraries).
-            let library_delta = if state.shared_zone_holder(Zone::Library).is_some() {
-                // Shared library (CR 400.1): record negative draw count per player.
-                // The delta between snapshots gives the per-period draws, which is the
-                // per-player library drain rate. Only the drawing player loses per CR 704.5b.
-                -(state
-                    .cards_drawn_this_turn
-                    .get(&player.id)
-                    .map_or(0, |v| v.len()) as i64)
+            // CR 401: per-player library size. For shared libraries (Dandân format override),
+            // record the shared pile size on the holder seat; other seats get no entry.
+            // The delta between snapshots gives the total pile depletion (draws + mills),
+            // which persists across turn boundaries. Per-seat draw attribution is tracked
+            // separately in `library_draws` (event-fed, populated during PeriodicDelta construction).
+            let library_delta = if let Some(holder) = state.shared_zone_holder(Zone::Library) {
+                if player.id == holder {
+                    // Shared library: record pile size on the holder seat.
+                    state.library_of(player.id).len() as i64
+                } else {
+                    // Non-holder seats: no entry (treated as 0 in delta).
+                    continue;
+                }
             } else {
                 // Normal library: record library size.
                 state.library_of(player.id).len() as i64
@@ -2628,6 +2650,7 @@ impl ResourceVector {
             life: map_delta(&before.life, &after.life),
             damage_dealt: map_delta(&before.damage_dealt, &after.damage_dealt),
             library_delta: map_delta(&before.library_delta, &after.library_delta),
+            library_draws: map_delta(&before.library_draws, &after.library_draws),
             poison: map_delta(&before.poison, &after.poison),
             energy: map_delta(&before.energy, &after.energy),
             tokens_created: after.tokens_created - before.tokens_created,
@@ -2675,6 +2698,7 @@ impl ResourceVector {
             life: sum(&self.life, &step.life, times),
             damage_dealt: sum(&self.damage_dealt, &step.damage_dealt, times),
             library_delta: sum(&self.library_delta, &step.library_delta, times),
+            library_draws: sum(&self.library_draws, &step.library_draws, times),
             poison: sum(&self.poison, &step.poison, times),
             energy: sum(&self.energy, &step.energy, times),
             tokens_created: self
@@ -3311,17 +3335,39 @@ impl ResourceVector {
         let poison = crate::game::players::LossPool::poison(state, p.id).map_or((0, 0), |pool| {
             (pool.to_threshold - 1, pool.moved_by(&self.poison))
         });
-        Self::narrowed_repetitions([
-            life,
-            // CR 704.5c / CR 704.6b: the poison-loss rule the SBA applies to this seat.
-            poison,
-            // CR 104.3c + CR 121.4 (drawing from an empty library loses): a negative
-            // library delta is the per-period drain.
-            (
-                state.library_of(p.id).len() as i64,
-                -self.library_delta.get(&p.id).copied().unwrap_or(0),
-            ),
-        ])
+        // CR 104.3c + CR 121.4 (drawing from an empty library loses): for shared libraries,
+        // the headroom is the pile size, but the drain magnitude is this seat's draws per period
+        // (only draws cause a loss; mills do not). For normal libraries, the drain is the
+        // library delta (which equals draws + mills, but only draws matter for the loss).
+        let library_axis = if state.shared_zone_holder(Zone::Library).is_some() {
+            // Shared library (Dandân format override): headroom is pile size, magnitude is
+            // this seat's draws per period. Non-drawing seats have magnitude 0 (infinite headroom).
+            let draws = self.library_draws.get(&p.id).copied().unwrap_or(0);
+            if draws > 0 {
+                Some((
+                    state.library_of(p.id).len() as i64,
+                    draws,
+                ))
+            } else {
+                None
+            }
+        } else {
+            // Normal library: drain magnitude is library delta (negative = depletion).
+            let library_loss = -self.library_delta.get(&p.id).copied().unwrap_or(0);
+            if library_loss > 0 {
+                Some((
+                    state.library_of(p.id).len() as i64,
+                    library_loss,
+                ))
+            } else {
+                None
+            }
+        };
+        let mut axes = vec![life, poison];
+        if let Some(axis) = library_axis {
+            axes.push(axis);
+        }
+        Self::narrowed_repetitions(axes)
     }
 
     /// CR 732.2a: **controller-scoped** net-progress. Returns true iff the cycle makes
@@ -4680,32 +4726,96 @@ fn drawn_between<'a>(
 
 /// CR 121.1 + CR 701.17b + CR 704.5b: per seat whose library one period shrank, the part of that
 /// loss the period did not draw — a draw from an empty library loses and a mill never does —
-/// beside the library `state` holds; `None` across a turn boundary, where the draw journal has no
-/// period slice.
+/// beside the library `state` holds.
+///
+/// If `events` is provided, draw/mill attribution uses replay events (works across turn boundaries).
+/// If `events` is `None`, falls back to `cards_drawn_this_turn` journal (same-turn only).
 pub(crate) fn period_instructed_mills(
     state: &GameState,
     prior: &GameState,
     current: &GameState,
+    events: Option<&[GameEvent]>,
 ) -> Option<BTreeMap<PlayerId, InstructedMill>> {
-    let drawn = drawn_between(prior, current)?;
-    let mills: BTreeMap<PlayerId, InstructedMill> = prior
-        .players
-        .iter()
-        .filter_map(|player| {
-            let held = |frame: &GameState| frame.library_of(player.id).len() as i64;
-            let loss = held(prior) - held(current);
-            let drew = drawn.get(&player.id).map_or(0, |cards| cards.len() as i64);
-            (loss > 0).then(|| {
-                (
-                    player.id,
-                    InstructedMill {
-                        per_repetition: (loss - drew).max(0),
-                        library: held(state),
-                    },
-                )
+    // Compute per-seat draws from events if available, else from journal.
+    let draws_by_seat: BTreeMap<PlayerId, i64> = if let Some(events) = events {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::CardDrawn { player_id, .. } => Some(*player_id),
+                _ => None,
             })
-        })
-        .collect();
+            .fold(BTreeMap::new(), |mut acc, pid| {
+                *acc.entry(pid).or_insert(0) += 1;
+                acc
+            })
+    } else {
+        drawn_between(prior, current)?
+            .into_iter()
+            .map(|(pid, cards)| (pid, cards.len() as i64))
+            .collect()
+    };
+
+    let is_shared = state.shared_zone_holder(Zone::Library).is_some();
+    let holder = state.shared_zone_holder(Zone::Library);
+
+    let mills: BTreeMap<PlayerId, InstructedMill> = if is_shared {
+        // Shared library: total depletion is shared; attribute draws per seat, mills to holder.
+        let total_loss = if let Some(h) = holder {
+            prior.library_of(h).len() as i64 - current.library_of(h).len() as i64
+        } else {
+            0
+        };
+        let total_draws: i64 = draws_by_seat.values().sum();
+        let total_mills = (total_loss - total_draws).max(0);
+
+        // Build result: each drawing seat gets their draws recorded (mills=0), holder gets mills.
+        let mut result = BTreeMap::new();
+        for (pid, draws) in draws_by_seat {
+            if draws > 0 {
+                result.insert(
+                    pid,
+                    InstructedMill {
+                        per_repetition: 0, // draws don't count as mills
+                        library: prior.library_of(pid).len() as i64,
+                    },
+                );
+            }
+        }
+        // Record mills on the holder (the player who loses on empty draw).
+        if total_mills > 0 {
+            if let Some(h) = holder {
+                result.insert(
+                    h,
+                    InstructedMill {
+                        per_repetition: total_mills,
+                        library: prior.library_of(h).len() as i64,
+                    },
+                );
+            }
+        }
+        result
+    } else {
+        // Normal libraries: per-seat loss minus draws = mills.
+        prior
+            .players
+            .iter()
+            .filter_map(|player| {
+                let held = |frame: &GameState| frame.library_of(player.id).len() as i64;
+                let loss = held(prior) - held(current);
+                let drew = draws_by_seat.get(&player.id).copied().unwrap_or(0);
+                (loss > 0).then(|| {
+                    (
+                        player.id,
+                        InstructedMill {
+                            per_repetition: (loss - drew).max(0),
+                            library: held(state),
+                        },
+                    )
+                })
+            })
+            .collect()
+    };
+
     (!mills.is_empty()).then_some(mills)
 }
 
@@ -29394,9 +29504,10 @@ mod tests {
             "reach: P1's container is empty"
         );
         let v = ResourceVector::snapshot(&state);
-        // Shared library: snapshot records negative draw count (0 initially).
-        assert_eq!(v.library_delta[&PlayerId(0)], 0);
-        assert_eq!(v.library_delta[&PlayerId(1)], 0);
+        // Shared library (Dandân format override): snapshot records pile size on holder (P0),
+        // no entry for non-holder (P1).
+        assert_eq!(v.library_delta[&PlayerId(0)], 5);
+        assert!(!v.library_delta.contains_key(&PlayerId(1)));
 
         let mut standard = GameState::new_two_player(7);
         for (owner, count) in [(PlayerId(0), 3), (PlayerId(1), 5)] {
@@ -29423,7 +29534,8 @@ mod tests {
         let drain = |seats: &[PlayerId]| {
             let mut v = ResourceVector::default();
             for seat in seats {
-                v.library_delta.insert(*seat, -1);
+                // For shared libraries, magnitude comes from library_draws (per-seat draws).
+                v.library_draws.insert(*seat, 1);
             }
             v
         };
@@ -29462,8 +29574,8 @@ mod tests {
         let state = shared_pile_state(5);
         // Simulate a period where only P0 draws 1 card per cycle.
         let mut v = ResourceVector::default();
-        v.library_delta.insert(PlayerId(0), -1); // P0 draws 1
-                                                 // P1 has no library_delta entry (no draw)
+        v.library_draws.insert(PlayerId(0), 1); // P0 draws 1
+                                                 // P1 has no library_draws entry (no draw)
 
         // P0's headroom: 5 cards / 1 draw per cycle = 5 cycles
         assert_eq!(
