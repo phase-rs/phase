@@ -491,7 +491,7 @@ fn characteristic_view_for_object(
 /// latest older departure by storage id.
 enum TrackedMemberRead<'s> {
     /// Stamped producing transition with a recorded departure snapshot.
-    Snapshot(&'s crate::types::game_state::LKISnapshot),
+    Snapshot(&'s crate::types::game_state::LKISnapshot, u64),
     /// Stamped producing transition from a zone that records no LKI
     /// (hand/library/graveyard): the live object is authoritative — the
     /// legacy cache slot necessarily describes an EARLIER, unrelated
@@ -527,7 +527,7 @@ fn tracked_member_read_authority(
             .get(&object_id)
             .and_then(|history| history.get(&origin.departure_incarnation))
         {
-            Some(lki) => TrackedMemberRead::Snapshot(lki),
+            Some(lki) => TrackedMemberRead::Snapshot(lki, origin.departure_incarnation),
             // A recording origin with no record is a data gap (legacy save,
             // pruned history): best-effort legacy behavior. A non-recording
             // origin has no snapshot BY CONSTRUCTION, so live is
@@ -553,7 +553,7 @@ fn tracked_member_characteristic_view<'s>(
     object_id: ObjectId,
 ) -> Option<CharacteristicView<'s>> {
     match tracked_member_read_authority(state, set_id, object_id) {
-        TrackedMemberRead::Snapshot(lki) => Some(CharacteristicView::Lki(lki)),
+        TrackedMemberRead::Snapshot(lki, _) => Some(CharacteristicView::Lki(lki)),
         TrackedMemberRead::Live => state
             .objects
             .get(&object_id)
@@ -809,9 +809,9 @@ fn visit_characteristic_leaf<'s>(
                 let filter_ok = match filter {
                     None => true,
                     Some(filter) => match tracked_member_read_authority(state, set_id, oid) {
-                        TrackedMemberRead::Snapshot(lki) => {
-                            crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                state, oid, lki, filter, filter_ctx,
+                        TrackedMemberRead::Snapshot(lki, incarnation) => {
+                            crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                                state, oid, lki, filter, filter_ctx, incarnation,
                             )
                         }
                         TrackedMemberRead::Live => crate::game::filter::matches_target_filter(
@@ -5495,13 +5495,20 @@ fn filtered_tracked_set_size(
             // unrelated departure.
             let read_live =
                 |oid| crate::game::filter::matches_target_filter(state, oid, filter, filter_ctx);
-            let read_snapshot = |oid, lki| {
-                crate::game::filter::matches_target_filter_on_lki_snapshot(
-                    state, oid, lki, filter, filter_ctx,
+            let read_snapshot = |oid, lki, incarnation| {
+                crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                    state,
+                    oid,
+                    lki,
+                    filter,
+                    filter_ctx,
+                    incarnation,
                 )
             };
             let matches_filter = match tracked_member_read_authority(state, Some(set_id), oid) {
-                TrackedMemberRead::Snapshot(lki) => read_snapshot(oid, lki),
+                TrackedMemberRead::Snapshot(lki, incarnation) => {
+                    read_snapshot(oid, lki, incarnation)
+                }
                 TrackedMemberRead::Live => read_live(oid),
                 TrackedMemberRead::Legacy
                     if state.battlefield.contains(&oid)
@@ -5514,10 +5521,14 @@ fn filtered_tracked_set_size(
                 }
                 // CR 608.2h: an unstamped member that left the
                 // battlefield is filtered by last-known information.
-                TrackedMemberRead::Legacy => state
-                    .lki_cache
-                    .get(&oid)
-                    .map_or_else(|| read_live(oid), |lki| read_snapshot(oid, lki)),
+                TrackedMemberRead::Legacy => state.lki_cache.get(&oid).map_or_else(
+                    || read_live(oid),
+                    |lki| {
+                        crate::game::filter::matches_target_filter_on_lki_snapshot(
+                            state, oid, lki, filter, filter_ctx,
+                        )
+                    },
+                ),
             };
             // CR 614.6 + CR 701.17c: a destination-named count ("put into
             // a graveyard this way") counts only members that actually
