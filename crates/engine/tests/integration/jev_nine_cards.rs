@@ -3,10 +3,12 @@
 //! triggers, and resolution prompts.
 
 use engine::game::combat::AttackTarget;
+use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::actions::GameAction;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -263,6 +265,164 @@ fn game_preserve_puts_all_revealed_creatures_onto_the_battlefield_under_owners()
     assert_eq!(state.objects[&theirs].zone, Zone::Battlefield);
     assert_eq!(state.objects[&mine].controller, P0);
     assert_eq!(state.objects[&theirs].controller, P1);
+}
+
+/// CR 701.20b + CR 730.3: a merged pile put on top of its owner's library
+/// (Time Ebb) keeps its order — Gemrazer, the topmost component, is the
+/// revealed card. Revealing does not move the card (CR 701.20b), so the
+/// revealed publication carries no battlefield-departure origin for it; the
+/// creature-card count must still read Gemrazer live in the library and put
+/// both revealed creatures onto the battlefield under their owners. The
+/// previous back-link-only collapse guard excluded any split component and
+/// read zero creature cards, so nothing entered.
+#[test]
+fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Game Preserve", GAME_PRESERVE);
+    let grizzly = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db);
+    let time_ebb = scenario.add_real_card(P0, "Time Ebb", Zone::Hand, db);
+    // P1's top two library cards are both creatures: P1 draws the top one on
+    // their turn, and the revealed card is the next — a creature either way.
+    let theirs_lower = creature_card_on_library_top(&mut scenario, P1, "Their Lower Creature");
+    let theirs_upper = creature_card_on_library_top(&mut scenario, P1, "Their Upper Creature");
+    scenario.with_library_top(P0, &["P0 Filler A", "P0 Filler B", "P0 Filler C"]);
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Blue,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+
+    // Gemrazer goes on TOP, so it is the pile's topmost card (CR 702.140c/e)
+    // and lands first on the library.
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(grizzly)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { player, .. } if player == P0
+        ),
+        "the merge placement is P0's choice; got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .expect("Gemrazer goes on top of the pile");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&grizzly].merged_components.len(),
+        2,
+        "reach-guard: one merged permanent"
+    );
+
+    // Time Ebb puts the whole pile on top of P0's library (CR 730.3); the
+    // owner orders the components there, Gemrazer first (on top).
+    let outcome = runner.cast(time_ebb).target_object(grizzly).resolve();
+    match outcome.final_waiting_for() {
+        WaitingFor::DigRestSplitChoice {
+            player,
+            cards,
+            top_count: 2,
+            ..
+        } if *player == P0 && cards.contains(&gemrazer) && cards.contains(&grizzly) => {}
+        other => panic!("Time Ebb must park on the library-ordering choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![gemrazer, grizzly],
+        })
+        .expect("the owner orders Gemrazer on top of the library");
+    runner.advance_until_stack_empty();
+    for component in [grizzly, gemrazer] {
+        assert_eq!(
+            runner.state().objects[&component].zone,
+            Zone::Library,
+            "each component of the merged pile is in the library"
+        );
+    }
+
+    // Advance to P0's next upkeep, answering combat declarations empty.
+    for _ in 0..60 {
+        let state = runner.state();
+        if state.phase == Phase::Upkeep && !state.stack.is_empty() {
+            break;
+        }
+        match state.waiting_for.clone() {
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[])
+                    .expect("an empty attack declaration is accepted");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner
+                    .act(GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    })
+                    .expect("an empty block declaration is accepted");
+            }
+            WaitingFor::Priority { .. } => {
+                // `advance_to_phase` stops at the FIRST Upkeep it reaches,
+                // which may be the opponent's — from there, target the next
+                // main phase so the turn structure keeps moving.
+                if state.phase == Phase::PreCombatMain {
+                    runner.advance_to_phase(Phase::End);
+                } else if state.phase == Phase::Upkeep {
+                    runner.advance_to_phase(Phase::PreCombatMain);
+                } else {
+                    runner.advance_to_phase(Phase::Upkeep);
+                }
+            }
+            other => panic!("unexpected prompt while advancing to upkeep: {other:?}"),
+        }
+    }
+    settle(&mut runner, |_| None);
+
+    let state = runner.state();
+    // Gemrazer was the topmost component, hence the revealed card: it — not
+    // the whole pile — enters under its owner. Grizzly stays in the library.
+    assert_eq!(
+        state.objects[&gemrazer].zone,
+        Zone::Battlefield,
+        "the revealed top component enters the battlefield"
+    );
+    assert_eq!(state.objects[&gemrazer].controller, P0);
+    assert_eq!(
+        state.objects[&grizzly].zone,
+        Zone::Library,
+        "the unrevealed component stays in the library"
+    );
+    // P1's revealed creature (whichever of the two the draw step left on top)
+    // enters under P1; exactly one of the two is on the battlefield.
+    let theirs_on_battlefield = [theirs_lower, theirs_upper]
+        .iter()
+        .filter(|id| state.objects[id].zone == Zone::Battlefield)
+        .count();
+    assert_eq!(
+        theirs_on_battlefield, 1,
+        "both revealed creatures enter under their owners"
+    );
+    let revealed_theirs = [theirs_lower, theirs_upper]
+        .into_iter()
+        .find(|id| state.objects[id].zone == Zone::Battlefield)
+        .expect("one opponent creature entered");
+    assert_eq!(state.objects[&revealed_theirs].controller, P1);
 }
 
 /// CR 608.2c: one noncreature card among the revealed cards moves none.
