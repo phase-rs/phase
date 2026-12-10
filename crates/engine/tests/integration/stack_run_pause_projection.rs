@@ -10,6 +10,7 @@ use engine::game::derived_views::{
 };
 use engine::game::engine::apply;
 use engine::game::interaction::{bind_interaction_authority, submit_interaction_with_rejection};
+use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::{
@@ -569,7 +570,7 @@ const P3: PlayerId = PlayerId(3);
 #[test]
 fn controller_run_on_a_controlled_teammate_pauses_at_the_teammates_window() {
     let mut runner = controlled_teammate_board();
-    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], PassPath::Seat);
+    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], P2, PassPath::Seat);
     assert!(
         windows.contains(&P1),
         "reach guard: the run reached the controlled teammate P1's window, windows {windows:?}"
@@ -581,7 +582,7 @@ fn controller_run_on_a_controlled_teammate_pauses_at_the_teammates_window() {
 #[test]
 fn controller_run_on_a_controlled_teammate_finishes_through_bare_passes() {
     let mut runner = controlled_teammate_board();
-    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], PassPath::Submitter);
+    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], P2, PassPath::Submitter);
     assert!(
         windows.contains(&P1),
         "reach guard: the bare path reached the controlled teammate's window, windows {windows:?}"
@@ -593,7 +594,7 @@ fn controller_run_on_a_controlled_teammate_finishes_through_bare_passes() {
 #[test]
 fn controller_run_on_a_controlled_teammate_finishes_through_published_passes() {
     let mut runner = controlled_teammate_board();
-    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], PassPath::Published);
+    let windows = drive_controlled_team_run(&mut runner, P0, &[P0, P1], P2, PassPath::Published);
     assert!(
         windows.contains(&P1),
         "reach guard: the published pass reached the controlled teammate's window, windows {windows:?}"
@@ -789,10 +790,11 @@ impl PassPath {
                     .expect("the answering player submits a bare pass");
             }
             PassPath::Published => {
-                let _ = bind_interaction_authority(
+                bind_interaction_authority(
                     runner.state_mut(),
                     InteractionSessionId("controlled-team-run".to_string()),
-                );
+                )
+                .expect("the interaction session binds");
                 let submission = viewer_snapshot(runner, submitter)
                     .1
                     .pass_submission
@@ -801,6 +803,7 @@ impl PassPath {
                     submit_interaction_with_rejection(runner.state_mut(), submitter, submission)
                         .expect("the published pass is admitted");
                 assert_eq!(applied.action, GameAction::PassPriority);
+                assert_eq!(applied.semantic_owner, holder);
             }
         }
     }
@@ -813,15 +816,18 @@ impl PassPath {
 /// or a run, and a seat is offered a pass only when it answers a decision there
 /// (an uncontrolled teammate of the holder answers its own seat, CR 805.5a).
 /// At a window another seat answers, the
-/// controller gets no pause. Ends with the session, overlay and pause gone.
-/// Returns the windows in order.
+/// controller gets no pause. Ends with the session, overlay and pause gone, both
+/// Shocks' 4 damage on `shocked`'s team, and priority back with the active
+/// team's representative P0 (CR 117.3b + CR 805.5b). Returns the windows in order.
 fn drive_controlled_team_run(
     runner: &mut GameRunner,
     controller: PlayerId,
     answered: &[PlayerId],
+    shocked: PlayerId,
     path: PassPath,
 ) -> Vec<PlayerId> {
     let mut windows = Vec::new();
+    let life_before = team_life_total(runner.state(), shocked);
     while !runner.state().stack.is_empty() {
         assert!(
             windows.len() < 16,
@@ -867,6 +873,16 @@ fn drive_controlled_team_run(
         windows.push(holder);
         path.pass(runner, holder);
     }
+    assert_eq!(
+        team_life_total(runner.state(), shocked),
+        life_before - 4,
+        "both Shocks resolved"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "the active team has priority again after the last Shock"
+    );
     assert!(
         runner.state().stack_resolution_session.is_none(),
         "the run's session ends with the stack"
@@ -938,7 +954,7 @@ fn controller_run_reaches_an_opposing_controlled_team_window_and_pauses_there() 
         "Full Control kept both Shocks"
     );
 
-    let windows = drive_controlled_team_run(&mut runner, P2, &[P0, P1, P2], PassPath::Seat);
+    let windows = drive_controlled_team_run(&mut runner, P2, &[P0, P1, P2], P3, PassPath::Seat);
     assert!(
         windows.windows(2).any(|pair| pair == [P0, P1]),
         "reach guard: the run stopped at P1 after the named pass for P0, windows {windows:?}"

@@ -942,17 +942,41 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_owned_pass_by_the_representative_controller_replays() {
+    fn a_pre_owned_pass_by_a_representative_controller_replays_only_for_the_last_unpassed_seat() {
         let representative = PlayerId(0);
-        let (initial, header) = controlled_team_pass_fixture(Some(representative), representative);
+        let teammate = PlayerId(1);
+        let (mut initial, header) =
+            controlled_team_pass_fixture(Some(representative), representative);
         let mut log = ReplayLog::new(header);
-        log.format_version = Some(8);
         log.push_action(representative, GameAction::PassPriority);
-        let mut player = player_from(&initial, log);
-        let replayed = player
+        let mut current = player_from(&initial, log.clone());
+        assert_eq!(
+            current
+                .seek(1)
+                .expect("a v9 bare pass still replays")
+                .priority_passes,
+            BTreeSet::from([representative])
+        );
+
+        // The v8 recorder wrote a pass naming the teammate the same way.
+        log.format_version = Some(8);
+        let error = player_from(&initial, log.clone())
             .seek(1)
-            .expect("the representative still passes for itself");
-        assert_eq!(replayed.priority_passes, BTreeSet::from([representative]));
+            .expect_err("a v8 pass may have named the teammate's seat");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+        ));
+
+        initial.priority_passes.insert(teammate);
+        let mut older = player_from(&initial, log);
+        assert_eq!(
+            older
+                .seek(1)
+                .expect("only the representative's own seat is left to pass")
+                .priority_passes,
+            BTreeSet::from([representative, teammate])
+        );
     }
 
     #[test]
@@ -979,29 +1003,23 @@ mod tests {
     fn a_pre_owned_representative_repeat_pass_is_rejected() {
         let representative = PlayerId(0);
         let teammate = PlayerId(1);
-        let (initial, header) = controlled_team_pass_fixture(Some(representative), representative);
+        let (mut initial, header) = controlled_team_pass_fixture(Some(representative), teammate);
+        initial.priority_passes.insert(representative);
         let mut log = ReplayLog::new(header);
-        log.push_action(representative, GameAction::PassPriority);
         log.push_action(representative, GameAction::PassPriority);
         let mut current = player_from(&initial, log.clone());
         assert_eq!(
-            current.seek(2).unwrap().priority_passes,
+            current.seek(1).unwrap().priority_passes,
             BTreeSet::from([representative, teammate])
         );
 
         log.format_version = Some(8);
-        let mut older = player_from(&initial, log);
-        let first = older
+        let error = player_from(&initial, log)
             .seek(1)
-            .expect("the representative's own pass still replays");
-        assert_eq!(first.waiting_for, WaitingFor::Priority { player: teammate });
-        assert_eq!(first.priority_passes, BTreeSet::from([representative]));
-        let error = older
-            .seek(2)
             .expect_err("the repeat would now answer for the teammate");
         assert!(matches!(
             error,
-            ReplayError::Desync { index: 1, ref message } if message.contains("version 9")
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
         ));
     }
 

@@ -1106,10 +1106,10 @@ pub fn apply_interaction_with_rejection(
 /// priority pass. A payment prompt can accept the same action as confirmation,
 /// even with an announced spell already on the stack.
 pub fn priority_window_holder(state: &GameState) -> Option<PlayerId> {
-    match state.waiting_for {
-        WaitingFor::Priority { player } => Some(player),
-        _ => None,
-    }
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        return None;
+    };
+    Some(player)
 }
 
 /// Applies an AI-selected priority pass after re-validating the exact current
@@ -12029,11 +12029,18 @@ enum AutoPassDrive {
     Stop,
 }
 
+/// Whether a shared-window beat also ends the resolve-the-stack requests that
+/// have completed or been interrupted.
+enum RequestSweep {
+    Keep,
+    SweepFinished,
+}
+
 /// CR 805.5b: one read-only runner beat at a shared-team Priority window.
 struct SharedWindowBeat {
     drive: AutoPassDrive,
     scrub_seats: Vec<PlayerId>,
-    sweep_finished_requests: bool,
+    request_sweep: RequestSweep,
 }
 
 /// The representative whose session opens this beat, while it has not passed.
@@ -12157,8 +12164,11 @@ fn select_auto_pass_drive(state: &mut GameState, holder: PlayerId) -> AutoPassDr
     for seat in beat.scrub_seats {
         scrub_seat_auto_pass(state, seat);
     }
-    if beat.sweep_finished_requests {
-        finish_completed_or_interrupted_until_stack_empty_sessions(state);
+    match beat.request_sweep {
+        RequestSweep::Keep => {}
+        RequestSweep::SweepFinished => {
+            finish_completed_or_interrupted_until_stack_empty_sessions(state);
+        }
     }
     beat.drive
 }
@@ -12179,7 +12189,7 @@ fn plan_shared_window_beat(
     let mut beat = SharedWindowBeat {
         drive: AutoPassDrive::Stop,
         scrub_seats: Vec::new(),
-        sweep_finished_requests: false,
+        request_sweep: RequestSweep::Keep,
     };
     let mut hold_seat = |seat| {
         if let Some(held) = &mut held {
@@ -12293,7 +12303,9 @@ fn plan_shared_window_beat(
                 // (engine policy for request bookkeeping), so sweep first when a
                 // standing member's request stops on this window, wherever that
                 // member sits in the scan.
-                beat.sweep_finished_requests = standing_request_stops_here;
+                if standing_request_stops_here {
+                    beat.request_sweep = RequestSweep::SweepFinished;
+                }
                 // CR 117.4: one seat per boundary. The drive carries no
                 // session limit, so it records the seat's pass without
                 // consuming another seat's authorized entries.
@@ -12348,7 +12360,9 @@ fn plan_shared_window_beat(
     // All-Exit with no skips: sweep finished preferences and stop. Unlike
     // the individual Exit arm, no seat without its own preference is ever
     // passed on another seat's behalf.
-    beat.sweep_finished_requests = skipped == 0;
+    if skipped == 0 {
+        beat.request_sweep = RequestSweep::SweepFinished;
+    }
     beat
 }
 
@@ -14019,10 +14033,12 @@ fn team_pass_record(state: &GameState, holder: PlayerId, owner: PlayerId) -> Tea
 }
 
 /// CR 805.5b + CR 723.5 + CR 805.8: whether a pre-v9 pass with no recorded
-/// owner could replay with different attribution. On-team bare submissions
-/// can now answer for another seat. An opposing controller's older untyped
-/// pass could have been an opaque submission for one head rather than a
-/// bare pass for the team; those are equivalent when only the holder remains.
+/// owner could replay with different attribution. While an on-team submitter
+/// may answer for an unpassed seat besides its own, the pass may have named
+/// that seat, or a bare pass may now answer for it. An opposing controller's
+/// older untyped pass could have been an opaque submission for one head rather
+/// than a bare pass for the team; those are equivalent when only the holder
+/// remains.
 pub(crate) fn pre_owned_pass_reads_differently(state: &GameState, submitter: PlayerId) -> bool {
     let WaitingFor::Priority { player: holder } = state.waiting_for else {
         return false;
@@ -14032,7 +14048,10 @@ pub(crate) fn pre_owned_pass_reads_differently(state: &GameState, submitter: Pla
     }
     let members = super::topology::team_members(state, holder);
     if members.contains(&submitter) {
-        submitter_pass_owner(state, submitter, &GameAction::PassPriority) != submitter
+        side_pass_candidates(state, holder).into_iter().any(|seat| {
+            seat != submitter
+                && turn_control::authorized_submitter_for_player(state, seat) == submitter
+        })
     } else {
         turn_control::authorized_submitter_for_player(state, holder) == submitter
             && members
