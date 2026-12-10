@@ -53,8 +53,8 @@ describe("MobileHeldHandCard", () => {
   it("shows the rose edge instead of the offered glow when the engine refuses the play", () => {
     render(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: true }} object={object} />);
     const heldCard = document.querySelector("[data-mobile-held-card]");
-    expect(heldCard).toHaveClass(UNPLAYABLE_ROSE_EDGE);
-    expect(heldCard).not.toHaveClass("ring-cyan-400");
+    expect(heldCard.classList.contains(UNPLAYABLE_ROSE_EDGE)).toBe(true);
+    expect(heldCard.classList.contains("ring-cyan-400")).toBe(false);
   });
 
   it("paints independently in the held portal and retires the proof on cancel", () => {

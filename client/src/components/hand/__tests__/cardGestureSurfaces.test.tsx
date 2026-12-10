@@ -309,15 +309,17 @@ describe("hand card surface", () => {
   it("gives the compact hand organizer and both selects 44px targets on coarse pointers", () => {
     setup({ card: forest, offered: false });
     const trigger = screen.queryByRole("button", { name: "Organize hand" });
-    expect(trigger).toHaveClass("h-6", "w-6", "pointer-coarse:before:-inset-y-[10px]", "pointer-coarse:before:-left-5");
+    for (const name of ["h-6", "w-6", "pointer-coarse:before:-inset-y-[10px]", "pointer-coarse:before:-left-5"]) {
+      expect(trigger?.classList.contains(name)).toBe(true);
+    }
     expect(trigger?.className).not.toContain("touch-tablet:");
     fireEvent.click(trigger!);
     const selects = screen.queryAllByRole("combobox");
     expect(selects).toHaveLength(2);
     for (const select of selects) {
-      expect(select.parentElement?.parentElement).toHaveClass(
-        "pointer-coarse:[&_select]:min-h-11", "pointer-coarse:[&_select]:min-w-11",
-      );
+      for (const name of ["pointer-coarse:[&_select]:min-h-11", "pointer-coarse:[&_select]:min-w-11"]) {
+        expect(select.parentElement?.parentElement?.classList.contains(name)).toBe(true);
+      }
     }
   });
 
