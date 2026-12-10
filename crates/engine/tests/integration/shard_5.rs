@@ -169,6 +169,7 @@ mod shirei_still_source_delayed_return;
 mod shuffle_that_pile_manifest;
 mod shuffle_them_into_libraries;
 mod shuri_wakandan_inventor_copy_recipient;
+mod sideboard_submission_count_overflow;
 mod siege_behemoth_unblocked_grant;
 mod sift_through_sands;
 mod sigarda_tajuru_tamiyo_forced_action_protection;

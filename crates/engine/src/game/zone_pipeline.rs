@@ -6277,12 +6277,12 @@ pub(crate) fn deliver_staged_destroy_batch(
     let mut owner = new_staged_owner(state, &reqs, logical_zone_change_group, staged, None);
     owner.completion = Some(BatchCompletion::DestroyPopulationSettled {
         ability: Box::new(ability.clone()),
-        pending_return_result_producer: ability.declares_return_result.map(|id| {
+        pending_return_result_producer: ability.declares_return_result.map(|declaration| {
             (
                 state
                     .active_return_result_occurrence
                     .expect("destroy result has an active occurrence"),
-                id,
+                declaration.id(),
             )
         }),
         settled_destroyed: None,
@@ -20721,7 +20721,10 @@ mod staged_batch_tests {
             .return_result_frames
             .get_mut(&occurrence)
             .unwrap()
-            .insert(result, vec![]);
+            .insert(
+                result,
+                crate::types::game_state::InstructionResult::ZoneChanges(vec![]),
+            );
         let malformed = serde_json::to_value(&state).unwrap();
         assert!(serde_json::from_value::<GameState>(malformed).is_err());
     }

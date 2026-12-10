@@ -13962,6 +13962,7 @@ fn rebind_controller_scope(filter: &mut TargetFilter, from: ControllerRef, to: C
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -20438,6 +20439,7 @@ fn try_parse_per_grantee_play_grant(
 
     Some(parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             duration,
@@ -20445,6 +20447,7 @@ fn try_parse_per_grantee_play_grant(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -20561,6 +20564,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
 
     let clause = parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: CardPlayMode::Cast,
             // Duration is a placeholder; `with_clause_duration` patches this
@@ -20573,6 +20577,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter,
@@ -20965,6 +20970,7 @@ fn object_play_permission_clause(
 ) -> ParsedEffectClause {
     parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance,
             mode,
             duration,
@@ -20973,6 +20979,7 @@ fn object_play_permission_clause(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -21055,12 +21062,14 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
 
     Some(parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             duration,
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission,
             card_filter: None,
@@ -21260,12 +21269,14 @@ pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
         kind,
         Effect::GrantCastingPermission {
             permission: CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: CardPlayMode::Play,
                 duration: Duration::Permanent,
                 granted_to: crate::types::player::PlayerId(0),
                 frequency: CastFrequency::OncePerTurn,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 // CR 609.4b + CR 106.1a: Evelyn prints "spend mana as though it
                 // were mana of any color" — the static line parser accepts only
@@ -30870,7 +30881,7 @@ fn distribution_recipient_player_scope(filter: &TargetFilter) -> Option<PlayerFi
 /// [`SpellStackToGraveyardReplacement`], so the same combinator recognizes
 /// Torrential Gearhulk (exile), Kylox's Voltstrider (library bottom), and the
 /// hand variant.
-fn parse_spell_graveyard_replacement_rider(
+pub(super) fn parse_spell_graveyard_replacement_rider(
     lower: &str,
 ) -> Option<SpellStackToGraveyardReplacement> {
     use nom::branch::alt;
@@ -40178,6 +40189,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
+                // controller, "another" can exclude that target from their sacrifice pool.
+                crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
+                    target,
+                );
                 if let Some(count) = count.count_expr_mut().filter(|_| subject.target.is_some()) {
                     rewrite_quantity_controller(count, ControllerRef::ScopedPlayer, effective_ctrl);
                 }
@@ -41363,6 +41379,7 @@ fn single_use_tracked_set_cast_grant(
     }
     Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             // CR 611.2a: an inline trailing duration is written now; a
@@ -41380,6 +41397,7 @@ fn single_use_tracked_set_cast_grant(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: head_gate,
@@ -50612,21 +50630,21 @@ fn mana_production_with_count(
             fixed_alternative: *fixed_alternative,
         }),
         ManaProduction::NotedType { .. } => Some(ManaProduction::NotedType { count }),
-        ManaProduction::OpponentLandColors { .. } => {
-            Some(ManaProduction::OpponentLandColors { count })
-        }
         ManaProduction::AnyCombinationOfObjectColors { scope, .. } => {
             Some(ManaProduction::AnyCombinationOfObjectColors {
                 count,
                 scope: *scope,
             })
         }
-        ManaProduction::AnyTypeProduceableBy { land_filter, .. } => {
-            Some(ManaProduction::AnyTypeProduceableBy {
-                count,
-                land_filter: land_filter.clone(),
-            })
-        }
+        ManaProduction::AnyProduceableBy {
+            measure,
+            land_filter,
+            ..
+        } => Some(ManaProduction::AnyProduceableBy {
+            count,
+            measure: *measure,
+            land_filter: land_filter.clone(),
+        }),
         ManaProduction::AnyInCommandersColorIdentity { contribution, .. } => {
             Some(ManaProduction::AnyInCommandersColorIdentity {
                 count,
@@ -54978,6 +54996,16 @@ fn parse_effect_chain_ir_body(
         };
 
         if let Some(next) = chunks.get(chunk_idx + 1) {
+            if per_opponent_choice::push_revealed_choice_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                ctx,
+            ) {
+                swallowed_chunk_indices.push(chunk_idx + 1);
+                continue;
+            }
             if per_opponent_choice::push_local_pair(
                 &mut builder,
                 [chunk, next],
@@ -58353,6 +58381,7 @@ fn parse_effect_chain_ir_body(
             // raw field is copied (not the effective one): `in_trigger` travels
             // separately on the line above and dominates at the consumer.
             spell_anaphor_binding: ctx.spell_anaphor_binding,
+            printed_optional_behold_filter: ctx.printed_optional_behold_filter.clone(),
             // This parser-only scope also survives the field-by-field chunk
             // handoff so delayed source-zone gates use their scoped bridge.
             trigger_condition_scope: ctx.trigger_condition_scope,
@@ -63947,23 +63976,39 @@ fn parse_put_rest_library_position(lower: &str) -> Option<LibraryPosition> {
 /// clause and the same-clause Dig remainder ("… and the rest on top of your
 /// library").
 pub(super) fn rest_tail_library_position(after_rest: &str) -> Option<LibraryPosition> {
-    if scan_contains_phrase(after_rest, "on the bottom") {
-        Some(LibraryPosition::Bottom)
-    } else if scan_contains_phrase(after_rest, "on top") {
-        Some(LibraryPosition::Top)
-    } else if preceded(
-        multispace0::<_, OracleError<'_>>,
-        terminated(tag("back"), not(alphanumeric1)),
-    )
-    .parse(after_rest)
-    .is_ok()
-    {
+    // Preserve the permissive tail scan's precedence when both phrases occur.
+    nom_primitives::scan_at_word_boundaries(after_rest, |input| {
+        verify(parse_rest_library_position, |position| {
+            *position == LibraryPosition::Bottom
+        })
+        .parse(input)
+    })
+    .or_else(|| nom_primitives::scan_at_word_boundaries(after_rest, parse_rest_library_position))
+    .or_else(|| {
         // CR 608.2c: read with the rules of English, "put the rest back" names
         // the position the looked-at cards came from — the top of that library.
-        Some(LibraryPosition::Top)
-    } else {
-        None
-    }
+        preceded(
+            multispace0::<_, OracleError<'_>>,
+            value(
+                LibraryPosition::Top,
+                terminated(tag("back"), not(alphanumeric1)),
+            ),
+        )
+        .parse(after_rest)
+        .ok()
+        .map(|(_, position)| position)
+    })
+}
+
+fn parse_rest_library_position(input: &str) -> OracleResult<'_, LibraryPosition> {
+    preceded(
+        tag("on "),
+        alt((
+            value(LibraryPosition::Bottom, tag("the bottom")),
+            value(LibraryPosition::Top, tag("top")),
+        )),
+    )
+    .parse(input)
 }
 
 /// CR 400.7 (issue #6505): produce the lowercase text `infer_origin_zone` should

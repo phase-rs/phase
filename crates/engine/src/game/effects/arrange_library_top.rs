@@ -43,6 +43,7 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         | TargetFilter::PostReplacementDamageSource
         | TargetFilter::PostReplacementDamageTarget
         | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. } => {
             resolve_effect_player_ref(state, ability, holder)
                 .into_iter()

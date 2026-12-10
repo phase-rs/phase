@@ -290,6 +290,7 @@ fn every_census_read_answers_on_the_blink_boards_and_a_restored_offer_as_at_the_
         return;
     };
     for (frame, state) in board_a.read.iter().enumerate() {
+        // CR 603.6a + CR 732.2a: board A is offered where Abdel Adrian's trigger is back on top.
         assert_eq!(
             engine::game::play_trace_view(state)
                 .and_then(|view| view.offered)

@@ -329,6 +329,9 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
         top_trigger_source(state)
     );
     match board {
+        // CR 603.6a + CR 732.2a: Altar of the Brood also triggers for Abdel Adrian's Soldier. The
+        // period is offered at the window where Abdel Adrian's trigger, whose resolution asks the
+        // cycle's optional exile, is back on top, named by that trigger's return to the top.
         Board::A => {
             assert_eq!(
                 engine::game::play_trace_view(state)

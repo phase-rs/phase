@@ -21,6 +21,9 @@ pub(crate) fn same_up_to_rotation(performed: &[String], base: &[&str]) -> bool {
 }
 
 /// Board A's base period, in the order the cards resolve it from Abdel Adrian's enters trigger.
+/// CR 111.1 + CR 603.6a: Altar of the Brood triggers for each of the cycle's three entries (the
+/// Soldier, Animate Dead returning, Abdel Adrian returned), and under `altar_resolves_first`
+/// (CR 603.3b) each resolves before the trigger it was put on the stack with.
 pub(crate) const BOARD_A_PERIOD: [&str; 6] = [
     "Abdel Adrian, Gorion's Ward",
     "Altar of the Brood",

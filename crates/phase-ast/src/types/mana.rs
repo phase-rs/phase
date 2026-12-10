@@ -138,6 +138,27 @@ impl FromIterator<ManaType> for ManaTypeSet {
     }
 }
 
+/// CR 106.7 + CR 106.1b vs CR 105.1: whether a "could produce" clause asks for
+/// mana *types* (Reflecting Pool, Plaza of Harmony — colorless included) or
+/// mana *colors* (Exotic Orchard, Gond Gate — colorless excluded, per the Star
+/// Compass / Exotic Orchard rulings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CouldProduceMeasure {
+    Types,
+    Colors,
+}
+
+impl CouldProduceMeasure {
+    /// CR 105.1: a *colors* clause never offers colorless, even when a surveyed
+    /// permanent could produce it.
+    pub const fn project(self, types: ManaTypeSet) -> ManaTypeSet {
+        match self {
+            Self::Types => types,
+            Self::Colors => types.colors(),
+        }
+    }
+}
+
 /// CR 614.1a + CR 703.4q: What happens to an affected unspent-mana unit at the
 /// CR 703.4q "any unspent mana left in a player's mana pool empties" event.
 ///

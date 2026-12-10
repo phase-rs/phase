@@ -2879,6 +2879,7 @@ pub(crate) fn finalize_persisted_restore(
     // publishing it itself. Synchronize that wait before the one display
     // finalization below.
     finalize_rules_state(state);
+    casting::restore_casting_variant_choices(state)?;
     finalize_display_state(state);
     Ok(())
 }
@@ -13795,15 +13796,40 @@ fn link_operates_on_revealed_cards(state: &GameState, link: &ResolvedAbility) ->
 }
 
 fn continuation_retains_revealed_cards(state: &GameState) -> bool {
+    // CR 701.20a + CR 701.20d: a parked choice and its disposition still
+    // need their own revealed occurrences, including across a move replacement.
+    let is_revealed = |pin: &crate::types::identifiers::ObjectIncarnationRef| {
+        state.revealed_cards.contains(&pin.object_id) && pin.is_current(state)
+    };
+    let paused_move_retains_reveal =
+        |paused: &crate::types::game_state::PendingZoneChangeDelivery| {
+            paused.terminal_completion.is_none() && is_revealed(&paused.member)
+        };
     state
         .resolution_stack
         .ability_continuations()
         .any(|parked| {
             super::triggers::any_reachable_link(&parked.chain, &|link| {
                 link_operates_on_revealed_cards(state, link)
+                    || (matches!(
+                        &link.effect,
+                        Effect::ChangeZoneAll {
+                            target: TargetFilter::ChoiceResult,
+                            ..
+                        }
+                    ) && super::effects::read_choice_result_at(
+                        state,
+                        link,
+                        parked.return_result_occurrence,
+                    )
+                    .is_ok_and(|members| members.iter().any(is_revealed)))
             })
         })
         || state.resolution_stack.iter().any(|frame| match frame {
+            ResolutionFrame::PerPlayerZoneChoice(frame) => frame
+                .choice_result
+                .as_ref()
+                .is_some_and(|result| result.cohort.iter().any(is_revealed)),
             ResolutionFrame::BatchDelivery(batch) => {
                 batch
                     .remaining
@@ -13814,11 +13840,18 @@ fn continuation_retains_revealed_cards(state: &GameState) -> bool {
                         Some(BatchCompletion::RevealRestPile { .. })
                     )
                     || batch.library_reorder.is_some()
+                    || batch
+                        .paused_current
+                        .as_ref()
+                        .is_some_and(paused_move_retains_reveal)
             }
             ResolutionFrame::ChangeZone(frame) => frame.pending.as_ref().is_some_and(|p| {
                 p.remaining
                     .iter()
                     .any(|m| state.revealed_cards.contains(&m.object_id))
+                    || p.paused_current
+                        .as_ref()
+                        .is_some_and(paused_move_retains_reveal)
             }),
             _ => false,
         })
@@ -17236,9 +17269,7 @@ fn apply_non_priority_pass_action(
                 // Payment restrictions ("Spend only [colors] mana on X") are carried as payment-allocation
                 // metadata in SpellMeta and enforced during mana payment.
                 let mut trial = pending.as_ref().clone();
-                if let Some(crate::types::ability::AdditionalCost::Required(cost)) =
-                    &trial.additional_cost_flow
-                {
+                if let Some(cost) = casting_costs::next_pending_required_cost(&trial) {
                     if casting_costs::bounded_blight_cost_max(state, player, trial.object_id, cost)
                         .is_some_and(|max| {
                             value > max

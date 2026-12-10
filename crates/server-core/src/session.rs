@@ -1652,7 +1652,7 @@ impl GameSession {
 
                 // Restore #[serde(skip)] fields before the engine computes the
                 // first externally visible state from this snapshot.
-                state.all_card_names = db.card_names().into();
+                state.all_card_names = db.card_names();
                 state.log_player_names = ps.display_names.clone();
                 rehydrate_game_from_card_db_with_finalization(
                     state,
@@ -2449,8 +2449,9 @@ impl GameSession {
     }
 
     /// Set the full list of card names on this session for "name a card" validation.
-    pub fn set_card_names(&mut self, names: Vec<String>) {
-        self.state.all_card_names = names.into();
+    /// Pass `CardDatabase::card_names()`, which every session shares.
+    pub fn set_card_names(&mut self, names: Arc<[String]>) {
+        self.state.all_card_names = names;
     }
 }
 
@@ -2850,7 +2851,7 @@ impl SessionManager {
         timer_seconds: Option<u32>,
         match_config: MatchConfig,
         ai_requests: Vec<AiSeatSetup>,
-        card_names: Vec<String>,
+        card_names: Arc<[String]>,
         format_config: Option<FormatConfig>,
         db: &Arc<CardDatabase>,
     ) -> Result<(String, String), String> {
@@ -2881,7 +2882,7 @@ impl SessionManager {
         timer_seconds: Option<u32>,
         match_config: MatchConfig,
         ai_requests: Vec<AiSeatSetup>,
-        card_names: Vec<String>,
+        card_names: Arc<[String]>,
         format_config: Option<FormatConfig>,
         booster_pack_pool: Option<Vec<String>>,
         requested_code: Option<String>,
@@ -2907,7 +2908,7 @@ impl SessionManager {
             session.seat_ai(setup);
         }
 
-        session.state.all_card_names = card_names.into();
+        session.state.all_card_names = card_names;
         // Both arms are reachable from `CreateGameWithSettings`: a cEDH AI seat
         // with a non-cEDH deck, and a seat left deckless. Refuse the create
         // rather than panicking the connection task.
@@ -4413,7 +4414,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -4455,7 +4456,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -5710,7 +5711,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -7561,7 +7562,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -7624,7 +7625,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -11564,7 +11565,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -11643,7 +11644,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 None,
                 Some("BOTAI1".to_string()),
@@ -12082,7 +12083,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -12960,7 +12961,7 @@ mod tests {
                         AiDifficulty::Easy,
                         PlayerDeckPayload::default(),
                     )],
-                    Vec::new(),
+                    Vec::new().into(),
                     Some(engine::types::format::FormatConfig::dandan()),
                     &db,
                 )

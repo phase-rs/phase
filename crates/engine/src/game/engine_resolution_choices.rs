@@ -2053,12 +2053,14 @@ pub(crate) fn grant_search_found_permission_after_delivery(
     let mut ability = ResolvedAbility::new(
         Effect::GrantCastingPermission {
             permission: crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
                 granted_to: grant.grantee,
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: grant.mana_spend_permission,
                 card_filter: None,
@@ -2088,6 +2090,10 @@ pub(crate) fn grant_search_found_permission_after_delivery(
         ability.set_trigger_source_recursive(super::triggers::trigger_source_context_for_latch(
             state, source,
         ));
+    } else {
+        // CR 400.7: the recorded source left; keep its identity so the
+        // grant isn't attributed to a new object reusing the id.
+        ability.set_departure_pin_recursive(grant.source.object_id, grant.source.incarnation);
     }
     // The canonical grant resolver is the single authority for stamping
     // source/controller/grantee provenance and permission replacement.
@@ -2362,9 +2368,9 @@ fn batch_or_drain_observer_triggers(
 fn finish_sacrifice_answer(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-    start: usize,
+    answer_start: usize,
 ) -> Option<ResolutionChoiceOutcome> {
-    batch_or_drain_observer_triggers(state, events, start, start, false)
+    batch_or_drain_observer_triggers(state, events, answer_start, answer_start, false)
 }
 
 /// CR 603.2 + CR 603.3b + CR 701.23: after a search tutor's put/shuffle
@@ -8148,6 +8154,12 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // CR 603.2c + CR 608.2c: the first event this answer produces. A departure
+            // that settles this prompt (`settle_player_scope_sacrifice_after_departure`)
+            // hands in a buffer that already holds its own events. Departure collection
+            // owns them: a concession collects them before this answer, and a
+            // caller-owned departure collects them at its own boundary.
+            let answer_events_start = events.len();
             let legacy_optional_attach_empty = chosen.is_empty()
                 && matches!(effect_kind, EffectKind::Attach)
                 && !up_to
@@ -9876,7 +9888,10 @@ pub(super) fn handle_resolution_choice(
             // Mark the end of the battlefield-exit events produced by this
             // handler (Sacrifice / ChangeZone / BounceAll) — the slice
             // `events[events_before_effect..events_after_move]` is the exact
-            // set of dies-events whose triggers issue #423 must not lose.
+            // set of dies-events whose triggers issue #423 must not lose. The
+            // continuation drained below emits after `events_after_move`;
+            // `batch_or_drain_observer_triggers` collects that suffix too
+            // (issue #11931).
             let events_after_move = events.len();
 
             // CR 608.2c + CR 400.7: republish the resolution-local "moved this
@@ -15527,12 +15542,14 @@ mod tests {
             AbilityKind::Spell,
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission,
                     card_filter: None,
@@ -17089,6 +17106,7 @@ mod tests {
             [CastingPermission::PlayFromExile {
                 granted_to: PlayerId(0),
                 source_id: Some(source_id),
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..

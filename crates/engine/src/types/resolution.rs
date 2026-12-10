@@ -5503,6 +5503,26 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// CR 104.4b + CR 400.7: preserve pending choice membership when
+    /// canonicalizing the object incarnations of a suspended resolution.
+    pub(crate) fn for_each_choice_result_pin_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut ObjectIncarnationRef),
+    ) {
+        for frame in self.frames.iter_mut() {
+            let ResolutionFrame::PerPlayerZoneChoice(frame) = frame else {
+                continue;
+            };
+            if let Some(result) = &mut frame.choice_result {
+                result
+                    .cohort
+                    .iter_mut()
+                    .chain(&mut result.chosen)
+                    .for_each(&mut visit);
+            }
+        }
+    }
+
     /// CR 104.4b: every trigger event a parked frame retains, in every frame
     /// rather than only the active one — an optional frame's singular and plural
     /// events, a copy-chosen walk's trigger event, and an ability continuation's zone-choice and pending trigger
@@ -13488,6 +13508,7 @@ mod tests {
                 current: None,
                 nominee: None,
                 tracked_pool: None,
+                choice_result: None,
             },
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(

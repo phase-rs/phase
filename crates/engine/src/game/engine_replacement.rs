@@ -8498,6 +8498,7 @@ fn ability_definition_uses_post_replacement_event_target(ability: &AbilityDefini
             | TargetFilter::SelfRef
             | TargetFilter::GrantingObject { .. }
             | TargetFilter::SourceOrPaired
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::Typed(..)
             | TargetFilter::StackAbility { .. }

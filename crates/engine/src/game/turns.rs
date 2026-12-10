@@ -12747,6 +12747,7 @@ card into your hand at the beginning of your next end step.";
 
     fn impulse_permission(duration: Duration, granted_to: PlayerId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             mode: CardPlayMode::Play,
             duration,
@@ -12754,6 +12755,7 @@ card into your hand at the beginning of your next end step.";
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

@@ -141,6 +141,7 @@ fn tracked_set_cast_candidates(
         | TargetFilter::CostPaidObject
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2433,6 +2434,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::LastCreated
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -3498,6 +3500,7 @@ fn record_lingering_permissions(
                 let play_duration = granted_duration.clone().unwrap_or(Duration::Permanent);
 
                 let play_permission = CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: play_duration,
@@ -3505,6 +3508,7 @@ fn record_lingering_permissions(
                     frequency: CastFrequency::Unlimited,
                     source_id: Some(ability.source_id),
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: Some(ability.controller),
                     mana_spend_permission,
                     card_filter: None,
@@ -4417,6 +4421,7 @@ mod tests {
                     duration: Duration::Permanent,
                     granted_to,
                     source_id: Some(ObjectId(999)),
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: None,
                     card_filter: None,

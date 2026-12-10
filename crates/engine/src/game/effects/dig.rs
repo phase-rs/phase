@@ -2114,6 +2114,8 @@ mod tests {
         // live-object consumer would instead capture through
         // `CostPaidObjectSnapshot::capture`.
         let sac_snapshot = CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: sacrificed,
             lki: state
                 .objects

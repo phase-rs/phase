@@ -624,8 +624,7 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
         }
         ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count, .. }
-        | ManaProduction::OpponentLandColors { count, .. }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. } => {
