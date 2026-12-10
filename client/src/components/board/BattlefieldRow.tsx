@@ -179,13 +179,13 @@ export function BattlefieldRow({
   // A row of lands, support or planeswalkers, and a fixed-size creature grid, has room for tapping when every slot's tilt fits
   // beside its siblings at the size it is drawn. (The measured creature row answers this in its size solve below.)
   const [lineHasRoom, setLineHasRoom] = useState(false);
-  const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, angle: 0, artCrop: false, uniform: false });
+  const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, items: [] as number[], angle: 0, artCrop: false, uniform: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
     const parent = row?.parentElement;
     const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
     if ((rowType === "creatures" && !fixedSize) || !row || !parent || !face || face.offsetWidth === 0) return;
-    const { slots, extraPx, pileGaps, angle, artCrop, uniform } = lineRef.current;
+    const { slots, extraPx, pileGaps, items, angle, artCrop, uniform } = lineRef.current;
     const aspect = face.offsetWidth / face.offsetHeight;
     const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
     const css = getComputedStyle(parent);
@@ -201,9 +201,22 @@ export function BattlefieldRow({
     const slot = faceWidth + 2 * perSide;
     // An open pile spaces its own cards more closely than the row spaces the rest.
     const gaps = Math.max(0, slots - 1 - pileGaps) * ROW_GAP_PX + pileGaps * PILE_GAP_PX;
-    const perLine = (width: number) => Math.floor((available - 0.5 + ROW_GAP_PX) / (width + ROW_GAP_PX));
-    // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves each line as many cards.
-    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && slots > perLine(faceWidth) && perLine(slot) === perLine(faceWidth);
+    // The line each item (a card, or an open pile, which wraps as one piece) lands on when every card is `width` wide.
+    const lineOf = (width: number) => {
+      let line = 0;
+      let used = 0;
+      return items.map((cards) => {
+        const wide = cards * width + (cards - 1) * PILE_GAP_PX;
+        if (used > 0 && used + ROW_GAP_PX + wide > available - 0.5) {
+          line++;
+          used = wide;
+        } else used += (used > 0 ? ROW_GAP_PX : 0) + wide;
+        return line;
+      });
+    };
+    // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves every item on the line it was on.
+    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && lineOf(faceWidth).some((line) => line > 0)
+      && lineOf(slot).join() === lineOf(faceWidth).join();
     setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
   });
 
@@ -294,7 +307,8 @@ export function BattlefieldRow({
   const openPileGaps = renderedGroups.reduce((sum, { group, renderMode }) => sum + (renderMode === "expanded" ? group.ids.length - 1 : 0), 0);
   lineRef.current = {
     slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, pileGaps: openPileGaps, angle: tapAngleNow, artCrop: isArtCrop,
-    uniform: totalVisibleStagger + dividerPx + openPileGaps === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
+    items: renderedGroups.map(({ group, renderMode }) => visibleCardSlotCount(renderMode, group)),
+    uniform: totalVisibleStagger + dividerPx === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
   };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 

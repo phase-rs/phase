@@ -178,6 +178,27 @@ describe("BattlefieldRow fixed grid that wraps", () => {
   });
 });
 
+describe("BattlefieldRow fixed grid that wraps beside an open pile", () => {
+  // Seven pieces: six cards, an open pile of three (it wraps as one piece) and a tapped card, 100px faces. At 600px the first line
+  // holds five cards and the second the rest whether or not each keeps its tilt's room; at 560px only four would fit a line.
+  it.each([[600, ""], [560, "2px"]])("closes its gaps for a tap only when keeping the room would move a piece, at %ipx", (width, gap) => {
+    size(1920, 1080);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+    const names = ["Savannah Lions", "Grizzly Bears", "Isamaru, Hound of Konda", "Serra Angel", "Hill Giant", "Runeclaw Bear"];
+    const built = [...names.map((name, i) => creature(name, 101 + i).build()), ...elves(3).map((elf) => elf.build()), creature("Gray Ogre", 120).tapped().build()];
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const { container, getByRole } = render(<div><BattlefieldRow groups={buildPlayerBattlefieldView(state, 0, false).creatures} rowType="creatures" fixedSize /></div>);
+    fireEvent.click(getByRole("button", { name: /^Expand Llanowar Elves/ }));
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    expect(row.querySelectorAll("[data-permanent-card]")).toHaveLength(10);
+    expect(row.style.columnGap).toBe(gap);
+  });
+});
+
 describe("BattlefieldRow fixed grid with an open pile", () => {
   it("keeps the cards where they are when a card beside an open pile taps and every tilt fits", () => {
     size(1920, 1080);

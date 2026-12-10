@@ -171,17 +171,86 @@ describe("useFitSeatZoom", () => {
     expect(getByTestId("content").hasAttribute("data-seat-held")).toBe(false);
   });
 
+  describe("with a second finger on the picture", () => {
+    class Touch extends MouseEvent {
+      pointerId: number;
+      constructor(type: string, init: MouseEventInit & { pointerId?: number } = {}) {
+        super(type, init);
+        this.pointerId = init.pointerId ?? 0;
+      }
+    }
+    const setup = async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<Seat strayLand />);
+      await pass(5000);
+      const live = view.getByTestId("content").querySelector("button")!;
+      const seen: string[] = [];
+      for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
+        live.addEventListener(type, (event) => seen.push(`${event.type}:${(event as Touch).pointerId}`));
+      }
+      view.container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const hold = view.container.querySelector<HTMLElement>("[data-seat-hold]")!;
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : null));
+      const picture = hold.querySelector("button")!;
+      const touch = (type: string, pointerId: number) => picture.dispatchEvent(new Touch(type, { bubbles: true, cancelable: true, pointerId, clientX: 5, clientY: 5 }));
+      return { hold: () => view.container.querySelector("[data-seat-hold]"), seen, touch };
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("gives the first touch its click after a second touch has come and gone", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 2);
+      touch("click", 2);
+      await pass(300);
+      expect(hold(), "the second touch ended the first one's gesture").not.toBeNull();
+      touch("pointerup", 1);
+      touch("click", 1);
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointerup:1", "click:1"]);
+      expect(hold()).toBeNull();
+    });
+
+    it("leaves a cancelled first touch without a click, whatever the second touch did", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 2);
+      touch("click", 2);
+      touch("pointercancel", 1);
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointercancel:1"]);
+      expect(hold()).toBeNull();
+    });
+  });
+
   it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
     // Mutavault: "{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land."
     const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();
     const state = (animated: boolean) => gameStateFactory.withPlayers(0, 1).withObjects(animated
       ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
       : mutavault).priority(0).build();
-    // In the creature row it does not fit; in the lands row it does.
+    // A card is drawn at the zoom of the seat holding it, in a 200px pane that does not zoom. In the creature row it starts at 180px:
+    // it reaches the pane's edge (200.5px with the layout's rounding) only at a zoom of 200.5 / 230. In the lands row it fits at any zoom.
+    const zoomOf = (element: Element) => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const zoom = (node as HTMLElement).style?.zoom;
+        if (zoom) return Number(zoom);
+      }
+      return 1;
+    };
     vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
-      if (this.matches("[data-permanent-card]")) return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 : 0, 0, 50, 50);
+      if (this.matches("[data-permanent-card]")) {
+        const zoom = zoomOf(this);
+        return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 * zoom : 0, 0, 50 * zoom, 50 * zoom);
+      }
       return new DOMRect(0, 0, 200, 200);
     });
+    const largestFit = 200.5 / 230;
     useGameStore.setState({ gameState: state(false) });
     const { container } = render(<Pane />);
     const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;
@@ -190,7 +259,9 @@ describe("useFitSeatZoom", () => {
     act(() => useGameStore.setState({ gameState: state(true) }));
     expect(container.querySelector('[data-battlefield-row="creatures"] [data-permanent-card="7"]')).not.toBeNull();
     await pass(5000);
-    expect(zoom()).not.toBe("");
+    // Fitted, not clipped (past the largest zoom that fits) and not undersized (below the 0.85 a tilted corner is worth).
+    expect(Number(zoom()), "still clipped").toBeLessThanOrEqual(largestFit);
+    expect(Number(zoom()), "shrunk more than the card needs").toBeGreaterThanOrEqual(0.85);
     const small = zoom();
     await pass(5000);
     expect(zoom()).toBe(small);
