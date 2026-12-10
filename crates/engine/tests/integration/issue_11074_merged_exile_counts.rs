@@ -361,9 +361,10 @@ fn abdel_adrian_exiling_a_merged_permanent_creates_one_soldier() {
             panic!("Abdel Adrian's enters trigger must park on its exile choice, got {other:?}")
         }
     };
+    // CR 730.2b: the mutated pile is one permanent; only its survivor is offered.
     assert!(
-        offered.contains(&grizzly) && offered.contains(&gemrazer),
-        "the choice offers the merged permanent's survivor and component: {offered:?}"
+        offered.contains(&grizzly),
+        "the choice offers the merged permanent's survivor: {offered:?}"
     );
 
     // Exiling the survivor exiles the whole merged permanent (CR 730.3).
@@ -448,6 +449,16 @@ fn top_trigger_id(state: &GameState) -> Option<ObjectId> {
     state.stack.last().and_then(|entry| {
         matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }).then_some(entry.id)
     })
+}
+
+/// Count Gruff Triplets tokens controlled by P0.
+fn count_triplets_tokens(state: &GameState) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|o| o.name == "Gruff Triplets" && o.is_token && o.controller == P0)
+        .count()
 }
 
 #[test]
@@ -565,11 +576,31 @@ fn gruff_triplets_original_trigger_rechecks_its_own_incarnation_not_the_later_pi
         &mut sides,
     );
     runner.cast(murder).target_object(triplets).commit();
+
+    // Resolve T2 (returned incarnation's trigger) first — it must create 0 tokens.
     drive_until(
         &mut runner,
-        "Murder and both triggers",
+        "T2 resolves",
+        |r| r.state().stack.len() == 1 && r.state().stack[0].id == t1,
+        &mut sides,
+    );
+    let t2_tokens = count_triplets_tokens(runner.state());
+    assert_eq!(
+        t2_tokens, 0,
+        "T2 (returned incarnation) rechecks the token-topped pile and fails: 0 tokens"
+    );
+
+    // Resolve T1 (original incarnation's trigger) — it must create 2 tokens.
+    drive_until(
+        &mut runner,
+        "T1 resolves",
         |r| r.state().stack.is_empty(),
         &mut sides,
+    );
+    let t1_tokens = count_triplets_tokens(runner.state());
+    assert_eq!(
+        t1_tokens, 2,
+        "T1 (original incarnation) rechecks its Cloudshift departure and passes: 2 tokens"
     );
 
     // Both printed components of the destroyed pile are in the graveyard.
@@ -580,22 +611,4 @@ fn gruff_triplets_original_trigger_rechecks_its_own_incarnation_not_the_later_pi
             "each printed component reaches the graveyard"
         );
     }
-
-    // CR 400.7 + CR 603.4: T1 rechecks its own incarnation (the Cloudshift
-    // departure — a nontoken card), so it passes and creates two token
-    // copies. T2 rechecks the returned incarnation, whose departure was the
-    // token-topped pile (CR 730.2d), so it fails and creates none. Exactly
-    // two copies total: zero would mean T1 read the pile's departure, four
-    // would mean T2 passed.
-    let copies = runner
-        .state()
-        .battlefield
-        .iter()
-        .filter_map(|id| runner.state().objects.get(id))
-        .filter(|o| o.name == "Gruff Triplets" && o.is_token && o.controller == P0)
-        .count();
-    assert_eq!(
-        copies, 2,
-        "the original incarnation's trigger passes its recheck; the returned token-topped incarnation's fails"
-    );
 }
