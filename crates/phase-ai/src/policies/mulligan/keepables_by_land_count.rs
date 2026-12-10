@@ -85,10 +85,61 @@ fn keep_retains_whole_hand(state: &GameState, hand_size: usize, mulligans_taken:
     engine::game::mulligan::kept_hand_size_after(mulligans_taken, free_first) >= hand_size
 }
 
-/// The mana a hand's own land sources can produce.
+/// The mana a hand's own land sources can produce. Each land source contributes
+/// one unit of any one of its colors, so the budget is a count, not a set:
+/// `{R}{R}` needs two red sources, and one any-color source cannot pay `{U}{B}`.
+#[derive(Debug, Clone, Copy)]
 struct LandMana {
-    colors: Vec<ManaType>,
+    /// How many land sources in the hand can produce each color.
+    color_sources: [u32; 5],
+    /// How many land sources the hand holds.
+    source_total: u32,
     has_two_or_more_color_source: bool,
+}
+
+impl Default for LandMana {
+    fn default() -> Self {
+        Self {
+            color_sources: [0; 5],
+            source_total: 0,
+            has_two_or_more_color_source: false,
+        }
+    }
+}
+
+impl LandMana {
+    /// Add one land source that can produce any of `produced` (one unit per
+    /// activation, whichever color is chosen).
+    fn add_source(&mut self, produced: &[ManaType]) {
+        self.source_total += 1;
+        for color in produced {
+            if let Some(index) = mana_color_index(*color) {
+                self.color_sources[index] += 1;
+            }
+        }
+        if produced.len() >= 2 {
+            self.has_two_or_more_color_source = true;
+        }
+    }
+
+    fn sources_of(&self, color: ManaType) -> u32 {
+        mana_color_index(color).map_or(0, |index| self.color_sources[index])
+    }
+
+    fn can_produce(&self, color: ManaType) -> bool {
+        self.sources_of(color) > 0
+    }
+}
+
+fn mana_color_index(color: ManaType) -> Option<usize> {
+    match color {
+        ManaType::White => Some(0),
+        ManaType::Blue => Some(1),
+        ManaType::Black => Some(2),
+        ManaType::Red => Some(3),
+        ManaType::Green => Some(4),
+        ManaType::Colorless => None,
+    }
 }
 
 /// Which spell faces a castability count admits.
@@ -135,10 +186,7 @@ impl MulliganPolicy for KeepablesByLandCount {
         let mut land_count: i64 = 0;
         let mut land_only_count: i64 = 0;
         let mut spell_count: i64 = 0;
-        let mut land_mana = LandMana {
-            colors: Vec::new(),
-            has_two_or_more_color_source: false,
-        };
+        let mut land_mana = LandMana::default();
 
         for &oid in hand.iter() {
             let Some(obj) = state.objects.get(&oid) else {
@@ -146,15 +194,7 @@ impl MulliganPolicy for KeepablesByLandCount {
             };
             if is_land_source(obj) {
                 land_count += 1;
-                let produced_colors = land_produced_color_types(obj);
-                for mana_type in &produced_colors {
-                    if !land_mana.colors.contains(mana_type) {
-                        land_mana.colors.push(*mana_type);
-                    }
-                }
-                if produced_colors.len() >= 2 {
-                    land_mana.has_two_or_more_color_source = true;
-                }
+                land_mana.add_source(&land_produced_color_types(obj));
             }
             if has_spell_face(obj) {
                 spell_count += 1;
@@ -299,80 +339,102 @@ impl MulliganPolicy for KeepablesByLandCount {
     }
 }
 
-/// Check whether the colors required by a spell's mana cost can be produced
-/// by the available mana types (from lands in hand). Not a rule-bearing
-/// function — a castability heuristic used only by this policy.
-fn spell_colors_available(
-    cost: &ManaCost,
-    available: &[ManaType],
-    has_two_or_more_color_source: bool,
-) -> bool {
+/// Check whether a spell's mana cost can be paid by the hand's land sources.
+/// Not a rule-bearing function — a castability heuristic used only by this
+/// policy. Each land source contributes one unit of one of its colors, so a
+/// repeated symbol needs that many sources and two different colors cannot
+/// share one any-color source.
+fn spell_colors_available(cost: &ManaCost, land_mana: &LandMana) -> bool {
     let ManaCost::Cost { shards, .. } = cost else {
         return true; // SelfManaCost; NoCost is rejected before this is reached
     };
 
+    let mut required = [0u32; 5];
+    let mut required_total = 0u32;
     for shard in shards {
-        let satisfied = match shard {
-            ManaCostShard::White | ManaCostShard::PhyrexianWhite | ManaCostShard::TwoWhite => {
-                available.contains(&ManaType::White)
+        // (fixed color demand, hybrid color pair, units of demand)
+        let (fixed, hybrid, units): (Option<ManaType>, Option<(ManaType, ManaType)>, u32) =
+            match shard {
+                ManaCostShard::White | ManaCostShard::PhyrexianWhite => {
+                    (Some(ManaType::White), None, 1)
+                }
+                ManaCostShard::TwoWhite => (Some(ManaType::White), None, 2),
+                ManaCostShard::Blue | ManaCostShard::PhyrexianBlue => {
+                    (Some(ManaType::Blue), None, 1)
+                }
+                ManaCostShard::TwoBlue => (Some(ManaType::Blue), None, 2),
+                ManaCostShard::Black | ManaCostShard::PhyrexianBlack => {
+                    (Some(ManaType::Black), None, 1)
+                }
+                ManaCostShard::TwoBlack => (Some(ManaType::Black), None, 2),
+                ManaCostShard::Red | ManaCostShard::PhyrexianRed => (Some(ManaType::Red), None, 1),
+                ManaCostShard::TwoRed => (Some(ManaType::Red), None, 2),
+                ManaCostShard::Green | ManaCostShard::PhyrexianGreen => {
+                    (Some(ManaType::Green), None, 1)
+                }
+                ManaCostShard::TwoGreen => (Some(ManaType::Green), None, 2),
+                ManaCostShard::WhiteBlue | ManaCostShard::PhyrexianWhiteBlue => {
+                    (None, Some((ManaType::White, ManaType::Blue)), 1)
+                }
+                ManaCostShard::BlueBlack | ManaCostShard::PhyrexianBlueBlack => {
+                    (None, Some((ManaType::Blue, ManaType::Black)), 1)
+                }
+                ManaCostShard::BlackRed | ManaCostShard::PhyrexianBlackRed => {
+                    (None, Some((ManaType::Black, ManaType::Red)), 1)
+                }
+                ManaCostShard::RedGreen | ManaCostShard::PhyrexianRedGreen => {
+                    (None, Some((ManaType::Red, ManaType::Green)), 1)
+                }
+                ManaCostShard::GreenWhite | ManaCostShard::PhyrexianGreenWhite => {
+                    (None, Some((ManaType::Green, ManaType::White)), 1)
+                }
+                ManaCostShard::WhiteBlack | ManaCostShard::PhyrexianWhiteBlack => {
+                    (None, Some((ManaType::White, ManaType::Black)), 1)
+                }
+                ManaCostShard::BlueRed | ManaCostShard::PhyrexianBlueRed => {
+                    (None, Some((ManaType::Blue, ManaType::Red)), 1)
+                }
+                ManaCostShard::BlackGreen | ManaCostShard::PhyrexianBlackGreen => {
+                    (None, Some((ManaType::Black, ManaType::Green)), 1)
+                }
+                ManaCostShard::RedWhite | ManaCostShard::PhyrexianRedWhite => {
+                    (None, Some((ManaType::Red, ManaType::White)), 1)
+                }
+                ManaCostShard::GreenBlue | ManaCostShard::PhyrexianGreenBlue => {
+                    (None, Some((ManaType::Green, ManaType::Blue)), 1)
+                }
+                ManaCostShard::TwoOrMoreColorSource => {
+                    if !land_mana.has_two_or_more_color_source {
+                        return false;
+                    }
+                    (None, None, 0)
+                }
+                // {C}, snow, {X} and the colorless hybrids add no colored demand,
+                // as before: the heuristic is about colors, not exact mana.
+                ManaCostShard::Colorless
+                | ManaCostShard::Snow
+                | ManaCostShard::X
+                | ManaCostShard::ColorlessWhite
+                | ManaCostShard::ColorlessBlue
+                | ManaCostShard::ColorlessBlack
+                | ManaCostShard::ColorlessRed
+                | ManaCostShard::ColorlessGreen => (None, None, 0),
+            };
+        if let Some(color) = fixed {
+            required[mana_color_index(color).expect("a colored shard")] += units;
+            required_total += units;
+        } else if let Some((a, b)) = hybrid {
+            if !land_mana.can_produce(a) && !land_mana.can_produce(b) {
+                return false;
             }
-            ManaCostShard::Blue | ManaCostShard::PhyrexianBlue | ManaCostShard::TwoBlue => {
-                available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::Black | ManaCostShard::PhyrexianBlack | ManaCostShard::TwoBlack => {
-                available.contains(&ManaType::Black)
-            }
-            ManaCostShard::Red | ManaCostShard::PhyrexianRed | ManaCostShard::TwoRed => {
-                available.contains(&ManaType::Red)
-            }
-            ManaCostShard::Green | ManaCostShard::PhyrexianGreen | ManaCostShard::TwoGreen => {
-                available.contains(&ManaType::Green)
-            }
-            ManaCostShard::WhiteBlue | ManaCostShard::PhyrexianWhiteBlue => {
-                available.contains(&ManaType::White) || available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::BlueBlack | ManaCostShard::PhyrexianBlueBlack => {
-                available.contains(&ManaType::Blue) || available.contains(&ManaType::Black)
-            }
-            ManaCostShard::BlackRed | ManaCostShard::PhyrexianBlackRed => {
-                available.contains(&ManaType::Black) || available.contains(&ManaType::Red)
-            }
-            ManaCostShard::RedGreen | ManaCostShard::PhyrexianRedGreen => {
-                available.contains(&ManaType::Red) || available.contains(&ManaType::Green)
-            }
-            ManaCostShard::GreenWhite | ManaCostShard::PhyrexianGreenWhite => {
-                available.contains(&ManaType::Green) || available.contains(&ManaType::White)
-            }
-            ManaCostShard::WhiteBlack | ManaCostShard::PhyrexianWhiteBlack => {
-                available.contains(&ManaType::White) || available.contains(&ManaType::Black)
-            }
-            ManaCostShard::BlueRed | ManaCostShard::PhyrexianBlueRed => {
-                available.contains(&ManaType::Blue) || available.contains(&ManaType::Red)
-            }
-            ManaCostShard::BlackGreen | ManaCostShard::PhyrexianBlackGreen => {
-                available.contains(&ManaType::Black) || available.contains(&ManaType::Green)
-            }
-            ManaCostShard::RedWhite | ManaCostShard::PhyrexianRedWhite => {
-                available.contains(&ManaType::Red) || available.contains(&ManaType::White)
-            }
-            ManaCostShard::GreenBlue | ManaCostShard::PhyrexianGreenBlue => {
-                available.contains(&ManaType::Green) || available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::Colorless
-            | ManaCostShard::Snow
-            | ManaCostShard::X
-            | ManaCostShard::ColorlessWhite
-            | ManaCostShard::ColorlessBlue
-            | ManaCostShard::ColorlessBlack
-            | ManaCostShard::ColorlessRed
-            | ManaCostShard::ColorlessGreen => true,
-            ManaCostShard::TwoOrMoreColorSource => has_two_or_more_color_source,
-        };
-        if !satisfied {
-            return false;
+            required_total += units;
         }
     }
-    true
+    required_total <= land_mana.source_total
+        && required
+            .iter()
+            .zip(land_mana.color_sources.iter())
+            .all(|(demand, sources)| demand <= sources)
 }
 
 fn land_produced_color_types(obj: &engine::game::game_object::GameObject) -> Vec<ManaType> {
@@ -409,8 +471,8 @@ fn has_castable_face(
     land_mana: &LandMana,
 ) -> bool {
     // CR 202.1b + CR 118.6: a card with no mana cost cannot be cast for it.
-    // CR 702.62a: a suspend card is still played from hand by paying its suspend
-    // cost (Ancestral Vision), so that cost stands in for it.
+    // CR 702.62a: a suspend card is usable from hand by paying its suspend cost
+    // and exiling it (Ancestral Vision), so that cost stands in for it.
     let front_cost = match &obj.mana_cost {
         ManaCost::NoCost => engine::game::keywords::effective_suspend_cost(state, obj.id),
         cost => Some(cost.clone()),
@@ -453,11 +515,7 @@ fn spell_face_is_castable(
     {
         return false;
     }
-    spell_colors_available(
-        mana_cost,
-        &land_mana.colors,
-        land_mana.has_two_or_more_color_source,
-    )
+    spell_colors_available(mana_cost, land_mana)
 }
 
 #[cfg(test)]
@@ -810,6 +868,55 @@ mod tests {
         }
     }
 
+    /// F2: a cost's colours are drawn from a per-source budget, not a set. A
+    /// `{R}{R}` card cannot be the cheap play for a hand whose only red source
+    /// is one Mountain, so this two-lander is mulliganed instead of kept on a
+    /// colour that is merely present.
+    #[test]
+    fn two_red_cost_needs_two_red_sources() {
+        let mut cards = vec![land("Mountain", "Mountain"), land("Island", "Island")];
+        cards.push(HandCard {
+            name: "Ash Zealot".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 0,
+            },
+        });
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let score = KeepablesByLandCount.evaluate(
+            &hand,
+            &state,
+            &features(),
+            &plan(),
+            TurnOrder::OnDraw,
+            0,
+        );
+        match score {
+            MulliganScore::ForceMulligan { reason } => {
+                assert_eq!(reason.kind, "hand_two_lands_no_cheap_plays")
+            }
+            MulliganScore::Score { reason, .. } => {
+                panic!(
+                    "a {{R}}{{R}} bridge needs two red sources; got {}",
+                    reason.kind
+                )
+            }
+            MulliganScore::ForceKeep { reason } => {
+                panic!("unexpected keep: {}", reason.kind)
+            }
+        }
+    }
+
     fn spell_costing(name: &str, color: ManaCostShard, generic: u32) -> HandCard {
         HandCard {
             name: name.to_string(),
@@ -1072,16 +1179,23 @@ mod tests {
             },
             ..DeckFeatures::default()
         };
-        let keeps = |state: &GameState| {
+        let keeps = |state: &mut GameState| {
+            // The card floor only participates on the mulligan step, so the
+            // registry test must run there to assert the production aggregate.
+            state.waiting_for = WaitingFor::MulliganDecision {
+                pending: Vec::new(),
+                free_first_mulligan: false,
+                declared: Vec::new(),
+            };
             let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
             MulliganRegistry::default()
                 .evaluate_hand(&hand, state, &ramp, &plan(), TurnOrder::OnPlay, 0)
                 .keep
         };
-        assert!(keeps(&two_forests_and_a_dork()));
+        assert!(keeps(&mut two_forests_and_a_dork()));
         // Reach guard: the same deck still mulligans two lands and only
         // three-drops on the play.
-        assert!(!keeps(&seven_card_hand(2, 0)));
+        assert!(!keeps(&mut seven_card_hand(2, 0)));
     }
 
     #[test]
