@@ -2398,11 +2398,12 @@ pub(super) fn refuse_cast_rider_on_lingering_grant(def: &mut AbilityDefinition) 
 pub(super) const UNENFORCED_AGGREGATE_RESOLUTION_SELECTION_GAP: &str =
     "unenforced_aggregate_resolution_selection";
 
-/// CR 608.2d + CR 202.3 + CR 115.1: refuse a resolution-timed `ChangeZone`
+/// CR 608.2d + CR 115.1: refuse a resolution-timed `ChangeZone`
 /// selection whose aggregate budget constraint has no enforcement channel.
 ///
 /// The constraint is AGGREGATE: `TargetSelectionConstraint::Total`
-/// bounds the COMBINED mana value (CR 202.3) of the whole chosen set, so it can
+/// bounds the COMBINED value of one characteristic across the whole chosen set
+/// (mana value per CR 202.3, power per CR 208.1), so it can
 /// never be folded into the per-card filter the resolution prompt is built from.
 /// Its only ENFORCEMENT site is
 /// `game::ability_utils::validate_target_constraints`, which runs on the

@@ -2854,10 +2854,12 @@ export type TargetSelectionConstraint =
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }
-  // CR 202.3 + CR 601.2c: the chosen target set's property total must satisfy
-  // `comparator` against `value`. `value` is an engine `QuantityExpr` (internally
-  // tagged); the frontend never evaluates it — legality is delivered via
-  // `current_legal_targets` — so the value shape is left structural.
+  // CR 601.2c: the engine checks the chosen targets' property total against
+  // `value` with `comparator`. Mana value follows CR 202.3; power follows
+  // CR 208.1, with negative values summed as CR 107.1b allows. `value` is an
+  // engine `QuantityExpr` (internally tagged); the frontend never evaluates it —
+  // legality is delivered via `current_legal_targets` — so the value shape is
+  // left structural.
   | {
       type: "Total";
       property: "Power" | "Toughness" | "ManaValue" | { ManaSymbolCount: ManaColor };
