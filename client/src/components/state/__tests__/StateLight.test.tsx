@@ -100,9 +100,12 @@ describe("StateLight", () => {
     // The local seat's wash grows by the room under the board row, which the
     // page publishes, so it ends at the screen's bottom edge.
     const bottom = declarations('.state-light[data-state-side="bottom"]');
-    expect(bottom.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
-    expect(bottom.get("height")).toBe("calc(50% + var(--wash-below, 0px))");
-    expect(declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]').get("height"))
-      .toBe("calc(58% + var(--wash-below, 0px))");
+    // Where nothing publishes it (the replay board), amber and rose keep their
+    // old 8% below the board.
+    expect(bottom.get("bottom")).toBe("calc(0px - var(--wash-below, 8%))");
+    expect(bottom.get("height")).toBe("calc(50% + var(--wash-below, 8%))");
+    const emerald = declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]');
+    expect(emerald.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
+    expect(emerald.get("height")).toBe("calc(58% + var(--wash-below, 0px))");
   });
 });

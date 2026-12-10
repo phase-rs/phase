@@ -1264,13 +1264,16 @@ select.select-dark option {
    not at the board's edge: `--wash-below` is the room between the board row
    and the screen's bottom, published by the page. Every bottom-side tone puts
    its gradient origin on that edge and reaches as far up as it did, plus that
-   room: 50% of the board row for amber and rose, 58% for emerald. */
+   room: 50% of the board row for amber and rose, 58% for emerald. Where no
+   page publishes the room (the replay board), amber and rose keep the 8% below
+   the board that they had, and emerald none. */
 .state-light[data-state-side="bottom"] {
-  bottom: calc(0px - var(--wash-below, 0px));
-  height: calc(50% + var(--wash-below, 0px));
+  bottom: calc(0px - var(--wash-below, 8%));
+  height: calc(50% + var(--wash-below, 8%));
 }
 
 .state-light[data-state-tone="emerald"][data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 0px));
   height: calc(58% + var(--wash-below, 0px));
 }
 

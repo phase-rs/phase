@@ -968,9 +968,9 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
       const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
       expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
       expect(wash.y).toBeLessThan(board.y + board.height);
-      // Paint: a strip at the very bottom of the screen, clear of the hand and the
-      // bar, differs with the wash and without it.
-      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 10, width: width * 0.1, height: 8 } });
+      // Paint: a strip over the last three pixel rows of the screen, clear of the
+      // hand and the bar, differs with the wash and without it.
+      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 3, width: width * 0.1, height: 3 } });
       const lit = await strip();
       await page.addStyleTag({ content: ".state-light { display: none !important }" });
       expect((await strip()).equals(lit)).toBe(false);
@@ -1003,10 +1003,24 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
   await drag("bottom", 30);
   await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeGreaterThan(5);
   await expect.poll(gap).toBeLessThanOrEqual(1);
+  // The lower band grown past its default: the paint, not just the box, still
+  // reaches the last rows of the screen.
+  const strip = () => page.screenshot({ animations: "disabled", clip: { x: 1920 * 0.02, y: 1080 - 3, width: 1920 * 0.1, height: 3 } });
+  const paintReachesEdge = async () => {
+    const lit = await strip();
+    const hide = await page.addStyleTag({ content: ".state-light { display: none !important }" });
+    const bare = await strip();
+    await hide.evaluate((node) => node.remove());
+    return !bare.equals(lit);
+  };
+  await drag("bottom", -110);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  expect(await paintReachesEdge()).toBe(true);
   await page.getByRole("button", { name: "Reset layout", exact: true }).click();
   await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeLessThanOrEqual(1);
   await page.waitForTimeout(500);
   expect(await gap()).toBeLessThanOrEqual(1);
+  expect(await paintReachesEdge()).toBe(true);
 });
 
 // The bar's width follows the chrome scale like the rest of the chrome: 800px
@@ -1033,7 +1047,13 @@ for (const [width, height, touch] of [
       const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
       return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
     });
-    const expected = Math.min((read.touchTablet ? 970 : 800) * read.scale, read.slot);
+    // The case's own pointer decides the width it is held to, not the other way round.
+    expect(read.touchTablet).toBe(touch && width >= 700 && height >= 700);
+    const nominal = (touch ? 970 : 800) * read.scale;
+    // Where the table is far wider than the bar, only the nominal width will do:
+    // a frame that clamps itself would otherwise be its own oracle.
+    if (width >= 1600) expect(Math.abs(read.bar - nominal)).toBeLessThanOrEqual(1);
+    const expected = Math.min(nominal, read.slot);
     test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
     expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
   });
