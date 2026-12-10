@@ -23336,7 +23336,7 @@ impl LibraryPosition {
         self.is_fixed_placement()
     }
 
-    /// CR 401.7: whether this placement names a library slot known without
+    /// Whether this placement names a library slot known without
     /// evaluating anything at resolution time — `Top`, `Bottom`, a numbered
     /// slot, or "beneath the top N" with a literal depth. A resolution-time
     /// depth and the random Alchemy slot are not. The single fixed-placement
@@ -53622,7 +53622,7 @@ mod tests {
         assert!(!dynamic_depth.payability_verdict_is_resource_based());
     }
 
-    /// CR 401.7 + CR 401.4: `LibraryPosition::is_fixed_placement` is the one
+    /// CR 401.4: `LibraryPosition::is_fixed_placement` is the one
     /// fixed-placement partition, and both `is_owner_arrangeable` and the
     /// self-library cost predicate read it. The printed card behind each
     /// position (MTGJSON 5.3.0+20261109, verbatim):
