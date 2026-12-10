@@ -541,3 +541,46 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
     }
   }
 });
+
+test("Confirm Pick takes a click while it sits under the shell's sticky top row", async ({ page }) => {
+  test.setTimeout(240_000);
+  await serveFoilDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: /^Quick Draft/ }).click();
+  await page.getByRole("button", { name: "Add a pack of Innistrad" }).click();
+  await page.getByRole("button", { name: "Start Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+  await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
+
+  // Pick Walking Corpse, then scroll the page until the middle of Confirm Pick
+  // lies in the bottom edge of the sticky row (the row's transparent band below
+  // its controls), where the row, not the button, used to take the click.
+  await page.locator('[data-instance-id$="-1"] [data-pack-card-activation]').first().click();
+  const confirm = page.getByRole("button", { name: "Confirm Pick", exact: true });
+  await expect(confirm).toBeEnabled();
+  const point = await page.evaluate(() => {
+    const row = document.querySelector("[data-shell-top-row]")!;
+    const button = document.querySelector("[data-confirm-pick]")!;
+    const y = row.getBoundingClientRect().bottom - 3;
+    const middle = () => {
+      const box = button.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
+    window.scrollBy(0, middle() - y);
+    const box = button.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const controls = Array.from(row.querySelectorAll("a, button, input")).some((control) => {
+      const at = control.getBoundingClientRect();
+      return x >= at.left && x <= at.right && y >= at.top && y <= at.bottom;
+    });
+    return { x, y, scrolled: window.scrollY > 0, onButton: Math.abs(middle() - y) <= 1, onControl: controls };
+  });
+  expect(point.scrolled).toBe(true);
+  expect(point.onButton).toBe(true);
+  expect(point.onControl).toBe(false);
+
+  // A viewport click, not `confirm.click()`: that one refuses to fire while
+  // another element covers the button, which is the failure under test.
+  await page.mouse.click(point.x, point.y);
+  await expect(position(page, "Pack 1 Pick 2")).toBeVisible();
+});

@@ -102,7 +102,7 @@ export function AppShell() {
             {/* Sticky top chrome row: hosts the social strip and reserves the
                 vertical band the fixed top-right ChromeControls occupy (44px
                 mobile / 56px desktop), so page content clears both. */}
-            <div className={phoneDraftChrome
+            <div data-shell-top-row className={phoneDraftChrome
               ? "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] items-center gap-2 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
               : "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
             >
