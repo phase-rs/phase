@@ -159,7 +159,7 @@ function playCombatBatch(
   return { steps, playback };
 }
 
-function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1) {
+function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1, hud = false) {
   // Phantom Monster is a 3/3 Illusion with printed text "Flying".
   const attacker = gameObjectFactory.withId(11).named("Phantom Monster")
     .creature(3, 3).ownedBy(1).params({
@@ -174,7 +174,7 @@ function playCombatHit(source: "rendered" | "missing" = "rendered", frameMs = 1)
     { type: "CombatDamageDealtToPlayer", data: { player_id: 0, source_amounts: [[11, 3]], total_damage: 3 } },
   ];
   return {
-    ...playCombatBatch([attacker], events, 17, source, { frameMs }),
+    ...playCombatBatch([attacker], events, 17, source, { frameMs, hud }),
     impactDelay: COMBAT_STRIKE_BANDS.medium.flightMs,
   };
 }
@@ -704,15 +704,37 @@ describe("LifeTotal effects pacing", () => {
       await playback;
     });
 
-    it("gives way to one table number at Effects 0", async () => {
+    const expectStillAmount = (amount: string) => {
+      expect(pops().map((pop) => [pop.dataset.pop, pop.style.animationName, pop.style.opacity]))
+        .toEqual([[amount, "none", "1"]]);
+      expect(floats(amount)).toBe(0);
+    };
+
+    it("shows a combat hit's amount once and still at Effects 0, for 900 ms", async () => {
       usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
-      const { playback } = playTwoMonsters(16, true);
+      const { playback } = playCombatHit("rendered", 16, true);
       act(() => vi.advanceTimersByTime(firstContact));
+      expect(lifeTotal("17").classList.contains("bg-red-500/30")).toBe(false);
+      expectStillAmount("-3");
+      act(() => vi.advanceTimersByTime(899));
+      expectStillAmount("-3");
+      act(() => vi.advanceTimersByTime(1));
       expect(pops()).toEqual([]);
-      expect(floats("-3")).toBe(1);
-      expect(lifeTotal("17")).toBeInTheDocument();
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
       await playback;
+    });
+
+    it("shows Healing Salve's gain once and still at Effects 0", async () => {
+      usePreferencesStore.setState({ pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 } });
+      // Healing Salve: "Choose one — • Target player gains 3 life. • ..."
+      const { playback } = playCombatBatch([], [
+        { type: "LifeChanged", data: { player_id: 0, amount: 3, new_total: { total: 23 } } },
+      ], 23, "missing", { hud: true });
+      expectStillAmount("+3");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      await playback;
+      expect(pops()).toEqual([]);
+      expect(lifeTotal("23").classList.contains("bg-green-500/30")).toBe(false);
     });
 
     it("brings back neither an old flash nor an old amount when Effects goes 2, 0, 2 around the second contact", async () => {
@@ -731,9 +753,10 @@ describe("LifeTotal effects pacing", () => {
       act(() => vi.advanceTimersByTime(440));
       // The second hit landed at Effects 0; the first flash's 800 ms are not up.
       expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
+      expectStillAmount("-3"); // the second hit's
       setEffects(2);
       expect(lifeTotal("14").classList.contains("bg-red-500/30")).toBe(false);
-      expect(pops()).toEqual([]);
+      expectStillAmount("-3");
       await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
       await playback;
     });
