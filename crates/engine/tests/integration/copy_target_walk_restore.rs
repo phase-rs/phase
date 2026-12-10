@@ -208,7 +208,8 @@ fn assert_copy_slot(state: &GameState, copy_id: ObjectId, slot: usize, target: &
     assert_eq!(target_slots[slot].current.as_ref(), Some(target));
 }
 
-/// CR 707.10c + CR 115.3: each offered keep completes with distinct targets.
+/// CR 707.10c + CR 115.3: a keep control is offered only when keeping still
+/// permits a legal completion with distinct targets.
 #[test]
 fn copy_retarget_keep_controls_follow_the_hex_walk() {
     let HexBoard {
