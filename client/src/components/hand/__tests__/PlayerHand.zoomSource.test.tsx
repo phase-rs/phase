@@ -235,10 +235,17 @@ describe("PlayerHand zoom source with the real preview", () => {
         <GameCardPreview />
       </>,
     );
-    // The backdrop plus one badge each for {3}, {W} and {W}.
+    // The backdrop plus one badge each for the cost's three symbols.
     const pips = () => outer(container, 402).querySelector<HTMLElement>("[data-mana-cost-backdrop]")?.parentElement;
+    const printedPips = pips()!.innerHTML;
+    // The engine's live cost for the card has the same number of symbols as its printed
+    // cost ({1}{W}{W} against {3}{W}{W}), so only the symbols themselves tell them apart.
+    act(() => useGameStore.setState({ spellCosts: { "402": { type: "Cost", generic: 1, shards: ["White", "White"] } } }));
+    const livePips = pips()!.innerHTML;
+    expect(livePips).not.toBe(printedPips);
     const expectPips = (hidden: boolean) => {
       expect(pips()?.children).toHaveLength(4);
+      expect(pips()!.innerHTML).toBe(livePips);
       expect(pips()!.closest(".opacity-0") !== null).toBe(hidden);
     };
     expectPips(false);
