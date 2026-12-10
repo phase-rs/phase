@@ -814,9 +814,14 @@ export function scopeDraftPodTerminalPresentation(signal: AbortSignal): void {
   signal.addEventListener("abort", () => {
     if (draftPodVisit === signal) draftPodVisit = undefined;
   }, { once: true });
-  if (!installedDraftOwner && terminalPresentation && !terminalPresentation.signal) {
-    clearTerminalPresentation();
-    useMultiplayerDraftStore.setState(initialState);
+  if (!installedDraftOwner && terminalPresentation) {
+    const set = useMultiplayerDraftStore.setState;
+    if (terminalPresentation.signal) {
+      bindTerminalPresentation(set, signal, terminalPresentation.ownerLifetime);
+    } else {
+      clearTerminalPresentation();
+      set(initialState);
+    }
   }
 }
 
@@ -833,6 +838,33 @@ export function presentRedirectedHostDeparture(reason: string, signal: AbortSign
   set({ ...initialState, phase: "hostLeft", error: reason });
   bindTerminalPresentation(set, signal);
   return true;
+}
+
+/** Observe the route's guest from its first live coordinator frame. */
+async function captureDraftMatchDeparture(
+  signal: AbortSignal,
+  recover: () => Promise<DraftMatchRecoveryOutcome>,
+): Promise<DraftMatchRecoveryOutcome> {
+  const visit = crypto.randomUUID();
+  const hostLeft: DraftMatchHostDeparture = { status: "hostLeft", destinationVisit: visit };
+  let reportDeparture!: () => void;
+  const departure = new Promise<DraftMatchHostDeparture>((resolve) => {
+    reportDeparture = () => resolve(hostLeft);
+  });
+  const destination = { visit, onHostLeft: reportDeparture };
+  draftMatchDestinations.set(signal, destination);
+  try {
+    const result = await Promise.race([recover(), departure]);
+    if (redirectedHostDeparture?.visit === visit) return hostLeft;
+    if (result.status === "closed" && !signal.aborted && draftMatchDestinations.get(signal) === destination
+      && installedDraftOwner?.role === "guest" && installedDraftOwner.lifetime.route?.signal === signal) {
+      draftMatchDestinations.set(signal, { visit });
+      return { ...result, destinationVisit: visit };
+    }
+    return result;
+  } finally {
+    if (draftMatchDestinations.get(signal) === destination) draftMatchDestinations.delete(signal);
+  }
 }
 
 function sameMatchAttempt(first: DraftMatchLaunch, second: DraftMatchLaunch): boolean {
@@ -4127,7 +4159,7 @@ export const useMultiplayerDraftStore = create<
     await get().leave(false);
   },
 
-  recoverDraftMatch: async (gameId, signal) => {
+  recoverDraftMatch: (gameId, signal) => captureDraftMatchDeparture(signal, async () => {
     if (!gameId.startsWith("draft-match-") || signal.aborted) return { status: "unavailable" };
     const responder = draftCloseResponders.get(gameId);
     const launch = get().matchPairing;
@@ -4152,33 +4184,7 @@ export const useMultiplayerDraftStore = create<
       const { matchPairing, seatIndex } = get();
       return matchPairing && seatIndex !== null && isDraftRoomLaunchForRoute(matchPairing, gameId, seatIndex);
     };
-    const recoverInstalledMatch = async (): Promise<DraftMatchRecoveryOutcome> => {
-      const owner = installedDraftOwner;
-      if (owner?.role !== "guest" || owner.lifetime.route?.signal !== signal) {
-        return get().startMatchAttempt(signal);
-      }
-
-      const visit = crypto.randomUUID();
-      const hostLeft: DraftMatchHostDeparture = { status: "hostLeft", destinationVisit: visit };
-      let reportDeparture!: () => void;
-      const departure = new Promise<DraftMatchHostDeparture>((resolve) => {
-        reportDeparture = () => resolve(hostLeft);
-      });
-      const destination = { visit, onHostLeft: reportDeparture };
-      draftMatchDestinations.set(signal, destination);
-      try {
-        const result = await Promise.race([get().startMatchAttempt(signal), departure]);
-        if (redirectedHostDeparture?.visit === visit) return hostLeft;
-        if (result.status === "closed" && isCurrent() && installedDraftOwner === owner) {
-          draftMatchDestinations.set(signal, { visit });
-          return { ...result, destinationVisit: visit };
-        }
-        return result;
-      } finally {
-        if (draftMatchDestinations.get(signal) === destination) draftMatchDestinations.delete(signal);
-      }
-    };
-    if (activeWorkspaceAdapter() && matchesRoute()) return recoverInstalledMatch();
+    if (activeWorkspaceAdapter() && matchesRoute()) return get().startMatchAttempt(signal);
     const guest = inspectActiveDraftGuest();
     if (guest.type === "present") {
       const owner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
@@ -4223,7 +4229,7 @@ export const useMultiplayerDraftStore = create<
           throw error;
         }
       }
-      return isCurrent() && !deadline.aborted ? recoverInstalledMatch() : { status: "unavailable" };
+      return isCurrent() && !deadline.aborted ? get().startMatchAttempt(signal) : { status: "unavailable" };
     }
     const meta = loadActiveDraftPod();
     if (!meta || (meta.kind !== "Premier" && meta.kind !== "Sealed")) return { status: "unavailable" };
@@ -4246,8 +4252,8 @@ export const useMultiplayerDraftStore = create<
         signal,
       },
     });
-    return outcome === "resumed" && isCurrent() && matchesRoute() ? recoverInstalledMatch() : { status: "unavailable" };
-  },
+    return outcome === "resumed" && isCurrent() && matchesRoute() ? get().startMatchAttempt(signal) : { status: "unavailable" };
+  }),
 
   startMatch: async (signal) => {
     const result = await get().startMatchAttempt(signal);

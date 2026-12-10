@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, type ComponentType } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -196,13 +196,13 @@ function NavigationProbe() {
   return null;
 }
 
-function renderApp(initialPath = "/multiplayer") {
+function renderApp(initialPath = "/multiplayer", PodPage: ComponentType = DraftPodPage) {
   return render(
     <MemoryRouter initialEntries={[initialPath]}>
       <NavigationProbe />
       <Routes>
         <Route path="/multiplayer" element={<MultiplayerPage />} />
-        <Route path="/draft-pod" element={<DraftPodPage />} />
+        <Route path="/draft-pod" element={<Suspense fallback="Loading pod"><PodPage /></Suspense>} />
         <Route path="/elsewhere" element={<div data-testid="elsewhere" />} />
       </Routes>
       <LocationProbe />
@@ -315,16 +315,26 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(useMultiplayerDraftStore.getState().role).toBe("guest");
   });
 
-  it("clears a live host departure on Back after entering from Multiplayer", async () => {
-    joinFromLobbyRow();
-    await screen.findByText("Waiting for host to start the draft...");
+  it.each(["mounted", "suspended"] as const)("clears a host departure after entering a %s pod from Multiplayer", async (entry) => {
+    let releasePod!: () => void;
+    const podReady = new Promise<void>((resolve) => { releasePod = resolve; });
+    const LazyPodPage = lazy(async () => {
+      await podReady;
+      return { default: DraftPodPage };
+    });
+    joinFromLobbyRow(entry === "suspended" ? LazyPodPage : DraftPodPage);
+    await screen.findByText(entry === "suspended" ? "Loading pod" : "Waiting for host to start the draft...");
     expect(screen.getByTestId("loc")).toHaveTextContent("/draft-pod?entry=guest");
 
     harness.lobbyAction = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
     act(() => guest.instances[0]!.emit({ type: "hostLeft", reason: "The coordinator ended the draft" }));
-    expect(screen.getByText("Host left the draft")).toBeInTheDocument();
     expect(guest.instances[0]!.dispose).toHaveBeenCalledOnce();
+    if (entry === "suspended") {
+      expect(screen.getByText("Loading pod")).toBeInTheDocument();
+      await act(async () => { releasePod(); });
+    }
+    expect(await screen.findByText("Host left the draft")).toBeInTheDocument();
 
     act(() => navigateTo?.(-1));
     expect(screen.getByTestId("loc")).toHaveTextContent("/multiplayer");
@@ -377,11 +387,11 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(toastMessages()).not.toContain("offline.startUnavailable");
   });
 
-  function joinFromLobbyRow() {
+  function joinFromLobbyRow(PodPage: ComponentType = DraftPodPage) {
     harness.lobbyAction = (props) => {
       (props.onJoinGame as (...a: unknown[]) => void)("ABC123", ORIGIN, undefined, undefined, p2pDraftRow);
     };
-    renderApp();
+    renderApp("/multiplayer", PodPage);
   }
 
   it.each([
