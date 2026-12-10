@@ -30,8 +30,107 @@ use crate::types::ability::{
     VoterScope,
 };
 use crate::types::card_type::{CoreType, SubtypeSet};
-use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
 use crate::types::statics::CostModifyMode;
+
+#[test]
+fn timed_cast_grants_bind_the_printed_graveyard_redirect() {
+    for (name, text, keywords, types, subtypes) in [
+        (
+            "Dire Fleet Daredevil",
+            "First strike\nWhen this creature enters, exile target instant or sorcery card from an opponent's graveyard. You may cast it this turn, and mana of any type can be spent to cast that spell. If that spell would be put into a graveyard, exile it instead.",
+            &["First strike"][..],
+            &["Creature"][..],
+            &["Human", "Pirate"][..],
+        ),
+        (
+            "Mission Briefing",
+            "Surveil 2, then choose an instant or sorcery card in your graveyard. You may cast it this turn. If that spell would be put into your graveyard, exile it instead. (To surveil 2, look at the top two cards of your library, then put any number of them into your graveyard and the rest on top of your library in any order.)",
+            &[],
+            &["Instant"][..],
+            &[],
+        ),
+        (
+            "Nita, Forum Conciliator",
+            "Whenever you cast a spell you don't own, put a +1/+1 counter on each creature you control.\n{2}, Sacrifice another creature: Exile target instant or sorcery card from an opponent's graveyard. You may cast it this turn, and mana of any type can be spent to cast that spell. If that spell would be put into a graveyard, exile it instead. Activate only as a sorcery.",
+            &[],
+            &["Legendary", "Creature"][..],
+            &["Human", "Advisor"][..],
+        ),
+    ] {
+        let parsed = parse_oracle_text(
+            text,
+            name,
+            &boon_strings(keywords),
+            &boon_strings(types),
+            &boon_strings(subtypes),
+        );
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, true, &mut defs);
+        assert!(defs.iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: Some(SpellStackToGraveyardReplacement::Exile),
+                    ..
+                },
+                ..
+            }
+        )), "{name}: expected a timed grant carrying the exile redirect");
+        let gaps = outer_gap_names(&parsed);
+        assert!(gaps.is_empty(), "{name}: {gaps:?}");
+        assert!(parsed.parse_warnings.is_empty(), "{name}: {:?}", parsed.parse_warnings);
+    }
+}
+
+#[test]
+fn unattached_spell_redirect_keeps_its_parser_gap() {
+    // Daredevil's printed rider, with its authorizing cast instruction omitted.
+    let parsed = parse_oracle_text(
+        "When this creature enters, exile target instant or sorcery card from an opponent's graveyard. If that spell would be put into a graveyard, exile it instead.",
+        "Dire Fleet Daredevil",
+        &[],
+        &["Creature".into()],
+        &["Human".into(), "Pirate".into()],
+    );
+    assert!(
+        outer_gap_names(&parsed)
+            .iter()
+            .any(|name| name == "unparsed_replacement"),
+        "a redirect without a cast instruction should report its missing owner"
+    );
+}
+
+#[test]
+fn quintorius_loremaster_keeps_the_library_bottom_redirect() {
+    let parsed = parse_oracle_text(
+        "Vigilance\nAt the beginning of your end step, exile target noncreature, nonland card from your graveyard. Create a 3/2 red and white Spirit creature token.\n{1}{R}{W}, {T}, Sacrifice a Spirit: Choose target card exiled with Quintorius. You may cast that card this turn without paying its mana cost. If that spell would be put into a graveyard, put it on the bottom of its owner's library instead.",
+        "Quintorius, Loremaster",
+        &["Vigilance".into()],
+        &["Legendary".into(), "Creature".into()],
+        &["Elephant".into(), "Cleric".into()],
+    );
+    let mut defs = Vec::new();
+    collect_parsed_roots(&parsed, true, &mut defs);
+    assert!(defs.iter().any(
+        |def| matches!(def.effect.as_ref(), Effect::CastFromZone { .. })
+            && def.sub_ability.as_deref().is_some_and(|rider| {
+                crate::types::ability::graveyard_destination_rider(
+                    &rider.effect,
+                    rider.condition.as_ref(),
+                ) == Some(SpellStackToGraveyardReplacement::Library {
+                    position: LibraryPosition::Bottom,
+                })
+            })
+    ));
+    let gaps = outer_gap_names(&parsed);
+    assert!(gaps.is_empty(), "{gaps:?}");
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+}
 
 #[test]
 fn oblation_draw_retains_the_terminal_shuffle_owner_population() {
@@ -21506,6 +21605,67 @@ fn assassin_initiate_three_way_keyword_choice_grant_is_generic() {
     assert_eq!(granted, expected);
 }
 
+/// Walking Sponge's "loses your choice of" menu is the removal counterpart to
+/// the direct keyword-grant menu above. The choice is made as the ability
+/// resolves, so each branch removes exactly one keyword from the announced
+/// target; it is not the separate persisted-choice `RemoveChosenKeyword` path.
+#[test]
+fn walking_sponge_three_way_keyword_choice_removal_is_generic() {
+    let def = parse_effect_chain(
+        "Target creature loses your choice of flying, first strike, or trample until end of turn",
+        AbilityKind::Spell,
+    );
+
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(target),
+    } = &*def.effect
+    else {
+        panic!("expected TargetOnly head, got {:?}", def.effect);
+    };
+    assert_eq!(target.controller, None);
+
+    let choice = def
+        .sub_ability
+        .as_deref()
+        .expect("targeted keyword removal must chain a choice prompt");
+    let Effect::ChooseOneOf {
+        chooser, branches, ..
+    } = &*choice.effect
+    else {
+        panic!("expected ChooseOneOf sub-ability, got {:?}", choice.effect);
+    };
+    assert_eq!(*chooser, PlayerFilter::Controller);
+    assert_eq!(branches.len(), 3);
+
+    for (branch, keyword) in [
+        (&branches[0], Keyword::Flying),
+        (&branches[1], Keyword::FirstStrike),
+        (&branches[2], Keyword::Trample),
+    ] {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            end_cost: _,
+        } = &*branch.effect
+        else {
+            panic!(
+                "expected keyword GenericEffect branch, got {:?}",
+                branch.effect
+            );
+        };
+        assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+        assert_eq!(*target, None);
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::ParentTarget)
+        );
+        assert!(static_abilities[0]
+            .modifications
+            .contains(&ContinuousModification::RemoveKeyword { keyword }));
+    }
+}
+
 #[test]
 fn shared_target_tap_or_untap_uses_resolution_choice() {
     let def = parse_effect_chain("Tap or untap target permanent", AbilityKind::Spell);
@@ -26512,8 +26672,9 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
     match def.effect.as_ref() {
         Effect::Mana {
             produced:
-                ManaProduction::AnyTypeProduceableBy {
+                ManaProduction::AnyProduceableBy {
                     count: QuantityExpr::Fixed { value: 1 },
+                    measure: CouldProduceMeasure::Types,
                     land_filter,
                 },
             ..
@@ -26522,7 +26683,7 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
             assert!(has_type(tf, TypeFilter::Land));
             assert_eq!(tf.controller, Some(ControllerRef::You));
         }
-        other => panic!("expected base AnyTypeProduceableBy mana, got {other:?}"),
+        other => panic!("expected base AnyProduceableBy (types) mana, got {other:?}"),
     }
     let sub = def
         .sub_ability
@@ -26535,8 +26696,9 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
     match sub.effect.as_ref() {
         Effect::Mana {
             produced:
-                ManaProduction::AnyTypeProduceableBy {
+                ManaProduction::AnyProduceableBy {
                     count: QuantityExpr::Fixed { value: 3 },
+                    measure: CouldProduceMeasure::Types,
                     land_filter,
                 },
             ..
@@ -26545,7 +26707,7 @@ fn effect_add_mana_of_that_type_instead_reuses_parent_production() {
             assert!(has_type(tf, TypeFilter::Land));
             assert_eq!(tf.controller, Some(ControllerRef::You));
         }
-        other => panic!("expected replacement AnyTypeProduceableBy mana, got {other:?}"),
+        other => panic!("expected replacement AnyProduceableBy (types) mana, got {other:?}"),
     }
 }
 
@@ -36685,7 +36847,8 @@ fn graveyard_arrival_return_binds_unique_destroy_all_at_resolution() {
     assert!(matches!(*chain.effect, Effect::DestroyAll { .. }));
     let result = chain
         .declares_return_result
-        .expect("destruction declares its result");
+        .expect("destruction declares its result")
+        .id();
     let reader = chain
         .sub_ability
         .as_deref()
@@ -80386,6 +80549,7 @@ fn filter_has_chosen_color(f: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }

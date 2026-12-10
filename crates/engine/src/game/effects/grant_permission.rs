@@ -178,6 +178,17 @@ pub fn resolve(
         }
     };
 
+    // CR 400.7: name the grant only after the exact source incarnation the
+    // ability is bound to; a new object reusing the id is a different source.
+    let bound_incarnation = ability
+        .source_incarnation
+        .or(ability.announced_source_incarnation);
+    let granting_name = state
+        .objects
+        .get(&ability.source_id)
+        .filter(|source| bound_incarnation.is_none_or(|inc| source.incarnation == inc))
+        .filter(|source| source.zone.is_public() && !source.face_down)
+        .map(|source| source.name.clone());
     // CR 611.2b: set when a host-bound lifetime was attached below.
     let mut needs_lifetime_check = false;
     for obj_id in target_ids {
@@ -219,6 +230,7 @@ pub fn resolve(
         if let CastingPermission::PlayFromExile {
             granted_to,
             source_id,
+            source_name,
             exiled_by_ability_controller,
             single_use,
             single_use_group,
@@ -227,6 +239,7 @@ pub fn resolve(
         {
             *granted_to = granted_to_pid;
             *source_id = Some(ability.source_id);
+            source_name.clone_from(&granting_name);
             *exiled_by_ability_controller = Some(ability.controller);
             if *single_use {
                 *single_use_group = tracked_set_group;
@@ -413,6 +426,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -421,6 +435,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -482,12 +497,14 @@ mod tests {
             Zone::Exile,
         );
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
             granted_to: PlayerId(0),
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source),
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -564,6 +581,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilEndOfNextTurnOf {
@@ -572,6 +590,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -989,6 +1008,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -997,6 +1017,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1050,6 +1071,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -1058,6 +1080,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1123,6 +1146,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextStepOf {
@@ -1132,6 +1156,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1212,12 +1237,14 @@ mod tests {
         );
 
         let mk_perm = |duration: Duration, granted_to: PlayerId| CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
             granted_to,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1291,6 +1318,7 @@ mod tests {
             Zone::Exile,
         );
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextStepOf {
@@ -1300,6 +1328,7 @@ mod tests {
             granted_to: PlayerId(1),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -1359,6 +1388,7 @@ mod tests {
             .get_mut(&exiled_pre_prune)
             .unwrap()
             .casting_permissions = vec![CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextStepOf {
@@ -1368,6 +1398,7 @@ mod tests {
             granted_to: PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1400,6 +1431,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextStepOf {
@@ -1409,6 +1441,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1474,6 +1507,7 @@ mod tests {
         );
         state.objects.get_mut(&card).unwrap().casting_permissions =
             vec![CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -1483,6 +1517,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1521,6 +1556,7 @@ mod tests {
         );
         state.objects.get_mut(&card).unwrap().casting_permissions =
             vec![CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -1530,6 +1566,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1586,12 +1623,14 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                     card_filter: None,
@@ -1640,12 +1679,14 @@ mod tests {
     fn play_from_exile_grant(single_use: bool) -> Effect {
         Effect::GrantCastingPermission {
             permission: CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
                 granted_to: PlayerId(0),
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(
                     crate::types::ability::ManaSpendPermission::AnyTypeOrColor,

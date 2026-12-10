@@ -18624,6 +18624,7 @@ pub fn latched_doubler_scope_plan(filter: &TargetFilter) -> Option<LatchedScopeP
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -19877,11 +19878,13 @@ pub(crate) fn filter_consumed_trigger_events(
 ///
 /// A collector whose slice is provably exactly one owner's completion slice does
 /// NOT need this — a blanket `ZoneChanged` drop is equivalent there, and that is
-/// what `engine_resolution_choices::batch_or_drain_observer_triggers`
-/// (owner-bounded slice + `zone_changes_are_logically_owned`) and the resumed
-/// `ChangeZone` drain in `effects/mod.rs` do. `collect_search_observer_triggers`'
-/// slice spans a whole continuation drain and can hold zone changes no owner
-/// allocated a group for, so it must consult this instead.
+/// what the resumed `ChangeZone` drain in `effects/mod.rs` does.
+/// `engine_resolution_choices::batch_or_drain_observer_triggers` blanket-drops
+/// `ZoneChanged` only inside its owner-bounded slice
+/// (`zone_changes_are_logically_owned`), and collects its continuation suffix
+/// through this authority. `collect_search_observer_triggers`' slice spans a
+/// whole continuation drain and can hold zone changes no owner allocated a group
+/// for, so it must consult this.
 ///
 /// [`park_observer_triggers_if_paused`] also uses this filter: resumed coin-flip
 /// and scry continuations can pass a logical zone-change owner before pausing.
@@ -21026,6 +21029,7 @@ pub(crate) fn filter_binding_diverges(filter: &TargetFilter, reader: BindingRead
         // membership already diverges, so the conjunction does.
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         // CR 607.2a: the ORDER of the cards a resolution of this source exiled
         // ("the first card exiled this way"), filled by that resolution.
@@ -35491,6 +35495,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35562,6 +35568,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -35756,6 +35764,8 @@ pub mod tests {
         let snapshot = {
             let obj = runner.state().objects.get(&sacrificed).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: sacrificed,
                 lki: obj.snapshot_for_mana_spent(),
                 incarnation: 0,

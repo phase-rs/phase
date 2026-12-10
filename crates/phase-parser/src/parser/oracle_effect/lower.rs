@@ -1381,6 +1381,26 @@ pub(super) fn attach_cast_cost_modifier_to_previous_play_from_exile(
     true
 }
 
+/// CR 614.1a + CR 608.2c: Attach the redirect to the preceding cast grant.
+pub(super) fn attach_graveyard_redirect_rider_to_previous_play_from_exile(
+    defs: &mut [AbilityDefinition],
+    destination: SpellStackToGraveyardReplacement,
+) -> bool {
+    let Some(CastingPermission::PlayFromExile {
+        provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        graveyard_replacement,
+        ..
+    }) = find_prev_play_from_exile_permission_mut(defs)
+    else {
+        return false;
+    };
+    if graveyard_replacement.is_some() {
+        return false;
+    }
+    *graveyard_replacement = Some(destination);
+    true
+}
+
 /// Walk the previous def and its `sub_ability` chain for the rider slot on a
 /// `CastFromZone` with a lingering driver. Mirrors
 /// [`find_prev_play_from_exile_permission_mut`]: the grant lands as a sibling
@@ -5468,6 +5488,7 @@ fn ability_reads_last_created(def: &AbilityDefinition) -> bool {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -5571,6 +5592,7 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
         | TargetFilter::CostPaidObject
         | TargetFilter::AmassedArmy
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -10453,6 +10475,10 @@ pub(super) fn parse_controlled_by_same_player_target_constraint(text: &str) -> b
     parser.parse(lower.as_str()).is_ok()
 }
 
+/// The printed "from a single graveyard" target-set constraint phrase, shared by
+/// its detector and the TargetOnly fallback's exemption.
+pub(crate) const SAME_ZONE_OWNER_GRAVEYARD: &str = "from a single graveyard";
+
 /// CR 115.1 + CR 601.2c + CR 400.1: Detect target-set constraints that require
 /// all chosen objects to come from one player's zone pile, currently the printed
 /// "from a single graveyard" class.
@@ -10461,8 +10487,8 @@ pub(super) fn parse_same_zone_owner_target_constraint(
 ) -> Option<TargetSelectionConstraint> {
     let lower = text.to_lowercase();
     let mut parser = preceded(
-        take_until::<_, _, OracleError<'_>>("from a single graveyard"),
-        tag("from a single graveyard"),
+        take_until::<_, _, OracleError<'_>>(SAME_ZONE_OWNER_GRAVEYARD),
+        tag(SAME_ZONE_OWNER_GRAVEYARD),
     );
     parser
         .parse(lower.as_str())
@@ -10485,19 +10511,8 @@ pub(super) fn parse_total_mana_value_target_constraint(
     text: &str,
 ) -> Option<TargetSelectionConstraint> {
     let lower = text.to_lowercase();
-    let (_, (value, comparator), _) = nom_primitives::scan_preceded(lower.as_str(), |input| {
-        preceded(
-            tag::<_, _, OracleError<'_>>("with total mana value "),
-            (
-                nom_quantity::parse_quantity_expr_number,
-                alt((
-                    value(Comparator::LE, tag(" or less")),
-                    value(Comparator::GE, tag(" or greater")),
-                )),
-            ),
-        )
-        .parse(input)
-    })?;
+    let (_, (value, comparator), _) =
+        nom_primitives::scan_preceded(lower.as_str(), total_mana_value_bound)?;
     if comparator != Comparator::LE {
         return None;
     }
@@ -10505,6 +10520,45 @@ pub(super) fn parse_total_mana_value_target_constraint(
         comparator: Comparator::LE,
         value,
     })
+}
+
+/// "with total mana value <N|X> or less/greater": the bound shared by the
+/// TotalManaValue detector and the TargetOnly fallback's exemption.
+fn total_mana_value_bound(input: &str) -> OracleResult<'_, (QuantityExpr, Comparator)> {
+    preceded(
+        tag("with total mana value "),
+        (
+            nom_quantity::parse_quantity_expr_number,
+            alt((
+                value(Comparator::LE, tag(" or less")),
+                value(Comparator::GE, tag(" or greater")),
+            )),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
+/// assembly reads it from the clause text into TargetSelectionConstraint, so the
+/// TargetOnly fallback must not report it as unconsumed.
+pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
+    let lower = remainder.to_lowercase();
+    let constraint: OracleResult<'_, ()> = alt((
+        value((), tag(CONTROLLED_BY_DIFFERENT_PLAYERS)),
+        value((), tag(CONTROLLED_BY_SAME_PLAYER)),
+        value((), preceded(tag(" "), tag(SAME_ZONE_OWNER_GRAVEYARD))),
+        value(
+            (),
+            preceded(
+                tag(" "),
+                verify(total_mana_value_bound, |(_, comparator)| {
+                    *comparator == Comparator::LE
+                }),
+            ),
+        ),
+    ))
+    .parse(lower.as_str());
+    matches!(constraint, Ok((rest, ())) if super::imperative::terminal_punctuation_only(rest))
 }
 
 pub(super) fn extract_deal_damage_multi_target(text: &str) -> Option<MultiTargetSpec> {
@@ -12663,9 +12717,16 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         let consumed = after_lower.len() - rem.len();
         let amount_text = &after[consumed..];
         let amount_lower = amount_text.to_lowercase();
-        let (_, before_to) = take_until::<_, _, OracleError<'_>>(" to ")
-            .parse(amount_lower.as_str())
-            .ok()?;
+        // CR 608.2c + CR 614.15: A replacement can restate only the
+        // amount. The existing empty-recipient branch reuses the parent target.
+        let (recipient, before_to) =
+            match terminated(take_until::<_, _, OracleError<'_>>(" to "), tag(" to "))
+                .parse(amount_lower.as_str())
+            {
+                Ok(parts) => parts,
+                Err(_) if ctx.parent_target_available => ("", amount_lower.as_str()),
+                Err(_) => return None,
+            };
         let qty_text = amount_text[..before_to.len()].trim();
         // CR 120.1 + CR 601.2c + CR 208.1 + CR 608.2: Multi-source per-power
         // damage — "(each) deal damage equal to their power to <recipient>". The
@@ -12721,7 +12782,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
             },
             None => return None,
         };
-        (qty, &amount_text[before_to.len() + 4..])
+        (qty, &amount_text[amount_text.len() - recipient.len()..])
     } else {
         return None;
     };
@@ -20385,6 +20446,39 @@ mod where_x_tests {
                 value: QuantityExpr::Fixed { value: 6 },
             })
         );
+    }
+
+    /// CR 115.1: a remainder that is exactly one target-set constraint phrase
+    /// clause assembly consumes. Printed reachers at the TargetOnly fallback use
+    /// the two controlled-by phrases (Run Away Together; Barrin's Spite); the
+    /// other two arms mirror the assembly detectors for "from a single
+    /// graveyard" and "with total mana value N or less". A near-miss phrase,
+    /// an unconsumed zone after the bound, or the GE bound assembly never emits
+    /// for targets is not exempt.
+    #[test]
+    fn assembly_target_set_constraint_remainder_matches_assembly_phrases_only() {
+        for remainder in [
+            " controlled by different players",
+            " controlled by the same player.",
+            " from a single graveyard",
+            " with total mana value 8 or less",
+        ] {
+            assert!(
+                super::is_assembly_target_set_constraint(remainder),
+                "{remainder:?}"
+            );
+        }
+        for remainder in [
+            " controlled by the same opponent",
+            " with total mana value 8 or less in your graveyard",
+            " with total mana value 8 or greater",
+            "",
+        ] {
+            assert!(
+                !super::is_assembly_target_set_constraint(remainder),
+                "{remainder:?}"
+            );
+        }
     }
 
     #[test]

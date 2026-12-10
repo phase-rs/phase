@@ -8185,7 +8185,7 @@ fn tap_land_for_mana_labels_a_granted_flexible_mana_ability() {
 
 #[test]
 fn tap_land_for_mana_labels_an_any_type_produceable_by_land() {
-    // ManaProduction::AnyTypeProduceableBy.
+    // ManaProduction::AnyProduceableBy, types measure.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let pool = scenario
@@ -8208,7 +8208,7 @@ fn tap_land_for_mana_labels_an_any_type_produceable_by_land() {
 
 #[test]
 fn tap_land_for_mana_labels_an_opponent_land_colors_land() {
-    // ManaProduction::OpponentLandColors.
+    // ManaProduction::AnyProduceableBy, colors measure.
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let orchard = scenario
