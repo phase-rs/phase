@@ -2651,11 +2651,13 @@ describe("draft attachment settlement", () => {
     adapter.onEvent(events);
     const read = start("reconnect");
     const ws = await completeHandshake();
-    answerRejected(ws, "ReconnectDraft", "seat already reattached");
+    answerRejected(ws, "ReconnectDraft", "Invalid player token");
     const rejected = await read();
     expect(rejected).toMatchObject({
-      code: "ACTION_REJECTED", message: "seat already reattached", recoverable: true,
+      code: "ACTION_REJECTED", message: "Invalid player token", recoverable: true,
     });
+    // Synthetic: a refused reattach installs no sender, so the server routes
+    // this socket no fan-out; this one shows that a later view still lands.
     const view = createMockDraftView({ status: "Deckbuilding" });
     receive(ws, "DraftStateUpdate", { view });
     expect(await read()).toBe(rejected);
@@ -4156,11 +4158,18 @@ describe("draft attachment settlement", () => {
       const { pick, read: pickRead } = await pendingPick(established, "reattach-refused");
       const seen = recorded();
       receive(established, "DraftMatchStart", nextMatch);
-      answerRejected(established, "ReconnectDraft", "Draft match is no longer active");
+      // The seat-authority refusal of the reattach, which the server answers
+      // on this socket when another socket took the seat after this one saw
+      // the transition.
+      const reason = "This socket's draft session identity is no longer current";
+      answerRejected(established, "ReconnectDraft", reason);
       expect(seen.filter((event) => event.type === "draftActionRejected")).toEqual([
-        { type: "draftActionRejected", reason: "Draft match is no longer active" },
+        { type: "draftActionRejected", reason },
       ]);
       expect(await pickRead()).toBe("never settled");
+      // Synthetic: the server answers this socket's frames in the order they
+      // were written, so the pick's own answer comes before the reattach's.
+      // This one stands in for it, to show the refusal left the pick owed.
       const picked = createMockDraftView({ pick_number: 16 });
       answerApplied(established, picked);
       await expect(pick).resolves.toEqual(picked);
@@ -5820,21 +5829,25 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
       }
     });
 
-    it("adopts on its own refusal and lands the DraftStateUpdate that follows, as the server sends when the match cannot attach", async () => {
+    it("adopts on its own refusal and lands a later DraftStateUpdate", async () => {
       vi.useFakeTimers();
       const { adapter, candidate, reconnecting } = await sentCandidate();
       const events: unknown[] = [];
       adapter.onEvent((event) => events.push(event));
       try {
-        // A reattach whose match cannot attach: the seat is already this
-        // socket's, so the refusal is followed by the seat's view.
-        answerRejected(candidate, "ReconnectDraft", "Draft match is no longer active");
+        // A reattach refused before the seat was installed: the save of the
+        // seat's grant failed, and the server answers that on the reattach.
+        const reason = "failed to save draft result: database or disk is full";
+        answerRejected(candidate, "ReconnectDraft", reason);
         // The refusal adopts the candidate and is dispatched there: it rejects
         // the reattach at once.
         await vi.waitFor(() => expect(reconnecting.value()).toMatchObject({
-          code: "ACTION_REJECTED", message: "Draft match is no longer active",
+          code: "ACTION_REJECTED", message: reason,
         }));
-        expect(events).toContainEqual({ type: "draftActionRejected", reason: "Draft match is no longer active" });
+        expect(events).toContainEqual({ type: "draftActionRejected", reason });
+        // Synthetic: a refused reattach installs no sender, so the server
+        // routes this candidate no fan-out; this one shows that a later
+        // fan-out to an adopted candidate lands.
         const view = createMockDraftView({ pick_number: 3 });
         receive(candidate, "DraftStateUpdate", { view });
         await vi.waitFor(() => expect(events).toContainEqual({ type: "draftViewUpdated", view }));
@@ -5849,8 +5862,9 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
     it.each([
       // A refusal before the seat is installed.
       ["Invalid player token"],
-      // A refusal after the seat was installed on this candidate.
-      ["Draft match Full identity is unavailable"],
+      // A refusal before the seat is installed, at the save of a held result
+      // the reattach saves before it grants the seat.
+      ["failed to save draft result: database is locked"],
     ] as const)("keeps the candidate its own refusal (%s) answered", async (reason) => {
       vi.useFakeTimers();
       const { adapter, candidate, reconnecting } = await sentCandidate();
@@ -5861,14 +5875,14 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
         // Rejected at once, not at the bound.
         await vi.waitFor(() => expect(reconnecting.value()).toMatchObject({ code: "ACTION_REJECTED", message: reason }));
         expect(events).toContainEqual({ type: "draftActionRejected", reason });
-        // No bound retires the socket the server may have given the seat, and
-        // nothing redials.
+        // No bound retires the candidate its refusal adopted, and nothing
+        // redials.
         const dialed = MockWebSocket.last;
         await vi.advanceTimersByTimeAsync(SETUP_CONFIRMATION_TIMEOUT_MS + 130_000);
         expect(candidate.close).not.toHaveBeenCalled();
         expect(MockWebSocket.last).toBe(dialed);
-        // A later broadcast to that seat still lands (synthetic for the refusal
-        // made before the install, where the server routes nothing here).
+        // A later broadcast to that seat still lands (synthetic: neither
+        // refusal installs this candidate, so the server routes nothing here).
         const view = createMockDraftView({ pick_number: 5 });
         receive(candidate, "DraftStateUpdate", { view });
         await vi.waitFor(() => expect(events).toContainEqual({ type: "draftViewUpdated", view }));
@@ -8458,10 +8472,14 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       const observed = trackRejection(pick);
       const settled = vi.fn();
       void pick.then(settled, settled);
+      // Synthetic: the helper adopts the replacement on a stand-in
+      // DraftMatchStart, which the server sends only to a seat's installed socket.
       const replacement = await replaceRuntimeSocket(adapter, provider, codec.provider, ws, false);
-      answerRejected(replacement.ws, "ReconnectDraft", "replacement reconnect rejected");
-      await expect(replacement.reconnected).rejects.toMatchObject({ message: "replacement reconnect rejected" });
+      answerRejected(replacement.ws, "ReconnectDraft", "Invalid player token");
+      await expect(replacement.reconnected).rejects.toMatchObject({ message: "Invalid player token" });
       expect(await observed()).toBe("never settled");
+      // Synthetic: a refused reattach installs no sender, so the server routes
+      // this socket no view; this one shows that a view there settles no pick.
       await receiveDraftView(adapter, replacement.ws, before);
       expect(await observed()).toBe("never settled");
       answerRejected(ws, "DraftAction", "old pick rejected");
@@ -8477,6 +8495,8 @@ describe("ServerDraftAdapter — commands across socket replacement", () => {
       answerRejected(ws, "DraftAction", "late old rejection");
       ws.onerror?.();
       expect(await successorObserved()).toBe("never settled");
+      // Synthetic: this socket's reattach was refused, so it holds no seat and
+      // the server refuses its pick; this answer shows the successor owns it.
       const selected = createMockDraftView({ pool: [card] });
       answerApplied(replacement.ws, selected);
       await expect(successor).resolves.toEqual(selected);

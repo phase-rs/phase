@@ -2781,9 +2781,8 @@ export class ServerDraftAdapter implements EngineAdapter {
       }
 
       case "DraftStateUpdate": {
-        // Unsolicited: the pod's fan-out after a change, or the view that
-        // follows a refused match attachment. It settles no command, and is
-        // announced only when it became the displayed view.
+        // Unsolicited: the pod's fan-out after a change. It settles no
+        // command, and is announced only when it became the displayed view.
         const data = msg.data as { view: DraftPlayerView; readings?: unknown; server_now_ms?: unknown };
         const admission = admitNativeDraftPublication(
           data.view,
