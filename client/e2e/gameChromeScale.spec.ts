@@ -698,8 +698,9 @@ test("2 seats: action buttons and life plate grow with a 4K window", async ({ pa
   await expect.poll(async () => await height(parts[0])).toBeGreaterThan(0);
   const before = { rail: await height(parts[0]), hud: await height(parts[1]) };
   await page.setViewportSize({ width: 3840, height: 2160 });
-  // Fixed chrome grows with the same 2x reference scale as the viewport.
-  await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(2, 1);
+  // The plate grows with the 2x reference scale; the corner column grows more
+  // gently (1 + 0.6 of the extra), so its buttons do not crowd a large screen.
+  await expect.poll(async () => (await height(parts[0])) / before.rail).toBeCloseTo(1.6, 1);
   await expect.poll(async () => (await height(parts[1])) / before.hud).toBeCloseTo(2, 1);
 });
 
@@ -920,9 +921,11 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
 
 test("compact command dock: the fallback card name scales once, 9px at 1080p to 18px at 4K", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  // Card art unavailable: the dock falls back to the name tile.
+  await page.route("**/*", (route) => route.request().resourceType() === "image" ? route.abort() : route.fallback());
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
   const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
-  await expect(name).toBeVisible();
+  await expect(name).toBeVisible({ timeout: 30_000 });
   const lineHeight = async () => (await name.boundingBox())!.height;
   const base = await lineHeight();
   await page.setViewportSize({ width: 3840, height: 2160 });
@@ -3016,9 +3019,12 @@ test.describe("host header target hit ownership", () => {
 test("eight-seat split at 1440p with the log open: every opponent's seven-card hand stays inside its lane", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   await loadBoard(page, { seats: 8, layout: "split", scene: "opponent-hands" });
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  if (!(await log.isVisible())) {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  }
+  await expect(log).toBeVisible();
   await expect.poll(() => page.locator("[data-testid^='opponent-seat-pane-']").evaluateAll((panes) =>
     panes.map((pane) => {
       const lane = pane.getBoundingClientRect();

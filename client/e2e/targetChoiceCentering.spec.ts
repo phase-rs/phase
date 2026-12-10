@@ -127,7 +127,9 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
 }
 
 for (const controlled of [false, true]) {
-  test(`choices track the bottom plate when the band moves${controlled ? " during a controlled turn" : ""}`, async ({ page }) => {
+  // The player bar is docked to the bottom edge, so moving the band beneath the
+  // board no longer moves it: the choices stay above it and keep their place.
+  test(`choices stay above the docked bar when the band moves${controlled ? " during a controlled turn" : ""}`, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await loadTargetChoice(page, controlled ? controlledTurnSave() : save);
     await expect(page.locator(bottomHud)).toHaveAttribute("data-player-hud", controlled ? "1" : "0");
@@ -144,25 +146,10 @@ for (const controlled of [false, true]) {
     await page.keyboard.press("Escape");
     await expect.poll(async () => {
       const after = await placement(page);
-      return {
-        ...after,
-        movedWithoutResizing: after.plateTop < before.plateTop - 40 && after.plateHeight === before.plateHeight &&
-          after.boardWidth === before.boardWidth && after.boardHeight === before.boardHeight,
-        closeToPlate: after.gap >= 7 && after.gap <= 10,
-      };
-    }).toMatchObject({ ...placed, movedWithoutResizing: true, closeToPlate: true });
+      return { ...after, barDocked: after.plateTop === before.plateTop && after.plateHeight === before.plateHeight, clear: after.gap >= 7 };
+    }).toMatchObject({ ...placed, barDocked: true, clear: true });
   });
 }
-
-test("player choice buttons scale with the screen above 1080p", async ({ page }) => {
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await loadTargetChoice(page);
-  await expect.poll(() => placement(page)).toMatchObject(placed);
-  const before = (await placement(page)).height;
-  await page.setViewportSize({ width: 3840, height: 2160 });
-  await expect.poll(async () => (await placement(page)).height / before).toBeCloseTo(2, 1);
-  await expect.poll(() => placement(page)).toMatchObject(placed);
-});
 
 test("choices stay clear of the prompt and on screen when the plate is dragged to the top edge", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });

@@ -179,14 +179,10 @@ for (const [width, height, display = "full_card"] of [
         await expect(ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(2);
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
-        if (width >= 1024) {
-          await expect(tray).toBeVisible();
-          await expect(tray.getByRole("button")).toHaveCount(5);
-        } else {
-          // This layout exposes the same stops through the existing touch sheet.
-          await expect(tray).toBeHidden();
-          await expect(phaseChip).toBeVisible();
-        }
+        // The combat steps live on the slim player bar (or the touch sheet below
+        // 1024px); the rail no longer carries a copy, so no tray covers anything.
+        await expect(tray).toBeHidden();
+        if (width < 1024) await expect(phaseChip).toBeVisible();
         const logPanel = page.getByRole("region", { name: "Game log panel", exact: true });
         let closed: Awaited<ReturnType<typeof geometry>> | undefined;
         for (const log of ["closed", "open"] as const) {
@@ -206,7 +202,7 @@ for (const [width, height, display = "full_card"] of [
               wideHandClear: width < 1920 || layout.actionHandOverlaps.length === 0,
             };
           }).toMatchObject({
-            ...expectedClearance, phaseStops: width >= 1024 ? 5 : 0, boardReduced: true, touchSizes: true,
+            ...expectedClearance, phaseStops: 0, boardReduced: true, touchSizes: true,
             creatureHeightPreserved: true, wideHandClear: true,
           });
           const layout = await geometry(page);
@@ -229,7 +225,7 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.setViewportSize({ width: 1024, height: 768 });
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
-  await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 5 });
+  await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
   const before = await geometry(page);
   await page.keyboard.press("Control+Shift+L");
   const board = page.locator("[data-game-board-column]");
@@ -278,7 +274,7 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
       notSmaller: before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
         card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5)),
     };
-  }).toMatchObject({ ...expectedClearance, phaseStops: 5, notSmaller: true });
+  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true });
   await checkScaledDock();
 
   await page.keyboard.press("Control+Shift+L");
