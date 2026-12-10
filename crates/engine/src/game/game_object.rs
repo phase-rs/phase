@@ -2546,7 +2546,8 @@ impl GameObject {
     }
 
     /// CR 611.2a + CR 614.3 + CR 613.1: install a replacement effect created by the
-    /// RESOLUTION of a spell or ability onto this object as its HOST.
+    /// resolution of a spell or ability onto this object as its host, including a
+    /// cast-grant redirect attached when the spell commits to the stack.
     ///
     /// THE single authority for resolution-time object installs. Callers must never
     /// push onto `replacement_definitions` or `base_replacement_definitions`
@@ -2562,20 +2563,15 @@ impl GameObject {
     /// (see `reseed_replacements_carrying_resolution_effects`).
     pub(crate) fn install_resolution_replacement(&mut self, mut def: ReplacementDefinition) {
         // CR 614.3 / CR 615.3: a `Resolution`-origin def is carried across every CR 613.1
-        // reset, so its SCHEDULED removal paths are an expiry prune (`turns.rs`, all
-        // three of which key on `expiry` alone) and a zone change. Same-object face,
-        // flip, and copy rewrites preserve it through
-        // `reseed_replacements_carrying_resolution_effects`. A def with no expiry
-        // has no scheduled end at all — carrying it would make it immortal. Fail
-        // CLOSED:
-        // install it live-only, exactly as this call site behaved before the
-        // authority existed, so it is still reset away at the next pass. The one
-        // caller that can reach this arm is `add_target_replacement`'s
-        // unstated-duration NON-shield rider (`with_resolution_shield_expiry` is
-        // gated on `shield_kind.is_shield()` precisely so those keep `None`);
-        // `prevent_damage`, `create_damage_replacement` and `regenerate` all stamp
-        // an expiry unconditionally.
-        if def.expiry.is_none() {
+        // reset. Only carry effects with a scheduled end: an explicit expiry
+        // or a stack-bound cast redirect. CR 400.7h: stack-exit cleanup retires
+        // the redirect by purpose when its host leaves the stack. Effects
+        // without either lifetime stay live-only and fall away at reseed.
+        let expires_on_stack_exit = self.zone == Zone::Stack
+            && def.purpose
+                == Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
+            && def.active_zones.as_slice() == [Zone::Stack];
+        if def.expiry.is_none() && !expires_on_stack_exit {
             self.replacement_definitions.push(def);
             return;
         }
@@ -3329,6 +3325,7 @@ impl GameObject {
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
             trigger_definitions: self.trigger_definitions.iter_all().cloned().collect(),
+            departure_copy: None,
             trigger_source_context: Some(TriggerSourceContext {
                 identity: ObjectIdentityBinding::new(
                     ObjectIncarnationRef::from_object(self),

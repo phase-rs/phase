@@ -320,20 +320,21 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
         top_trigger_source(state)
     );
     match board {
-        // CR 117.3b/c: a span a repeat names is offered at the first priority window after the
-        // repeated resolution, before the minting trigger is back on top.
+        // CR 603.6a + CR 732.2a: Altar of the Brood also triggers for Abdel Adrian's Soldier. The
+        // period is offered at the window where Abdel Adrian's trigger, whose resolution asks the
+        // cycle's optional exile, is back on top, named by that trigger's return to the top.
         Board::A => {
             assert_eq!(
                 engine::game::play_trace_view(state)
                     .and_then(|view| view.offered)
                     .map(|span| span.cause),
-                Some(NamingCause::Repeat),
-                "A: the offered span is the one a repeat named"
+                Some(NamingCause::TriggerTop),
+                "A: the offered span is the one a trigger's return to the top named"
             );
-            assert_ne!(
+            assert_eq!(
                 top_trigger_source(state),
                 Some(drive.minting),
-                "A: the offer stands before the minting trigger's recurrence window"
+                "A: the offer stands at the window where the minting trigger is on top"
             );
         }
         Board::BAttendant | Board::BEnergyAttendant => {}
@@ -494,10 +495,10 @@ fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
     );
 }
 
-/// CR 117.3b/c + CR 608.1: Board A is offered before its recurrence window, for the period its base
-/// offer performs.
+/// CR 603.6a + CR 608.1 + CR 732.2a: Board A is offered at the window where Abdel Adrian's trigger
+/// is back on top, for the period its base offer performs.
 #[test]
-fn board_a_is_offered_early_for_its_base_period() {
+fn board_a_is_offered_at_abdels_recurrence_for_its_base_period() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };

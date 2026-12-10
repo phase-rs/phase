@@ -25,8 +25,8 @@ use super::identifiers::{
 };
 use super::keywords::{Keyword, KeywordKind};
 use super::mana::{
-    AbilityActivationScope, ManaColor, ManaCost, ManaType, SpellCostCriterion, SpellProperty,
-    ZoneSpend,
+    AbilityActivationScope, CouldProduceMeasure, ManaColor, ManaCost, ManaType, SpellCostCriterion,
+    SpellProperty, ZoneSpend,
 };
 use super::phase::{Phase, PhaseGroup, TurnSegment};
 use super::player::{PlayerCounterKind, PlayerId};
@@ -123,6 +123,82 @@ pub enum Chooser {
     OwningPlayer,
 }
 
+/// CR 101.1 + CR 101.4: A printed override of the default APNAP anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TurnOrderAnchor {
+    /// The historical controller reference keeps its serialized representation.
+    Player(ControllerRef),
+    Relative(RelativeTurnOrderAnchor),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RelativeTurnOrderAnchor {
+    /// CR 101.4 + CR 805.6: Start at the next opposing player or shared team
+    /// after the resolving controller, in the current turn direction.
+    NextOpponentAfterController,
+}
+
+impl From<ControllerRef> for TurnOrderAnchor {
+    fn from(player: ControllerRef) -> Self {
+        Self::Player(player)
+    }
+}
+
+impl TurnOrderAnchor {
+    pub const NEXT_OPPONENT: Self =
+        Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController);
+
+    pub fn player_reference(&self) -> Option<&ControllerRef> {
+        match self {
+            Self::Player(player) => Some(player),
+            Self::Relative(RelativeTurnOrderAnchor::NextOpponentAfterController) => None,
+        }
+    }
+}
+
+/// CR 608.2d: Whether successive choices may name the same object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChoiceRepetition {
+    #[default]
+    Allowed,
+    Distinct,
+}
+
+/// CR 101.4: Population and repetition policy for a distributed choice.
+/// The scope-only representation preserves existing card definitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DistributedZoneChoice {
+    Scope(PerPlayerScope),
+    WithRepetition {
+        scope: PerPlayerScope,
+        repetition: ChoiceRepetition,
+    },
+}
+
+impl DistributedZoneChoice {
+    pub const fn new(scope: PerPlayerScope, repetition: ChoiceRepetition) -> Self {
+        match repetition {
+            ChoiceRepetition::Allowed => Self::Scope(scope),
+            ChoiceRepetition::Distinct => Self::WithRepetition { scope, repetition },
+        }
+    }
+
+    pub const fn scope(self) -> PerPlayerScope {
+        match self {
+            Self::Scope(scope) | Self::WithRepetition { scope, .. } => scope,
+        }
+    }
+
+    pub const fn repetition(self) -> ChoiceRepetition {
+        match self {
+            Self::Scope(_) => ChoiceRepetition::Allowed,
+            Self::WithRepetition { repetition, .. } => repetition,
+        }
+    }
+}
+
 /// Who makes a [`Effect::ChooseFromZone`] selection.
 ///
 /// This is deliberately local to zone choices: the reciprocal instruction
@@ -150,7 +226,7 @@ pub enum ZoneChoiceChooser {
     DeclaredPlayer { group: ChosenGroupId },
     /// CR 101.4: each instructed player makes a resolution-time choice.
     /// The zone owner independently specifies the pool they may choose from.
-    Each(PerPlayerScope),
+    Each(DistributedZoneChoice),
 }
 
 impl From<Chooser> for ZoneChoiceChooser {
@@ -3933,12 +4009,6 @@ pub enum ManaProduction {
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
     },
-    /// CR 106.7: Produce mana of any color that a land an opponent controls could produce.
-    /// Colors are computed dynamically at resolution time by inspecting opponent lands.
-    OpponentLandColors {
-        #[serde(default = "default_quantity_one")]
-        count: QuantityExpr,
-    },
     /// CR 106.1 + CR 106.5 + CR 202.2c: Produce `count` mana, each freely chosen
     /// among the colors of an object identified by `scope` (Omnath, Locus of All:
     /// "add three mana in any combination of its colors"). Unlike the static
@@ -3953,23 +4023,31 @@ pub enum ManaProduction {
         count: QuantityExpr,
         scope: ObjectScope,
     },
-    /// CR 106.7 + CR 106.1b: Produce N mana of any **type** (W/U/B/R/G/C) that a
-    /// land matching `land_filter` could produce. Differs from
-    /// `OpponentLandColors` in that the choice axis is the full type set
-    /// including colorless (Reflecting Pool, Naga Vitalist, Incubation Druid,
-    /// Cactus Preserve, Horizon of Progress). The `land_filter` controls which
-    /// lands contribute (typically `ControllerRef::You`, but parameterized so
-    /// future opponent-/player-scoped printings slot in without a new variant).
-    /// Per CR 106.7 the union ignores cost-payability of the surveyed lands'
-    /// mana abilities — only the resulting *type set* matters. CR 106.5 applies
-    /// when the union is empty (e.g. no matching lands → no mana).
+    /// CR 106.7: Produce N mana of any type or color (`measure`) that a land
+    /// matching `land_filter` could produce.
+    ///
+    /// - `measure: Types` (CR 106.1b) offers the full type set, colorless
+    ///   included: Reflecting Pool, Naga Vitalist, Incubation Druid, Cactus
+    ///   Preserve, Horizon of Progress ("a land you control"), Plaza of Harmony
+    ///   ("a Gate you control").
+    /// - `measure: Colors` (CR 105.1) never offers colorless: Exotic Orchard,
+    ///   Fellwar Stone, Quirion Explorer, Sylvok Explorer ("a land an opponent
+    ///   controls"), Harvester Druid ("a land you control"), Star Compass ("a
+    ///   basic land you control"), Gond Gate ("a Gate you control").
+    ///
+    /// The census population is the battlefield lands matching `land_filter`,
+    /// anchored to the clause's controller (CR 109.5). Per CR 106.7 the union
+    /// ignores cost-payability of the surveyed lands' mana abilities — only the
+    /// resulting set matters. CR 106.5 applies when the union is empty (e.g. no
+    /// matching lands → no mana).
     /// `land_filter` may also be the cost referent `TargetFilter::CostPaidObject`
     /// ("the sacrificed land could produce" — Squandered Resources, CR 608.2k),
     /// read from the referent's LKI (`LKISnapshot::produceable_mana_types`,
     /// CR 608.2h) rather than a battlefield census.
-    AnyTypeProduceableBy {
+    AnyProduceableBy {
         #[serde(default = "default_quantity_one")]
         count: QuantityExpr,
+        measure: CouldProduceMeasure,
         land_filter: TargetFilter,
     },
     /// CR 605.1a + CR 406.1: Produce one mana of any of the colors among the cards
@@ -4070,9 +4148,8 @@ macro_rules! define_mana_production_quantity_walk {
             | ManaProduction::AnyCombination { count, .. }
             | ManaProduction::ChosenColor { count, .. }
             | ManaProduction::NotedType { count }
-            | ManaProduction::OpponentLandColors { count }
             | ManaProduction::AnyCombinationOfObjectColors { count, .. }
-            | ManaProduction::AnyTypeProduceableBy { count, .. }
+            | ManaProduction::AnyProduceableBy { count, .. }
             | ManaProduction::AnyInCommandersColorIdentity { count, .. }
             | ManaProduction::AnyOneColorAmongPermanents { count, .. } => f(count),
             // --- Quantity-free productions: fixed color lists, fixed `u32`
@@ -4163,15 +4240,24 @@ impl<'de> serde::Deserialize<'de> for ManaProduction {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
                     },
-                    OpponentLandColors {
-                        #[serde(default = "default_quantity_one")]
-                        count: QuantityExpr,
-                    },
                     AnyCombinationOfObjectColors {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
                         scope: ObjectScope,
                     },
+                    AnyProduceableBy {
+                        #[serde(default = "default_quantity_one")]
+                        count: QuantityExpr,
+                        measure: CouldProduceMeasure,
+                        land_filter: TargetFilter,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: pre-#11883 tags,
+                    // merged into `AnyProduceableBy`.
+                    OpponentLandColors {
+                        #[serde(default = "default_quantity_one")]
+                        count: QuantityExpr,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4
                     AnyTypeProduceableBy {
                         #[serde(default = "default_quantity_one")]
                         count: QuantityExpr,
@@ -4248,14 +4334,36 @@ impl<'de> serde::Deserialize<'de> for ManaProduction {
                     ManaProductionHelper::NotedType { count } => {
                         ManaProduction::NotedType { count }
                     }
-                    ManaProductionHelper::OpponentLandColors { count } => {
-                        ManaProduction::OpponentLandColors { count }
-                    }
                     ManaProductionHelper::AnyCombinationOfObjectColors { count, scope } => {
                         ManaProduction::AnyCombinationOfObjectColors { count, scope }
                     }
+                    ManaProductionHelper::AnyProduceableBy {
+                        count,
+                        measure,
+                        land_filter,
+                    } => ManaProduction::AnyProduceableBy {
+                        count,
+                        measure,
+                        land_filter,
+                    },
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: "a land an
+                    // opponent controls could produce", colors measure.
+                    ManaProductionHelper::OpponentLandColors { count } => {
+                        ManaProduction::AnyProduceableBy {
+                            count,
+                            measure: CouldProduceMeasure::Colors,
+                            land_filter: TargetFilter::Typed(
+                                TypedFilter::land().controller(ControllerRef::Opponent),
+                            ),
+                        }
+                    }
+                    // LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: types measure.
                     ManaProductionHelper::AnyTypeProduceableBy { count, land_filter } => {
-                        ManaProduction::AnyTypeProduceableBy { count, land_filter }
+                        ManaProduction::AnyProduceableBy {
+                            count,
+                            measure: CouldProduceMeasure::Types,
+                            land_filter,
+                        }
                     }
                     ManaProductionHelper::ChoiceAmongExiledColors { source } => {
                         ManaProduction::ChoiceAmongExiledColors { source }
@@ -5006,6 +5114,8 @@ pub enum ProhibitedActivity {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         protected_scope: Option<RestrictionPlayerScope>,
     },
+    /// CR 509.1b: Limit how many distinct creatures an affected player can declare as blockers.
+    BlockWithMoreThan { max: u32 },
     /// CR 116.2a + CR 305.1 + CR 601.2a: Prohibit *playing* (casting a spell OR
     /// playing a land) cards located in `zone` for the affected players.
     ///
@@ -5601,6 +5711,9 @@ pub enum CastingPermission {
         /// `grant_permission::resolve`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_id: Option<ObjectId>,
+        /// Display name captured when the grant is created, for sources that leave the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_name: Option<String>,
         /// Controller of the ability that exiled this card and attached this
         /// permission. Evelyn-class statics use this as provenance, then find
         /// a currently-live static permission source at play/cast time.
@@ -5612,6 +5725,10 @@ pub enum CastingPermission {
         /// card rather than creating a global player permission.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mana_spend_permission: Option<ManaSpendPermission>,
+        /// CR 614.1a: Redirects the cast spell's move from the stack to a
+        /// graveyard when this grant authorizes the cast.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        graveyard_replacement: Option<SpellStackToGraveyardReplacement>,
         /// CR 601.2a: Optional card-type/quality filter restricting WHICH of the
         /// granted-permission objects may actually be cast. `None` (the common
         /// case — Light Up the Stage, Reckless Impulse) authorizes any exiled
@@ -5799,6 +5916,25 @@ pub struct PermissionLifetime<'a> {
 }
 
 impl CastingPermission {
+    /// CR 614.1a: The stack-to-graveyard redirect carried by this cast authority.
+    pub fn graveyard_replacement(&self) -> Option<&SpellStackToGraveyardReplacement> {
+        match self {
+            Self::ExileWithAltCost {
+                graveyard_replacement,
+                ..
+            }
+            | Self::PlayFromExile {
+                graveyard_replacement,
+                ..
+            } => graveyard_replacement.as_ref(),
+            Self::AdventureCreature
+            | Self::ExileWithAltAbilityCost { .. }
+            | Self::WarpExile { .. }
+            | Self::Plotted { .. }
+            | Self::Foretold { .. } => None,
+        }
+    }
+
     /// CR 611.2a: read this permission's stated lifetime and the provenance
     /// needed to evaluate it.
     ///
@@ -6597,6 +6733,22 @@ impl TurnGate {
     }
 }
 
+/// CR 603.7b: Boundary of a delayed trigger's stated next-turn duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NextTurnExpiryBoundary {
+    /// "Until your next turn" ends as that turn begins.
+    #[default]
+    Start,
+    /// "Until the end of your next turn" ends at cleanup (CR 514.2).
+    End,
+}
+
+impl NextTurnExpiryBoundary {
+    fn is_start(&self) -> bool {
+        *self == Self::Start
+    }
+}
+
 /// CR 603.7b: The stated duration of a multi-fire `WheneverEvent` delayed
 /// triggered ability. "A delayed triggered ability will trigger only once … unless
 /// it has a stated duration, such as 'this turn.'" This axis records that stated
@@ -6618,12 +6770,16 @@ pub enum WheneverEventExpiry {
     /// the Battlefield, Stensian Sanguinist). Cleanup also prunes it as a
     /// backstop (it is not `UntilControllersNextTurn`).
     EndOfCombat,
-    /// CR 603.7b: "until your next turn" — the trigger fires on intervening
-    /// (opponents') turns and ends at the START of the controller's next turn.
+    /// CR 603.7b + CR 603.7d: The trigger survives intervening turns and expires
+    /// at the specified boundary of the delayed trigger controller's next turn.
     /// `after` is the symbolic `AfterCreationTurn` at parse time, stamped to
     /// `After(creation_turn)` at delayed-trigger resolution (mirroring
     /// `AtNextPhaseForPlayer.gate`).
-    UntilControllersNextTurn { after: TurnGate },
+    UntilControllersNextTurn {
+        after: TurnGate,
+        #[serde(default, skip_serializing_if = "NextTurnExpiryBoundary::is_start")]
+        ends: NextTurnExpiryBoundary,
+    },
 }
 
 impl WheneverEventExpiry {
@@ -6760,9 +6916,8 @@ pub enum DelayedTriggerCondition {
         trigger: Box<TriggerDefinition>,
         /// CR 603.7b: the trigger's stated duration. `EndOfTurn` (default) is
         /// purged at the creating turn's cleanup; `UntilControllersNextTurn`
-        /// survives intervening turns and is purged at the controller's next turn
-        /// start (Kang Dynasty). Defaulted + skipped so existing card-data is
-        /// byte-identical.
+        /// survives intervening turns and expires at the specified boundary
+        /// of the controller's next turn.
         #[serde(default, skip_serializing_if = "WheneverEventExpiry::is_end_of_turn")]
         expiry: WheneverEventExpiry,
     },
@@ -9430,6 +9585,9 @@ pub enum TargetFilter {
     /// source (not the resolving ability), so a static grant resolves it against
     /// the permanent that HAS the static.
     ChosenCard,
+    /// CR 608.2c + CR 400.7: Live occurrences on the side named by this
+    /// disposition instruction's choice-result reader.
+    ChoiceResult,
     /// Matches exactly the objects in a tracked set.
     /// CR 608.2c: a later instruction of the resolving ability names the objects
     /// an earlier one affected.
@@ -10023,6 +10181,7 @@ pub fn filter_contains(filter: &TargetFilter, leaf: &dyn Fn(&TargetFilter) -> bo
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -10335,6 +10494,7 @@ pub fn filter_grammar_any(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -10915,6 +11075,7 @@ pub fn rewrite_filter_props<C>(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -11873,6 +12034,7 @@ pub(crate) fn filter_binds_player(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -13592,6 +13754,7 @@ fn target_filter_has_unsupported_selected_ref(filter: &TargetFilter, nested: boo
         | TargetFilter::LastZoneChanged
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -22936,6 +23099,18 @@ const _LEGACY_TAP_COUNT_X_2026Q4: () = {
     );
 };
 
+// LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: OpponentLandColors / AnyTypeProduceableBy
+// were merged into AnyProduceableBy { measure, land_filter } (#11883).
+#[allow(dead_code)]
+const _LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 156,
+        "LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4: remove the legacy ManaProduction tags; see docs/LEGACY-COMPAT.md"
+    );
+};
+
 /// Recognize only the two historical encodings on a TapCreatures cost leaf.
 pub fn is_legacy_tap_count_x(value: &serde_json::Value) -> bool {
     let max = Some(u64::from(u32::MAX));
@@ -29419,6 +29594,7 @@ pub fn phase_out_filter_is_context_union(filter: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -31256,6 +31432,7 @@ pub fn filter_recipient_read(filter: &TargetFilter) -> RecipientRead {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -32528,6 +32705,7 @@ impl TargetFilter {
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -32661,6 +32839,7 @@ impl TargetFilter {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -32743,6 +32922,7 @@ impl TargetFilter {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -33179,6 +33359,7 @@ impl TargetFilter {
             | TargetFilter::CostPaidObject
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -33431,6 +33612,7 @@ impl TargetFilter {
                 // CR 115.10a + CR 608.2c: the resolving ability's own
                 // object→player assignment is read during resolution, never
                 // declared as a target.
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 // CR 115.10a: a bound object id is affected, never a declared target.
                 | TargetFilter::SpecificObject { .. }
@@ -36106,21 +36288,21 @@ impl Effect {
             //
             // CR 605.1a scopes the criterion to "ITS cost and effect" — whose
             // resolution the movement happens in, not whether a field mentions a
-            // library. `SpellStackToGraveyardReplacement` has FOUR carriers and
-            // only this one is read, deliberately:
+            // library. This classification reads the redirect on the counter itself:
             //  - `Counter.countered_spell_zone` IS read. CR 608.2c cites "Counter
             //    target spell. If that spell is countered this way, put it on top
             //    of its owner's library instead of into its owner's graveyard"
             //    AS ITS OWN WORKED EXAMPLE of instructions this ability follows.
             //    CR 701.6a puts the countered spell into the graveyard during this
             //    resolution, and the rider redirects that same event.
-            //  - `FreeCastFromZones.graveyard_replacement` and
-            //    `CastingPermission::ExileWithAltCost.graveyard_replacement` are
-            //    NOT read. Each replaces the CAST SPELL'S OWN LATER RESOLUTION at
-            //    its CR 608.2n graveyard step ("as the final part of an instant or
-            //    sorcery spell's resolution"). The cast itself is not later — what
-            //    is later is the cast spell's own resolution, which belongs to a
-            //    different object. So the rider is not this ability's own effect,
+            //  - `FreeCastFromZones` and the `ExileWithAltCost` and `PlayFromExile`
+            //    cast grants carry redirects for the CAST SPELL'S OWN LATER MOVE from
+            //    the stack to a graveyard: its CR 608.2n graveyard step ("as the final
+            //    part of an instant or sorcery spell's resolution") or a CR 701.6a
+            //    counter ("A countered spell is put into its owner's graveyard"). The
+            //    cast itself is not later — what is later is that move of the cast
+            //    spell, which belongs to a different object. So the rider is not this
+            //    ability's own effect,
             //    hence not a self-replacement effect under CR 614.15, hence
             //    excluded by CR 605.1a's closing sentence.
             //
@@ -36360,11 +36542,12 @@ impl Effect {
             // `permission`. Three distinct limbs license this false, and they must
             // not be collapsed into one sentence — the subtree is not homogeneous:
             //
-            //  (A) RULES, covering only the two `graveyard_replacement` fields
-            //      (`CastingPermission::ExileWithAltCost` and
-            //      `ResolutionCastSuccessAction::FreeCastOfferRemaining`): each is a
-            //      rider on the CAST SPELL'S OWN LATER RESOLUTION at its CR 608.2n
-            //      graveyard step, so per CR 614.15 it is not a self-replacement
+            //  (A) RULES, covering the `graveyard_replacement` fields on
+            //      `CastingPermission::PlayFromExile`, `CastingPermission::ExileWithAltCost` and
+            //      `ResolutionCastSuccessAction::FreeCastOfferRemaining`. Each is a
+            //      rider on the CAST SPELL'S OWN LATER MOVE from the stack to a
+            //      graveyard (its CR 608.2n graveyard step, or a CR 701.6a counter),
+            //      so per CR 614.15 it is not a self-replacement
             //      effect of this ability and CR 605.1a's closing sentence excludes
             //      it. THIS LIMB DOES NOT REACH THE OTHER TWO VARIANTS.
             //
@@ -39502,6 +39685,9 @@ pub struct ModalChoice {
     /// point budget (Σ of chosen `mode_pawprints` ≤ `max_choices`), NOT a mode count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_pawprints: Vec<u8>,
+    /// Physical source lines consumed by the pawprint modal parser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pawprint_block: Option<Box<PawprintBlock>>,
     /// CR 702.42a: Entwine cost — when all modes are chosen, this additional cost is paid.
     #[serde(
         default,
@@ -39924,7 +40110,7 @@ impl ChosenGroupId {
     }
 }
 
-/// Identity of one return instruction in a parsed ability chain.
+/// Identity of an instruction result in a parsed ability chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReturnResultId(pub u32);
 
@@ -39934,6 +40120,38 @@ pub struct ReturnResultReadSpec {
     pub noun: TargetFilter,
     pub destination: Zone,
     pub recipient: ControllerRef,
+}
+
+/// CR 608.2c: Kind and parse-local key of an instruction's publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResultDeclaration {
+    ZoneChanges(ReturnResultId),
+    Choice { id: ReturnResultId },
+}
+
+impl InstructionResultDeclaration {
+    pub fn id(self) -> ReturnResultId {
+        match self {
+            Self::ZoneChanges(id) | Self::Choice { id } => id,
+        }
+    }
+}
+
+/// CR 608.2c: Which side of a completed choice an instruction reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChoiceResultSide {
+    Chosen,
+    Unchosen,
+}
+
+/// CR 608.2c: The instruction result expected by a consumer.
+/// The zone-change form preserves the existing card-data representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResultRead {
+    ZoneChanges(ReturnResultReadSpec),
+    Choice { side: ChoiceResultSide },
 }
 
 /// A trigger's ordinal among the characteristic triggers of its printed face.
@@ -39950,6 +40168,26 @@ pub enum LinkedExileRole {
     Reader { supplier: PrintedTriggerLocator },
 }
 
+/// Zero-based physical Oracle line of the header that owns a pawprint block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlockId(pub usize);
+
+/// Identity of one printed mode, scoped to its owning block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintRow {
+    pub block: PawprintBlockId,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PawprintBlock {
+    pub id: PawprintBlockId,
+    pub rows: Vec<PawprintRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstructionCardTypeReader {}
+
 /// Parsed ability definition with typed effect. Zero remaining_params.
 ///
 /// `Serialize` is hand-written (see `impl Serialize for AbilityDefinition`) so
@@ -39962,6 +40200,10 @@ pub enum LinkedExileRole {
 /// field fails to compile at the Serialize destructure until it is mirrored (#506).**
 #[derive(Clone, PartialEq, Eq)]
 pub struct AbilityDefinition {
+    /// Physical row that produced this pawprint mode root.
+    pub pawprint_row: Option<Box<PawprintRow>>,
+    /// This instruction consumes the immediately preceding card-type choice.
+    pub reads_instruction_card_type: Option<InstructionCardTypeReader>,
     pub kind: AbilityKind,
     pub linked_exile_role: Option<LinkedExileRole>,
     pub effect: Box<Effect>,
@@ -39969,8 +40211,8 @@ pub struct AbilityDefinition {
     pub declares_chosen_group: Option<ChosenGroupId>,
     /// Exact announced group consumed by this clause.
     pub reads_chosen_group: Option<ChosenGroupId>,
-    pub declares_return_result: Option<ReturnResultId>,
-    pub reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
+    pub declares_return_result: Option<InstructionResultDeclaration>,
+    pub reads_return_result: Option<(ReturnResultId, InstructionResultRead)>,
     pub cost: Option<AbilityCost>,
     pub sub_ability: Option<Box<AbilityDefinition>>,
     /// CR 608.2c: Alternative branch executed when the condition on this ability is NOT met.
@@ -40084,13 +40326,10 @@ pub struct AbilityDefinition {
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
     pub player_scope: Option<PlayerFilter>,
-    /// CR 101.4 + CR 800.4: Override the default APNAP turn-order start for
-    /// `player_scope` iteration. `None` = use the active player (standard
-    /// APNAP order per CR 101.4). `Some(ControllerRef::You)` = start with the
-    /// ability's controller (Join Forces: "Starting with you, each player may
-    /// pay any amount of mana"). The iteration site in `effects/mod.rs` reads
-    /// this via `players::apnap_order_from(state, starting_with, controller)`.
-    pub starting_with: Option<ControllerRef>,
+    /// CR 101.1 + CR 101.4: A printed turn-order override for player-scope
+    /// effects and distributed zone choices. An absent anchor leaves the
+    /// default APNAP start at the active player.
+    pub starting_with: Option<TurnOrderAnchor>,
     /// CR 115.1 + CR 701.9b: Selection mode for this ability's target slot(s).
     /// `Chosen` (default) = the controller chooses each target per CR 115.1.
     /// `Random` = the game uniformly selects from each slot's legal-target set
@@ -40238,6 +40477,50 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
     }
 }
 
+/// CR 115.10a + CR 605.1a + CR 608.2d: Choosing the recipient of fixed mana
+/// production (Victory Chimes, Valleymaker) creates no target requirement.
+/// The recipient is chosen as the mana ability resolves.
+pub fn chosen_player_mana_production(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if !matches!(
+        &*ability.effect,
+        Effect::Choose {
+            chooser: ControllerRef::You,
+            choice_type: ChoiceType::Player {
+                distinctness: PlayerChoiceDistinctness::Independent,
+            },
+            persist: false,
+            selection: TargetSelectionMode::Chosen,
+        }
+    ) || ability.player_scope.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+        || ability.else_ability.is_some()
+    {
+        return None;
+    }
+    let production = ability.sub_ability.as_deref()?;
+    let Effect::Mana {
+        produced:
+            ManaProduction::Fixed { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            },
+        target: Some(ManaTargetRole::Recipient { recipient }),
+        ..
+    } = &*production.effect
+    else {
+        return None;
+    };
+    (recipient.chosen_player_index() == Some(0)
+        && production.condition.is_none()
+        && !production.optional
+        && production.multi_target.is_none()
+        && production.player_scope.is_none()
+        && production.sub_ability.is_none()
+        && production.else_ability.is_none())
+    .then_some(production)
+}
+
 /// CR 605.1a, criteria (1)-(3) ONLY — no target (CR 115.6), the ability adds
 /// mana (`Effect::Mana`, or a pool doubling per CR 701.10f — see
 /// [`Effect::adds_mana_on_resolution`]), and it's not a loyalty ability
@@ -40257,14 +40540,19 @@ pub fn inline_mana_preamble(ability_def: &AbilityDefinition) -> Option<&AbilityD
 ///
 /// CR 605.3b: Mana abilities produce mana and resolve immediately without using
 /// the stack.
-/// CR 605.1a: A mana ability cannot have targets. `Effect::Mana` carries a
-/// `ManaTargetRole` naming its recipient and/or count-source player targets;
-/// any declared role means the ability targets and must use the stack. The
-/// `multi_target` mechanism is checked alongside it.
+/// CR 605.1a: A mana ability cannot have targets. A root `Effect::Mana` carries
+/// a `ManaTargetRole` naming its recipient and/or count-source player targets;
+/// this classifier conservatively treats any declared role there as a target,
+/// so the ability uses the stack. The `multi_target` mechanism is checked
+/// alongside it. CR 115.10a: a recipient bound to a player chosen as the
+/// ability resolves (Victory Chimes, Valleymaker; see
+/// [`chosen_player_mana_production`]) is not a target, so that branch stays a
+/// mana ability.
 pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
-    // CR 605.1a: A mana ability "doesn't require a target." Read the ROLE's
-    // declared filters: ANY declared role — recipient or count source — means
-    // the ability names a target and therefore uses the stack (Jeska's Will
+    // CR 605.1a: A mana ability "doesn't require a target." For a root
+    // `Effect::Mana`, read the ROLE's declared filters: this classifier treats
+    // ANY declared role — recipient or count source — as a target, so the
+    // ability uses the stack (Jeska's Will
     // mode 1: "Add {R} for each card in target opponent's hand").
     // `declared_filters`, not `surfaced_filters`: a context-ref recipient still
     // makes this not-a-mana-ability under today's behavior, and this change
@@ -40304,6 +40592,8 @@ pub fn produces_mana_on_activation(ability_def: &AbilityDefinition) -> bool {
         effect if effect.adds_mana_on_resolution() => {
             extract_target_filter_from_effect(effect).is_some()
         }
+        // CR 115.10a + CR 605.1a: The chosen recipient creates no target requirement.
+        Effect::Choose { .. } if chosen_player_mana_production(ability_def).is_some() => false,
         // CR 605.1a + CR 608.2c: a chain of non-targeting, choice-free instructions
         // that ends in mana production (Empowered Autogenerator); the leading
         // links were already checked target-free by `inline_mana_preamble`.
@@ -40443,6 +40733,10 @@ pub fn could_be_triggered_mana_ability_body(def: &AbilityDefinition) -> bool {
 /// `consumes_source` key. See #506.
 #[derive(Serialize)]
 struct AbilityDefinitionRepr<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pawprint_row: &'a Option<Box<PawprintRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reads_instruction_card_type: &'a Option<InstructionCardTypeReader>,
     // NOTE: every field below carries the EXACT serde attributes of the
     // matching `AbilityDefinition` field. Fields with only `#[serde(default)]`
     // on the original (no `skip_serializing_if`) must NOT gain one here — that
@@ -40456,9 +40750,9 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     reads_chosen_group: &'a Option<ChosenGroupId>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    declares_return_result: &'a Option<ReturnResultId>,
+    declares_return_result: &'a Option<InstructionResultDeclaration>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    reads_return_result: &'a Option<(ReturnResultId, ReturnResultReadSpec)>,
+    reads_return_result: &'a Option<(ReturnResultId, InstructionResultRead)>,
     cost: &'a Option<AbilityCost>,
     sub_ability: &'a Option<Box<AbilityDefinition>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40515,7 +40809,7 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    starting_with: &'a Option<ControllerRef>,
+    starting_with: &'a Option<TurnOrderAnchor>,
     #[serde(skip_serializing_if = "TargetSelectionMode::is_chosen")]
     target_selection_mode: TargetSelectionMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40553,6 +40847,8 @@ impl Serialize for AbilityDefinition {
         // also added to `AbilityDefinitionRepr` below (#506).
         let AbilityDefinition {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             effect,
             declares_chosen_group,
@@ -40609,6 +40905,8 @@ impl Serialize for AbilityDefinition {
         } = self;
         let repr = AbilityDefinitionRepr {
             kind,
+            pawprint_row,
+            reads_instruction_card_type,
             linked_exile_role,
             // `effect` is `&Box<Effect>` from the destructure; deref to `&Effect`.
             effect,
@@ -40697,6 +40995,10 @@ impl Serialize for AbilityDefinition {
 /// (no `deny_unknown_fields`).
 #[derive(Deserialize)]
 struct AbilityDefinitionDe {
+    #[serde(default)]
+    pawprint_row: Option<Box<PawprintRow>>,
+    #[serde(default)]
+    reads_instruction_card_type: Option<InstructionCardTypeReader>,
     kind: AbilityKind,
     #[serde(default)]
     linked_exile_role: Option<LinkedExileRole>,
@@ -40706,9 +41008,9 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     reads_chosen_group: Option<ChosenGroupId>,
     #[serde(default)]
-    declares_return_result: Option<ReturnResultId>,
+    declares_return_result: Option<InstructionResultDeclaration>,
     #[serde(default)]
-    reads_return_result: Option<(ReturnResultId, ReturnResultReadSpec)>,
+    reads_return_result: Option<(ReturnResultId, InstructionResultRead)>,
     #[serde(default)]
     cost: Option<serde_json::Value>,
     #[serde(default)]
@@ -40778,7 +41080,7 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
-    starting_with: Option<ControllerRef>,
+    starting_with: Option<TurnOrderAnchor>,
     #[serde(default)]
     target_selection_mode: TargetSelectionMode,
     #[serde(default)]
@@ -41059,6 +41361,8 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
         }
         Ok(AbilityDefinition {
             kind: de.kind,
+            pawprint_row: de.pawprint_row,
+            reads_instruction_card_type: de.reads_instruction_card_type,
             linked_exile_role: de.linked_exile_role,
             effect: de.effect,
             declares_chosen_group: de.declares_chosen_group,
@@ -41500,6 +41804,8 @@ impl AbilityDefinition {
     pub fn new(kind: AbilityKind, effect: Effect) -> Self {
         Self {
             kind,
+            pawprint_row: None,
+            reads_instruction_card_type: None,
             linked_exile_role: None,
             effect: Box::new(effect),
             declares_chosen_group: None,
@@ -41594,7 +41900,7 @@ impl AbilityDefinition {
     /// CR 101.4 + CR 800.4: Set the turn-order start for `player_scope`
     /// iteration. See `AbilityDefinition::starting_with` doc for details.
     pub fn starting_with(mut self, who: ControllerRef) -> Self {
-        self.starting_with = Some(who);
+        self.starting_with = Some(who.into());
         self
     }
 
@@ -47297,6 +47603,14 @@ impl AdditionalTokenSpec {
     }
 }
 
+/// Identifies a runtime-installed replacement with its own lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplacementPurpose {
+    /// CR 400.7h + CR 614.1a: Redirect a spell cast through a grant when it
+    /// would move from the stack to a graveyard.
+    CastGrantedGraveyardRedirect,
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -47341,6 +47655,8 @@ pub struct ReplacementDefinition {
     /// migrated because they never recorded the recipient incarnation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggering_spell: Option<ObjectIncarnationRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<ReplacementPurpose>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -47736,6 +48052,7 @@ impl ReplacementDefinition {
             choice_authority: ReplacementChoiceAuthority::AffectedPlayer,
             valid_card: None,
             triggering_spell: None,
+            purpose: None,
             description: None,
             condition: None,
             destination_zone: None,
@@ -48881,6 +49198,30 @@ mod tests {
     use super::*;
     use crate::types::mana::ZoneSpendPolarity;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn whenever_event_next_turn_expiry_serde() {
+        for (json, ends) in [
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn"}}),
+                NextTurnExpiryBoundary::Start,
+            ),
+            (
+                serde_json::json!({"UntilControllersNextTurn": {"after": "AfterCreationTurn", "ends": "End"}}),
+                NextTurnExpiryBoundary::End,
+            ),
+        ] {
+            let expiry: WheneverEventExpiry = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(
+                expiry,
+                WheneverEventExpiry::UntilControllersNextTurn {
+                    after: TurnGate::AfterCreationTurn,
+                    ends,
+                }
+            );
+            assert_eq!(serde_json::to_value(expiry).unwrap(), json);
+        }
+    }
 
     /// F1-T4: the exile-cost count wire contract — sentinels serialize as
     /// engine-interpreted tags, fixed counts stay numeric.
@@ -55399,6 +55740,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn play_from_exile_graveyard_redirect_serde() {
+        let legacy = serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0,
+        });
+        let permission: CastingPermission = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(permission.graveyard_replacement(), None);
+        assert_eq!(serde_json::to_value(permission).unwrap(), legacy);
+
+        let mut wire = legacy;
+        let destination = SpellStackToGraveyardReplacement::Library {
+            position: LibraryPosition::Bottom,
+        };
+        wire["graveyard_replacement"] = serde_json::to_value(&destination).unwrap();
+        let permission: CastingPermission = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(permission.graveyard_replacement(), Some(&destination));
+        assert_eq!(serde_json::to_value(permission).unwrap(), wire);
+    }
+
     /// CR 106.1 + CR 202.2c: the dynamic-color `AnyCombinationOfObjectColors`
     /// mana production round-trips through the custom `ManaProduction` (de)serializer.
     #[test]
@@ -55421,6 +55783,58 @@ mod tests {
             ManaProduction::AnyCombinationOfObjectColors {
                 count: default_quantity_one(),
                 scope: ObjectScope::Target,
+            }
+        );
+    }
+
+    /// CR 106.7: the merged could-produce production round-trips, and the two
+    /// pre-#11883 tags it replaced still decode into it
+    /// (LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4).
+    #[test]
+    fn could_produce_production_decodes_its_legacy_tags() {
+        let gond_gate = ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Subtype("Gate".to_string()))
+                    .controller(ControllerRef::You),
+            ),
+        };
+        let json = serde_json::to_value(&gond_gate).unwrap();
+        assert_eq!(json["type"], "AnyProduceableBy");
+        assert_eq!(
+            serde_json::from_value::<ManaProduction>(json).unwrap(),
+            gond_gate
+        );
+
+        let orchard: ManaProduction = serde_json::from_value(serde_json::json!({
+            "type": "OpponentLandColors",
+            "count": {"type": "Fixed", "value": 1}
+        }))
+        .unwrap();
+        assert_eq!(
+            orchard,
+            ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Colors,
+                land_filter: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent)
+                ),
+            }
+        );
+
+        let squandered: ManaProduction = serde_json::from_value(serde_json::json!({
+            "type": "AnyTypeProduceableBy",
+            "count": {"type": "Fixed", "value": 1},
+            "land_filter": {"type": "CostPaidObject"}
+        }))
+        .unwrap();
+        assert_eq!(
+            squandered,
+            ManaProduction::AnyProduceableBy {
+                count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
+                land_filter: TargetFilter::CostPaidObject,
             }
         );
     }

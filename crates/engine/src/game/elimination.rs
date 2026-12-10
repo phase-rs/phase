@@ -3938,6 +3938,7 @@ fn do_eliminate(
     }
 
     state.auto_pass.remove(&player);
+    state.pass_turn_shortcuts.remove(&player);
     state.priority_passing_interrupted.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
     // players remains.
@@ -4243,6 +4244,13 @@ fn abandon_source_bound_resolution_prompt(
                 ..
             } if source.binding
                 == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry =>
+            {
+                false
+            }
+            // CR 800.4f: keep the recipient prompt so the post-sweep payment
+            // handler can restore and decline the departed payer's offer.
+            WaitingFor::NamedChoice { .. }
+                if super::engine_payment_choices::optional_offer_owns_live_mana_prompt(state) =>
             {
                 false
             }

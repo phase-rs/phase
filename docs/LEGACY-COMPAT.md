@@ -63,8 +63,21 @@ created card definitions.
   (CR 113.6m).
 - **Added in:** 0.141.0.
 - **Removal trigger:** the compile-time check fails after 0.155.x.
-- **Source:** `crates/phase-ast/src/types/ability.rs:40814`
+- **Source:** `crates/phase-ast/src/types/ability.rs:41116`
   (`_LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`).
+
+### `LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`
+
+- **Covers:** the `ManaProduction` tags merged into `AnyProduceableBy`
+  (#11883). `"type":"OpponentLandColors"` reads as `AnyProduceableBy` with
+  `measure: Colors` over "a land an opponent controls";
+  `"type":"AnyTypeProduceableBy"` reads as `AnyProduceableBy` with
+  `measure: Types` and its own `land_filter`.
+- **Added in:** 0.142.0.
+- **Removal trigger:** the compile-time check fails after 0.156.x.
+- **Source:** `crates/phase-ast/src/types/ability.rs`
+  (`_LEGACY_COULD_PRODUCE_MANA_TAGS_2026Q4`). Committed `.json.gz` dumps
+  carry the old tags; rewrite them in place when the shim is removed.
 
 ## Removed shims
 

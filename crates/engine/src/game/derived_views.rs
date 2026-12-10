@@ -38,13 +38,14 @@ use crate::types::ability::{
     AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
     ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_printing::SharedPrinting;
 use crate::types::card_type::CoreType;
 use crate::types::counter::{positive_counter_entries, CounterType};
 use crate::types::display_only::{CanonicalDigest, DisplayOnly};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
     CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
@@ -642,6 +643,49 @@ pub enum TargetObjectCategory {
     Object,
 }
 
+/// A copy-target keep control with its label and reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyRetargetKeepControl {
+    pub label: CopyRetargetKeepLabel,
+    pub action: CopyRetargetKeepAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyRetargetKeepLabel {
+    Remaining,
+    CurrentAndContinue,
+    Current,
+}
+
+/// A copy-target keep intent encoded as its reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "GameAction", try_from = "GameAction")]
+pub enum CopyRetargetKeepAction {
+    KeepCurrentTarget,
+    KeepRemainingTargets,
+}
+
+impl From<CopyRetargetKeepAction> for GameAction {
+    fn from(action: CopyRetargetKeepAction) -> Self {
+        match action {
+            CopyRetargetKeepAction::KeepCurrentTarget => Self::ChooseTarget { target: None },
+            CopyRetargetKeepAction::KeepRemainingTargets => Self::KeepAllCopyTargets,
+        }
+    }
+}
+
+impl TryFrom<GameAction> for CopyRetargetKeepAction {
+    type Error = &'static str;
+
+    fn try_from(action: GameAction) -> Result<Self, Self::Error> {
+        match action {
+            GameAction::ChooseTarget { target: None } => Ok(Self::KeepCurrentTarget),
+            GameAction::KeepAllCopyTargets => Ok(Self::KeepRemainingTargets),
+            _ => Err("expected ChooseTarget with a null target or KeepAllCopyTargets"),
+        }
+    }
+}
+
 /// CR 309.4a-c: Where one player's venture marker currently sits, named.
 ///
 /// `state.dungeon_progress` carries only `(DungeonId, room index)`; the room's
@@ -742,6 +786,28 @@ pub enum PassDestination {
     Unknown,
 }
 
+/// CR 117.1 + CR 117.4: why the viewer's own Resolve All run is waiting on
+/// the viewer's explicit pass at a window the viewer answers. The run's
+/// overlay stays up, so the display offers the pass beside the run's cancel.
+/// Whether that pass can be sent now is `DerivedViews::pass_destination`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StackRunPause {
+    /// CR 117.1: the viewer holds Full Control, which no session passes for
+    /// them, so each window they answer in the run takes their own pass.
+    FullControl,
+}
+
+/// Why the viewer cannot arm an end-of-turn auto-pass from the published frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoPassRefusal {
+    /// CR 732.2c: a shortened shortcut obliges the window's holder to act
+    /// differently before passing, so the reducer rejects the request.
+    ShortenedShortcut,
+    /// The frame is an intermediate snapshot that carries no decision to answer.
+    /// Set by a transport, never by the rules.
+    NoDecision,
+}
+
 /// CR 810.9 + CR 810.9a: one displayed pool, retaining individual event attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedLifeView {
@@ -785,6 +851,24 @@ pub struct DerivedViews {
     /// The same opaque pass as the exact choice, even if that list was omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_submission: Option<InteractionSubmission>,
+    /// The viewer's engine-authored reaction-aware "Pass turn" install, bound by
+    /// the engine to the semantic seat the reducer would store it under. It does
+    /// not depend on the manual pass: a teammate who already passed has no pass
+    /// left and may still arm the request. Omitted unless the live prompt admits
+    /// the install for this viewer specifically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_turn_submission: Option<InteractionSubmission>,
+    /// The viewer's own Resolve All run is paused at a window the viewer
+    /// answers (their own seat, or a seat they control under CR 723.5) and
+    /// waits on their explicit pass. Visibility only: whether the pass is
+    /// offered now is `pass_destination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_run_pause: Option<StackRunPause>,
+    /// Why this viewer cannot arm an end-of-turn `SetAutoPass` on this frame. It
+    /// is not the manual pass: a teammate who already passed has no pass left
+    /// and may still arm the preference, so nothing is published for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pass_refusal: Option<AutoPassRefusal>,
     /// Library pile keys for spells whose announcement starts before the card moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_library_pile_seats: BTreeMap<ObjectId, PlayerId>,
@@ -954,6 +1038,11 @@ pub struct DerivedViews {
     /// answering confidently from the subset of the offer it can still resolve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_target_kind: Option<TargetChoiceKind>,
+
+    /// Ordered keep controls and their reducer actions for the copy-target
+    /// prompt's authorized submitter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_retarget_keep_controls: Vec<CopyRetargetKeepControl>,
 
     /// Commander damage grouped by the attacking commander's current
     /// controller. Each inner entry preserves per-commander identity so
@@ -1277,6 +1366,12 @@ pub struct DerivedViews {
     /// Members are collected once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared_life: Vec<SharedLifeView>,
+    /// Per-seat life projection (tier and bar numbers). Shared sides repeat the
+    /// side's projection on each living member. Seats with no life total are
+    /// absent; an unbounded seat, and a departed seat of a shared side, carries
+    /// the tier and no bar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_projections: BTreeMap<PlayerId, LifeProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnView>,
 
@@ -1365,6 +1460,7 @@ impl Serialize for ClientGameStateRef<'_> {
 fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::Value> {
     let mut projected_state = crate::game::visibility::project_paid_cast_cleanup_authority(state);
     crate::game::visibility::redact_waiting_for_iteration_members(&mut projected_state.waiting_for);
+    crate::game::visibility::redact_mana_recipient_prompt_authority(&mut projected_state);
     if let Some(pending) = projected_state.pending_replacement.as_mut() {
         pending.redact_terminal_spell_report();
     }
@@ -1392,6 +1488,9 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
     root.remove("resolving_stack_metadata");
     root.remove("resolved_rules_journal");
     root.remove("stack_resolution_session");
+    // The client never reads the reaction-aware Pass turn record; the engine
+    // publishes only the derived `passTurnResponseTo` field.
+    root.remove("pass_turn_shortcuts");
     // CR 605.4a + CR 117.3c: Defense in depth. Both are trusted persistence
     // authorities, never client schema.
     root.remove("pending_triggered_mana_resume");
@@ -1417,6 +1516,7 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
                 "firing",
                 "firing_classification",
                 "damage_delivery_owner",
+                "revealed_cards_by_player",
                 "trigger_firing",
                 "stack_trigger_firings",
                 "resolving_trigger_firing",
@@ -1757,6 +1857,60 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     target_choice_kind(state, &selection.current_legal_targets)
 }
 
+/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// its authorized submitter. At the final position, either accepted keep
+/// action completes the walk, so the view offers at most one control.
+fn copy_retarget_keep_controls(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> Vec<CopyRetargetKeepControl> {
+    let (
+        Some(viewer),
+        WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            current_slot,
+            can_keep_rest,
+            announcer_election: None,
+            ..
+        },
+    ) = (viewer, &state.waiting_for)
+    else {
+        return Vec::new();
+    };
+    if super::interaction::interaction_submitter_for_owner(authority, *player) != viewer {
+        return Vec::new();
+    }
+    let Some(slot) = target_slots.get(*current_slot) else {
+        return Vec::new();
+    };
+
+    let has_later_slot = *current_slot + 1 < target_slots.len();
+    let mut controls = Vec::new();
+    if *can_keep_rest && (has_later_slot || !slot.can_keep) {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::Remaining
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepRemainingTargets,
+        });
+    }
+    if slot.can_keep {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::CurrentAndContinue
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepCurrentTarget,
+        });
+    }
+    controls
+}
+
 /// CR 115.1: fold one announcement's offered choice set onto the object/player
 /// axis the rule names.
 ///
@@ -2002,6 +2156,36 @@ fn life_views(state: &GameState) -> (BTreeMap<PlayerId, i32>, Vec<SharedLifeView
     (individual, shared)
 }
 
+/// The life projection each seat's plate is drawn from, through the same
+/// authority as `LifeChanged.new_total`. A seat marked unbounded in
+/// `life_magnitude` has no finite total to measure.
+fn life_projections(
+    state: &GameState,
+    life_magnitude: &BTreeMap<PlayerId, DisplayMagnitude>,
+) -> BTreeMap<PlayerId, LifeProjection> {
+    state
+        .players
+        .iter()
+        .filter_map(|player| {
+            let finite = match crate::game::players::reported_life(state, player.id)?.projection {
+                Some(projection) => projection,
+                // A departed seat of a shared side has no `shared_life` entry, so
+                // its plate shows the seat's stored life: tier that number, no bar.
+                None if !player.has_no_life_total => LifeProjection {
+                    bar: None,
+                    ..LifeProjection::of(player.life, state.starting_life_total(player.id))?
+                },
+                None => return None,
+            };
+            let projection = match life_magnitude.get(&player.id) {
+                Some(DisplayMagnitude::Unbounded) => LifeProjection::UNBOUNDED,
+                Some(DisplayMagnitude::Finite) | None => finite,
+            };
+            Some((player.id, projection))
+        })
+        .collect()
+}
+
 /// CR 102.1 + CR 103.1 + CR 103.8 + CR 805.4a + CR 800.4j: absent before the first turn
 /// (including through the mulligans and opening-hand actions, CR 103.5 + CR 103.6),
 /// then individual, shared (even singleton), or explicitly ownerless.
@@ -2039,8 +2223,8 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     derive_views_with_authority(state, state, viewer)
 }
 
-/// `authority` is the unfiltered state: viewer projections clear interaction
-/// slots, so the pass window is derived from it, not from `state`.
+/// `authority` is the unfiltered state. Viewer projections can clear the
+/// interaction slots and control records used to authorize decisions.
 fn derive_views_with_authority(
     state: &GameState,
     authority: &GameState,
@@ -2058,6 +2242,12 @@ fn derive_views_with_authority(
         pass_submission: viewer
             .filter(|_| pass_destination.is_some())
             .and_then(|actor| super::interaction::pass_submission(authority, actor)),
+        pass_turn_submission: viewer
+            .and_then(|actor| super::interaction::pass_turn_submission(authority, actor)),
+        stack_run_pause: viewer
+            .and_then(|viewer| super::engine::stack_run_pause(authority, viewer)),
+        auto_pass_refusal: viewer
+            .and_then(|actor| super::engine::end_turn_auto_pass_refusal(authority, actor)),
         scry_prompt_id: viewer
             .and_then(|viewer| crate::game::interaction::scry_prompt_id_for_viewer(state, viewer)),
         blocker_assignment_pairs: blocker_assignment_pairs(state),
@@ -2065,6 +2255,7 @@ fn derive_views_with_authority(
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
         current_target_kind: current_target_kind(state),
+        copy_retarget_keep_controls: copy_retarget_keep_controls(state, authority, viewer),
         dungeon_rooms: dungeon_rooms(state),
         poison_loss: poison_loss(state),
         storm_count: storm_count(state),
@@ -2578,6 +2769,10 @@ fn derive_views_with_authority(
         }
         _ => None,
     };
+
+    // After the row loop above, which fills `life_magnitude`, and above the Commander
+    // short-circuit below for the same reason as the channels above.
+    views.life_projections = life_projections(state, &views.life_magnitude);
 
     if state.format_config.commander_damage_threshold.is_none() {
         return views;
@@ -3545,9 +3740,13 @@ fn player_status_views(state: &GameState) -> Vec<PlayerStatusView> {
                 }
             }
             // CR 508.1c: a "can't attack" prohibition is enforced only at the
-            // declare-attackers gate; it has no cast/activate HUD badge, so no
-            // player-status row is produced for it.
-            ProhibitedActivity::Attack { .. } => continue,
+            // declare-attackers gate. CR 509.1b: a "can't block with more than
+            // N creatures" cap is enforced only at the declare-blockers gate.
+            // Neither has a cast/activate HUD badge, so no player-status row is
+            // produced for them.
+            ProhibitedActivity::Attack { .. } | ProhibitedActivity::BlockWithMoreThan { .. } => {
+                continue
+            }
             // CR 116.2a: "can't play cards from <zone>" is enforced at the cast
             // and play-land gates; no dedicated HUD badge yet, so no status row.
             ProhibitedActivity::ProhibitPlayFromZone { .. } => continue,
@@ -7706,6 +7905,7 @@ mod tests {
                 keywords: Vec::new(),
                 trigger_definitions: Vec::new(),
                 trigger_source_context: None,
+                departure_copy: None,
                 power: None,
                 toughness: None,
                 base_power: None,
@@ -8775,6 +8975,7 @@ mod tests {
             obj.face_down = true;
             obj.casting_permissions
                 .push(CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: PlayFromExileProvenance::Impulse,
                     mode: CardPlayMode::Play,
                     duration: Duration::Permanent,
@@ -8782,6 +8983,7 @@ mod tests {
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -10747,6 +10949,55 @@ mod tests {
             state.stack_resolution_session.is_some(),
             "projection must not mutate the authoritative session"
         );
+    }
+
+    /// The reaction-aware Pass turn record is engine-private: the trusted state
+    /// carries it, no client envelope does (the client reads only the derived
+    /// `passTurnResponseTo`).
+    #[test]
+    fn pass_turn_shortcuts_never_reach_any_client_envelope() {
+        use crate::types::game_state::{AutoPassMode, PassTurnShortcut, TurnBoundary};
+
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.pass_turn_shortcuts.insert(
+            PlayerId(0),
+            PassTurnShortcut {
+                installer: PlayerId(0),
+                mode: AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+                consumed_step: None,
+                held_for: None,
+                passed_triggers: Vec::new(),
+                released_window: None,
+            },
+        );
+        let trusted = serde_json::to_value(&state).expect("serialize trusted state");
+        assert!(
+            trusted
+                .as_object()
+                .expect("trusted state is an object")
+                .contains_key("pass_turn_shortcuts"),
+            "test precondition: trusted persistence retains the record"
+        );
+
+        let owner_view = crate::game::visibility::filter_state_for_viewer(&state, PlayerId(0));
+        let projections = [
+            serde_json::to_value(ClientGameStateRef::wrap(&state, Some(PlayerId(0))))
+                .expect("direct wrap serializes"),
+            serde_json::to_value(ClientGameStateRef::wrap_filtered(
+                &state,
+                &owner_view,
+                Some(PlayerId(0)),
+            ))
+            .expect("filtered wrap serializes"),
+        ];
+        for (index, projection) in projections.iter().enumerate() {
+            assert!(
+                projection["state"].get("pass_turn_shortcuts").is_none(),
+                "projection {index} leaked the private Pass turn record"
+            );
+        }
     }
 
     // ---------------------------------------------------------------------

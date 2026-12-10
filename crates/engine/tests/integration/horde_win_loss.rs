@@ -87,7 +87,7 @@ fn damage_to_horde_mills_instead_of_losing_life() {
     let library_before = state.players[HORDE.0 as usize].library.len();
 
     let mut events = Vec::new();
-    let lost = apply_damage_life_loss(&mut state, HORDE, 3, &mut events).unwrap();
+    let lost = apply_damage_life_loss(&mut state, HORDE, ObjectId(100), 3, &mut events).unwrap();
 
     assert_eq!(
         lost, 3,
@@ -171,7 +171,7 @@ fn survivor_lifelink_gains_while_horde_mills() {
 
     let mut events = Vec::new();
     // Lifelink: 5 damage to the Horde and 5 life to the survivor dealer.
-    apply_damage_life_loss(&mut state, HORDE, 5, &mut events).unwrap();
+    apply_damage_life_loss(&mut state, HORDE, ObjectId(100), 5, &mut events).unwrap();
     let gained = apply_life_gain(&mut state, SURVIVOR, 5, &mut events).unwrap();
 
     // Reach-guard: the loss side genuinely hit the Horde mill redirect.
@@ -245,7 +245,7 @@ fn survivor_loses_life_normally() {
     let library_before = state.players[SURVIVOR.0 as usize].library.len();
 
     let mut events = Vec::new();
-    apply_damage_life_loss(&mut state, SURVIVOR, 3, &mut events).unwrap();
+    apply_damage_life_loss(&mut state, SURVIVOR, ObjectId(100), 3, &mut events).unwrap();
 
     assert_eq!(
         state.players[SURVIVOR.0 as usize].life,

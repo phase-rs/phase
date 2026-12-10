@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 
 /**
  * A Quick Draft started from the draft menu, in a browser on the built client
@@ -16,6 +18,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
  * catalog (empty), which a set start reads, and a card database for the
  * cards in play, which both starts read.
  */
+
+// The shard prefix width this build declares; the printings route serves the
+// full catalog and every shard of that width from one map.
+const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 
 const SET_CODE = "TST";
 const SET_NAME = "Proof Set";
@@ -251,7 +257,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
     contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwcPICAAFiAL37UKFGAAAAAElFTkSuQmCC", "base64"),
   }));
-  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({ json: {
+  const catalog = {
     [CORPSE_ORACLE]: [{
       id: CORPSE_PRINTING, set: "isd", collector_number: "126",
       set_name: "Innistrad", released_at: "2011-09-30", border_color: "black", frame_effects: [],
@@ -262,7 +268,11 @@ async function serveFoilDraftData(page: Page): Promise<void> {
       set_name: "Innistrad", released_at: "2011-09-30", border_color: "black", frame_effects: [],
       full_art: false, games: ["paper", "mtgo"], finishes: ["nonfoil", "foil"], promo_types: [], faces: [forestFace],
     }],
-  } }));
+  };
+  await page.route((url) => /^\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/.test(url.pathname), (route) => {
+    const fileName = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    return route.fulfill({ json: printingsFixtureBody(catalog, fileName, width) ?? {} });
+  });
   const corpseCatalog = {
     oracle_id: CORPSE_ORACLE, name: corpse.name, mana_cost: "{1}{B}", cmc: corpse.cmc, type_line: corpse.type_line,
     face_names: ["walking corpse"], colors: corpse.colors, color_identity: corpse.colors,

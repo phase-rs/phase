@@ -200,6 +200,8 @@ vi.mock("../../components/stack/StackDisplay", () => ({ StackDisplay: () => null
 vi.mock("../../components/debug/DebugPanel", () => ({ DebugPanel: () => null }));
 vi.mock("../../components/hud/HUD", () => ({ HUD: () => null }));
 vi.mock("../../components/board/GameBoard", () => ({ GameBoard: () => null }));
+// The slim bar mounts the local HUD under GamePage itself; the HUD has its own tests.
+vi.mock("../../components/hud/PlayerHud", () => ({ PlayerHud: () => null }));
 vi.mock("../../components/modal/EngineLostModal", () => ({ EngineLostModal: () => null }));
 vi.mock("../../components/modal/CardDataMissingModal", () => ({
   CardDataMissingModal: () => null,

@@ -175,6 +175,30 @@ fn harms_way_redirects_two_of_the_chosen_attackers_damage_to_the_chosen_player()
         -2,
         "exactly 2 of the chosen attacker's damage is dealt to the chosen player"
     );
+    // CR 120.3a + CR 614.9: each loss names the attacker whose damage it is, the
+    // redirected part included.
+    let mut losses: Vec<(PlayerId, i32, Option<ObjectId>)> = combat
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } => Some((*player_id, *amount, damage_source.0)),
+            _ => None,
+        })
+        .collect();
+    losses.sort_by_key(|&(player, amount, _)| (player.0, amount));
+    assert_eq!(
+        losses,
+        [
+            (P0, -2, Some(other)),
+            (P0, -1, Some(chosen)),
+            (P1, -2, Some(chosen)),
+        ]
+    );
 }
 
 /// Build the CR 115.4 domain fixture and cast `spell` with no preselected

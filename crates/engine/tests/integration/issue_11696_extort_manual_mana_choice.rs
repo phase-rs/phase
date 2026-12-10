@@ -129,10 +129,19 @@ fn offered_tap(runner: &GameRunner, land: ObjectId) -> Option<GameAction> {
 
 fn assert_extort_offer(runner: &GameRunner, blind_obedience: ObjectId) {
     match &runner.state().waiting_for {
-        WaitingFor::OptionalEffectChoice { source_id, .. } => {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
             assert_eq!(
                 *source_id, blind_obedience,
                 "the offer is Blind Obedience's extort"
+            );
+            assert_eq!(
+                source_display_name.get().as_deref(),
+                Some("Blind Obedience"),
+                "the restored offer keeps the captured source name"
             );
         }
         other => panic!("extort offer expected, got {other:?}"),
@@ -1005,6 +1014,67 @@ fn the_undo_affordance_drops_a_land_whose_mana_paid_for_the_signet() {
 /// Treasure, the offer's frame is gone, and the surviving players play on.
 #[test]
 fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
+    let (mut runner, birds) = smothering_tithe_offer(|scenario| {
+        let db = shared_card_db().expect("the checked-in fixture contains Birds of Paradise");
+        scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db)
+    });
+    let activation = offered_activation(&runner, birds)
+        .expect("the engine offers the Birds' mana ability at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the Tithe offer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "the Birds ask their own color question, got {:?}",
+        runner.state().waiting_for
+    );
+
+    concede_at_tithe_offer_and_assert_decline(&mut runner);
+}
+
+/// CR 104.3a + CR 800.4f: P1 can concede while choosing the recipient of
+/// Victory Chimes' mana. The Tithe payment goes unpaid and P0 gets a Treasure.
+#[test]
+fn conceding_at_mana_recipient_choice_declines_tithe_offer() {
+    let (mut runner, chimes) = smothering_tithe_offer(|scenario| {
+        scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Victory Chimes",
+                "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+            )
+            .id()
+    });
+    let activation = offered_activation(&runner, chimes)
+        .expect("the engine offers Victory Chimes at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("Victory Chimes activates at the Tithe offer");
+    let prompt = &runner.state().waiting_for;
+    let WaitingFor::NamedChoice {
+        player: P1,
+        options,
+        source: Some(_),
+        ..
+    } = prompt
+    else {
+        panic!("P1 must be choosing the mana recipient, got {prompt:?}");
+    };
+    assert!(
+        prompt.is_mana_ability_continuation(),
+        "the mana activation owns the recipient prompt"
+    );
+    assert_eq!(options, &["0", "1", "2"]);
+
+    concede_at_tithe_offer_and_assert_decline(&mut runner);
+}
+
+fn smothering_tithe_offer(
+    add_mana_source: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId) {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -1012,7 +1082,7 @@ fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
     scenario.add_basic_land(P1, ManaColor::Blue);
     let plains = scenario.add_basic_land(P1, ManaColor::White);
     let second_plains = scenario.add_basic_land(P1, ManaColor::White);
-    let birds = scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db);
+    let source = add_mana_source(&mut scenario);
     let mists = scenario.add_real_card(P1, "Reach Through Mists", Zone::Hand, db);
     scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
     let mut runner = scenario.build();
@@ -1053,27 +1123,18 @@ fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
         "two usable Plains are untapped at the offer"
     );
 
-    let activation = offered_activation(&runner, birds)
-        .expect("the engine offers the Birds' mana ability at the Tithe offer");
-    runner
-        .act(activation)
-        .expect("the Birds' mana ability activates at the Tithe offer");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ChooseManaColor { .. }
-        ),
-        "the Birds ask their own color question, got {:?}",
-        runner.state().waiting_for
-    );
+    (runner, source)
+}
 
-    let treasures_before = treasures(&runner, P0);
+fn concede_at_tithe_offer_and_assert_decline(runner: &mut GameRunner) {
+    assert!(runner.state().active_optional_effect_frame().is_some());
+    let treasures_before = treasures(runner, P0);
     runner
         .act(GameAction::Concede { player_id: P1 })
-        .expect("P1 concedes at the color choice");
+        .expect("P1 concedes at the mana ability's prompt");
 
     assert_eq!(
-        treasures(&runner, P0),
+        treasures(runner, P0),
         treasures_before + 1,
         "the unpaid cost gives the Tithe's controller exactly one Treasure"
     );
@@ -1549,4 +1610,130 @@ fn the_undo_affordance_goes_to_the_player_controlling_the_payer() {
         published_undos(&runner, P0).is_empty(),
         "nothing is left to undo"
     );
+}
+
+/// CR 708.5: a face-down extort source is named only in the controller's
+/// projections; the parked mana-color resume must not leak it to opponents, and
+/// answering the color choice restores the named offer for its controller.
+#[test]
+fn a_face_down_extort_source_is_redacted_from_the_parked_color_prompt() {
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::ManaChoice;
+    use engine::types::mana::ManaType;
+
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Forest"; 5]);
+    scenario.with_library_top(P1, &["Island"; 5]);
+    let parasite = scenario.add_real_card(P0, "Thrull Parasite", Zone::Battlefield, db);
+    let birds = scenario.add_real_card(P0, "Birds of Paradise", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let bears = scenario.add_vanilla(P0, 2, 2);
+    let growth = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    scenario.add_basic_land(P1, ManaColor::Blue);
+    let cyber = scenario.add_real_card(P1, "Cyber Conversion", Zone::Hand, db);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    let card_id = runner.state().objects[&growth].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: growth,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            })
+            .expect("the vanilla creature is a legal target");
+    }
+
+    // While extort is on the stack, the opponent turns the source face down.
+    let mut cast_cyber = false;
+    for _ in 0..20 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player } if player == P1 && !cast_cyber => {
+                runner.cast(cyber).target_object(parasite).commit();
+                cast_cyber = true;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority pass is accepted");
+            }
+            _ => break,
+        }
+        if cast_cyber && !runner.state().stack.iter().any(|entry| entry.id == cyber) {
+            break;
+        }
+    }
+    assert!(cast_cyber, "the opponent casts the answer");
+    assert!(runner.state().objects[&parasite].face_down);
+
+    pass_until_extort_offer(&mut runner);
+    let opponent_offer =
+        serde_json::to_value(&filter_state_for_viewer(runner.state(), P1).waiting_for)
+            .expect("the offer serializes");
+    assert!(
+        !opponent_offer.to_string().contains("Thrull Parasite"),
+        "the active offer must not name a face-down source: {opponent_offer}"
+    );
+
+    let activation =
+        offered_activation(&runner, birds).expect("the Birds' mana ability is offered");
+    let waiting = runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the extort offer");
+    assert!(
+        matches!(waiting.waiting_for, WaitingFor::ChooseManaColor { .. }),
+        "the activation asks its own color question, got {:?}",
+        waiting.waiting_for
+    );
+
+    let opponent = serde_json::to_value(&filter_state_for_viewer(runner.state(), P1).waiting_for)
+        .expect("the parked color prompt serializes");
+    assert!(
+        !opponent.to_string().contains("Thrull Parasite"),
+        "CR 708.5: the parked color prompt must not leak the face-down source: {opponent}"
+    );
+    let controller = serde_json::to_value(&filter_state_for_viewer(runner.state(), P0).waiting_for)
+        .expect("the controller projection serializes");
+    assert!(
+        controller.to_string().contains("Thrull Parasite"),
+        "the controller keeps the captured name: {controller}"
+    );
+
+    // Answering the color choice returns to the extort offer, still named for
+    // the controller.
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::White),
+            count: 1,
+        })
+        .expect("white is a legal answer");
+    match &runner.state().waiting_for {
+        WaitingFor::OptionalEffectChoice {
+            source_id,
+            source_display_name,
+            ..
+        } => {
+            assert_eq!(*source_id, parasite);
+            assert_eq!(
+                source_display_name.get().as_deref(),
+                Some("Thrull Parasite"),
+                "the restored offer keeps the captured name for its controller"
+            );
+        }
+        other => panic!("extort offer expected, got {other:?}"),
+    }
 }

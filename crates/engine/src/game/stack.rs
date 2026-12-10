@@ -254,56 +254,8 @@ pub(crate) fn push_triggered_to_stack(
 
 fn push_to_stack_with_firing(
     state: &mut GameState,
-    entry: StackEntry,
-    trigger_firing: Option<TriggerFiring>,
-    events: &mut Vec<GameEvent>,
-) {
-    push_to_stack_latching(state, entry, trigger_firing, StackPushLatch::Now, events);
-}
-
-/// CR 601.2a + CR 601.2i + CR 117.3d: when a stack push interrupts opposing
-/// standing passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StackPushLatch {
-    /// The push is new opposing activity as it happens.
-    Now,
-    /// A spell announced onto the stack (CR 601.2a) is not yet cast: it may
-    /// still be reversed (CR 733.1), so its interruption is latched when it
-    /// becomes cast (CR 601.2i) by [`latch_cast_finalization`].
-    AtCastFinalization,
-}
-
-/// CR 601.2a: put a spell onto the stack at announcement. The spell is not yet
-/// cast (CR 601.2i), so it does not yet interrupt an opponent's standing pass.
-pub(crate) fn push_announced_spell_to_stack(
-    state: &mut GameState,
-    entry: StackEntry,
-    events: &mut Vec<GameEvent>,
-) {
-    debug_assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
-    push_to_stack_latching(
-        state,
-        entry,
-        None,
-        StackPushLatch::AtCastFinalization,
-        events,
-    );
-}
-
-/// CR 601.2i + CR 117.3d: the spell became cast, so it is new opposing
-/// activity. Returns the actors newly interrupted, for the finalization record.
-pub(crate) fn latch_cast_finalization(
-    state: &mut GameState,
-    controller: PlayerId,
-) -> Vec<PlayerId> {
-    super::priority::latch_auto_pass_interruptions(state, controller)
-}
-
-fn push_to_stack_latching(
-    state: &mut GameState,
     mut entry: StackEntry,
     trigger_firing: Option<TriggerFiring>,
-    latch: StackPushLatch,
     events: &mut Vec<GameEvent>,
 ) {
     let source_ref = state
@@ -358,13 +310,7 @@ fn push_to_stack_latching(
     // CR 733: journal the settled push after every source-referential stamp
     // above has been written into the entry, so the record carries the stamped
     // values themselves rather than the state they were derived from.
-    journal_stack_push(
-        state,
-        &entry,
-        trigger_firing,
-        ResolvedStackPushOrigin::Put,
-        latch,
-    );
+    journal_stack_push(state, &entry, trigger_firing, ResolvedStackPushOrigin::Put);
     if let Some(firing) = trigger_firing {
         state.stack_trigger_firings.insert(entry.id, firing);
     }
@@ -445,13 +391,7 @@ pub(crate) fn push_copy_to_stack(
     // operand set under a different origin rather than a sibling command.
     let trigger_firing = matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
         .then_some(copied_trigger_firing.unwrap_or(TriggerFiring::Ordinary));
-    journal_stack_push(
-        state,
-        &entry,
-        trigger_firing,
-        ResolvedStackPushOrigin::Copy,
-        StackPushLatch::Now,
-    );
+    journal_stack_push(state, &entry, trigger_firing, ResolvedStackPushOrigin::Copy);
     if let Some(firing) = trigger_firing {
         state.stack_trigger_firings.insert(entry.id, firing);
     }
@@ -469,7 +409,6 @@ fn journal_stack_push(
     entry: &StackEntry,
     trigger_firing: Option<TriggerFiring>,
     origin: ResolvedStackPushOrigin,
-    latch: StackPushLatch,
 ) {
     let resulting_position = state.stack.len();
     let cause = state.current_or_begin_rules_execution_node();
@@ -486,14 +425,10 @@ fn journal_stack_push(
         trigger_firing,
         origin,
         resulting_position,
-        // CR 117.3d: the latch is computed once, here, and journaled so replay
-        // never recomputes it from later preferences or turn control.
-        interrupted_actors: match latch {
-            StackPushLatch::Now => {
-                super::priority::latch_auto_pass_interruptions(state, entry.controller)
-            }
-            StackPushLatch::AtCastFinalization => Vec::new(),
-        },
+        // CR 117.3d: a push no longer interrupts a standing `AutoPass`, so it
+        // latches nobody. The field stays so a record written under the
+        // previous reading (which latched opposing actors) replays unchanged.
+        interrupted_actors: Vec::new(),
         spell_announcement,
         cause,
     };
@@ -5592,6 +5527,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5688,6 +5624,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && source_incarnation.is_none()
@@ -5862,6 +5799,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -5957,6 +5895,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -6111,6 +6050,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         reads_chosen_group,
         linked_exile_role,
         declares_return_result,
+        instruction_card_type,
         reads_return_result,
         source_id: _,
         cast_occurrence,
@@ -6211,6 +6151,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && reads_chosen_group.is_none()
         && linked_exile_role.is_none()
         && declares_return_result.is_none()
+        && instruction_card_type.is_none()
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
@@ -6474,6 +6415,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_chosen_group: a_reads_chosen_group,
         linked_exile_role: a_linked_exile_role,
         declares_return_result: a_declares_return_result,
+        instruction_card_type: a_instruction_card_type,
         reads_return_result: a_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -6575,6 +6517,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         reads_chosen_group: b_reads_chosen_group,
         linked_exile_role: b_linked_exile_role,
         declares_return_result: b_declares_return_result,
+        instruction_card_type: b_instruction_card_type,
         reads_return_result: b_reads_return_result,
         source_id: _,
         cast_occurrence: _,
@@ -6690,7 +6633,8 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_reads_chosen_group == b_reads_chosen_group
         && a_linked_exile_role == b_linked_exile_role
         && a_declares_return_result == b_declares_return_result
-        && a_reads_return_result == b_reads_return_result
+        && a_instruction_card_type == b_instruction_card_type
+            && a_reads_return_result == b_reads_return_result
         && a_force_block_attacker == b_force_block_attacker
         // CR 400.7 + CR 603.7c: two otherwise-identical abilities pinned to
         // DIFFERENT incarnations are not the same ability. Participating here
@@ -9105,6 +9049,8 @@ mod tests {
         let snapshot = {
             let exiled = state.objects.get(&exiled_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: exiled_id,
                 lki: exiled.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -10666,11 +10612,13 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
         ]
         .into_iter()
@@ -12084,6 +12032,7 @@ mod tests {
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             }
         }
 
@@ -12665,7 +12614,13 @@ mod tests {
             GameEvent::LifeChanged {
                 player_id: PlayerId(0),
                 amount,
-                new_total: crate::types::events::LifeTotalReading(Some(total)),
+                new_total: crate::types::events::LifeTotalReading(Some(
+                    crate::types::events::ReportedLife {
+                        total,
+                        projection: None,
+                    },
+                )),
+                damage_source: Default::default(),
             }
         }
 
@@ -12743,7 +12698,7 @@ mod tests {
             let totals: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.0),
+                    GameEvent::LifeChanged { new_total, .. } => Some(new_total.total()),
                     _ => None,
                 })
                 .collect();

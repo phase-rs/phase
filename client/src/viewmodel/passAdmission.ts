@@ -24,6 +24,15 @@ export function currentPass({ adapter, gameState, viewerInteraction }: PassInput
   }
 }
 
+/**
+ * The engine-issued reaction-aware Pass turn for this viewer's decision, echoed
+ * unchanged. No reconstruction: absent means there is nothing to send.
+ */
+export function currentPassTurn({ adapter, gameState }: Pick<PassInputs, "adapter" | "gameState">): InteractionSubmission | undefined {
+  if (adapter && !adapter.submitInteraction) return;
+  return gameState?.derived?.pass_turn_submission ?? undefined;
+}
+
 /** Manual admission only. An older engine supplied the action list but not a label. */
 export function manualPassOffered(store: PassInputs): boolean {
   const { gameState, waitingFor, legalActions } = store;
@@ -32,4 +41,13 @@ export function manualPassOffered(store: PassInputs): boolean {
   if (destination === null) return false;
   if (needsBoundPass(store) && !currentPass(store, getPlayerId())) return false;
   return destination !== undefined || legalActions.some(action => action.type === "PassPriority");
+}
+
+/**
+ * The engine publishes `pass_destination: null` when it withholds the pass at a priority window: Pass Priority,
+ * Resolve and Space send nothing. Every other waiting state is also null and is not a withheld pass, and an absent
+ * field (an older writer) is not withheld either.
+ */
+export function isPassWithheld({ gameState }: Pick<GameStore, "gameState">): boolean {
+  return gameState?.waiting_for?.type === "Priority" && gameState.derived?.pass_destination === null;
 }
