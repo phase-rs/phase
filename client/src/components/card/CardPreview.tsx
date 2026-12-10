@@ -327,6 +327,13 @@ export function CardPreview({
   );
 }
 
+/** The latest value seen while `current` held; once it stops holding, that value stays. */
+function useRetainedWhileStale<T>(live: T, current: boolean): T {
+  const retained = useRef(live);
+  if (current) retained.current = live;
+  return current ? live : retained.current;
+}
+
 function CardPreviewInner({
   cardName,
   objectId,
@@ -1051,6 +1058,7 @@ function CardPreviewInner({
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview}
             obj={obj}
+            inObjectsGame={inObjectsGame}
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
@@ -1328,6 +1336,7 @@ function CardImagePreview({
   showFooter,
   compactDesktop,
   obj,
+  inObjectsGame,
   showOtherFace,
   otherFaceCost,
   art,
@@ -1343,6 +1352,8 @@ function CardImagePreview({
   showFooter?: boolean;
   compactDesktop?: boolean;
   obj: GameObject | null;
+  /** False once the game the preview opened in was replaced: costs then stay as last shown. */
+  inObjectsGame: boolean;
   showOtherFace?: boolean;
   otherFaceCost?: ManaCost | null;
   art: CardPreviewArt;
@@ -1395,12 +1406,23 @@ function CardImagePreview({
   // cost only applies to the active face, so for the back face we use its printed
   // mana cost (e.g. The Prismatic Bridge's {W}{U}{B}{R}{G} instead of Esika's
   // {1}{G}{G}). See cardImageLookup / back_face wiring.
-  const effectiveCost = useGameStore((s) => obj ? s.spellCosts[String(obj.id)] : undefined);
+  // While the zoom closes after the game was replaced, these keep what it last showed
+  // for the card it was opened for, never the new game's cost for the same id.
+  const effectiveCost = useRetainedWhileStale(
+    useGameStore((s) => obj ? s.spellCosts[String(obj.id)] : undefined),
+    inObjectsGame,
+  );
   // CR 709.3 + CR 712.11b: the other castable spell face's live cost, when
   // the engine published one; only the cast-cost badge shows it, never the
   // Ctrl "other face" view, which already IS that face.
-  const backFaceCost = useBackFaceSpellCost(obj?.id, obj?.back_face?.mana_cost);
-  const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
+  const backFaceCost = useRetainedWhileStale(
+    useBackFaceSpellCost(obj?.id, obj?.back_face?.mana_cost),
+    inObjectsGame,
+  );
+  const legalActionsByObject = useRetainedWhileStale(
+    useGameStore((s) => s.legalActionsByObject),
+    inObjectsGame,
+  );
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();

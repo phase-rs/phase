@@ -359,6 +359,36 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("keeps a closing zoom's live cost when a replacement game publishes another cost for the same id", async () => {
+    setHand(2);
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").withCost(["White", "White"], 3).build());
+    // The engine's live cost for the card in hand, apart from its printed cost.
+    useGameStore.setState({ spellCosts: { "402": { type: "Cost", generic: 1, shards: ["White", "White"] } } });
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    const zoomedPips = () =>
+      container.querySelector("[data-card-preview] [data-mana-cost-backdrop]")?.parentElement?.innerHTML;
+    hoverCard(container, 402);
+    await waitFor(() => expect(zoomedPips()).toBeTruthy());
+    const pipsBefore = zoomedPips();
+    expect(container.querySelector("[data-card-preview] [data-mana-cost-backdrop]")?.parentElement?.children).toHaveLength(4); // the backdrop and three pips: {1}{W}{W}
+
+    const replacement = structuredClone(useGameStore.getState().gameState!);
+    replacement.objects[402] = gameObjectFactory.withId(402).inHand().named("Counterspell").withCost(["Blue"], 0).build();
+    act(() =>
+      useGameStore.setState({
+        gameSessionGeneration: session() + 1,
+        gameState: replacement,
+        spellCosts: { "402": { type: "Cost", generic: 0, shards: ["Blue", "Blue"] } },
+      }),
+    );
+    expect(zoomedPips()).toBe(pipsBefore);
+  });
+
   it("a replaced game cancels a hover that is still waiting out its delay", () => {
     vi.useFakeTimers();
     const matchMedia = window.matchMedia;
