@@ -11037,8 +11037,9 @@ pub(super) fn strip_leading_quantifier(after_verb: &str) -> (&str, Option<MultiT
     (after_verb, None)
 }
 
-/// CR 115.1d: Strip "any number of" or "up to N" quantifier from imperative text.
-/// Only applies to verbs where the quantifier modifies target selection.
+/// Strip an "any number of" or "up to N" object count after a supported verb.
+/// The caller determines whether it is a target count or a resolution choice
+/// (CR 115.10a + CR 608.2d).
 pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTargetSpec>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
