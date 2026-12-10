@@ -2679,10 +2679,10 @@ fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
     // `display_spell_cost` is the single engine-authoritative source for cost
     // display — it suppresses situational restrictions (timing, mana, can't-cast
     // statics) but applies every cost-modifying static the cast pipeline would.
-    let mut spell_costs = HashMap::new();
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
     };
+    let mut spell_costs = HashMap::new();
     crate::game::perf_counters::record_legal_actions_spell_cost_sweep();
     // CR 805.5a: every living teammate may cast when the team has priority,
     // so costs sweep for each member's castables — not just the holder's.

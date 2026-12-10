@@ -281,6 +281,34 @@ fn legal_actions_match_the_full_flat_list_at_every_prompt() {
             .any(|action| matches!(action, GameAction::TapLandForMana { .. })),
         "mana payment: land mana stays out of the flat list"
     );
+    // Parity cannot see the per-object grouping come back, so count it. Positive
+    // reach guard: at this prompt the full entry point runs Celestial Prism's
+    // mana ability through the mana-readiness simulation, so the zero counts for
+    // the two lighter entry points are not vacuous.
+    perf_counters::reset();
+    let _ = legal_actions_full(runner.state());
+    let full_work = perf_counters::snapshot();
+    assert!(
+        full_work.grouped_mana_readiness_state_clones >= 1,
+        "reach: at mana payment `legal_actions_full` groups Celestial Prism ({CELESTIAL_PRISM}) \
+         through the mana-readiness simulation"
+    );
+    perf_counters::reset();
+    let _ = legal_actions(runner.state());
+    let flat_work = perf_counters::snapshot();
+    assert_eq!(
+        flat_work.grouped_mana_readiness_state_clones, 0,
+        "mana payment: `legal_actions` builds no per-object grouping; if it delegated to \
+         `legal_actions_full` here, grouped mana-readiness clones would be >= 1"
+    );
+    perf_counters::reset();
+    let _ = legal_actions_with_costs(runner.state());
+    let costs_work = perf_counters::snapshot();
+    assert_eq!(
+        costs_work.grouped_mana_readiness_state_clones, 0,
+        "mana payment: `legal_actions_with_costs` builds no per-object grouping; if it delegated \
+         to `legal_actions_full` here, grouped mana-readiness clones would be >= 1"
+    );
 
     // Keyed optional-effect choice (second board).
     let mut scenario = GameScenario::new();
