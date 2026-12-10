@@ -172,7 +172,32 @@ fn assert_concealed_pt(runner: &GameRunner, card: ObjectId) {
     ] {
         assert!(object[field].is_null(), "projected {field} for card {id}");
     }
-    assert!(snapshot["attribution"].get(&id).is_none());
+    assert!(
+        snapshot["attribution"].get(&id).is_none(),
+        "projected attribution for card {id}"
+    );
+}
+
+#[test]
+fn hidden_grist_redacts_layer_base_pt_and_attribution() {
+    let mut setup = scenario(&[(ManaType::Black, 1)]);
+    let grist = hand(&mut setup, "Grist, the Hunger Tide");
+    let ritual = hand(&mut setup, "Dark Ritual");
+    let mut runner = setup.build();
+
+    runner.cast(ritual).resolve();
+    assert_zone(&runner, ritual, Zone::Graveyard);
+    assert_complete(&runner);
+    assert_zone(&runner, grist, Zone::Hand);
+
+    let state = runner.state();
+    let object = &state.objects[&grist];
+    assert_eq!(
+        (object.layer_base_power, object.layer_base_toughness),
+        (Some(1), Some(1))
+    );
+    assert!(state.attribution.contains_key(&grist));
+    assert_concealed_pt(&runner, grist);
 }
 
 #[test]
