@@ -1134,7 +1134,7 @@ for (const [tapped, battles] of [["alternate", 8], ["all", 6]] as const) {
   });
 }
 
-// A crowded fixed-size creature grid with room for every tilt keeps its gaps, so a tap moves no card sideways.
+// A crowded fixed-size creature grid of uniform faces with room for every tilt keeps its gaps, so a tap moves no card sideways.
 test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no card when one taps", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   const board = { seats: 3, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13 } as const;
