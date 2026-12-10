@@ -847,8 +847,13 @@ pub(crate) fn battlefield_entry_matches_filter(
                 FilterProp::InZone { zone } => *zone == Zone::Battlefield,
                 // CR 702.9b: keyword presence is read from the entry-time snapshot
                 // (record.keywords) — "a creature with flying entered this turn".
-                // allow-raw-authority: entry-time snapshot lookup on BattlefieldEntryRecord.keywords; no live object to consult
-                FilterProp::WithKeyword { value } => record.keywords.contains(value),
+                FilterProp::WithKeyword { value } => {
+                    // allow-raw-authority: entry-time snapshot lookup on BattlefieldEntryRecord.keywords; no live object to consult
+                    let entry_kws = &record.keywords;
+                    entry_kws
+                        .iter()
+                        .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value))
+                }
                 // CR 708.2: face-down status at entry time — "a face-down creature
                 // entered this turn" (Tunnel Tipster). The entry snapshot captures
                 // whether the object was face down when it entered (morph, disguise,
@@ -2862,7 +2867,15 @@ fn you_control_creature_with_keyword(
     keyword: &Keyword,
 ) -> bool {
     controlled_objects_matching_count(state, player, |obj| {
-        obj.card_types.core_types.contains(&CoreType::Creature) && obj.has_keyword(keyword)
+        obj.card_types.core_types.contains(&CoreType::Creature)
+            && match keyword {
+                // CR 702.11d + CR 702.11e: "hexproof from [quality]" is a hexproof ability.
+                Keyword::Hexproof => crate::game::keywords::has_keyword_kind(
+                    obj,
+                    crate::types::keywords::KeywordKind::Hexproof,
+                ),
+                _ => obj.has_keyword(keyword),
+            }
     }) >= 1
 }
 

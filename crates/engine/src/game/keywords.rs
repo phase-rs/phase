@@ -127,6 +127,15 @@ pub(crate) fn keyword_matches_removal(candidate: &Keyword, removed: &Keyword) ->
         || (removed == &Keyword::Hexproof && candidate.kind() == KeywordKind::Hexproof)
 }
 
+/// CR 702.11d + CR 702.11e: whether a candidate keyword satisfies a filter
+/// value on a snapshot or bare face. A `"hexproof from [quality]"` ability is
+/// a hexproof ability, so an unqualified `Keyword::Hexproof` query matches any
+/// `KeywordKind::Hexproof` entry; other keywords keep exact equality.
+pub(crate) fn keyword_matches_filter_exact(candidate: &Keyword, expected: &Keyword) -> bool {
+    candidate == expected
+        || (expected == &Keyword::Hexproof && candidate.kind() == KeywordKind::Hexproof)
+}
+
 /// CR 603.10 + CR 608.2i + CR 400.7: what a filter door holds when it asks
 /// about an object's keywords. The door declares it; the authority never
 /// infers liveness from an address.

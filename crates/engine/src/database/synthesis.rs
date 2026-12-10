@@ -12768,6 +12768,177 @@ mod cycling_synthesis_tests {
             "CR 702.11d: opposing instant must legally target and damage Nevinyrral"
         );
     }
+
+    /// CR 702.11e: "Any effect that looks for a card with hexproof will find a
+    /// card with a 'hexproof from [quality]' ability." Casting Mwonvuli Beast
+    /// Tracker (synthesized without its prose-leaked evergreen keywords) must
+    /// offer synthesized Nevinyrral, Urborg Tyrant (three `HexproofFrom`
+    /// abilities, no bare `Hexproof`) in the library search prompt and put the
+    /// selected Nevinyrral on top of the library while excluding vanilla
+    /// creatures.
+    #[test]
+    fn synthesis_mwonvuli_beast_tracker_finds_synthesized_nevinyrral_on_search() {
+        use crate::game::printed_cards::apply_card_face_to_object;
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::identifiers::ObjectId;
+        use crate::types::keywords::HexproofFilter;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut tracker_card = counter_phrase_card(
+            "Mwonvuli Beast Tracker",
+            "When this creature enters, search your library for a creature card with deathtouch, hexproof, reach, or trample and reveal it. Shuffle and put that card on top.",
+            &["Deathtouch", "Hexproof", "Reach", "Trample"],
+        );
+        tracker_card.mana_cost = Some("{1}{G}{G}".to_string());
+        tracker_card.power = Some("2".to_string());
+        tracker_card.toughness = Some("1".to_string());
+        let tracker_face = build_oracle_face(&tracker_card, None);
+        for leaked in [
+            Keyword::Deathtouch,
+            Keyword::Hexproof,
+            Keyword::Reach,
+            Keyword::Trample,
+        ] {
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                !tracker_face.keywords.contains(&leaked),
+                "Mwonvuli Beast Tracker must not inherit prose-leaked {leaked:?}, got {:?}",
+                tracker_face.keywords
+            );
+        }
+
+        let mut nev_card = counter_phrase_card(
+            "Nevinyrral, Urborg Tyrant",
+            "Hexproof from artifacts, creatures, and enchantments\nWhen Nevinyrral enters, create a tapped 2/2 black Zombie creature token for each creature that died this turn.\nWhen Nevinyrral dies, you may pay {1}. When you do, destroy all artifacts, creatures, and enchantments.",
+            &["Hexproof", "Hexproof from"],
+        );
+        nev_card.power = Some("3".to_string());
+        nev_card.toughness = Some("6".to_string());
+        let nev_face = build_oracle_face(&nev_card, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !nev_face.keywords.contains(&Keyword::Hexproof),
+            "Nevinyrral must not carry bare Hexproof, got {:?}",
+            nev_face.keywords
+        );
+        for quality in ["artifacts", "creatures", "enchantments"] {
+            let expected = Keyword::HexproofFrom(HexproofFilter::CardType(quality.to_string()));
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                nev_face.keywords.contains(&expected),
+                "Nevinyrral must carry {expected:?}, got {:?}",
+                nev_face.keywords
+            );
+        }
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ],
+        );
+        let tracker_id = scenario
+            .add_creature_to_hand(P0, "Mwonvuli Beast Tracker", 2, 1)
+            .id();
+        let nev_id = scenario
+            .add_creature_to_library_top(P0, "Nevinyrral, Urborg Tyrant", 3, 6)
+            .id();
+        let bears_id = scenario
+            .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+            .id();
+
+        let mut runner = scenario.build();
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&tracker_id)
+                .expect("Mwonvuli Beast Tracker exists in hand"),
+            &tracker_face,
+        );
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&nev_id)
+                .expect("Nevinyrral exists in library"),
+            &nev_face,
+        );
+
+        let tracker_card_id = runner.state().objects[&tracker_id].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: tracker_id,
+                card_id: tracker_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("casting Mwonvuli Beast Tracker must succeed");
+
+        let mut saw_search_choice = false;
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::SearchChoice { player, cards, .. } => {
+                    assert_eq!(player, P0, "P0 must receive the search prompt");
+                    assert!(
+                        cards.contains(&nev_id),
+                        "CR 702.11e: Mwonvuli Beast Tracker must offer Nevinyrral (HexproofFrom), got {cards:?}"
+                    );
+                    assert!(
+                        !cards.contains(&bears_id),
+                        "vanilla Grizzly Bears must not match keyword search, got {cards:?}"
+                    );
+                    saw_search_choice = true;
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: vec![nev_id],
+                        })
+                        .expect(
+                            "selecting Nevinyrral from Mwonvuli Beast Tracker search must succeed",
+                        );
+                }
+                WaitingFor::Priority { .. }
+                    if runner.state().stack.is_empty() && saw_search_choice =>
+                {
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("passing priority must succeed");
+                }
+                other => {
+                    panic!(
+                        "unexpected prompt while resolving Mwonvuli Beast Tracker ETB: {other:?}"
+                    )
+                }
+            }
+        }
+        assert!(
+            saw_search_choice,
+            "Mwonvuli Beast Tracker ETB must prompt SearchChoice when Nevinyrral is in library"
+        );
+        assert_eq!(
+            runner.state().players[P0.0 as usize]
+                .library
+                .front()
+                .copied(),
+            Some(nev_id),
+            "CR 702.11e: selected Nevinyrral must be placed on top of P0's library"
+        );
+        assert_eq!(
+            runner.state().objects[&nev_id].zone,
+            Zone::Library,
+            "selected Nevinyrral must remain in P0's library"
+        );
+    }
 }
 
 #[cfg(test)]
