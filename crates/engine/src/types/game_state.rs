@@ -8016,11 +8016,13 @@ pub struct PendingPlayerScopeSacrificeCompletion {
     /// emit the same per-sacrifice event twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followed_up_sacrifices: Vec<ObjectId>,
-    /// `EffectZoneChoice` starts a fresh selected-object set. Its replacement
-    /// pause must defer that publication until every selected sacrifice has
-    /// settled, so continuation consumers see the full actual set.
-    #[serde(default)]
-    pub publish_fresh_tracked_set: bool,
+    /// The completed sacrifice publishes its sacrificed members into the
+    /// resolution chain's tracked set with the `Sacrificed` cause, exactly as
+    /// the inline route's outer publisher does. A replacement pause defers
+    /// that publication until every selected sacrifice has settled, so
+    /// continuation consumers see the full actual set.
+    #[serde(default, rename = "publish_fresh_tracked_set")]
+    pub publish_tracked_set: bool,
     /// The interactive selection path normally snapshots the completed
     /// sacrifice for a parent-referential continuation. Retain that suffix work
     /// on the same typed batch when the selected sacrifice pauses.
@@ -11930,8 +11932,10 @@ pub enum BatchCompletion {
         /// published member is stamped with this cause so a downstream
         /// `QuantityRef::FilteredTrackedSetSize { caused_by: Some(cause), .. }`
         /// (Dihada's Treasure-per-card-in-graveyard count) can find them.
-        /// `None` for every other publish, including the unchanged
-        /// Zimone's-Experiment-class kept-partition default.
+        /// A single keep's kept partition carries the cause of its kept
+        /// destination (`this_way_cause_for_zone`, CR 701.20e), so "the exiled
+        /// card" finds a card the keep exiled. `None` for every other publish,
+        /// including a two-keep union.
         #[serde(default)]
         publish_tracked_set_cause: Option<ThisWayCause>,
         /// `Some(source_id)` emits `EffectResolved { RevealUntil, source_id }`
