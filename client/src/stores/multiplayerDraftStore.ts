@@ -753,9 +753,21 @@ let commanderLaunchInFlight: { adapter: P2PHostAdapter | null; abort: AbortContr
 let commanderJoinInFlight: { abort: AbortController } | null = null;
 /** The `startMatch` bring-up in flight; claimed before its first await so `abandonMatchStart` can abort it. */
 let matchStartInFlight: { launch: DraftMatchLaunch; abort: AbortController; terminate?: () => Promise<void> } | null = null;
+function responderPodIdentity(owner: InstalledDraftOwner | null): string | AbortSignal | undefined {
+  if (owner?.role === "host") {
+    return owner.persistenceId ? `host:${owner.persistenceId}` : owner.lifetime.controller.signal;
+  }
+  if (owner?.role === "guest") {
+    const capabilityId = owner.standsOn?.capabilityId;
+    return capabilityId ? `guest:${capabilityId}` : owner.lifetime.controller.signal;
+  }
+  return undefined;
+}
+
 // A confirmed closed room keeps its authenticated endpoint until delivery settles.
 const draftCloseResponders = new Map<string, {
   lifetime: string;
+  podIdentity: ReturnType<typeof responderPodIdentity>;
   outcome: ClosedDraftMatch;
   finish: () => void;
 }>();
@@ -4440,6 +4452,7 @@ export const useMultiplayerDraftStore = create<
           const outcome: ClosedDraftMatch = { status: "closed", ...(cleanup ? { cleanup } : {}) };
           const registration = {
             lifetime,
+            podIdentity: responderPodIdentity(owner),
             outcome,
             finish: () => {
               if (draftCloseResponders.get(gameId) !== registration) return;
@@ -4794,7 +4807,6 @@ export const useMultiplayerDraftStore = create<
   },
 
   leave: async (preserveRecovery = false, cleanup) => {
-    const closeResponders = [...draftCloseResponders.values()];
     // Moved as the leave begins, before any await, so an exit reads its own
     // leave's generation right after calling it.
     draftOwnerGeneration += 1;
@@ -4818,6 +4830,9 @@ export const useMultiplayerDraftStore = create<
     // detaches this host while `leave` waits still ends it
     // (`tearDownHostAdapter`).
     const owner = installedDraftOwner;
+    const podIdentity = responderPodIdentity(owner);
+    const closeResponders = podIdentity === undefined ? [] : [...draftCloseResponders.values()]
+      .filter((responder) => responder.podIdentity === podIdentity);
     const guest = !preserveRecovery && owner?.role !== "host" ? inspectActiveDraftGuest() : null;
     const cleanupCandidate = cleanup && owner?.role === "guest" && guest?.type === "present"
       && owner.standsOn && sameActiveDraftGuestCapture(owner.standsOn, guest.capture)

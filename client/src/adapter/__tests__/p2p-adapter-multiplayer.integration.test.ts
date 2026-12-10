@@ -27,7 +27,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../../stores/multiplayerDraftStore";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import { decodeWireMessage, WIRE_PROTOCOL_VERSION, type P2PMessage } from "../../network/protocol";
-import type { TransportConnection, TransportPeer } from "../../network/transport";
+import { peerTransportFactory, type TransportConnection, type TransportPeer } from "../../network/transport";
 import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
 import * as terminalPersistence from "../../services/p2pTerminalResult";
 import { libraryBack, objectBack, resolveBack, sleeveAsset, type SleeveRef } from "../../services/sleeves";
@@ -1705,6 +1705,7 @@ it.each([
   "clears the departed room after acknowledged standings exit",
   "keeps the recovered pod while its lazy route loads past responder expiry",
   "answers the opponent after abandoning the lazy pod route before expiry",
+  "answers the opponent after leaving an unrelated pod",
   "keeps the recovered pod when Back requests the lazy redirect again",
   "keeps the recovered pod when Back returns directly from Home",
 ] as const)(
@@ -1780,7 +1781,8 @@ it.each([
       : null;
     const { browserOnline } = useConnectivityStore.getState();
     const abandonsLazyEntry = scenario === "expires without a pod visit";
-    const abandonsBeforeExpiry = scenario === "answers the opponent after abandoning the lazy pod route before expiry";
+    const leavesUnrelatedPod = scenario === "answers the opponent after leaving an unrelated pod";
+    const abandonsBeforeExpiry = leavesUnrelatedPod || scenario === "answers the opponent after abandoning the lazy pod route before expiry";
     const skipsPodPage = holdsProof && !hostLeftBeforeEntry;
     const lazyEntry = delayedEntry || abandonsLazyEntry || abandonsBeforeExpiry || hostLeftBeforeEntry
       || hostLeftAfterExpiry || departsInGap || initiallyRevoked;
@@ -1842,9 +1844,7 @@ it.each([
         conn: Object.assign(destinationLink, { peer: peer.id }) as unknown as TransportConnection,
         peer, closeConn: () => destinationLink.close(), destroyPeer: destroyDestination,
       };
-      if (departsInGap) {
-        dial.mockRejectedValue(new Error("Draft host unreachable"));
-      } else if (!abandonsBeforeExpiry) {
+      if (!departsInGap && !abandonsBeforeExpiry) {
         dial.mockResolvedValueOnce(destinationConnection);
       }
       const openMatch = vi.spyOn(connection, "hostRoom").mockResolvedValueOnce({
@@ -2076,9 +2076,28 @@ it.each([
         const stopHostPeer = vi.spyOn(peer, "destroy");
         await pod.terminateDraft();
         expect(stopHostPeer).toHaveBeenCalledOnce();
+        const failedPeers: { connect: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }[] = [];
+        vi.spyOn(peerTransportFactory, "create").mockImplementation(() => {
+          const transport = new EventEmitter();
+          const connect = vi.fn((target: string) => {
+            const conn = new LinkedConnection(target);
+            conn.open = false;
+            queueMicrotask(() => conn.simulateError(new Error("Draft host unreachable")));
+            return conn;
+          });
+          const destroy = vi.fn(() => { transport.emit("close"); });
+          failedPeers.push({ connect, destroy });
+          queueMicrotask(() => transport.emit("open"));
+          return Object.assign(transport, { id: crypto.randomUUID(), connect, destroy }) as unknown as TransportPeer;
+        });
         await loadPod();
         await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-        await vi.waitFor(() => expect(page!.getByText("Draft host unreachable")).toBeInTheDocument());
+        await vi.waitFor(() => expect(page!.getByText("Connection error: Draft host unreachable")).toBeInTheDocument());
+        expect(failedPeers).toHaveLength(3);
+        for (const failedPeer of failedPeers) {
+          expect(failedPeer.connect).toHaveBeenCalledExactlyOnceWith(connection.peerIdForRoom(matchHost.roomCode), expect.any(Object));
+          expect(failedPeer.destroy).toHaveBeenCalledOnce();
+        }
         expect(page.queryByText("Host left the draft")).not.toBeInTheDocument();
         expect(sendDestinationFrame).not.toHaveBeenCalled();
         expect(dial).toHaveBeenCalledTimes(4);
@@ -2283,6 +2302,20 @@ it.each([
         await act(async () => { page?.getByRole("link", { name: "Go home" }).click(); });
         expect(page.getByRole("link", { name: "Pod Draft" })).toBeInTheDocument();
       }
+      if (leavesUnrelatedPod) {
+        const destroyOtherPod = vi.fn();
+        openMatch.mockResolvedValueOnce({
+          peer: { ...peer, id: "unrelated-coordinator", destroy: destroyOtherPod },
+          peerId: "unrelated-coordinator", roomCode: "OTHER", onGuestConnected: () => () => {},
+          destroy: () => {},
+        });
+        expect(await store.hostDraft({
+          poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Other host",
+          tournamentFormat: "Swiss", podPolicy: "Competitive",
+        })).toEqual({ status: "opened" });
+        await store.leave();
+        expect(destroyOtherPod).toHaveBeenCalledOnce();
+      }
       const opponent = await retainSeat(guestLaunch);
       tokenKey = `${opponent.capabilityId}:${gameId}:${admission.binding.lifetime}`;
       await p2pSession.saveP2PSessionStrict(tokenKey, token);
@@ -2316,7 +2349,7 @@ it.each([
       }
       expect(destroyMatch).not.toHaveBeenCalled();
       expect(destroyPod).toHaveBeenCalledOnce();
-      expect(openMatch).toHaveBeenCalledOnce();
+      expect(openMatch).toHaveBeenCalledTimes(leavesUnrelatedPod ? 2 : 1);
       expect(dial).toHaveBeenCalledTimes(abandonsBeforeExpiry ? 2 : 3);
       if (!completesBeforeEntry && !abandonsBeforeExpiry) expect(page.getByText("You are hosting")).toBeInTheDocument();
       await expireResponder();
