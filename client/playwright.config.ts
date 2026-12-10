@@ -30,15 +30,9 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [
+    // The native draft spec needs a phase-server: it runs only under
+    // playwright.native.config.ts, never under this configuration.
     { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /nativeDraft\.spec\.ts$/ },
-    {
-      // Runs last, against a debug phase-server the spec starts itself.
-      name: "native-draft",
-      use: { ...devices["Desktop Chrome"], actionTimeout: 15_000 },
-      testMatch: /nativeDraft\.spec\.ts$/,
-      dependencies: ["chromium"],
-      timeout: 180_000,
-    },
   ],
   webServer: [
     {

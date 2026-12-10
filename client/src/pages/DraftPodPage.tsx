@@ -927,6 +927,9 @@ function MatchInProgressView() {
 function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveDraftLayout }) {
   const { t } = useTranslation("draft");
   const podPolicy = useMultiplayerDraftStore((s) => s.view?.pod_policy);
+  // A server-hosted pod opens its next round only on the host's Advance, on
+  // every pod policy.
+  const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   // Engine-published (MTR 7.3): true only where this pod may revise a deck
   // between rounds. Absent from older hosts, so nothing new renders there.
   const deckSubmissionOpen = useMultiplayerDraftStore((s) => s.view?.deck_submission_open === true);
@@ -960,7 +963,7 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
       </h2>
       <FormatStandings />
       <p className="text-center text-sm text-white/50">
-        {podPolicy === "Casual"
+        {nativeSession || podPolicy === "Casual"
           ? t("podPhaseView.waitingNextRound")
           : t("podPhaseView.nextRoundShortly")}
       </p>

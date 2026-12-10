@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { access, copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,8 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { PHASE_SERVER_BINARY } from "../playwright.native.config";
+
 /**
  * Native drafting from the pages, in a browser on the built client, against a
  * real phase-server: a pod hosted from the lobby's Host Draft on a dedicated
@@ -27,9 +29,8 @@ import {
  *
  * The server is the debug phase-server binary, started here on a free
  * loopback port with the development card fixture (`PHASE_DEV_FIXTURE=1`) and
- * a temporary data directory, and stopped afterwards. In CI the job builds it
- * in the background while the other specs run, so the hook below first waits
- * for that build's status file when one is named.
+ * a temporary data directory, and stopped afterwards. The native
+ * configuration's setup builds that binary before this spec runs.
  *
  * The built client does not ship its generated data files, so each browser
  * context is served the files a deployment serves: `config.js` naming the
@@ -111,9 +112,6 @@ function cardDatabase(): Record<string, unknown> {
 
 // ── The server ─────────────────────────────────────────────────────────────
 
-/** The longest the hook waits for the job's background build to report. */
-const BUILD_WAIT_LIMIT_MS = 18 * 60_000;
-const BUILD_LOG_TAIL_LINES = 40;
 const READY_LIMIT_MS = 60_000;
 const STOP_GRACE_MS = 10_000;
 
@@ -132,44 +130,11 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** An error carrying the last lines of the build log, when the job names one. */
-async function buildFailure(message: string): Promise<Error> {
-  const logPath = process.env.PHASE_SERVER_BUILD_LOG;
-  if (!logPath) return new Error(message);
-  const text = await readFile(logPath, "utf8").catch(() => null);
-  if (text === null) return new Error(`${message}\n(the build log ${logPath} could not be read)`);
-  const tail = text.trimEnd().split("\n").slice(-BUILD_LOG_TAIL_LINES).join("\n");
-  return new Error(`${message}\n--- last ${BUILD_LOG_TAIL_LINES} lines of ${logPath} ---\n${tail}`);
-}
-
-/**
- * When the job names a build status file, wait for the background build to
- * write its exit status there, and log how long the wait took.
- */
-async function waitForServerBuild(): Promise<void> {
-  const statusPath = process.env.PHASE_SERVER_BUILD_STATUS;
-  if (!statusPath) return;
-  const started = Date.now();
-  for (;;) {
-    const status = (await readFile(statusPath, "utf8").catch(() => "")).trim();
-    if (status !== "") {
-      if (status !== "0") throw await buildFailure(`phase-server build failed (exit ${status})`);
-      console.log(`native draft spec: waited ${Math.round((Date.now() - started) / 1000)} s for the phase-server build`);
-      return;
-    }
-    if (Date.now() - started > BUILD_WAIT_LIMIT_MS) {
-      throw await buildFailure("phase-server build failed: no build status after 18 minutes");
-    }
-    await delay(1000);
-  }
-}
-
 async function serverBinary(): Promise<string> {
-  const binary = process.env.PHASE_SERVER_BIN
-    ?? fileURLToPath(new URL("../../target/debug/phase-server", import.meta.url));
+  const binary = PHASE_SERVER_BINARY;
   await access(binary).catch(() => {
     throw new Error(
-      `phase-server binary not found at ${binary}; build it with \`cargo build -p phase-server\`, or set PHASE_SERVER_BIN`,
+      `phase-server binary not found at ${binary}; run this spec through playwright.native.config.ts, whose setup builds it`,
     );
   });
   return binary;
@@ -189,8 +154,6 @@ function freePort(): Promise<number> {
 }
 
 test.beforeAll(async () => {
-  test.setTimeout(20 * 60_000);
-  await waitForServerBuild();
   const binary = await serverBinary();
 
   const dataDir = await mkdtemp(join(tmpdir(), "phase-native-draft-"));
@@ -364,6 +327,14 @@ async function pickFirstCard(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
 }
 
+/** A touch control's rendered target: at least 44 x 44. */
+async function expectTouchTarget(control: Locator): Promise<void> {
+  await expect(control).toBeVisible();
+  const box = await control.boundingBox();
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(44);
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+}
+
 /** Dismiss the draft's introduction, shown after Start and after every load. */
 async function startDrafting(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
@@ -492,6 +463,7 @@ test("a host fills the open seat with a bot and drafts against it at once", asyn
 
     const replace = host.getByRole("button", { name: "Replace Seat 2 with Bot", exact: true });
     await expect(replace).toBeInViewport();
+    await expectTouchTarget(replace);
     await replace.click();
     await expect(host.getByLabel("Bot", { exact: true })).toBeVisible();
     await expect(replace).toHaveCount(0);

@@ -91,7 +91,7 @@ import type {
 } from "../../adapter/draft-adapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
-import type { NativeDraftReadings } from "../../adapter/server-draft-adapter";
+import type { NativeDraftReadings, OverrideOffer } from "../../adapter/server-draft-adapter";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import { AppShell } from "../../components/chrome/AppShell";
 import { getDraftStore, loadPendingNativeDraftCommand } from "../../services/draftPersistence";
@@ -190,22 +190,34 @@ function push(ws: MockWebSocket, view: DraftPlayerView, readings?: NativeDraftRe
   receive(ws, "DraftStateUpdate", { view, ...(readings ? { readings } : {}) });
 }
 
-/** Readings as the server publishes them beside a view: offers on the host's seat alone. */
+/**
+ * Readings as the server publishes them beside a view: offers on the host's
+ * seat alone, with each offered pairing's results and the round an Advance
+ * would open where the server takes one.
+ */
 function readingsOf(
   filled: number[],
   start: NativeDraftReadings["start"]["start"],
   replace?: number[],
-  override: string[] = [],
+  results: OverrideOffer[] = [],
+  advance?: number,
 ): NativeDraftReadings {
   return {
     start: { filled_seats: filled, start },
-    ...(replace === undefined ? {} : { host_offers: { replace_seats: replace, override_matches: override } }),
+    ...(replace === undefined ? {} : {
+      host_offers: {
+        replace_seats: replace,
+        override_matches: results.map(({ match_id }) => match_id),
+        override_results: results,
+        ...(advance === undefined ? {} : { advance_round: advance }),
+      },
+    }),
   };
 }
 
 /** The host's offers after the lobby. */
-function offers(replace: number[], override: string[] = []): NativeDraftReadings {
-  return readingsOf([], "PastLobby", replace, override);
+function offers(replace: number[], results: OverrideOffer[] = [], advance?: number): NativeDraftReadings {
+  return readingsOf([], "PastLobby", replace, results, advance);
 }
 
 async function openSocket(setupType: string): Promise<MockWebSocket> {
@@ -519,8 +531,10 @@ describe("the native host between matches", () => {
       status: "MatchInProgress", current_round: 1, seats,
       pairings: [pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, BOB)],
     });
+    // The server's offer for m2 on this Swiss pod: either seat, or a draw.
+    const m2Results: OverrideOffer[] = [{ match_id: "m2", winner_seats: [2, 3, null] }];
     // Published before the round's games were recorded: Alice's seat is still offered.
-    push(ws, matchView, offers([1, 3], ["m2"]));
+    push(ws, matchView, offers([1, 3], m2Results));
     await renderPage();
 
     const panel = () => screen.getByText("Host Controls").parentElement!;
@@ -538,7 +552,7 @@ describe("the native host between matches", () => {
 
     // The server republishes at the same key once the record is read: Alice's
     // seat waits for her game, and the panel offers Bob alone.
-    push(ws, matchView, offers([3], ["m2"]));
+    push(ws, matchView, offers([3], m2Results));
     await waitFor(() => expect(replaceButtons()).toEqual(["Replace Bob with Bot"]));
 
     // The override, for the pairing the server offers.
@@ -549,6 +563,138 @@ describe("the native host between matches", () => {
 
     expect(screen.queryByRole("button", { name: "Replace Host with Bot" })).toBeNull();
     expect(screen.queryByRole("button", { name: "End Draft" })).toBeNull();
+  });
+
+  const panel = () => screen.getByText("Host Controls").parentElement!;
+
+  /** A Swiss round of one table, Host against Alice. */
+  function roundView(
+    status: DraftPlayerView["status"],
+    podPolicy: DraftPlayerView["pod_policy"],
+    overrides: Partial<DraftPlayerView> = {},
+  ): DraftPlayerView {
+    const m1 = status === "RoundComplete"
+      ? { ...pairing("m1", HOST, ALICE), status: "Complete" as const, winner_seat: 0 }
+      : pairing("m1", HOST, ALICE);
+    return legacyView({
+      status, pod_policy: podPolicy, current_round: 1, next_pairing_round: 2,
+      seats: [HOST, ALICE, bot(2), seat(3, "Bob")], pairings: [m1], ...overrides,
+    });
+  }
+
+  it("offers no Advance without the server's readings", async () => {
+    setViewport(1440, 900);
+    const ws = await createdSeat();
+    push(ws, roundView("RoundComplete", "Casual"));
+    await renderPage();
+
+    // Reach: the round is complete and the store holds no readings.
+    expect(store().phase).toBe("roundComplete");
+    expect(store().nativeReadings).toBeNull();
+    expect(screen.getByRole("heading", { name: "Round Complete" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start Next Round" })).toBeNull();
+
+    // Readings with no host offers: a guest's shape.
+    const startOnly = readingsOf([0, 1, 2, 3], "PastLobby");
+    push(ws, roundView("RoundComplete", "Casual"), startOnly);
+    await waitFor(() => expect(store().nativeReadings).toEqual(startOnly));
+    expect(screen.queryByRole("button", { name: "Start Next Round" })).toBeNull();
+    expect(draftActions(ws)).toEqual([]);
+  });
+
+  it("offers Advance exactly where the server's offers carry it, on either pod policy", async () => {
+    setViewport(1440, 900);
+    const ws = await createdSeat();
+    push(ws, roundView("RoundComplete", "Casual"), offers([3]));
+    await renderPage();
+
+    // Reach: the panel rendered the offered replacement.
+    expect(replaceButtons()).toEqual(["Replace Bob with Bot"]);
+    expect(screen.queryByRole("button", { name: "Start Next Round" })).toBeNull();
+
+    push(ws, roundView("RoundComplete", "Casual"), offers([3], [], 2));
+    expect(await screen.findByRole("button", { name: "Start Next Round" })).toBeInTheDocument();
+
+    // A Competitive round advances on the host's Advance too.
+    push(ws, roundView("RoundComplete", "Competitive"), offers([3], [], 2));
+    await waitFor(() => expect(store().view?.pod_policy).toBe("Competitive"));
+    fireEvent.click(screen.getByRole("button", { name: "Start Next Round" }));
+    expect(await sentUnder(ws, HOST_SEAT, 0, 1)).toEqual({ type: "AdvanceRound" });
+  });
+
+  it("corrects an offered Swiss pairing to a draw", async () => {
+    setViewport(1440, 900);
+    const ws = await createdSeat();
+    const results: OverrideOffer[] = [{ match_id: "m1", winner_seats: [0, 1, null] }];
+    push(ws, roundView("MatchInProgress", "Casual"), offers([], results));
+    await renderPage();
+
+    // Reach: the offered pairing is shown before the press.
+    expect(within(panel()).getByText("m1 - Pending")).toBeInTheDocument();
+    expect(within(panel()).getAllByRole("button").map((node) => node.textContent)).toEqual(["Host", "Alice", "Draw"]);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Draw" }));
+    expect(await sentUnder(ws, HOST_SEAT, 0, 1))
+      .toEqual({ type: "ReportMatchResult", data: { match_id: "m1", winner_seat: null } });
+
+    applied(ws, roundView("MatchInProgress", "Casual", {
+      pairings: [{ ...pairing("m1", HOST, ALICE), status: "Complete", winner_seat: null }],
+    }), offers([], results));
+    await waitFor(() => expect(within(panel()).getByText("m1 - Complete")).toBeInTheDocument());
+    expect(within(panel()).getByRole("button", { name: "Draw" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel()).getByRole("button", { name: "Host" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(panel()).getByRole("button", { name: "Alice" })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("offers an elimination pairing only its winners", async () => {
+    setViewport(1440, 900);
+    const ws = await createdSeat();
+    push(ws, roundView("MatchInProgress", "Casual", { tournament_format: "SingleElimination" }), offers([], [
+      { match_id: "m1", winner_seats: [0, 1] },
+    ]));
+    await renderPage();
+
+    // Reach: the offered pairing is shown.
+    expect(within(panel()).getByText("m1 - Pending")).toBeInTheDocument();
+    expect(within(panel()).getAllByRole("button").map((node) => node.textContent)).toEqual(["Host", "Alice"]);
+    expect(screen.queryByRole("button", { name: "Draw" })).toBeNull();
+    fireEvent.click(within(panel()).getByRole("button", { name: "Alice" }));
+    expect(await sentUnder(ws, HOST_SEAT, 0, 1))
+      .toEqual({ type: "ReportMatchResult", data: { match_id: "m1", winner_seat: 1 } });
+  });
+});
+
+describe("the round-complete text", () => {
+  const waiting = "Waiting for host to start next round...";
+  const shortly = "Next round starting shortly...";
+  const roundComplete = (podPolicy: DraftPlayerView["pod_policy"]) => legacyView({
+    status: "RoundComplete", pod_policy: podPolicy, current_round: 1, next_pairing_round: 2,
+    seats: [HOST, ALICE], pairings: [{ ...pairing("m1", HOST, ALICE), status: "Complete", winner_seat: 0 }],
+  });
+
+  it.each(["Competitive", "Casual"] as const)("waits for the host on a server-hosted %s pod", async (podPolicy) => {
+    const ws = await createdSeat();
+    push(ws, roundComplete(podPolicy), offers([], [], 2));
+    await renderPage();
+
+    // Reach: a server-hosted round is complete.
+    expect(store().transport).toBe("native");
+    expect(store().view?.pod_policy).toBe(podPolicy);
+    expect(screen.getByRole("heading", { name: "Round Complete" })).toBeInTheDocument();
+    expect(screen.getByText(waiting)).toBeInTheDocument();
+    expect(screen.queryByText(shortly)).toBeNull();
+  });
+
+  it("keeps a P2P Competitive pod's text", async () => {
+    useMultiplayerDraftStore.setState({
+      role: "guest", transport: "p2p", phase: "roundComplete", seatIndex: 1, view: roundComplete("Competitive"),
+    });
+    await renderPage();
+
+    // Reach: the P2P round is complete.
+    expect(store().transport).toBe("p2p");
+    expect(screen.getByRole("heading", { name: "Round Complete" })).toBeInTheDocument();
+    expect(screen.getByText(shortly)).toBeInTheDocument();
+    expect(screen.queryByText(waiting)).toBeNull();
   });
 });
 
@@ -643,6 +789,13 @@ describe("the native host on compact layouts", () => {
     fireEvent.click(disclosure);
     expect(screen.getByRole("button", { name: "Host Controls" })).toHaveAttribute("aria-expanded", "true");
     expect(replaceButtons()).toEqual(["Replace Alice with Bot", "Replace Bob with Bot", "Replace Cara with Bot"]);
+    // The open heading and every row keep a 44 px target.
+    for (const control of [
+      screen.getByRole("button", { name: "Host Controls" }),
+      ...screen.getAllByRole("button", { name: /^Replace .* with Bot$/ }),
+    ]) {
+      expect(control).toHaveClass("!min-h-11", "min-w-11");
+    }
     fireEvent.click(screen.getByRole("button", { name: "Replace Cara with Bot" }));
     expect(await sentUnder(ws, HOST_SEAT, 0, 1)).toEqual({ type: "ReplaceSeatWithBot", data: { seat: 4 } });
 
@@ -711,6 +864,10 @@ describe("the native host renders the server's readings", () => {
     expect(screen.getByRole("button", { name: "Start Draft" })).toBeDisabled();
     expect(screen.getAllByRole("button", { name: "Replace Alice with Bot" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Replace Seat 3 with Bot" })).toHaveLength(1);
+    // Each keeps a 44 px target.
+    for (const name of ["Replace Alice with Bot", "Replace Seat 3 with Bot"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass("min-h-11", "min-w-11");
+    }
     expect(panelShown()).toBe(false);
 
     // No readings: no count, no Start, no Replace.
@@ -787,7 +944,7 @@ describe("the native host renders the server's readings", () => {
     push(ws, legacyView({
       status: "MatchInProgress", current_round: 1, seats,
       pairings: [pairing("m1", HOST, ALICE), pairing("m2", seats[2]!, BOB)],
-    }), offers([3], ["m2"]));
+    }), offers([3], [{ match_id: "m2", winner_seats: [2, 3, null] }]));
     await renderPage();
     // Reach: the offers are shown before the close.
     expect(replaceButtons()).toEqual(["Replace Bob with Bot"]);

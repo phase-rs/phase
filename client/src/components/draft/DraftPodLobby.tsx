@@ -147,7 +147,7 @@ function SeatCard({
       {replace && (
         <button
           onClick={replace.onReplace}
-          className="rounded px-2 py-0.5 text-[11px] text-red-300/70 transition-colors hover:bg-red-400/10 hover:text-red-300"
+          className="min-h-11 min-w-11 rounded px-2 py-0.5 text-[11px] text-red-300/70 transition-colors hover:bg-red-400/10 hover:text-red-300"
         >
           {replace.label}
         </button>
