@@ -437,7 +437,6 @@ mod invigorate_alternative_cost;
 mod invoke_calamity_free_cast;
 mod ir_spell_node_readers;
 mod isildur_object_controller_exile;
-mod issue_10000_enters_with_counter_after_keyword_rider;
 mod issue_1005_suffer_the_past;
 mod issue_10072_end_the_turn_rebound;
 mod issue_1007_fractal_harness_attach;

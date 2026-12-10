@@ -66,7 +66,12 @@ fn issue_10255_ghostway_returns_exiled_creatures_at_next_end_step() {
 
     // Advance to the end step and let the delayed return resolve.
     for _ in 0..200 {
-        if runner.state().delayed_triggers.is_empty() && runner.state().stack.is_empty() {
+        let s = runner.state();
+        if s.phase == Phase::End
+            && s.delayed_triggers.is_empty()
+            && s.stack.is_empty()
+            && matches!(s.waiting_for, WaitingFor::Priority { .. })
+        {
             break;
         }
         runner
@@ -79,6 +84,11 @@ fn issue_10255_ghostway_returns_exiled_creatures_at_next_end_step() {
         runner.state().phase,
         Phase::End,
         "the return fired at the end step"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "end-step return completes at Priority, got {:?}",
+        runner.state().waiting_for
     );
 
     let state = runner.state();

@@ -29,12 +29,18 @@ fn pass_until(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
         if done(runner.state()) {
             return;
         }
-        let action = match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } => GameAction::PassPriority,
-            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+        let action = if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for
+        {
+            GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
-            },
-            other => panic!("unexpected prompt {other:?}"),
+            }
+        } else {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "unexpected prompt {:?}",
+                runner.state().waiting_for
+            );
+            GameAction::PassPriority
         };
         runner.act(action).expect("pass");
     }

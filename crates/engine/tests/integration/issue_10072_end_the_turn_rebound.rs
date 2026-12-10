@@ -66,12 +66,18 @@ fn taigam_attacked_then_postcombat(
         if runner.state().phase == Phase::PostCombatMain {
             break;
         }
-        match &runner.state().waiting_for {
-            WaitingFor::Priority { .. } => runner.pass_both_players(),
-            WaitingFor::DeclareBlockers { .. } => {
-                runner.declare_blockers(&[]).expect("no blocks");
-            }
-            other => panic!("unexpected window during combat: {other:?}"),
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ) {
+            runner.declare_blockers(&[]).expect("no blocks");
+        } else {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "unexpected window during combat: {:?}",
+                runner.state().waiting_for
+            );
+            runner.pass_both_players();
         }
     }
     assert_eq!(runner.state().phase, Phase::PostCombatMain);
@@ -155,6 +161,11 @@ fn issue_10072_time_stop_exiled_by_its_own_end_procedure_gets_no_rebound() {
     let outcome = commit.resolve();
 
     let state = outcome.state();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "resolution completes at Priority, got {:?}",
+        outcome.final_waiting_for()
+    );
     assert!(state.stack.is_empty(), "reach: the stack was emptied");
     assert_ne!(
         (state.turn_number, state.phase),

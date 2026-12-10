@@ -48,13 +48,27 @@ fn colorless(n: usize) -> Vec<ManaUnit> {
         .collect()
 }
 
+enum Familiar {
+    Present,
+    Absent,
+}
+
 /// P0 controls Walking Bulwark (and, optionally, Biomancer's Familiar) in its
 /// precombat main phase with `pool` colorless mana floating.
-fn board(with_familiar: bool, pool: usize) -> (GameRunner, ObjectId) {
+fn board(familiar: Familiar, pool: usize) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    if with_familiar {
-        scenario.add_creature_from_oracle(P0, "Biomancer's Familiar", 2, 2, BIOMANCERS_FAMILIAR);
+    match familiar {
+        Familiar::Present => {
+            scenario.add_creature_from_oracle(
+                P0,
+                "Biomancer's Familiar",
+                2,
+                2,
+                BIOMANCERS_FAMILIAR,
+            );
+        }
+        Familiar::Absent => {}
     }
     let bulwark = scenario.add_real_card(P0, "Walking Bulwark", Zone::Battlefield, db());
     scenario.with_mana_pool(P0, colorless(pool));
@@ -125,7 +139,7 @@ fn activate_on_itself(runner: &mut GameRunner, bulwark: ObjectId) -> usize {
 /// costs `{1}` (reduced by 2, floored at one mana).
 #[test]
 fn biomancers_familiar_reduces_walking_bulwark_ability_to_one_mana() {
-    let (mut runner, bulwark) = board(true, 2);
+    let (mut runner, bulwark) = board(Familiar::Present, 2);
 
     let spent = activate_on_itself(&mut runner, bulwark);
 
@@ -141,7 +155,7 @@ fn biomancers_familiar_reduces_walking_bulwark_ability_to_one_mana() {
 /// The reduced `{1}` cost is affordable with exactly one mana.
 #[test]
 fn biomancers_familiar_lets_walking_bulwark_activate_with_one_mana() {
-    let (mut runner, bulwark) = board(true, 1);
+    let (mut runner, bulwark) = board(Familiar::Present, 1);
 
     let spent = activate_on_itself(&mut runner, bulwark);
 
@@ -153,7 +167,7 @@ fn biomancers_familiar_lets_walking_bulwark_activate_with_one_mana() {
 /// spends the full `{2}`, so the one-mana spend is caused by the reduction.
 #[test]
 fn walking_bulwark_ability_costs_two_without_biomancers_familiar() {
-    let (mut runner, bulwark) = board(false, 2);
+    let (mut runner, bulwark) = board(Familiar::Absent, 2);
 
     let spent = activate_on_itself(&mut runner, bulwark);
 

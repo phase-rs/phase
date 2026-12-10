@@ -21,6 +21,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
@@ -81,16 +82,20 @@ fn flood_attacks_and_resolves(victim: Victim) -> (GameRunner, ObjectId, ObjectId
         runner.state().stack.is_empty(),
         "the trigger resolved fully"
     );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "trigger resolution completes at Priority, got {:?}",
+        runner.state().waiting_for
+    );
     (runner, flood, target)
 }
 
 fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
         .counters
-        .iter()
-        .filter(|(kind, _)| format!("{kind:?}").to_lowercase().contains("flood"))
-        .map(|(_, n)| *n)
-        .sum()
+        .get(&CounterType::Generic("flood".to_owned()))
+        .copied()
+        .unwrap_or(0)
 }
 
 #[test]

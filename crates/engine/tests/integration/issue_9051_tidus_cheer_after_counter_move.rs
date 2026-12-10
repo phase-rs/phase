@@ -56,6 +56,9 @@ fn assert_optional_prompt(runner: &GameRunner, source: ObjectId, why: &str) {
 
 /// Pass the empty beginning-of-combat priority window (every player passes,
 /// CR 117.4) until the declare-attackers step begins (CR 508.1).
+/// `GameRunner::advance_to_combat()` calls `turns::auto_advance` again even
+/// when already in `Phase::BeginCombat`, which would re-fire Tidus's
+/// beginning-of-combat trigger; passing priority directly avoids that.
 fn pass_to_declare_attackers(runner: &mut GameRunner) {
     for _ in 0..8 {
         if runner.state().phase == Phase::DeclareAttackers {
@@ -94,24 +97,26 @@ fn tidus_cheer_offers_draw_and_proliferate_after_counter_move() {
     // creature targets as it goes on the stack.
     runner.advance_to_phase(Phase::BeginCombat);
     for (slot, chosen) in [donor, recipient].into_iter().enumerate() {
-        match &runner.state().waiting_for {
-            WaitingFor::TriggerTargetSelection {
-                player,
-                target_slots,
-                selection,
-                ..
-            } => {
-                assert_eq!(*player, P0);
-                assert_eq!(selection.current_slot, slot);
-                assert!(
-                    target_slots[slot]
-                        .legal_targets
-                        .contains(&TargetRef::Object(chosen)),
-                    "slot {slot} must offer {chosen:?}"
-                );
-            }
-            other => panic!("expected Tidus's trigger target selection, got {other:?}"),
-        }
+        let WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Tidus's trigger target selection, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(selection.current_slot, slot);
+        assert!(
+            target_slots[slot]
+                .legal_targets
+                .contains(&TargetRef::Object(chosen)),
+            "slot {slot} must offer {chosen:?}"
+        );
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(TargetRef::Object(chosen)),
@@ -169,13 +174,14 @@ fn tidus_cheer_offers_draw_and_proliferate_after_counter_move() {
         .expect("accept Cheer");
 
     // CR 701.34a: proliferate offers the permanents with counters; choose the recipient.
-    match &runner.state().waiting_for {
-        WaitingFor::ProliferateChoice { player, eligible } => {
-            assert_eq!(*player, P0);
-            assert!(eligible.contains(&TargetRef::Object(recipient)));
-        }
-        other => panic!("expected the proliferate choice, got {other:?}"),
-    }
+    let WaitingFor::ProliferateChoice { player, eligible } = &runner.state().waiting_for else {
+        panic!(
+            "expected the proliferate choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(eligible.contains(&TargetRef::Object(recipient)));
     runner
         .act(GameAction::SelectTargets {
             targets: vec![TargetRef::Object(recipient)],

@@ -82,8 +82,20 @@ fn gisela_cast_from_command_zone_doubles_next_combat_damage_to_opponent() {
         .expect("declare the 3/3 attacking P1");
     let p0_before = runner.life(P0);
     let p1_before = runner.life(P1);
-    runner.combat_damage();
+    let combat_outcome = runner.combat_damage();
 
+    assert!(
+        combat_outcome.state().stack.is_empty(),
+        "combat damage finishes with an empty stack"
+    );
+    assert!(
+        matches!(
+            combat_outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ),
+        "combat damage completes at Priority, got {:?}",
+        combat_outcome.final_waiting_for()
+    );
     assert_eq!(
         runner.life(P1),
         p1_before - 6,
