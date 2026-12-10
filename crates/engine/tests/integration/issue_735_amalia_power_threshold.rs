@@ -94,6 +94,7 @@ fn gain_life_and_resolve(runner: &mut GameRunner) {
         player_id: P0,
         amount: 1,
         new_total: engine::types::events::LifeTotalReading::default(),
+        damage_source: Default::default(),
     }];
     process_triggers(runner.state_mut(), &events);
     drain_to_priority(runner);

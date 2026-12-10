@@ -73,6 +73,7 @@ use crate::types::ability::{
     TapStateChange, TargetChoiceTiming, TargetFilter, TargetSelectionMode, ThisWayCause,
     TokenAttackDestination, TypeFilter, TypedFilter, ZoneChoiceCandidateSource, ZoneOwner, ZoneRef,
 };
+use crate::types::ability::{ChoiceRepetition, DistributedZoneChoice};
 use crate::types::card_type::CoreType;
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerCounterKind;
@@ -3601,6 +3602,7 @@ pub(crate) fn return_all_to_zone_effect(
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TriggeringSpellController
@@ -4591,12 +4593,13 @@ pub(super) fn try_parse_mass_exile_permanents_and_zones(
     // Every leg must be a plain `Typed` population. Any other shape — a
     // `StackSpell`/`TrackedSet` referent or an `And`/`Not`-wrapped exclusion —
     // has its own mass-exile path and must not be silently re-scoped here.
-    if !leg_filters
+    let typed_legs = leg_filters
         .iter()
-        .all(|leg| matches!(leg, TargetFilter::Typed(_)))
-    {
-        return None;
-    }
+        .map(|leg| match leg {
+            TargetFilter::Typed(typed) => Some(typed.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
     // CR 112.1: a stack-object leg ("exile all creatures and all spells") is
     // dispatched by the stack-scoped mass-exile paths, never a zone union.
     if filter_targets_stack(&union) {
@@ -4621,41 +4624,10 @@ pub(super) fn try_parse_mass_exile_permanents_and_zones(
         // ones counted as battlefield, name at least two distinct zones. Legs that
         // all name the same zone ("artifact and enchantment cards from all
         // graveyards") are one population the generic single-origin path already
-        // reads; leave that parse untouched.
-        let mut zones = vec![];
-        for leg in &leg_zones {
-            for zone in if leg.is_empty() {
-                &[Zone::Battlefield][..]
-            } else {
-                leg.as_slice()
-            } {
-                if !zones.contains(zone) {
-                    zones.push(*zone);
-                }
-            }
-        }
-        if zones.len() < 2 {
-            return None;
-        }
-        // A bare leg beside a zoned one must name its battlefield, or
-        // `extract_zones()` would report only the written zones.
-        let filters = leg_filters
-            .iter()
-            .zip(&leg_zones)
-            .map(|(leg, zones)| {
-                if zones.is_empty() {
-                    super::add_filter_props(
-                        leg.clone(),
-                        &[FilterProp::InZone {
-                            zone: Zone::Battlefield,
-                        }],
-                    )
-                } else {
-                    leg.clone()
-                }
-            })
-            .collect();
-        TargetFilter::Or { filters }
+        // reads; leave that parse untouched. The shared helper also stamps each
+        // bare leg's battlefield, or `extract_zones()` would report only the
+        // written zones.
+        crate::parser::oracle_target::scope_cross_zone_legs(typed_legs)?
     };
     // The generic exile path refuses an operand whose "this way" anaphor or
     // anaphoric player's zone the filter dropped (Elder Brain: "exile all cards
@@ -6261,13 +6233,13 @@ pub(super) fn is_standalone_object_choice_clause(fragment: &str) -> bool {
 }
 
 fn is_you_controlled_target(target: &TargetFilter) -> bool {
-    matches!(
-        target,
-        TargetFilter::Typed(TypedFilter {
-            controller: Some(ControllerRef::You),
-            ..
-        })
-    )
+    match target {
+        TargetFilter::Typed(filter) => filter.controller == Some(ControllerRef::You),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(is_you_controlled_target)
+        }
+        _ => false,
+    }
 }
 
 pub(super) fn parse_choose_ast(
@@ -6455,6 +6427,8 @@ pub(super) fn parse_choose_ast(
             // actor/target context for scoped filters, but do not turn its
             // unclassified fragments into new card-coverage diagnostics.
             // The former parse_target wrapper discarded those diagnostics.
+            // The fallback itself reports a remainder that
+            // `continues_target_noun_phrase` recognizes.
             let diagnostic_count = ctx.diagnostics.len();
             let (target, remainder) = parse_target_with_ctx(rest, ctx);
             ctx.diagnostics.truncate(diagnostic_count);
@@ -6468,6 +6442,19 @@ pub(super) fn parse_choose_ast(
                         && filter.properties.is_empty())
             {
                 return None;
+            }
+            // CR 115.1 + CR 608.2c: a remainder that continues the target noun phrase is part of
+            // the target this TargetOnly cannot carry. Keep the declaration, so every later
+            // "that player" / "it" keeps it as antecedent, and report the remainder as a coverage gap.
+            if crate::parser::oracle_target::continues_target_noun_phrase(remainder)
+                && !super::lower::is_assembly_target_set_constraint(remainder)
+                && !is_fanout_bound_controller_anaphor(remainder)
+            {
+                ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
+                    context: "choose-target phrase continues past the parsed target".into(),
+                    text: tail.into(),
+                    line_index: 0,
+                });
             }
             // CR 115.10a + CR 608.2d: a fully parsed, untargeted singular
             // "a/an <object> you control" declares Resolution here, at any chain
@@ -7958,16 +7945,37 @@ fn shared_battlefield_choice_filter(
     body: &str,
     ctx: &ParseContext,
 ) -> Result<TargetFilter, LocalChoiceError> {
-    if all_consuming(terminated(
-        verify(nom_primitives::parse_core_type, |ty| {
-            *ty == CoreType::Creature
-        }),
+    if let Ok((_, (_, controller_restriction))) = all_consuming(terminated(
+        (
+            verify(nom_primitives::parse_core_type, |ty| {
+                *ty == CoreType::Creature
+            }),
+            opt(preceded(
+                tag(" "),
+                verify(nom_target::parse_controller_phrase, |phrase| {
+                    phrase.form == ControllerForm::Negated
+                }),
+            )),
+        ),
         opt(tag(".")),
     ))
     .parse(body)
-    .is_ok()
     {
-        return Ok(TargetFilter::Typed(TypedFilter::creature()));
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        return Ok(if controller_restriction.is_some() {
+            TargetFilter::And {
+                filters: vec![
+                    creature,
+                    TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(
+                            TypedFilter::permanent().controller(ControllerRef::You),
+                        )),
+                    },
+                ],
+            }
+        } else {
+            creature
+        });
     }
     let (suffix, _) = tag::<_, _, OracleError<'_>>("permanent ")
         .parse(body)
@@ -7998,11 +8006,15 @@ pub(super) fn parse_local_choice(
     input: &str,
     ctx: &ParseContext,
 ) -> Result<Effect, LocalChoiceError> {
-    let (body, (scope, up_to, targeted)) = (
+    let (body, (scope, (up_to, repetition), targeted)) = (
         local_choice_subject,
         alt((
-            value(true, tag("up to one ")),
-            value(false, alt((tag("a "), tag("an ")))),
+            value((true, ChoiceRepetition::Allowed), tag("up to one ")),
+            value((false, ChoiceRepetition::Distinct), tag("a different ")),
+            value(
+                (false, ChoiceRepetition::Allowed),
+                alt((tag("a "), tag("an "))),
+            ),
         )),
         opt(tag("target ")),
     )
@@ -8017,27 +8029,100 @@ pub(super) fn parse_local_choice(
     } else {
         None
     };
-    let (zone_owner, zone, filter) = if !up_to
-        && all_consuming(terminated(
+    let graveyard = all_consuming(terminated(
+        preceded(
             (
                 verify(nom_primitives::parse_core_type, |ty| {
                     *ty == CoreType::Creature
                 }),
-                tag(" card in their graveyard"),
+                tag(" card in "),
             ),
-            opt(tag(".")),
-        ))
-        .parse(body)
-        .is_ok()
-    {
+            (
+                terminated(
+                    alt((
+                        value(ZoneOwner::Controller, tag("your")),
+                        value(ZoneOwner::Each(scope), tag("their")),
+                    )),
+                    tag(" graveyard"),
+                ),
+                opt(preceded(
+                    tag(" that "),
+                    alt((tag("hasn't been chosen"), tag("hasn’t been chosen"))),
+                )),
+            ),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(body);
+    let revealed = all_consuming(terminated(
+        alt((
+            value(None, tag("card ")),
+            map(
+                terminated(
+                    (
+                        opt(nom_target::parse_non_prefix),
+                        nom_target::parse_type_filter_word,
+                    ),
+                    tag(" card "),
+                ),
+                Some,
+            ),
+        )),
+        (tag("from among them"), opt(tag("."))),
+    ))
+    .parse(body);
+    let mut repetition = repetition;
+    // CR 608.2d + CR 701.20a: "from among them" after a reveal makes each
+    // opponent's choice during resolution from the cards revealed by the
+    // preceding instruction, which remain revealed while the effect needs them.
+    let (zone_owner, zone, filter) = if let Ok((_, qualifier)) = revealed {
+        if scope != PerPlayerScope::Opponents || up_to || repetition != ChoiceRepetition::Distinct {
+            return Err(LocalChoiceError::Unsupported);
+        }
+        let mut types = vec![TypeFilter::Card];
+        if let Some((negated, kind)) = qualifier {
+            types.push(if negated.is_some() {
+                TypeFilter::Non(Box::new(kind))
+            } else {
+                kind
+            });
+        }
         (
-            ZoneOwner::Each(scope),
+            ZoneOwner::Controller,
+            Zone::Library,
+            TypedFilter {
+                type_filters: types,
+                ..TypedFilter::default()
+            }
+            .into(),
+        )
+    } else if let Ok((_, (owner, not_chosen))) = graveyard {
+        if not_chosen.is_some() {
+            repetition = ChoiceRepetition::Distinct;
+        }
+        if up_to
+            || !matches!(
+                (owner, scope, repetition),
+                (
+                    ZoneOwner::Controller,
+                    PerPlayerScope::Opponents,
+                    ChoiceRepetition::Distinct
+                ) | (ZoneOwner::Each(_), _, ChoiceRepetition::Allowed)
+            )
+        {
+            return Err(LocalChoiceError::Unsupported);
+        }
+        (
+            owner,
             Zone::Graveyard,
             TargetFilter::Typed(TypedFilter::creature()),
         )
     } else if let Some(filter) = shared_filter {
+        if repetition != ChoiceRepetition::Allowed {
+            return Err(LocalChoiceError::Unsupported);
+        }
         (ZoneOwner::AllOwners, Zone::Battlefield, filter)
-    } else if !up_to {
+    } else if !up_to && repetition == ChoiceRepetition::Allowed {
         let (nominal, (), end) = nom_primitives::scan_preceded(body, |i| {
             controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]).parse(i)
         })
@@ -8063,8 +8148,14 @@ pub(super) fn parse_local_choice(
         additional_zones: Vec::new(),
         zone_owner,
         filter: Some(filter),
-        chooser: crate::types::ability::ZoneChoiceChooser::Each(scope),
-        candidate_source: ZoneChoiceCandidateSource::Direct,
+        chooser: crate::types::ability::ZoneChoiceChooser::Each(DistributedZoneChoice::new(
+            scope, repetition,
+        )),
+        candidate_source: if zone == Zone::Library {
+            ZoneChoiceCandidateSource::Tracked
+        } else {
+            ZoneChoiceCandidateSource::Direct
+        },
         reciprocal_role: None,
         gather_role: None,
         up_to,
@@ -13596,6 +13687,24 @@ fn parse_exile_count_prefix<'a>(text: &'a str, lower: &str) -> Option<(QuantityE
         let (input, _) = peek(tag("cards")).parse(input)?;
         Ok((input, quantity))
     })
+}
+
+// A per-player fanout ("for each opponent, choose … that opponent controls")
+// binds "that opponent" to each iterated opponent at resolution
+// (ability_utils::scope_unbound_filter_controller), so this remainder is
+// consumed there, not dropped.
+fn is_fanout_bound_controller_anaphor(remainder: &str) -> bool {
+    let lower = remainder.trim_start().to_lowercase();
+    let anaphor: OracleResult<'_, ControllerPhrase> = verify(
+        nom_target::parse_controller_phrase,
+        |phrase: &ControllerPhrase| {
+            phrase.subject == ControllerSubject::Anaphoric(PlayerAnaphor::ThatOpponent)
+                && phrase.form == ControllerForm::Singular
+                && phrase.tense == ControllerTense::Present
+        },
+    )
+    .parse(lower.as_str());
+    matches!(anaphor, Ok((rest, _)) if terminal_punctuation_only(rest))
 }
 
 pub(super) fn terminal_punctuation_only(input: &str) -> bool {
@@ -29349,6 +29458,352 @@ mod tests {
                 parsed.parse_warnings
             );
         }
+    }
+
+    /// Every ability definition the parsed card produces, each chain walked
+    /// through its `sub_ability` links.
+    fn parsed_chain_nodes(
+        parsed: &crate::parser::oracle::ParsedAbilities,
+    ) -> Vec<&AbilityDefinition> {
+        parsed
+            .abilities
+            .iter()
+            .chain(
+                parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref()),
+            )
+            .flat_map(|root| std::iter::successors(Some(root), |node| node.sub_ability.as_deref()))
+            .collect()
+    }
+
+    /// The text of every `TargetFallback` coverage warning the parsed card carries.
+    fn target_fallback_texts(parsed: &crate::parser::oracle::ParsedAbilities) -> Vec<&str> {
+        parsed
+            .parse_warnings
+            .iter()
+            .filter_map(|warning| match warning {
+                OracleDiagnostic::TargetFallback { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 115.1 + CR 608.2c: a choose-as-targeting clause whose `parse_target`
+    /// remainder continues the target noun phrase keeps its `TargetOnly`
+    /// declaration, so later "that player" / "it" readers keep it as their
+    /// antecedent, and the remainder is reported as a `TargetFallback` coverage
+    /// gap instead of being dropped silently. One verbatim printed clause per
+    /// recognizer arm that a printed card still reaches: an "or" leg, "other
+    /// than", "who" (triggered and activated), "with", "controlled by", "for
+    /// each", and a coordinated declared target.
+    ///
+    /// Reach guards: Daretti's −6 reaches the same fallback with an empty
+    /// remainder, keeps its cross-zone `TargetOnly` and reports nothing;
+    /// Desperate Gambit reaches it with the new instruction "and flip a coin",
+    /// keeps `TargetOnly` and reports nothing. Clockspinning's
+    /// battlefield-or-exile pool is a regression pin on the special-cased
+    /// "permanent or suspended card" target.
+    #[test]
+    fn choose_target_only_fallback_reports_a_target_noun_phrase_continuation() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        let strings =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|item| item.to_string()).collect() };
+        for (name, text, keywords, types, subtypes, remainder) in [
+            (
+                "Jhoira's Timebug",
+                "{T}: Choose target permanent you control or suspended card you own. If that permanent or card has a time counter on it, you may remove a time counter from it or put another time counter on it.",
+                strings(&[]),
+                strings(&["Artifact", "Creature"]),
+                strings(&["Insect"]),
+                "or suspended card you own",
+            ),
+            (
+                "Surgical Extraction",
+                "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+                strings(&[]),
+                strings(&["Instant"]),
+                strings(&[]),
+                "other than a basic land card",
+            ),
+            (
+                "Oath of Mages",
+                "At the beginning of each player's upkeep, that player chooses target player who has more life than they do and is their opponent. The first player may have this enchantment deal 1 damage to the second player.",
+                strings(&[]),
+                strings(&["Enchantment"]),
+                strings(&[]),
+                "who has more life than they do and is their opponent",
+            ),
+            (
+                "V.A.T.S.",
+                "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nChoose any number of target creatures with equal toughness. Destroy the chosen creatures.",
+                strings(&["split second"]),
+                strings(&["Instant"]),
+                strings(&[]),
+                "with equal toughness",
+            ),
+            (
+                "Trial of Agony",
+                "Choose two target creatures controlled by the same opponent. That player chooses one of those creatures. Trial of Agony deals 5 damage to that creature, and the other can't block this turn.",
+                strings(&[]),
+                strings(&["Sorcery"]),
+                strings(&[]),
+                "controlled by the same opponent",
+            ),
+            (
+                "Comet Storm",
+                "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.",
+                strings(&["multikicker"]),
+                strings(&["Instant"]),
+                strings(&[]),
+                "for each time this spell was kicked",
+            ),
+            (
+                "Capricious Efreet",
+                "At the beginning of your upkeep, choose target nonland permanent you control and up to two target nonland permanents you don't control. Destroy one of them at random.",
+                strings(&[]),
+                strings(&["Creature"]),
+                strings(&["Efreet"]),
+                "and up to two target nonland permanents you don't control",
+            ),
+            (
+                "Keeper of the Dead",
+                "{B}, {T}: Choose target opponent who has at least two fewer creature cards in their graveyard than you do as you activate this ability. Destroy target nonblack creature that player controls.",
+                strings(&[]),
+                strings(&["Creature"]),
+                strings(&["Human", "Wizard"]),
+                "who has at least two fewer creature cards in their graveyard than you do as you activate this ability",
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, name, &keywords, &types, &subtypes);
+            assert!(
+                target_fallback_texts(&parsed).contains(&remainder),
+                "{name}: the unconsumed remainder must be reported: {:?}",
+                parsed.parse_warnings
+            );
+            let nodes = parsed_chain_nodes(&parsed);
+            assert!(
+                nodes
+                    .iter()
+                    .any(|node| matches!(node.effect.as_ref(), Effect::TargetOnly { .. })),
+                "{name}: the choose clause must keep its TargetOnly declaration: {parsed:#?}"
+            );
+            assert!(
+                nodes
+                    .iter()
+                    .all(|node| node.effect.unimplemented_description().is_none()),
+                "{name}: no clause may fail closed: {parsed:#?}"
+            );
+        }
+
+        // CR 608.2c: Keeper of the Dead's "that player" is the opponent its
+        // first clause chose.
+        let keeper = parse_oracle_text(
+            "{B}, {T}: Choose target opponent who has at least two fewer creature cards in their graveyard than you do as you activate this ability. Destroy target nonblack creature that player controls.",
+            "Keeper of the Dead",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Wizard".to_string()],
+        );
+        let head = &keeper.abilities[0];
+        let group = head
+            .declares_chosen_group
+            .expect("the choose clause declares the chosen opponent");
+        assert!(
+            matches!(
+                head.sub_ability.as_deref().map(|sub| sub.effect.as_ref()),
+                Some(Effect::Destroy {
+                    target: TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::DeclaredPlayer { group: read }),
+                        ..
+                    }),
+                    ..
+                }) if *read == group
+            ),
+            "Keeper of the Dead must destroy a creature the chosen opponent controls: {head:#?}"
+        );
+
+        // CR 608.2c: Jhoira's Timebug's "that permanent or card" and "it" are
+        // the chosen target.
+        let timebug = parse_oracle_text(
+            "{T}: Choose target permanent you control or suspended card you own. If that permanent or card has a time counter on it, you may remove a time counter from it or put another time counter on it.",
+            "Jhoira's Timebug",
+            &[],
+            &["Artifact".to_string(), "Creature".to_string()],
+            &["Insect".to_string()],
+        );
+        let Some(Effect::ChooseOneOf { branches, .. }) = timebug.abilities[0]
+            .sub_ability
+            .as_deref()
+            .map(|sub| sub.effect.as_ref())
+        else {
+            panic!("Jhoira's Timebug must offer its two counter branches: {timebug:#?}");
+        };
+        assert!(
+            matches!(
+                branches[..]
+                    .iter()
+                    .map(|branch| branch.effect.as_ref())
+                    .collect::<Vec<_>>()[..],
+                [
+                    Effect::RemoveCounter {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    },
+                    Effect::PutCounter {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    },
+                ]
+            ),
+            "both counter branches must act on the chosen target: {branches:#?}"
+        );
+
+        let daretti = parse_oracle_text(
+            "[+1]: Create a 1/1 colorless Construct artifact creature token with defender.\n[\u{2212}1]: You may sacrifice an artifact. If you do, destroy target artifact or creature.\n[\u{2212}6]: Choose target artifact card in a graveyard or artifact on the battlefield. Create three tokens that are copies of it.",
+            "Daretti, Ingenious Iconoclast",
+            &[],
+            &["Planeswalker".to_string()],
+            &["Daretti".to_string()],
+        );
+        let ultimate = daretti
+            .abilities
+            .iter()
+            .find(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: -6 })))
+            .expect("Daretti's -6 ability");
+        assert!(
+            matches!(
+                ultimate.effect.as_ref(),
+                Effect::TargetOnly {
+                    target: TargetFilter::Or { .. }
+                }
+            ),
+            "Daretti's -6 must keep its cross-zone TargetOnly: {ultimate:#?}"
+        );
+        assert!(
+            target_fallback_texts(&daretti).is_empty(),
+            "Daretti's -6 consumes its whole target phrase: {:?}",
+            daretti.parse_warnings
+        );
+
+        let gambit = parse_oracle_text(
+            "Choose a source you control and flip a coin. If you win the flip, the next time that source would deal damage this turn, it deals double that damage instead. If you lose the flip, the next time it would deal damage this turn, prevent that damage.",
+            "Desperate Gambit",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            matches!(
+                gambit.abilities[0].effect.as_ref(),
+                Effect::TargetOnly { .. }
+            ),
+            "Desperate Gambit must reach the TargetOnly fallback: {gambit:#?}"
+        );
+        assert!(
+            target_fallback_texts(&gambit).is_empty(),
+            "a new instruction after the target is not a noun-phrase continuation: {:?}",
+            gambit.parse_warnings
+        );
+
+        let clockspinning = parse_oracle_text(
+            "Buyback {3} (You may pay an additional {3} as you cast this spell. If you do, put this card into your hand as it resolves.)\nChoose a counter on target permanent or suspended card. Remove that counter from that permanent or card or put another of those counters on it.",
+            "Clockspinning",
+            &["buyback".to_string()],
+            &["Instant".to_string()],
+            &[],
+        );
+        let target = parsed_chain_nodes(&clockspinning)
+            .into_iter()
+            .find_map(|node| match node.effect.as_ref() {
+                Effect::TargetOnly { target } => Some(target.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("Clockspinning must keep its TargetOnly: {clockspinning:#?}")
+            });
+        let TargetFilter::Or { filters } = &target else {
+            panic!("Clockspinning must keep its battlefield-or-exile pool: {target:?}");
+        };
+        assert!(
+            filters
+                .iter()
+                .any(|leg| matches!(leg, TargetFilter::Typed(typed)
+                if typed.type_filters == vec![TypeFilter::Permanent]
+                    && typed.properties.contains(&FilterProp::InZone { zone: Zone::Battlefield }))),
+            "{target:?}"
+        );
+    }
+
+    /// CR 115.1: remainders another consumer reads stay `TargetOnly` and are
+    /// not reported. Run Away Together's "controlled by different players" is
+    /// the target-set constraint clause assembly stores; The Doctor's Childhood
+    /// Barn's "that opponent controls" is bound per iterated opponent by the
+    /// fanout at resolution (its runtime pins are the `childhood_barn_*`
+    /// integration tests). Trial of Agony's "controlled by the same opponent"
+    /// is the near-miss sibling that is not exempt (see the test above).
+    #[test]
+    fn choose_target_only_fallback_keeps_remainders_consumed_elsewhere() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::SharedQualityRelation;
+        use crate::types::game_state_kinds::TargetSelectionConstraint;
+
+        let run_away = parse_oracle_text(
+            "Choose two target creatures controlled by different players. Return those creatures to their owners' hands.",
+            "Run Away Together",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let head = &run_away.abilities[0];
+        assert!(
+            matches!(head.effect.as_ref(), Effect::TargetOnly { .. }),
+            "{head:#?}"
+        );
+        assert_eq!(
+            head.target_constraints,
+            vec![TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }]
+        );
+        assert!(
+            target_fallback_texts(&run_away).is_empty(),
+            "the target-set constraint is consumed by clause assembly: {:?}",
+            run_away.parse_warnings
+        );
+
+        let barn = parse_oracle_text(
+            "Creatures enter tapped.\nWhenever chaos ensues, for each opponent, choose up to one target nonland permanent that opponent controls. Untap those permanents. They phase out. They can't phase in for as long as The Doctor's Childhood Barn remains face up. When a player planeswalks, those permanents phase in.",
+            "The Doctor's Childhood Barn",
+            &[],
+            &["Plane".to_string()],
+            &["Gallifrey".to_string()],
+        );
+        let execute = barn
+            .triggers
+            .iter()
+            .find_map(|trigger| trigger.execute.as_deref())
+            .expect("the chaos trigger must carry an ability");
+        assert!(
+            matches!(execute.effect.as_ref(), Effect::TargetOnly { .. }),
+            "{execute:#?}"
+        );
+        assert!(
+            matches!(
+                &execute.repeat_for,
+                Some(QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount { .. }
+                })
+            ),
+            "the choice repeats for each opponent: {execute:#?}"
+        );
+        assert!(
+            target_fallback_texts(&barn).is_empty(),
+            "the fanout binds \"that opponent controls\": {:?}",
+            barn.parse_warnings
+        );
     }
 
     #[test]

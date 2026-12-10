@@ -27,8 +27,9 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     parse_mtgjson_mana_cost, ActivationManaColorConstraint, CostPermissionContext,
-    LifePaymentColors, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaSourceOutput,
-    ManaSourceQuantity, ManaSupertype, ManaType, ManaUnit, PaymentContext, SpellMeta,
+    CouldProduceMeasure, LifePaymentColors, ManaColor, ManaCost, ManaPipId, ManaPool,
+    ManaRestriction, ManaSourceOutput, ManaSourceQuantity, ManaSupertype, ManaType, ManaUnit,
+    PaymentContext, SpellMeta,
 };
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -6839,7 +6840,10 @@ fn incubation_druid_counts_all_three_of_its_selected_type() {
         .any(|ability| matches!(
             &*ability.effect,
             Effect::Mana {
-                produced: ManaProduction::AnyTypeProduceableBy { .. },
+                produced: ManaProduction::AnyProduceableBy {
+                    measure: CouldProduceMeasure::Types,
+                    ..
+                },
                 ..
             }
         )));
@@ -6887,7 +6891,10 @@ fn counted_color_sets_preserve_one_unit_and_empty_choice_controls() {
             };
             assert!(match name {
                 "Mox Amber" => matches!(produced, ManaProduction::AnyOneColorAmongPermanents { .. }),
-                "Exotic Orchard" => matches!(produced, ManaProduction::OpponentLandColors { .. }),
+                "Exotic Orchard" => matches!(
+                    produced,
+                    ManaProduction::AnyProduceableBy { measure: CouldProduceMeasure::Colors, .. }
+                ),
                 "Arcane Signet" => matches!(produced, ManaProduction::AnyInCommandersColorIdentity { .. }),
                 _ => unreachable!(),
             });

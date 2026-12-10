@@ -12,8 +12,10 @@ import {
   buildGameState,
   buildPlayers,
   buildPriorityWaitingFor,
+  buildStackEntry,
   waitingForFactory,
 } from "../../test/factories/gameStateFactory.ts";
+import { passWindowEnvelopes } from "../../test/factories/passTurnEnvelopes";
 import {
   DECISION_BY_VARIANT,
   OWN_PRIORITY_PAUSE_MS,
@@ -22,6 +24,7 @@ import {
   priorityPauseThreshold,
   priorityWaitSeat,
   publishedPriorityActors,
+  seatTurnTone,
   stateDisplayFor,
   waitingActors,
 } from "../stateDisplay.ts";
@@ -522,4 +525,399 @@ describe("priorityPauseThreshold", () => {
     expect(priorityPauseThreshold(bystander)).toBe(PRIORITY_PAUSE_MS);
   });
 
+});
+
+describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
+  const players4 = buildPlayers([0, 1, 2, 3]);
+
+  function turnDisplay(
+    overrides: Parameters<typeof buildGameState>[0],
+    input: Partial<Parameters<typeof stateDisplayFor>[0]> = {},
+  ) {
+    return stateDisplayFor({
+      gameState: buildGameState({ turn_number: 4, stack: [], ...overrides }),
+      waitingFor: null,
+      perspective: 0,
+      canActLocal: false,
+      autoPass: null,
+      spectating: false,
+      ...input,
+    });
+  }
+
+  it("names the viewer's own individual turn", () => {
+    const view = turnDisplay({
+      players: players4,
+      active_player: 0,
+      derived: { turn: { owner: { type: "Individual", data: 0 } } },
+    });
+    expect(view).toMatchObject({
+      turn: "mine",
+      turnTone: "emerald",
+      turnSeats: [0],
+    });
+  });
+
+  it("reads a teammate's shared turn as the viewer's team turn, for both seats", () => {
+    // 2HG: seats 0 and 1 are one team. Seat 1 is active; the engine publishes
+    // the whole team as the owner.
+    const derived = { turn: { owner: { type: "Team" as const, data: [0, 1] } } };
+    const view = turnDisplay({ players: players4, active_player: 1, derived });
+    expect(view).toMatchObject({
+      turn: "mine",
+      turnTone: "emerald",
+      turnSeats: [0, 1],
+    });
+    expect(seatTurnTone(view, 0)).toBe("emerald");
+    expect(seatTurnTone(view, 1)).toBe("emerald");
+    expect(seatTurnTone(view, 2)).toBeNull();
+    expect(seatTurnTone(view, 3)).toBeNull();
+  });
+
+  it("marks every seat of the opposing team rose and nobody else", () => {
+    const view = turnDisplay({
+      players: players4,
+      active_player: 2,
+      derived: { turn: { owner: { type: "Team", data: [2, 3] } } },
+    });
+    expect(view).toMatchObject({ turn: "theirs", turnTone: "rose" });
+    expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([
+      null,
+      null,
+      "rose",
+      "rose",
+    ]);
+  });
+
+  it("names no seat on a turn with no active player, whatever active_player still says", () => {
+    // CR 800.4j: `active_player` still holds the departed seat's id.
+    const view = turnDisplay({
+      players: players4,
+      active_player: 2,
+      derived: { turn: { owner: null } },
+    });
+    expect(view).toMatchObject({
+      turn: "none",
+      turnTone: "neutral",
+      turnOwner: null,
+      turnSeats: [],
+    });
+    expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([null, null, null, null]);
+  });
+
+  it("marks nobody while the engine publishes no turn view, whatever active_player says", () => {
+    // Mulligans and begin-game actions (CR 103.5, CR 103.6), or a payload without the view.
+    for (const derived of [undefined, {}, { pass_destination: null }]) {
+      const view = turnDisplay({ players: players4, active_player: 1, turn_number: 3, derived });
+      expect(view).toMatchObject({ turn: "beforeGame", turnTone: "neutral", turnOwner: null, turnSeats: [] });
+      expect([0, 1, 2, 3].map((seat) => seatTurnTone(view, seat))).toEqual([null, null, null, null]);
+    }
+  });
+
+  describe("a published turn view is the only source of marks", () => {
+    const marker = { pass_destination: null };
+    const tones = (view: ReturnType<typeof turnDisplay>) => [0, 1, 2, 3].map((seat) => seatTurnTone(view, seat));
+    const individual = {
+      players: players4,
+      active_player: 1,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: { type: "Individual", data: 1 } } },
+    } as never;
+    const team = {
+      players: players4,
+      active_player: 0,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: { type: "Team", data: [0, 1] } } },
+    } as never;
+    const ownerless = {
+      players: players4,
+      active_player: 1,
+      turn_number: 3,
+      derived: { ...marker, turn: { owner: null } },
+    } as never;
+
+    it("Individual owner: that seat only, from the owner's, an opponent's and a controlled seat's view", () => {
+      expect(tones(turnDisplay(individual, { perspective: 0 }))).toEqual([null, "rose", null, null]);
+      expect(tones(turnDisplay(individual, { perspective: 1 }))).toEqual([null, "emerald", null, null]);
+      // A controlled seat is just the rendered perspective (it takes the owner's place).
+      expect(tones(turnDisplay(individual, { perspective: 1, canActLocal: true }))).toEqual([null, "emerald", null, null]);
+    });
+
+    it("Team owner: both teammates, emerald for the viewer's side and rose for the other", () => {
+      expect(tones(turnDisplay(team, { perspective: 0 }))).toEqual(["emerald", "emerald", null, null]);
+      expect(tones(turnDisplay(team, { perspective: 1 }))).toEqual(["emerald", "emerald", null, null]);
+      expect(tones(turnDisplay(team, { perspective: 2 }))).toEqual(["rose", "rose", null, null]);
+    });
+
+    it("ownerless view: a live turn nobody owns marks nobody, with the marker present", () => {
+      const view = turnDisplay(ownerless, { perspective: 0 });
+      expect(view.turn).toBe("none");
+      expect(tones(view)).toEqual([null, null, null, null]);
+    });
+
+    it("spectators see the same marks: bottom seat emerald, others rose", () => {
+      expect(tones(turnDisplay(individual, { spectating: true, perspective: 1 }))).toEqual([null, "emerald", null, null]);
+      expect(tones(turnDisplay(individual, { spectating: true, perspective: 0 }))).toEqual([null, "rose", null, null]);
+      expect(tones(turnDisplay(team, { spectating: true, perspective: 0 }))).toEqual(["emerald", "rose", null, null]);
+    });
+  });
+
+  it("reads the viewer's side from the published owner, not from active_player", () => {
+    const view = turnDisplay(
+      { players: players4, active_player: 0, derived: { turn: { owner: { type: "Individual", data: 2 } } } } as never,
+      { perspective: 0 },
+    );
+    expect(view).toMatchObject({ turn: "theirs", turnSeats: [2] });
+    expect(seatTurnTone(view, 0)).toBeNull();
+  });
+
+  it("keeps a spectator's bottom seat emerald and every other turn seat rose", () => {
+    const state = { players: players4, active_player: 2, derived: { turn: { owner: { type: "Individual", data: 2 } } } } as never;
+    const spectated = turnDisplay(state, { spectating: true, perspective: 2 });
+    expect(seatTurnTone(spectated, 2)).toBe("emerald");
+    const other = turnDisplay(state, { spectating: true, perspective: 0 });
+    expect(seatTurnTone(other, 2)).toBe("rose");
+    expect(seatTurnTone(other, 0)).toBeNull();
+  });
+
+  it("resolves a controlled seat's turn against the rendered perspective", () => {
+    // CR 723: the viewer controls seat 1's turn and renders seat 1 at the bottom.
+    const view = turnDisplay(
+      { players: players4, active_player: 1, derived: { turn: { owner: { type: "Individual", data: 1 } } } } as never,
+      { perspective: 1 },
+    );
+    expect(view.turn).toBe("mine");
+    expect(seatTurnTone(view, 0)).toBeNull();
+  });
+});
+
+describe("a Pass turn the engine holds for a response", () => {
+  const TURN_BOUNDARY = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
+  const stacked = () => buildGameState({
+    turn_number: 4,
+    active_player: 0,
+    stack: [buildStackEntry({ id: 1, source_id: 1, controller: 1 })],
+  });
+
+  it("is an ordinary priority window in every projection the board reads", () => {
+    const held = display(PRIORITY_MINE, { gameState: stacked(), autoPass: TURN_BOUNDARY, passTurnResponseTo: 1 });
+    const plain = display(PRIORITY_MINE, { gameState: stacked(), autoPass: null });
+
+    expect(held.autoPass).toBe("none");
+    expect(held.act).toBe("me");
+    expect(held.light).toEqual({ side: "bottom", tone: "emerald" });
+    expect(held.mine).toBe(true);
+    expect(held).toEqual(plain);
+  });
+
+  // CR 723.5 + CR 805.5b: a controller of a team decides for owners other than
+  // the seat the board renders (the perspective is the controlled active seat).
+  describe("a controller of a controlled team", () => {
+    const team = (owners: Array<[number, number]>) => buildGameState({
+      turn_number: 4,
+      active_player: 0,
+      players: buildPlayers([0, 1, 2, 3]),
+      stack: [buildStackEntry({ id: 1, source_id: 1, controller: 3 })],
+      derived: { priority_decision_bindings: owners.map(([semantic_owner, authorized_actor]) => ({ semantic_owner, authorized_actor })) },
+    });
+
+    it("owns the decision when it is the authorized actor for every unpassed owner (perspective: the controller's own seat)", () => {
+      const state = display(PRIORITY_MINE, {
+        gameState: team([[0, 2], [1, 2]]), perspective: 2, actingSeat: 2, canActLocal: true,
+        autoPass: TURN_BOUNDARY, passTurnResponseTo: 1,
+      });
+
+      expect(state.mine).toBe(true);
+      expect(state.autoPass).toBe("none");
+      expect(state.light.tone).toBe("amber");
+      expect(state.light.side).toBe("both");
+    });
+
+    it("owns the decision for the one owner left after the representative passed (perspective: the controlled active seat)", () => {
+      const state = display(PRIORITY_MINE, {
+        gameState: team([[1, 2]]), perspective: 0, actingSeat: 2, canActLocal: true,
+        autoPass: TURN_BOUNDARY, passTurnResponseTo: 1,
+      });
+
+      expect(state.mine).toBe(true);
+      expect(state.act).toBe("me");
+      expect(state.light).toEqual({ side: "bottom", tone: "emerald" });
+      expect(state.autoPass).toBe("none");
+    });
+
+    it("does not own the decision of the controlled owner it renders (perspective is the owner, the actor is another seat)", () => {
+      const state = display(PRIORITY_MINE, {
+        gameState: team([[1, 2]]), perspective: 1, actingSeat: 1, canActLocal: false,
+      });
+
+      expect(state.mine).toBe(false);
+      expect(state.light).not.toEqual({ side: "bottom", tone: "emerald" });
+      expect(state.act).not.toBe("me");
+    });
+
+    describe("when the engine collapsed the holder's own binding (empty list)", () => {
+      const collapsed = buildGameState({ turn_number: 4, active_player: 1, stack: [] });
+
+      it("a controlled owner that still holds priority renders its seat but does not own the decision", () => {
+        const state = display(PRIORITY_THEIRS, {
+          gameState: collapsed, perspective: 1, actingSeat: 1, canActLocal: false,
+        });
+
+        expect(state.mine).toBe(false);
+        expect(state.light).not.toEqual({ side: "bottom", tone: "emerald" });
+        expect(state.act).not.toBe("me");
+      });
+
+      it("its controller, who is the authorized submitter, owns that same window", () => {
+        const state = display(PRIORITY_THEIRS, {
+          gameState: collapsed, perspective: 1, actingSeat: 2, canActLocal: true,
+        });
+
+        expect(state.mine).toBe(true);
+        expect(state.light).toEqual({ side: "bottom", tone: "emerald" });
+      });
+
+      it("a spectator owns neither", () => {
+        const state = display(PRIORITY_THEIRS, {
+          gameState: collapsed, perspective: 1, actingSeat: 1, canActLocal: false, spectating: true,
+        });
+
+        expect(state.mine).toBe(false);
+      });
+
+      it("a controlled 2HG holder left alone after its teammate passed does not own the decision", () => {
+        const state = display(PRIORITY_THEIRS, {
+          gameState: collapsed, perspective: 1, actingSeat: 1, canActLocal: false,
+          autoPass: null,
+        });
+
+        expect(state.mine).toBe(false);
+        expect(state.act).not.toBe("me");
+      });
+    });
+
+    describe("a controlled owner's single-owner prompt that is not a priority window", () => {
+      const controlled = buildGameState({ turn_number: 4, active_player: 1, stack: [] });
+      const prompts: Array<[string, WaitingFor]> = [
+        ["a mana payment", { type: "ManaPayment", data: { player: 1 } }],
+        ["a discard choice", {
+          type: "DiscardChoice",
+          data: { player: 1, count: 1, cards: [], source_id: 1, effect_kind: "Discard" },
+        }],
+      ];
+
+      it.each(prompts)("%s: the owner it renders does not decide, its controller does, a spectator neither", (_label, prompt) => {
+        const owner = display(prompt, { gameState: controlled, perspective: 1, actingSeat: 1, canActLocal: false });
+        const controller = display(prompt, { gameState: controlled, perspective: 1, actingSeat: 0, canActLocal: true });
+        const spectator = display(prompt, {
+          gameState: controlled, perspective: 1, actingSeat: 1, canActLocal: false, spectating: true,
+        });
+
+        expect(owner.mine).toBe(false);
+        expect(owner.light).not.toEqual({ side: "bottom", tone: "emerald" });
+        expect(owner.act).not.toBe("me");
+        expect(controller.mine).toBe(true);
+        expect(controller.light).toEqual({ side: "bottom", tone: "emerald" });
+        expect(spectator.mine).toBe(false);
+      });
+    });
+
+    it("the last local mulligan decider stays the owner of its simultaneous prompt (the hook cannot resolve an authority for it)", () => {
+      const last: WaitingFor = {
+        type: "MulliganDecision",
+        data: {
+          pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }],
+          free_first_mulligan: false,
+        },
+      } as WaitingFor;
+      const state = display(last, { perspective: 0, actingSeat: 0, canActLocal: false });
+
+      expect(state.mine).toBe(true);
+      expect(state.light).toEqual({ side: "bottom", tone: "emerald" });
+    });
+
+    it("the last local opening-hand bottoming participant stays the owner too", () => {
+      const last: WaitingFor = {
+        type: "OpeningHandBottomCards",
+        data: { pending: [{ player: 0, count: 1 }] },
+      } as unknown as WaitingFor;
+      const state = display(last, { perspective: 0, actingSeat: 0, canActLocal: false });
+
+      expect(state.mine).toBe(true);
+    });
+
+    it("does not own a decision whose authorized actor is another seat", () => {
+      const state = display(PRIORITY_MINE, {
+        gameState: team([[1, 3]]), perspective: 0, actingSeat: 2, canActLocal: false,
+      });
+
+      expect(state.mine).toBe(false);
+    });
+  });
+
+  it("is still automation without the engine's signal", () => {
+    const armed = display(PRIORITY_MINE, { gameState: stacked(), autoPass: TURN_BOUNDARY });
+
+    expect(armed.autoPass).toBe("turnBoundary");
+    expect(armed.act).toBe("auto");
+    expect(armed.light).toEqual({ side: "bottom", tone: "amber" });
+  });
+
+  it("is a priority window whatever request the viewer's own seat carries (a controller's own next-turn request)", () => {
+    const next = display(PRIORITY_MINE, {
+      gameState: stacked(),
+      autoPass: { type: "UntilTurnBoundary", until: "MyNextTurnStart" },
+      passTurnResponseTo: 1,
+    });
+
+    expect(next.autoPass).toBe("none");
+    expect(next).toEqual(display(PRIORITY_MINE, { gameState: stacked(), autoPass: null }));
+  });
+
+  it("keeps its automation presentation without the signal, and for a spectator", () => {
+    const next = display(PRIORITY_MINE, {
+      gameState: stacked(),
+      autoPass: { type: "UntilTurnBoundary", until: "MyNextTurnStart" },
+    });
+    const resolving = display(PRIORITY_MINE, {
+      gameState: stacked(),
+      autoPass: { type: "UntilStackEmpty", initial_stack_len: 1 },
+    });
+    const spectator = display(PRIORITY_MINE, {
+      gameState: stacked(), autoPass: TURN_BOUNDARY, passTurnResponseTo: 1, spectating: true,
+    });
+
+    expect(next.autoPass).toBe("myNextTurn");
+    expect(resolving.autoPass).toBe("stackResolving");
+    expect(spectator.autoPass).toBe("none");
+  });
+
+  it("is not a window the viewer cannot act on", () => {
+    const theirs = display(PRIORITY_THEIRS, {
+      gameState: stacked(), autoPass: TURN_BOUNDARY, passTurnResponseTo: 1, canActLocal: false,
+    });
+
+    expect(theirs.autoPass).toBe("turnBoundary");
+  });
+});
+
+// The engine's projection of the window its loop guard hands back: it names the
+// trigger, so the window reads as the viewer's decision and lights as one.
+describe("the window handed back from a Pass turn loop", () => {
+  it("lights as the viewer's own priority, not as auto-passing", () => {
+    const held = passWindowEnvelopes.loopHandedBack.viewerInteraction.passTurnResponseTo!;
+    expect(held).toBeDefined();
+    const state = display(PRIORITY_MINE, {
+      gameState: buildGameState({
+        turn_number: 4,
+        active_player: 0,
+        stack: [buildStackEntry({ id: held, source_id: held, controller: 1 })],
+      }),
+      autoPass: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" },
+      passTurnResponseTo: held,
+    });
+
+    expect(state.autoPass).toBe("none");
+    expect(state.light).toEqual({ side: "bottom", tone: "emerald" });
+  });
 });

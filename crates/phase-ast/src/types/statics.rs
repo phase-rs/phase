@@ -2115,9 +2115,13 @@ pub enum StaticMode {
     /// Distinct from `CantBeActivated`:
     /// - `CantBeActivated` narrows by **permanent** (which permanent's abilities
     ///   are blocked) and has no time axis.
-    /// - `CantActivateDuring` narrows by **time** (which turn condition the
-    ///   prohibition is active under) and has no permanent narrowing — every
-    ///   activated ability is blocked when the timing predicate matches.
+    /// - `CantActivateDuring` narrows by **time** (which turn or phase condition
+    ///   the prohibition is active under). Optional permanent/zone narrowing
+    ///   rides `StaticDefinition.affected` (e.g., Grand Abolisher / Myrel, Shield
+    ///   of Argive carrying `Artifact | Creature | Enchantment` with CR 109.2
+    ///   `FilterProp::InZone { zone: Zone::Battlefield }`), while `affected: None`
+    ///   prohibits activating any ability regardless of source or zone (City of
+    ///   Solitude, Yuriko, Blade of the Mighty, Hand to Hand).
     ///
     /// `exemption: ActivationExemption` carries CR 605.1a's "unless they're mana
     /// abilities" exemption. City of Solitude per its 2009-10-01 ruling

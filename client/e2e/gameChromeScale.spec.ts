@@ -892,7 +892,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       const area = page.getByTestId("player-area-1");
       const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
-      if (settledAuraCount > 1) await land.click();
+      // Expand without a pointer click: while the fit is still settling, a
+      // pointer click retries with forced scroll alignments, which scroll the
+      // table's own overflow-hidden box before this test reads its origin.
+      if (settledAuraCount > 1) await land.dispatchEvent("click");
       await expect(land.locator("[data-permanent-card]")).toHaveCount(settledAuraCount);
       await expect(land.locator("[data-keyword-badge]")).toHaveCount(settledAuraCount);
       const support = area.locator('[data-permanent-card="121"]');
@@ -1678,6 +1681,44 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
+// On a touch tablet every pass control is at least a 44px target in both axes.
+test.describe("touch tablet", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  for (const viewport of [{ width: 1180, height: 820 }, { width: 820, height: 1180 }, { width: 768, height: 1024 }]) {
+    // "tapped" is a board with an empty stack.
+    for (const scene of ["stack-creature", "tapped"] as const) {
+      const window = scene === "tapped" ? "empty-stack" : "spell";
+      test(`${viewport.width}x${viewport.height}: the ${window} window's pass controls are 44px targets`, async ({ page }) => {
+        await page.setViewportSize(viewport);
+        await loadBoard(page, { seats: 4, scene, layout: "split" });
+        const controls = page.locator("[data-action-button-panel] button");
+        await expect(controls).toHaveCount(scene === "tapped" ? 2 : 3);
+        for (const box of await controls.evaluateAll((buttons) => buttons.map((button) => {
+          const { width, height } = button.getBoundingClientRect();
+          return { width, height };
+        }))) {
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.height).toBeGreaterThanOrEqual(44);
+        }
+      });
+    }
+  }
+});
+
+// A system font wider than the one this runs with (DejaVu Sans) wrapped "Pass
+// turn" and made the spell window's corner taller than the empty-stack one, so
+// the corner moved when the stack emptied. The extra letter spacing stands in
+// for that font.
+test("a wider font keeps the spell window's three pass controls on one line", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split" });
+  const controls = page.locator("[data-action-button-panel] button");
+  await expect(controls).toHaveCount(3);
+  await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
+  const heights = await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height));
+  expect(heights).toEqual([36, 36, 36]);
+});
+
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
   // The hint's footprint at this size, from a board where it shows (the same
@@ -1802,18 +1843,17 @@ test("a first-run hint yields when a band resize carries an opponent's rows unde
 });
 
 // A narrow-rail board against a wide-rail one that is wider (700 x 740, then
-// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 850): the
+// 900 x 740) or, at the same width, shorter (900 x 900, then 900 x 885): the
 // hint's footprint follows the viewport's height as well as its width. At each
 // pair the wide hint's column is clear of the opponent's creatures, so one park
 // position meets all three conditions below. The room depends on how the wide
-// hint wraps, so on the font: measured 80 px and 63.9 px with Noto Sans, 60 px
-// and 45.9 px with DejaVu Sans (the hosted runner's), where the wide hint is
-// 20 px taller. At 900 x 800 DejaVu Sans leaves 3.8 px. At 760 x 740 the wide
-// column takes in a creature the narrow one does not, and no park position
-// exists.
+// hint wraps, so on the font: with Noto Sans it measures 50 px and 45 px, and
+// DejaVu Sans (the hosted runner's), whose wide hint is taller, leaves less. At
+// 760 x 740 the wide column takes in a creature the narrow one does not, and no
+// park position exists.
 const orientationCases = [
   { change: "a wider", portrait: { width: 700, height: 740 }, landscape: { width: 900, height: 740 } },
-  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 850 } },
+  { change: "a shorter, same-width", portrait: { width: 900, height: 900 }, landscape: { width: 900, height: 885 } },
 ] as const;
 for (const { change, portrait, landscape } of orientationCases) test(`a first-run hint measures afresh at a new viewport size: yielded where the rail is narrow, shown once ${change} wide-rail board fits it, yielded again where it is narrow`, async ({ page }) => {
   // The rail keeps one Customize Layout offset across viewport sizes. Where
@@ -2239,7 +2279,9 @@ test.describe("compact opponent scroll-region input", () => {
       const x = Math.round(band.x + 6);
       const start = Math.round(band.y + band.height - 4);
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
-      for (let step = 1; step <= 15; step++) {
+      // 85px: the browser keeps the first 15px as touch slop, and the pan alone
+      // must reveal the card, since the fling after it depends on frame timing.
+      for (let step = 1; step <= 17; step++) {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 5 }] });
         await page.waitForTimeout(16);
       }

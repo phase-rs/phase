@@ -1202,12 +1202,14 @@ pub fn quantity_ref_is_cast_stable_for_pre_cast(qty: &QuantityRef) -> bool {
 pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefinition) -> bool {
     let AbilityDefinition {
         kind: _,
+        pawprint_row: _,
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
         linked_exile_role,
         declares_return_result,
         reads_return_result,
+        reads_instruction_card_type,
         cost,
         sub_ability,
         else_ability,
@@ -1269,6 +1271,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
     linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
+        && reads_instruction_card_type.is_none()
         && activation_mana_payment_restriction.is_none()
         && activator_filter.is_none()
         && activation_zone.is_none()
@@ -1345,11 +1348,13 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
     // payment choice, so the X chooser has no second partial quantity walk.
     let AbilityDefinition {
         kind: _,
+        pawprint_row: _,
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
         linked_exile_role: None,
         declares_return_result: None,
+        reads_instruction_card_type: None,
         reads_return_result: None,
         cost,
         sub_ability: None,
@@ -9861,7 +9866,36 @@ where
         // sacrifice-cost and trigger-event power refs depend on this).
         ObjectScope::CostPaidObject => ability
             .and_then(|a| a.cost_paid_object.as_ref())
-            .and_then(|snapshot| lki_extract(&snapshot.lki))
+            .and_then(|snapshot| {
+                // CR 608.2h + CR 400.7: A chosen permanent supplies its live
+                // characteristics or the departure LKI of that incarnation.
+                // CR 208.3 + CR 107.2: a located noncreature has no P/T, so it
+                // reads 0. Only a missing incarnation falls back to the
+                // payment-time snapshot.
+                if snapshot.resolution_read_zone == Some(Zone::Battlefield) {
+                    crate::game::filter::read_pinned_permanent(
+                        state,
+                        ObjectIncarnationRef::of(snapshot.object_id, snapshot.incarnation),
+                        |obj| {
+                            Some(if obj.card_types.core_types.contains(&CoreType::Creature) {
+                                obj_extract(obj).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
+                        |lki| {
+                            Some(if lki.card_types.contains(&CoreType::Creature) {
+                                lki_extract(lki).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
+                    )
+                    .or_else(|| lki_extract(&snapshot.lki))
+                } else {
+                    lki_extract(&snapshot.lki)
+                }
+            })
             .or_else(|| {
                 ability
                     .and_then(|a| a.effect_context_object.as_ref())
@@ -9871,7 +9905,7 @@ where
                 // CR 400.7 + CR 608.2h: trigger-event source fallback. An ETB
                 // record's incarnation prevents a blinked object from reading
                 // the re-entered permanent's live P/T instead of original LKI.
-                // Slots 1 and 2 (snapshot-only) are unchanged.
+                // The earlier slots take precedence.
                 read_trigger_event_source_pt(
                     state,
                     ability,
@@ -26670,6 +26704,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Regal Force".to_string(),
@@ -26830,6 +26866,8 @@ mod tests {
         );
         // Cost-paid snapshot with a DIFFERENT power, so we can detect which path won.
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Sacrificed Hulk".to_string(),
@@ -26918,6 +26956,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Effect-Sacrificed Creature".to_string(),
@@ -27037,6 +27077,8 @@ mod tests {
         // The sacrificed creature (MV 3) is recorded as the effect-context
         // object — no cost-paid object exists for a resolution-effect sacrifice.
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: "Sacrificed Creature".to_string(),
@@ -27107,6 +27149,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, mana_value: u32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -27174,6 +27218,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: "Revealed Card".to_string(),
@@ -27234,6 +27280,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, mana_value: u32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -27317,6 +27365,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, power: i32, toughness: i32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -31432,6 +31482,8 @@ mod intensity_tests {
             PlayerId(0),
         );
         ability.set_cost_paid_object_recursive(crate::types::ability::CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: id,
             lki,
             incarnation: 0,

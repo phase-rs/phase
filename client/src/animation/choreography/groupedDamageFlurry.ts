@@ -1,14 +1,15 @@
 import { audioManager } from "../../audio/AudioManager.ts";
 import {
   DAMAGE_FLURRY_SOURCE_SAMPLE_LIMIT,
-  impactDelayMsForAnimationEvent,
+  GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS,
 } from "../types.ts";
 import type { Choreography, Point } from "../presenters/types.ts";
+import { lifePopShows } from "../lifePop.ts";
 
 export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "GroupedDamageFlurry") return;
-  const { classic, cardVfx, pace, vfxQuality } = context;
+  const { classic, cardVfx, landings, pace, stepEffects, vfxQuality } = context;
 
   const { player_id, source_ids, total_damage, hit_count } = event.data;
   const to = classic.playerHudPosition(player_id);
@@ -17,31 +18,16 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
     .map((sourceId) => classic.objectPosition(sourceId))
     .filter((position): position is Point => position != null);
   const origins = fromPoints.length > 0 ? fromPoints : [to];
-  const impactDelay = impactDelayMsForAnimationEvent(event) * pace;
-  let landBlow = () => classic.particles.playerDamage(to.x, to.y, total_damage);
+  const impactDelay = GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS * pace;
+  // The card layer draws its own burst; Classic's is drawn as the hit lands.
+  let drawnByLayer = false;
 
-  if (vfxQuality !== "minimal") {
-    classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
-    landBlow = cardVfx.presentBlow(
-      {
-        kind: "blow",
-        sourceId: null,
-        target: { Player: player_id },
-        amount: total_damage,
-        pace,
-        startMs: performance.now(),
-        impactDelayMs: impactDelay,
-      },
-      landBlow,
-    );
-  }
-
-  classic.scheduleStepTimeout(() => {
+  const land = landings.registerHit(effect, () => {
     audioManager.playSfx("DamageDealt");
-    classic.spawnFloat(to, -total_damage, "#ef4444");
+    if (!lifePopShows(stepEffects, player_id)) classic.spawnFloat(to, -total_damage, "#ef4444");
 
     if (vfxQuality !== "minimal") {
-      landBlow();
+      if (!drawnByLayer) classic.particles.playerDamage(to.x, to.y, total_damage);
       classic.showVignette(total_damage);
       classic.scheduleStepTimeout(() => classic.clearVignette(), 500 * pace);
     }
@@ -50,5 +36,32 @@ export const presentGroupedDamageFlurry: Choreography = (effect, context) => {
       const intensity = total_damage >= 20 ? "heavy" : total_damage >= 10 ? "medium" : "light";
       classic.screenShake(intensity);
     }
-  }, impactDelay);
+  });
+  const landOnTimer = () => classic.scheduleStepTimeout(land, impactDelay);
+
+  if (vfxQuality === "minimal") {
+    landOnTimer();
+    return;
+  }
+  classic.particles.damageFlurry(origins, to, hit_count, total_damage, impactDelay);
+  // Whichever draws the impact reports it: the layer on its own frame, else
+  // the timer the Classic cue runs on.
+  drawnByLayer = true;
+  cardVfx.present(
+    {
+      kind: "blow",
+      sourceId: null,
+      target: { Player: player_id },
+      amount: total_damage,
+      pace,
+      startMs: performance.now(),
+      impactDelayMs: impactDelay,
+      awaited: () => landings.isPending(effect),
+    },
+    () => {
+      drawnByLayer = false;
+      landOnTimer();
+    },
+    land,
+  );
 };

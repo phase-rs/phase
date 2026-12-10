@@ -3076,7 +3076,7 @@ fn initialize_game_inner(
                 }
             }
             load_and_hydrate_decks(&mut state, &payload, Some(&**db));
-            state.all_card_names = db.card_names().into();
+            state.all_card_names = db.card_names();
             // Corpus-wide effects access the database through this handle.
             engine::game::install_card_db(&mut state, std::sync::Arc::clone(db));
             Ok(())

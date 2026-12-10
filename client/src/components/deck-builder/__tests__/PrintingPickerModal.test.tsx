@@ -7,19 +7,20 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
 // `vi.mock` is hoisted above the imports, so the fixture its factory closes over
 // has to be hoisted too — a plain `const` would be in the temporal dead zone.
-const { EN_ID, DE_ID, cardUrl } = vi.hoisted(() => {
+const { CATHAR, EN_ID, DE_ID, cardUrl } = vi.hoisted(() => {
+  const CATHAR = "1ed2d8e0-462b-468e-8fd3-1f3c6d99fb8a";
   const EN_ID = "0dbac7ce-a6fa-466e-b6ba-173cf2dec98e";
   const DE_ID = "345a1cf0-e4de-42a9-9c72-ed16826b9067";
   // Real five-segment `cards.scryfall.io` shape: a shorter URL is not
   // localizable at all, so every assertion below would pass vacuously.
   const cardUrl = (id: string) =>
     `https://cards.scryfall.io/normal/front/${id[0]}/${id[1]}/${id}.jpg`;
-  return { EN_ID, DE_ID, cardUrl };
+  return { CATHAR, EN_ID, DE_ID, cardUrl };
 });
 
 // Only `getCardPrintings` is stubbed. The localization path under test —
 // `resolvePrintingImageUrl`, `loadLocaleArt`, `isLocaleArtReady` — stays real and
-// shares one module closure, so the map a load installs is the map a tile reads.
+// shares one module closure, so the art a load makes resident is the art a tile reads.
 vi.mock("../../../services/scryfall.ts", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../../services/scryfall.ts")>();
@@ -48,19 +49,23 @@ describe("PrintingPickerModal localized art", () => {
     usePreferencesStore.getState().setLanguage("en");
   });
 
-  it("swaps tile art when the locale map arrives after the modal mounts", async () => {
+  it("swaps tile art when the oracle's locale shard arrives after the modal mounts", async () => {
     usePreferencesStore.getState().setLanguage("de");
 
-    // Hold the locale map in flight so the modal is forced through the state
-    // this test exists for: mounted, localized language, no map yet.
+    // Hold the oracle's locale shard in flight so the modal is forced through the
+    // state this test exists for: mounted, localized language, no shard yet. Only
+    // the first request is held; every other request, including the warm's later
+    // `shard-1` request, answers 404.
     let settle: ((r: Response) => void) | undefined;
+    let held = false;
     vi.stubGlobal(
       "fetch",
       vi.fn(
         (url: string) => {
-          if (url !== "/scryfall-images.v2.de.json") {
+          if (url !== "/scryfall-images.v2.de.shard-1.json" || held) {
             return Promise.resolve(new Response(null, { status: 404 }));
           }
+          held = true;
           return new Promise<Response>((resolve) => {
             settle = resolve;
           });
@@ -69,10 +74,10 @@ describe("PrintingPickerModal localized art", () => {
     );
 
     render(
-      <PrintingPickerModal cardName="Card" oracleId="oracle-1" onClose={() => {}} />,
+      <PrintingPickerModal cardName="Card" oracleId={CATHAR} onClose={() => {}} />,
     );
 
-    // Pending map: the tile renders English art rather than blocking on a
+    // Pending shard: the tile renders English art rather than blocking on a
     // fetch that may 404. This is also the reach guard for the swap below —
     // without it, a tile that never rendered at all would satisfy the final
     // assertion by never having been English in the first place.
@@ -80,20 +85,20 @@ describe("PrintingPickerModal localized art", () => {
     expect(img).toHaveAttribute("src", cardUrl(EN_ID));
 
     settle!(
-      new Response(JSON.stringify({
+      new Response(JSON.stringify({ [CATHAR]: {
         [EN_ID]: {
           id: DE_ID,
           faces: [{ small: cardUrl(DE_ID), normal: cardUrl(DE_ID), art_crop: cardUrl(DE_ID) }],
         },
-      }), {
+      } }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }),
     );
 
-    // The picker resolves tile URLs during render, so arrival of the map is
-    // only visible if the component subscribed to it. Drop `useLocaleArt()`
-    // from the modal and this assertion fails on stale English art.
+    // The picker resolves tile URLs during render, so the shard's arrival is
+    // only visible through the per-oracle art event the hook's background load
+    // dispatches; without it this assertion fails on stale English art.
     await waitFor(() => {
       expect(screen.getByRole("img")).toHaveAttribute("src", cardUrl(DE_ID));
     });
