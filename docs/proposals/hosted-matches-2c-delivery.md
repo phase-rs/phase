@@ -1,6 +1,6 @@
 # Hosted matches 2c — secure delivery / join
 
-**Status:** design: decisions D1–D3 and the sequence resolved 2026-12-10 (see *Resolved decisions*); 2c-i next
+**Status:** decisions D1–D3 and the sequence resolved 2026-12-10 (see *Resolved decisions*). 2c-i is built as recorded in *2c-i as built*, which supersedes the reservation design in §2, the D2 resolution and the wire contract below. 2c-ii next.
 **As of:** `upstream/main` @ `f0fba5dfde` (2b merged as PR #11277, merge commit `a370cbff45`)
 **Author:** Claude Opus 4.8 (with Rajah)
 **Predecessors:** 2a (deck submission, #9397, merged) · 2b (server-authoritative hosting spawn + game-over handoff + lifecycle teardown, #11277, merged)
@@ -55,7 +55,9 @@ Lifting the fence re-opens the availability surface 2b fenced: a spawned game th
 
 ## Wire contract
 
-Adding `game_code` to `PairingView` and the `ClaimHostedSeat`/`HostedSeatGranted` pair is a **lobby protocol change** → bump `LOBBY_PROTOCOL_VERSION` (`crates/lobby-broker/src/protocol.rs:1565`, sourced from `crate::protocol_versions`). `PairingView.game_code` is `Option`, so older clients deserialize fine (additive); the new message is gated by the version. Confirm the serde-compat test surface (the `protocol_versions` registry + any wire snapshot tests) is updated in lockstep.
+As planned: adding `game_code` to `PairingView` and the claim messages is a lobby protocol change, to be bumped through the `protocol_versions` registry. `PairingView.game_code` is `Option`, so older clients deserialize fine (additive).
+
+As built: the change is recorded as `protocol/changes/9929d797-58a8-4b95-a8a4-a97d50db70e3.json` (surfaces `full` and `lobby`; `minimumLobby` unchanged). `game_code` is omitted when unset. A server that predates the claim answers it with a bare `Error`, which the correlated client ignores, so a claim against such a server times out.
 
 ## Seam inventory
 
@@ -90,7 +92,7 @@ Splitting keeps the wire change (what Matt scrutinizes hardest) reviewable on it
 Every decision took the doc's lean:
 
 - **D1: shell splices.** `phase-server` overlays `game_code` from `TournamentHostingManager` onto `PairingView` after the broker projects it, at one shared seam that covers both the `TournamentUpdate` broadcast and the `GetTournament` reply. The core `TournamentManager` stays `game_code`-free.
-- **D2: `ClaimHostedSeat` point reply.** The entrant authenticates with their tournament `player_token` (the `authorize_player` path) and receives `HostedSeatGranted { game_code, reservation_token, your_seat }` as a ToSelf reply. They then join through the unchanged, identity-agnostic `join_with_reservation`.
+- **D2: `ClaimHostedSeat` point reply.** The entrant authenticates with their tournament `player_token` (the `authorize_player` path) and receives `HostedSeatGranted { game_code, reservation_token, your_seat }` as a ToSelf reply. They then join through the unchanged, identity-agnostic `join_with_reservation`. (Superseded as built: the grant carries the seat's own credential and the client attaches with `Reconnect`; see *2c-i as built*.)
 - **D3: reaper + tombstone.** The hosting manager keeps `spawned_at` and an "ever attached" bit for each hosted game. `run_background_reaper` reclaims a game when `now - spawned_at > UNCLAIMED_TTL` (minutes) and no seat ever attached. A reclaimed pairing is tombstoned against re-hosting until a new tournament mutation or a backoff expires. The detailed design happens when 2c-ii is planned.
 - **Sequence: split.** 2c-i (wire and delivery, fence off), then 2c-ii (reclamation, fence lift, end-to-end test).
 
@@ -99,11 +101,12 @@ Every decision took the doc's lean:
 §2 planned "reserve, don't join", with reservations bound to entrants and a reservation token delivered by the claim. The code rules that out: `reserve_seat` refuses once a game has started, reservations expire after 120 s (`PUBLIC_SEAT_RESERVATION_MS`), and `join_with_reservation` takes a deck from the joiner. A hosted game is created **and started** by the server with the entrants' submitted decks, so no seat is left open to reserve. Instead:
 
 - **The spawn is unchanged.** Both seats are filled at spawn with server-held decks, and each seat keeps its own game player token. `bind` now also records the spawn's entrant → seat map. No secret is copied into the hosting manager.
-- **The claim returns the seat's own credential.** `ClaimHostedSeat { code, player_token }` is a `LobbyClientMessage`. The broker authenticates it (`authorize_player`, so the claimed seat is always the presenter's own) and returns a `HostedSeatClaim` to its adapter. The Full shell resolves the seat (`TournamentHostingManager::seat_for`) and reads the token from the live session, which is the single authority (`HostedSeat::credential`, exact `FullSessionKey` only). It answers `HostedSeatGranted { code, pairing_id, game_code, full_key, player_token, your_player }` to the claimant only. Every refusal is `HostedSeatRefused { code, reason }`. The lobby-worker never hosts games, so it refuses every authenticated claim.
+- **The claim returns the seat's own credential.** `ClaimHostedSeat { code, player_token, request_id }` is a `LobbyClientMessage` with a required `TournamentRequestId`. The broker authenticates it (`authorize_player`, so the claimed seat is always the presenter's own), resolves the entrant's live hosted pairing through the tournament core (`TournamentMeta::live_hosted_pairing`, so a pairing settled by a forfeit or any pairing of a finished event grants nothing), and returns a `HostedSeatClaim` to its adapter. The Full shell resolves the seat in that pairing's binding only (`TournamentHostingManager::seat_for`). After the lobby and hosting guards are released, it re-checks under the session guard that the session is still registered and its Full key is still the active one, then reads the token from the live session, which is the single authority (`HostedSeat::credential`, exact `FullSessionKey` only). It answers `HostedSeatGranted { request_id, code, pairing_id, game_code, full_key, player_token, your_player }` to the claimant only. Every refusal is `HostedSeatRefused { request_id, code, reason }`, and a claim whose fields fail their bounds is answered with that `request_id`'s `TournamentActionRejected`. The lobby-worker never hosts games, so it refuses every authenticated claim.
 - **Attach uses the existing `Reconnect { game_code, player_token, full_key }`.** It already admits a never-connected seat (`ReconnectResult::NotFound`).
+- **A hosted table cannot be abandoned.** Seat zero's credential would otherwise carry host authority, so `AbandonGame` is refused for any game with a hosting binding; the entrant concedes instead. Reconnect, concession and ordinary host abandonment are unchanged.
 
 D2's substance is unchanged: the secret travels only in a point reply, and the Full-game join path stays identity-agnostic.
 
-**D1 as built.** `overlay_hosted_game_codes` runs on every outbound of a broker dispatch (`dispatch_broker_msg`) and fills every `TournamentView`-bearing frame (`TournamentCreated`, `TournamentJoined`, `TournamentUpdate`, `TournamentActionAck`). The hosting lock is taken (lobby → hosting) only when such a frame or a claim is present. Paths that are not dispatches send no hosted code: the expiry sweep forgets its bindings anyway, and spawn and game-over send no view.
+**D1 as built.** `overlay_hosted_game_codes` runs on every outbound of a broker dispatch (`dispatch_broker_msg`) and fills every `TournamentView`-bearing frame (`TournamentCreated`, `TournamentJoined`, `TournamentUpdate`, `TournamentActionAck`), only for pairings the core still treats as live on a hosted table (`TournamentMeta::is_live_hosted`). The hosting lock is taken (lobby → hosting) only when such a frame or a claim is present. Paths that are not dispatches send no hosted code: the expiry sweep forgets its bindings anyway, and spawn and game-over send no view.
 
 **Not in 2c-i.** Frontend UI that calls `claimHostedSeatOver` and attaches (the RPC and types are in place). A `TournamentUpdate` broadcast after a spawn, so subscribers learn the code without polling. Everything in 2c-ii.
