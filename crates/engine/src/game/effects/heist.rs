@@ -220,6 +220,7 @@ pub fn resolve_exile(
             if let Some(obj) = state.objects.get_mut(&obj_id) {
                 obj.casting_permissions
                     .push(CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration: crate::types::ability::Duration::Permanent,
@@ -227,6 +228,7 @@ pub fn resolve_exile(
                         frequency: CastFrequency::Unlimited,
                         source_id: Some(source_id),
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: Some(controller),
                         mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                         card_filter: None,

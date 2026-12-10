@@ -1628,6 +1628,10 @@ pub struct NamedChoiceSource {
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<TriggerSourceContext>,
+    /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
+    /// activation, when this prompt chooses the player who receives the mana.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
 }
 
 impl NamedChoiceSource {
@@ -1639,6 +1643,7 @@ impl NamedChoiceSource {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
             context: Some(context),
+            pending_mana_ability: None,
         }
     }
 
@@ -4364,6 +4369,31 @@ pub(crate) struct CreatedTokenSeatsHandoff {
 /// One execution of a resolving root, distinct for originals and spell copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ReturnResultOccurrenceId(pub u64);
+
+/// CR 608.2c + CR 400.7: Partition of the exact occurrences seen by a choice instruction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceResultBinding {
+    pub chosen: Vec<ObjectIncarnationRef>,
+    pub unchosen: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 608.2c: The value published by an instruction in its resolving occurrence.
+/// Zone-change lists retain their existing wire representation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum InstructionResult {
+    ZoneChanges(Vec<ZoneChangeRecord>),
+    Choice(ChoiceResultBinding),
+}
+
+impl InstructionResult {
+    pub(crate) fn zone_changes(&self) -> Option<&[ZoneChangeRecord]> {
+        match self {
+            Self::ZoneChanges(records) => Some(records),
+            Self::Choice(_) => None,
+        }
+    }
+}
 
 fn default_next_return_result_occurrence_id() -> u64 {
     1
@@ -7283,6 +7313,14 @@ pub struct PendingChooseOneOf {
     pub trigger_context: Option<ResolvingTriggerContext>,
 }
 
+/// CR 608.2c + CR 400.7: Choice producer and pinned population while suspended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingChoiceResult {
+    pub producer: (ReturnResultOccurrenceId, ReturnResultId),
+    pub cohort: Vec<ObjectIncarnationRef>,
+    pub chosen: Vec<ObjectIncarnationRef>,
+}
+
 /// CR 101.4 + CR 608.2c: Per-player zone choices can use player-local pools
 /// or a shared public pool. A single chooser may order the pools they will
 /// select from (CR 101.4c), or a team representative may order teammates’
@@ -7339,6 +7377,8 @@ pub struct PendingPerPlayerZoneChoice {
     /// every zone-backed (`Direct` / `Legacy`) or other source-bound pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracked_pool: Option<TrackedSetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_result: Option<PendingChoiceResult>,
 }
 
 /// CR 401.4 + CR 101.4 + CR 608.2c: Per-owner library-order prompts for one
@@ -16313,6 +16353,14 @@ impl WaitingFor {
                 context: ManaChoiceContext::ManaAbility(pending),
                 ..
             } => visit_pending_mana_ability_events(pending, f),
+            WaitingFor::NamedChoice {
+                source:
+                    Some(NamedChoiceSource {
+                        pending_mana_ability: Some(pending),
+                        ..
+                    }),
+                ..
+            } => visit_pending_mana_ability_events(pending, f),
             WaitingFor::PayCost {
                 resume: CostResume::ManaAbility { mana_ability },
                 ..
@@ -17853,12 +17901,39 @@ pub(crate) struct ManaColorChoiceResume {
     pub context: ManaChoiceContext,
 }
 
+/// The paid activation and the recipient options captured before trigger settlement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManaRecipientChoiceResume {
+    pub pending: PendingManaAbility,
+    pub options: Vec<String>,
+    pub source_context: TriggerSourceContext,
+}
+
+impl ManaRecipientChoiceResume {
+    pub(crate) fn into_prompt(self) -> WaitingFor {
+        let mut source = NamedChoiceSource::from_trigger_source(
+            self.source_context,
+            NamedChoiceSourceBinding::ResolutionContext,
+        );
+        let player = self.pending.player;
+        source.pending_mana_ability = Some(Box::new(self.pending));
+        WaitingFor::NamedChoice {
+            decision_subject_id: None,
+            player,
+            choice_type: ChoiceType::player(),
+            options: self.options,
+            source: Some(source),
+            persist_player: None,
+            free_entry: None,
+        }
+    }
+}
+
 /// CR 605.4a: What resumes once every accepted triggered-mana occurrence in one
 /// completed mana frame has reached a terminal disposition.
 ///
-/// Exactly one of the three shapes a completed frame can own. `Parent` is a
-/// nested child returning to its suspended cursor; `Root` is the completed root
-/// frame's own resume root; `ColorChoice` is the already-built prompt above.
+/// A child returns to its suspended cursor. A root resumes its caller or
+/// restores the choice prompt already built for its own resolution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub(crate) enum ManaTriggerFixedPointResume {
@@ -17876,6 +17951,8 @@ pub(crate) enum ManaTriggerFixedPointResume {
     },
     /// The root frame's already-built `ChooseManaColor` wait.
     ColorChoice(Box<ManaColorChoiceResume>),
+    /// The root frame's already-built choice of mana recipient.
+    RecipientChoice(Box<ManaRecipientChoiceResume>),
 }
 
 /// CR 605.4a: Which existing interaction the current accepted triggered-mana
@@ -18177,6 +18254,15 @@ pub struct CastingVariantChoiceOption {
     /// alternative cost of their own (CR 118.9a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_permission: Option<TopOfLibraryCastLatch>,
+    /// CR 601.2a: the exact object-attached grant elected by this option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_index: Option<CastingPermissionIndex>,
+    /// The granting object's identity, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_source: Option<ObjectId>,
+    /// Engine-provided label for an object-attached grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_permission_source_name: Option<String>,
     /// CR 113.2c + CR 601.2b + CR 118.9a: the keyword instance whose
     /// alternative cost this option pays, for a card with more than one
     /// distinct instance of the same graveyard-cast keyword (Deep Analysis'
@@ -20608,6 +20694,19 @@ pub(crate) fn reads_return_result_id(ability: &ResolvedAbility, result_id: Retur
             .any(|(_, child)| reads_return_result_id(child, result_id))
 }
 
+fn reads_choice_side(
+    ability: &ResolvedAbility,
+    result_id: ReturnResultId,
+    side: super::ability::ChoiceResultSide,
+) -> bool {
+    use super::ability::InstructionResultRead;
+    matches!(&ability.reads_return_result, Some((id, InstructionResultRead::Choice { side: actual }))
+        if *id == result_id && *actual == side)
+        || ability
+            .child_links()
+            .any(|(_, child)| reads_choice_side(child, result_id, side))
+}
+
 pub(crate) fn live_return_result_occurrences(
     state: &GameState,
 ) -> HashSet<ReturnResultOccurrenceId> {
@@ -20654,6 +20753,9 @@ pub(crate) fn live_return_result_occurrences(
                     live.extend(pending_return_result_producer.map(|(id, _)| id));
                 }
             }
+            ResolutionFrame::PerPlayerZoneChoice(frame) => {
+                live.extend(frame.choice_result.as_ref().map(|result| result.producer.0));
+            }
             ResolutionFrame::RepeatFor(_)
             | ResolutionFrame::RepeatUntil(_)
             | ResolutionFrame::RepeatedOptionalPayment(_)
@@ -20665,7 +20767,6 @@ pub(crate) fn live_return_result_occurrences(
             | ResolutionFrame::EachPlayerCopyChosen(_)
             | ResolutionFrame::ChooseOneOf(_)
             | ResolutionFrame::VoteBallot(_)
-            | ResolutionFrame::PerPlayerZoneChoice(_)
             | ResolutionFrame::PerCategoryZoneChoice(_)
             | ResolutionFrame::CoinFlip(_)
             | ResolutionFrame::DieRoll(_)
@@ -21646,11 +21747,13 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
             }
             Ok(())
         };
+    let mut nearest_continuation: Option<&PendingContinuation> = None;
     for frame in state.resolution_stack.iter() {
         match frame {
             ResolutionFrame::OptionalEffect(optional) => validate_optional_frame(optional)?,
             ResolutionFrame::AbilityContinuation(frame) => {
                 let pending = &frame.pending;
+                nearest_continuation = Some(pending);
                 match pending.return_result_occurrence {
                     Some(id) if !frame_exists(id) => {
                         return Err(format!(
@@ -21744,7 +21847,9 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                         );
                     }
                     if pending_return_result_producer.map(|(_, result_id)| result_id)
-                        != ability.declares_return_result
+                        != ability
+                            .declares_return_result
+                            .map(super::ability::InstructionResultDeclaration::id)
                     {
                         return Err(
                             "destroy population result publisher disagrees with its instruction"
@@ -21754,6 +21859,35 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
                     if let Some(key) = pending_return_result_producer {
                         validate_parked_publisher(*key, "destroy population")?;
                     }
+                }
+            }
+            ResolutionFrame::PerPlayerZoneChoice(frame) => {
+                crate::game::effects::choose_from_zone::validate_choice_result_declaration(
+                    &frame.ability,
+                )
+                .map_err(|_| "invalid per-player choice-result producer stamp".to_string())?;
+                match (&frame.ability.declares_return_result, &frame.choice_result) {
+                    (
+                        Some(super::ability::InstructionResultDeclaration::Choice { id }),
+                        Some(result),
+                    ) if *id == result.producer.1 => {
+                        let agrees = nearest_continuation.is_some_and(|pending| {
+                            pending.return_result_occurrence == Some(result.producer.0)
+                                && pending.chain.source_id == frame.ability.source_id
+                                && [
+                                    super::ability::ChoiceResultSide::Chosen,
+                                    super::ability::ChoiceResultSide::Unchosen,
+                                ]
+                                .into_iter()
+                                .all(|side| reads_choice_side(&pending.chain, *id, side))
+                        });
+                        if !agrees {
+                            return Err("choice-result publisher disagrees with its disposition continuation".into());
+                        }
+                        validate_parked_publisher(result.producer, "per-player choice")?;
+                    }
+                    (None, None) => {}
+                    _ => return Err("invalid per-player choice-result producer stamp".into()),
                 }
             }
             ResolutionFrame::RepeatFor(_)
@@ -21767,7 +21901,6 @@ pub(crate) fn validate_return_result_occurrence_coherence(state: &GameState) -> 
             | ResolutionFrame::EachPlayerCopyChosen(_)
             | ResolutionFrame::ChooseOneOf(_)
             | ResolutionFrame::VoteBallot(_)
-            | ResolutionFrame::PerPlayerZoneChoice(_)
             | ResolutionFrame::PerCategoryZoneChoice(_)
             | ResolutionFrame::CoinFlip(_)
             | ResolutionFrame::DieRoll(_)
@@ -25654,6 +25787,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
+        crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -25675,6 +25809,9 @@ impl PersistedGameState {
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
+            crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
+                &mut checkpoint.state,
+            );
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -30670,6 +30807,9 @@ impl WaitingFor {
     /// CR 602.2: the begun mana-ability activation this prompt belongs to.
     pub(crate) fn continued_mana_ability(&self) -> Option<&PendingManaAbility> {
         match self {
+            WaitingFor::NamedChoice { source, .. } => source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref()),
             WaitingFor::ChooseManaColor { context, .. } => match context {
                 ManaChoiceContext::ManaAbility(pending) => Some(pending),
                 ManaChoiceContext::ResolvingEffect(_) => None,
@@ -30776,7 +30916,6 @@ impl WaitingFor {
             | WaitingFor::BetweenGamesChoosePlayDraw { .. }
             | WaitingFor::ChooseStartingPlayer { .. }
             | WaitingFor::ChooseDrawStepOrder { .. }
-            | WaitingFor::NamedChoice { .. }
             | WaitingFor::OpponentGuess { .. }
             | WaitingFor::SpellbookDraft { .. }
             | WaitingFor::DamageSourceChoice { .. }
@@ -34163,7 +34302,7 @@ declare_game_state! {
     /// CR 608.2c: Isolated instruction-result records for every live resolving root.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub return_result_frames:
-        BTreeMap<ReturnResultOccurrenceId, BTreeMap<ReturnResultId, Vec<ZoneChangeRecord>>>,
+        BTreeMap<ReturnResultOccurrenceId, BTreeMap<ReturnResultId, InstructionResult>>,
     /// The synchronous execution context; parked continuations carry their own stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -38048,6 +38187,9 @@ fn visit_mana_trigger_fixed_point_resume_chains<'a>(
         ManaTriggerFixedPointResume::ColorChoice(choice) => {
             visit_mana_choice_context_chains(&choice.context, f)
         }
+        ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+            visit_pending_mana_ability_chains(&choice.pending, f)
+        }
     }
 }
 
@@ -38434,6 +38576,14 @@ fn visit_waiting_for_chains<'a>(
         WaitingFor::ChooseManaColor { context, .. } => {
             visit_mana_choice_context_chains(context, f)?
         }
+        WaitingFor::NamedChoice { source, .. } => {
+            if let Some(pending) = source
+                .as_ref()
+                .and_then(|source| source.pending_mana_ability.as_deref())
+            {
+                visit_pending_mana_ability_chains(pending, f)?;
+            }
+        }
         WaitingFor::DigRestSplitChoice { completion, .. } => {
             // Only the dig-route arm carries a `BatchCompletion` chain; a
             // batch-owned arrangement's completion lives on its staged batch
@@ -38530,7 +38680,6 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::BetweenGamesChoosePlayDraw { .. }
         | WaitingFor::ChooseStartingPlayer { .. }
         | WaitingFor::ChooseDrawStepOrder { .. }
-        | WaitingFor::NamedChoice { .. }
         | WaitingFor::OpponentGuess { .. }
         | WaitingFor::SpellbookDraft { .. }
         | WaitingFor::DamageSourceChoice { .. }
@@ -49909,9 +50058,30 @@ impl GameState {
         for (reference, _) in self.triggered_abilities_added_mana_this_turn.iter() {
             collect_reference(reference, &mut present, &mut grants);
         }
+        self.resolution_stack
+            .for_each_choice_result_pin_mut(|reference| {
+                present
+                    .entry(reference.object_id)
+                    .or_default()
+                    .push(reference.incarnation);
+                carrier_read.insert(*reference);
+            });
         for frame in self.return_result_frames.values_mut() {
-            for records in frame.values_mut() {
-                for record in records.iter_mut() {
+            for result in frame.values_mut() {
+                let records = match result {
+                    InstructionResult::ZoneChanges(records) => records,
+                    InstructionResult::Choice(binding) => {
+                        for reference in binding.chosen.iter().chain(&binding.unchosen) {
+                            present
+                                .entry(reference.object_id)
+                                .or_default()
+                                .push(reference.incarnation);
+                            carrier_read.insert(*reference);
+                        }
+                        continue;
+                    }
+                };
+                for record in records {
                     record_entered_incarnation(record, &mut |object_id, incarnation| {
                         present.entry(object_id).or_default().push(*incarnation);
                         carrier_read.insert(ObjectIncarnationRef::of(object_id, *incarnation));
@@ -50256,9 +50426,23 @@ impl GameState {
             std::mem::take(&mut self.triggered_abilities_added_mana_this_turn),
             &mut |(reference, _)| rank_reference(reference),
         );
+        self.resolution_stack
+            .for_each_choice_result_pin_mut(|reference| {
+                reference.incarnation = canonical(reference.object_id, reference.incarnation);
+            });
         for frame in self.return_result_frames.values_mut() {
-            for records in frame.values_mut() {
-                for record in records.iter_mut() {
+            for result in frame.values_mut() {
+                let records = match result {
+                    InstructionResult::ZoneChanges(records) => records,
+                    InstructionResult::Choice(binding) => {
+                        for reference in binding.chosen.iter_mut().chain(&mut binding.unchosen) {
+                            reference.incarnation =
+                                canonical(reference.object_id, reference.incarnation);
+                        }
+                        continue;
+                    }
+                };
+                for record in records {
                     record_entered_incarnation(record, &mut |object_id, incarnation| {
                         *incarnation = canonical(object_id, *incarnation);
                     });
@@ -51225,6 +51409,9 @@ impl GameState {
                     }
                     ManaChoiceContext::ResolvingEffect(..) => {}
                 },
+                ManaTriggerFixedPointResume::RecipientChoice(choice) => {
+                    visit_pending_mana_ability_events(&mut choice.pending, f);
+                }
             }
         }
         // CR 608.2c + CR 608.2h: a staged resolution payment's captured trigger
@@ -67527,7 +67714,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let record = zone_change_record_naming(&state, x, named);
                 state.return_result_frames.insert(
                     ReturnResultOccurrenceId(1),
-                    BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                    BTreeMap::from([(
+                        ReturnResultId(1),
+                        InstructionResult::ZoneChanges(vec![record]),
+                    )]),
                 );
             }
             CarrierKind::FrameGrantedEntry => {
@@ -67540,7 +67730,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 )];
                 state.return_result_frames.insert(
                     ReturnResultOccurrenceId(1),
-                    BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                    BTreeMap::from([(
+                        ReturnResultId(1),
+                        InstructionResult::ZoneChanges(vec![record]),
+                    )]),
                 );
             }
             CarrierKind::DamageDealt => {
@@ -68571,7 +68764,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             record.combat_status.attack_target_identity = Some(ObjectIncarnationRef::of(x, target));
             state.return_result_frames.insert(
                 ReturnResultOccurrenceId(1),
-                BTreeMap::from([(ReturnResultId(1), vec![record])]),
+                BTreeMap::from([(
+                    ReturnResultId(1),
+                    InstructionResult::ZoneChanges(vec![record]),
+                )]),
             );
             state
         };
@@ -68677,7 +68873,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         let printed = |printed_index: usize| {
             let mut state = early.clone();
             for records in state.return_result_frames.values_mut() {
-                for record in records.values_mut().flatten() {
+                for record in records.values_mut().flat_map(|result| match result {
+                    InstructionResult::ZoneChanges(records) => records.as_mut_slice(),
+                    InstructionResult::Choice(_) => &mut [],
+                }) {
                     record.trigger_definitions = vec![TriggerEntry::new(
                         TriggerDefinitionOccurrenceRef::Printed {
                             base_set: TriggerBaseSetInstanceRef::INITIAL,
@@ -68692,7 +68891,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(!normalized_equal(&printed(0), &printed(1)));
         let mut empty = early.clone();
         for records in empty.return_result_frames.values_mut() {
-            for record in records.values_mut().flatten() {
+            for record in records.values_mut().flat_map(|result| match result {
+                InstructionResult::ZoneChanges(records) => records.as_mut_slice(),
+                InstructionResult::Choice(_) => &mut [],
+            }) {
                 record.trigger_definitions.clear();
             }
         }
@@ -74913,6 +75115,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             additional_cost: None,
             authority: None,
             library_permission: None,
+            casting_permission_index: None,
+            casting_permission_source: None,
+            casting_permission_source_name: None,
             alternative_cost_keyword: Some(keyword.clone()),
         };
         let mut json = serde_json::to_value(&option).expect("serialize option");
@@ -74949,6 +75154,49 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             .remove("alternative_cost_keyword");
         let legacy: PendingCast = serde_json::from_value(json).expect("deserialize legacy pending");
         assert_eq!(legacy.alternative_cost_keyword, None);
+    }
+
+    #[test]
+    fn play_grant_attribution_and_graveyard_replacement_survive_save_serde() {
+        use crate::types::ability::{CastingPermission, SpellStackToGraveyardReplacement};
+
+        let mut state = GameState::new_two_player(42);
+        let card = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Flame Jab".to_string(),
+            Zone::Graveyard,
+        );
+        let mut grant: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("decode a play grant with default metadata");
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            source_name,
+            ..
+        } = &mut grant
+        else {
+            panic!("expected a PlayFromExile grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Exile);
+        *source_name = Some("Mission Briefing".to_string());
+        state
+            .objects
+            .get_mut(&card)
+            .unwrap()
+            .casting_permissions
+            .push(grant.clone());
+
+        let save = serde_json::to_vec(&PersistedGameState::capture(state)).expect("serialize save");
+        let restored: PersistedGameState = serde_json::from_slice(&save).expect("deserialize save");
+        assert_eq!(
+            restored.into_game_state_unchecked().objects[&card].casting_permissions,
+            [grant]
+        );
     }
 
     #[test]
@@ -80961,6 +81209,7 @@ mod restored_exact_attack_authority_tests {
                     current: None,
                     nominee: None,
                     tracked_pool: None,
+                    choice_result: None,
                 }),
                 3 => ResolutionFrame::PerCategoryZoneChoice(PerCategoryZoneChoiceFrame {
                     pending: PendingPerCategoryZoneChoice {

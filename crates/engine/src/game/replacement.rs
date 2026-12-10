@@ -2159,6 +2159,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 | TargetFilter::ChosenCard
                 | TargetFilter::TrackedSet { .. }
                 | TargetFilter::TrackedSetFiltered { .. }
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 | TargetFilter::ExiledBySource
                 | TargetFilter::ExiledCardByIndex { .. }
@@ -8150,11 +8151,13 @@ fn bind_search_found_definition(
                         granted_to,
                         frequency,
                         source_id: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission,
                         card_filter: None,
                         single_use_group: None,
                         single_use: false,
+                        graveyard_replacement: None,
                         cast_cost_modifier: None,
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
