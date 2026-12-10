@@ -463,6 +463,7 @@ mod issue_10431_resumed_batch_terminal_completion;
 mod issue_10763_pump_target_prompt_restore;
 mod issue_1092_chthonian_nightmare;
 mod issue_11040_darksteel_colossus_mill;
+mod issue_11046_trigger_order_each_batch;
 mod issue_11132_where_x_pt_adjustment;
 mod issue_11133_where_x_pt_clamp;
 mod issue_1120_warden_of_the_grove;
