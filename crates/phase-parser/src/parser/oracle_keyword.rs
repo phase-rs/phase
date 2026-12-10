@@ -61,7 +61,7 @@ fn protection_prefix(i: &str) -> nom::IResult<&str, &'static str, OracleError<'_
     .parse(i)
 }
 
-pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
+pub fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
     // Fast path: skip allocation when no expansion is needed
     if !parts.iter().any(|p| {
         let l = p.to_ascii_lowercase();
@@ -109,6 +109,19 @@ pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>
                 // CR 702.16g: ", and from Zombies" or ", from Werewolves" —
                 // an explicit "from"-prefixed continuation of the prior prefix.
                 push_quality_entry(&mut expanded, pfx, rest);
+            } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("and ").parse(lower.as_str())
+            {
+                if is_bare_protection_quality(rest) {
+                    // CR 702.11d + CR 702.16i: final Oxford-comma list member
+                    // (", and enchantments" on Nevinyrral, Urborg Tyrant)
+                    // continues the prior prefix as a separate ability and
+                    // closes the list.
+                    push_quality_entry(&mut expanded, pfx, rest);
+                    active_prefix = None;
+                } else {
+                    active_prefix = None;
+                    expanded.push(Cow::Borrowed(part));
+                }
             } else if is_bare_protection_quality(&lower) {
                 // CR 702.16i: bare comma-list member — a simple subtype/color/
                 // quality noun phrase that continues the shorthand list
@@ -5038,6 +5051,33 @@ mod tests {
         assert!(
             !swallowed,
             "restriction must not be swallowed as a hexproof quality, got {entries:?}"
+        );
+    }
+
+    /// CR 702.11d: Nevinyrral, Urborg Tyrant — Oxford-comma `Hexproof from A, B, and C`
+    /// expands the final `"and <quality>"` member into its own `hexproof from` entry
+    /// while closing the list; a non-quality trailing `"and <clause>"` resets instead.
+    #[test]
+    fn expand_protection_oxford_comma_hexproof_list() {
+        let expanded =
+            expand_protection_parts(&["Hexproof from artifacts", "creatures", "and enchantments"]);
+        let entries: Vec<&str> = expanded.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                "hexproof from artifacts",
+                "hexproof from creatures",
+                "hexproof from enchantments",
+            ],
+            "Oxford-comma hexproof list must expand all three card types"
+        );
+
+        let reset = expand_protection_parts(&["hexproof from artifacts", "and haste"]);
+        let reset_entries: Vec<&str> = reset.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            reset_entries,
+            vec!["hexproof from artifacts", "and haste"],
+            "trailing keyword after `and ` must reset rather than expand as a quality"
         );
     }
 

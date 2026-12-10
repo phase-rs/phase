@@ -6,7 +6,9 @@ use crate::parser::oracle::{
     compute_deck_copy_limit_from_text, compute_no_maximum_deck_size_from_text,
     compute_pregame_color_choice_from_text, oracle_text_allows_commander, parse_oracle_text,
 };
-use crate::parser::oracle_keyword::{keyword_display_name, parse_granted_keyword_fragment};
+use crate::parser::oracle_keyword::{
+    expand_protection_parts, keyword_display_name, parse_granted_keyword_fragment,
+};
 use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, BracketMode};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
@@ -8412,17 +8414,22 @@ fn oracle_corroborated_keywords(raw_oracle_text: &str) -> Vec<Keyword> {
     let mut keywords = Vec::new();
     for line in raw_oracle_text.lines() {
         let without_reminder = strip_reminder_text(line);
-        let parts: Vec<&str> = without_reminder
+        let raw_parts: Vec<&str> = without_reminder
             .split([',', ';'])
             .map(str::trim)
             .filter(|part| !part.is_empty())
             .collect();
-        if parts.is_empty() {
+        if raw_parts.is_empty() {
             continue;
         }
+        // CR 702.11d + CR 702.16: expand compound protection/hexproof lists
+        // ("Hexproof from artifacts, creatures, and enchantments", "protection
+        // from black and from red") through the same grammar authority the
+        // keyword-list parser uses.
+        let parts = expand_protection_parts(&raw_parts);
         let mut line_keywords = Vec::new();
         let mut all_keywords = true;
-        for part in parts {
+        for part in &parts {
             match parse_granted_keyword_fragment(&part.to_ascii_lowercase()) {
                 Some(keyword) if !matches!(keyword, Keyword::Unknown(_)) => {
                     line_keywords.push(keyword)
@@ -12301,97 +12308,148 @@ mod cycling_synthesis_tests {
         );
     }
 
-    /// CR 702.1: MTGJSON emits bare evergreen keywords that appear only in
-    /// token-creation prose (Blink's "with first strike, vigilance", Hungry for
-    /// More's "with trample, lifelink, and haste"). None of those are standalone
-    /// keyword lines on the card itself and must be dropped while keeping real
-    /// non-evergreen keywords and parsed abilities/triggers intact.
+    /// CR 702.1 + CR 113.2c: MTGJSON emits bare evergreen keywords that appear
+    /// only in token-creation prose (Blink's "with first strike, vigilance",
+    /// Hungry for More's "with trample, lifelink, and haste"). Drop the bogus
+    /// intrinsic keyword while preserving the card's real keywords and the
+    /// created token's granted keywords.
     #[test]
     fn synthesis_drops_uncorroborated_evergreen_from_token_prose() {
+        use crate::types::keywords::FlashbackCost;
+
         // Verbatim MTGJSON Oracle text + keywords for Blink (WHO).
-        let mut blink_like = counter_phrase_card(
-            "Token Saga Test",
+        let mut blink = counter_phrase_card(
+            "Blink",
             "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, III — Choose target creature. Its owner shuffles it into their library, then investigates. (They create a Clue token.)\nII, IV — Create a 2/2 black Alien Angel artifact creature token with first strike, vigilance, and \"Whenever an opponent casts a creature spell, this token isn't a creature until end of turn.\"",
             &["Investigate", "Vigilance"],
         );
-        blink_like.types = vec!["Enchantment".to_string()];
-        blink_like.subtypes = vec!["Saga".to_string()];
-        let blink_face = build_oracle_face(&blink_like, None);
+        blink.types = vec!["Enchantment".to_string()];
+        blink.subtypes = vec!["Saga".to_string()];
+        let blink_face = build_oracle_face(&blink, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             !blink_face.keywords.contains(&Keyword::Vigilance),
-            "token-prose Vigilance must be dropped, got {:?}",
+            "token-prose Vigilance must be dropped from Blink, got {:?}",
             blink_face.keywords
         );
+        let blink_token_keywords = blink_face
+            .triggers
+            .iter()
+            .find_map(|t| match t.execute.as_deref().map(|a| &*a.effect) {
+                Some(Effect::Token { keywords, .. }) => Some(keywords),
+                _ => None,
+            })
+            .expect("Blink's chapter II/IV trigger must still create an Alien Angel token");
         assert!(
-            !blink_face.triggers.is_empty(),
-            "Blink's Saga chapter triggers must still parse"
+            blink_token_keywords.contains(&Keyword::FirstStrike)
+                && blink_token_keywords.contains(&Keyword::Vigilance),
+            "Blink's token must keep FirstStrike and Vigilance, got {blink_token_keywords:?}"
         );
 
         // Verbatim MTGJSON Oracle text + keywords for Hungry for More (MID).
-        let mut sorcery_like = counter_phrase_card(
-            "Token Sorcery Test",
+        let mut hungry_for_more = counter_phrase_card(
+            "Hungry for More",
             "Create a 3/1 black and red Vampire creature token with trample, lifelink, and haste. Sacrifice it at the beginning of the next end step.\nFlashback {1}{B}{R} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
             &["Flashback", "Lifelink"],
         );
-        sorcery_like.types = vec!["Sorcery".to_string()];
-        let sorcery_face = build_oracle_face(&sorcery_like, None);
+        hungry_for_more.types = vec!["Sorcery".to_string()];
+        let sorcery_face = build_oracle_face(&hungry_for_more, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             !sorcery_face.keywords.contains(&Keyword::Lifelink),
-            "token-prose Lifelink must be dropped, got {:?}",
+            "token-prose Lifelink must be dropped from Hungry for More, got {:?}",
             sorcery_face.keywords
         );
+        let expected_flashback = Keyword::Flashback(FlashbackCost::Mana(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+        }));
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
-            sorcery_face
-                .keywords
-                .iter()
-                .any(|k| matches!(k, Keyword::Flashback(_))),
-            "Flashback must be preserved, got {:?}",
+            sorcery_face.keywords.contains(&expected_flashback),
+            "Hungry for More must keep Flashback {{1}}{{B}}{{R}}, got {:?}",
             sorcery_face.keywords
         );
+        let vampire_token_keywords = sorcery_face
+            .abilities
+            .iter()
+            .find_map(|a| match &*a.effect {
+                Effect::Token { keywords, .. } => Some(keywords),
+                _ => None,
+            })
+            .expect("Hungry for More must still parse its Vampire token effect");
+        for expected in [Keyword::Trample, Keyword::Lifelink, Keyword::Haste] {
+            assert!(
+                vampire_token_keywords.contains(&expected),
+                "Hungry for More's token must keep {expected:?}, got {vampire_token_keywords:?}"
+            );
+        }
     }
 
-    /// CR 702.1: MTGJSON emits bare evergreen keywords from Aura grants (Asha's
-    /// Favor), lord grants (Commander Mustard, Zur, Eternal Schemer), and
-    /// ability-list scans (Odric, Blood-Cursed, Mwonvuli Beast Tracker). Keep
-    /// only keywords corroborated by a standalone Oracle keyword line.
+    /// CR 702.1 + CR 113.2c: MTGJSON emits bare evergreen keywords from Aura
+    /// grants (Asha's Favor), lord grants (Commander Mustard), and ability-list
+    /// scans (Odric, Blood-Cursed). Drop the uncorroborated intrinsic copies
+    /// while preserving corroborated keywords and the printed static grants.
     #[test]
     fn synthesis_drops_uncorroborated_evergreen_from_grants_and_ability_lists() {
         // Verbatim MTGJSON Oracle text + keywords for Commander Mustard (MKM).
-        let lord_like = counter_phrase_card(
-            "Lord Grant Test",
+        let commander_mustard = counter_phrase_card(
+            "Commander Mustard",
             "Vigilance\nOther Soldiers you control have vigilance, trample, and haste.\n{2}{R}{W}: Until end of turn, Soldiers you control gain \"Whenever this creature attacks, it deals 1 damage to defending player.\"",
             &["Trample", "Vigilance"],
         );
-        let lord_face = build_oracle_face(&lord_like, None);
+        let lord_face = build_oracle_face(&commander_mustard, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             lord_face.keywords.contains(&Keyword::Vigilance),
-            "corroborated Vigilance must stay, got {:?}",
+            "corroborated Vigilance must stay on Commander Mustard, got {:?}",
             lord_face.keywords
         );
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             !lord_face.keywords.contains(&Keyword::Trample),
-            "grant-only Trample must be dropped, got {:?}",
+            "grant-only Trample must be dropped from Commander Mustard, got {:?}",
             lord_face.keywords
         );
+        let lord_static = lord_face
+            .static_abilities
+            .iter()
+            .find(|s| {
+                matches!(
+                    &s.affected,
+                    Some(TargetFilter::Typed(tf))
+                        if tf.controller == Some(ControllerRef::You)
+                            && tf
+                                .type_filters
+                                .contains(&TypeFilter::Subtype("Soldier".to_string()))
+                            && tf.properties.contains(&FilterProp::Another)
+                )
+            })
+            .expect("Commander Mustard's static grant to other Soldiers you control must remain");
+        for granted in [Keyword::Vigilance, Keyword::Trample, Keyword::Haste] {
+            assert!(
+                lord_static.modifications.iter().any(|m| matches!(
+                    m,
+                    ContinuousModification::AddKeyword { keyword } if keyword == &granted
+                )),
+                "Commander Mustard's lord grant must keep {granted:?}, got {:?}",
+                lord_static.modifications
+            );
+        }
 
         // Verbatim MTGJSON Oracle text + keywords for Asha's Favor (CON).
-        let mut aura_like = counter_phrase_card(
-            "Aura Grant Test",
+        let mut ashas_favor = counter_phrase_card(
+            "Asha's Favor",
             "Enchant creature\nEnchanted creature has flying, first strike, and vigilance.",
             &["Enchant", "First strike"],
         );
-        aura_like.types = vec!["Enchantment".to_string()];
-        aura_like.subtypes = vec!["Aura".to_string()];
-        let aura_face = build_oracle_face(&aura_like, None);
+        ashas_favor.types = vec!["Enchantment".to_string()];
+        ashas_favor.subtypes = vec!["Aura".to_string()];
+        let aura_face = build_oracle_face(&ashas_favor, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             !aura_face.keywords.contains(&Keyword::FirstStrike),
-            "Aura-grant FirstStrike must be dropped, got {:?}",
+            "Aura-grant FirstStrike must be dropped from Asha's Favor, got {:?}",
             aura_face.keywords
         );
         assert!(
@@ -12400,13 +12458,34 @@ mod cycling_synthesis_tests {
                 .keywords
                 .iter()
                 .any(|k| matches!(k, Keyword::Enchant(_))),
-            "Aura's Enchant keyword must be preserved, got {:?}",
+            "Asha's Favor's Enchant keyword must be preserved, got {:?}",
             aura_face.keywords
         );
+        let aura_static = aura_face
+            .static_abilities
+            .iter()
+            .find(|s| {
+                matches!(
+                    &s.affected,
+                    Some(TargetFilter::Typed(tf))
+                        if tf.properties.contains(&FilterProp::EnchantedBy)
+                )
+            })
+            .expect("Asha's Favor's enchanted-creature grant static must remain");
+        for granted in [Keyword::Flying, Keyword::FirstStrike, Keyword::Vigilance] {
+            assert!(
+                aura_static.modifications.iter().any(|m| matches!(
+                    m,
+                    ContinuousModification::AddKeyword { keyword } if keyword == &granted
+                )),
+                "Asha's Favor's Aura grant must keep {granted:?}, got {:?}",
+                aura_static.modifications
+            );
+        }
 
         // Verbatim MTGJSON Oracle text + keywords for Odric, Blood-Cursed (VOW).
-        let odric_like = counter_phrase_card(
-            "Ability List Test",
+        let odric = counter_phrase_card(
+            "Odric, Blood-Cursed",
             "When Odric enters, create X Blood tokens, where X is the number of abilities from among flying, first strike, double strike, deathtouch, haste, hexproof, indestructible, lifelink, menace, reach, trample, and vigilance found among creatures you control. (Count each ability only once.)",
             &[
                 "Deathtouch",
@@ -12421,11 +12500,11 @@ mod cycling_synthesis_tests {
                 "Trample",
             ],
         );
-        let odric_face = build_oracle_face(&odric_like, None);
+        let odric_face = build_oracle_face(&odric, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
             odric_face.keywords.is_empty(),
-            "ability-list evergreen keywords must all be dropped, got {:?}",
+            "ability-list evergreen keywords must all be dropped from Odric, got {:?}",
             odric_face.keywords
         );
         assert!(
@@ -12436,29 +12515,31 @@ mod cycling_synthesis_tests {
 
     /// Negative control: semicolon-separated keyword lines (Giant Solifuge) and
     /// mixed keyword lines with Protection or Ward (Akroma, Angel of Wrath /
-    /// Dazzling Flameweaver) must keep all real bare evergreen keywords and
-    /// their paired parameterized keywords.
+    /// Raffine, Scheming Seer) must keep all real bare evergreen keywords and
+    /// their exact typed parameterized keywords (CR 702.21a).
     #[test]
     fn synthesis_keeps_semicolon_and_mixed_line_corroborated_evergreen_keywords() {
+        use crate::types::keywords::WardCost;
+
         // Verbatim MTGJSON Oracle text + keywords for Giant Solifuge (GPT).
-        let semi_like = counter_phrase_card(
-            "Semicolon Keyword Test",
+        let giant_solifuge = counter_phrase_card(
+            "Giant Solifuge",
             "({R/G} can be paid with either {R} or {G}.)\nTrample; haste; shroud (This creature can't be the target of spells or abilities.)",
             &["Haste", "Shroud", "Trample"],
         );
-        let semi_face = build_oracle_face(&semi_like, None);
+        let semi_face = build_oracle_face(&giant_solifuge, None);
         for expected in [Keyword::Trample, Keyword::Haste, Keyword::Shroud] {
             assert!(
                 // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
                 semi_face.keywords.contains(&expected),
-                "semicolon-separated {expected:?} must survive, got {:?}",
+                "semicolon-separated {expected:?} must survive on Giant Solifuge, got {:?}",
                 semi_face.keywords
             );
         }
 
         // Verbatim MTGJSON Oracle text + keywords for Akroma, Angel of Wrath (LGN).
-        let mixed_like = counter_phrase_card(
-            "Mixed Keyword Line Test",
+        let akroma = counter_phrase_card(
+            "Akroma, Angel of Wrath",
             "Flying, first strike, vigilance, trample, haste, protection from black and from red",
             &[
                 "First strike",
@@ -12469,7 +12550,7 @@ mod cycling_synthesis_tests {
                 "Vigilance",
             ],
         );
-        let mixed_face = build_oracle_face(&mixed_like, None);
+        let mixed_face = build_oracle_face(&akroma, None);
         for expected in [
             Keyword::Flying,
             Keyword::FirstStrike,
@@ -12480,7 +12561,7 @@ mod cycling_synthesis_tests {
             assert!(
                 // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
                 mixed_face.keywords.contains(&expected),
-                "mixed keyword line {expected:?} must survive, got {:?}",
+                "mixed keyword line {expected:?} must survive on Akroma, got {:?}",
                 mixed_face.keywords
             );
         }
@@ -12490,31 +12571,188 @@ mod cycling_synthesis_tests {
                 .keywords
                 .iter()
                 .any(|k| matches!(k, Keyword::Protection(_))),
-            "Protection must be preserved alongside bare evergreen keywords, got {:?}",
+            "Protection must be preserved alongside bare evergreen keywords on Akroma, got {:?}",
             mixed_face.keywords
         );
 
-        // Verbatim MTGJSON Oracle text + keywords for Dazzling Flameweaver (YBLB).
-        let ward_like = counter_phrase_card(
-            "Ward Mixed Line Test",
-            "Menace, Ward—Pay 3 life.\nWhenever one or more creatures you control deal combat damage to a player, conjure a random card from Dazzling Flameweaver's spellbook into exile. You may play that card until the end of your next turn.",
-            &["Conjure", "Menace", "Ward"],
+        // Verbatim MTGJSON Oracle text + keywords for Raffine, Scheming Seer (SNC).
+        let raffine = counter_phrase_card(
+            "Raffine, Scheming Seer",
+            "Flying, ward {1}\nWhenever you attack, target attacking creature connives X, where X is the number of attacking creatures. (Draw X cards, then discard X cards. Put a +1/+1 counter on that creature for each nonland card discarded this way.)",
+            &["Connive", "Flying", "Ward"],
         );
-        let ward_face = build_oracle_face(&ward_like, None);
+        let ward_face = build_oracle_face(&raffine, None);
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
-            ward_face.keywords.contains(&Keyword::Menace),
-            "Menace beside Ward—Pay 3 life. must survive, got {:?}",
+            ward_face.keywords.contains(&Keyword::Flying),
+            "Flying beside ward {{1}} must survive on Raffine, got {:?}",
             ward_face.keywords
         );
+        let expected_ward = Keyword::Ward(WardCost::Mana(ManaCost::Cost {
+            generic: 1,
+            shards: vec![],
+        }));
         assert!(
             // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
-            ward_face
-                .keywords
-                .iter()
-                .any(|k| matches!(k, Keyword::Ward(_))),
-            "Ward must be preserved alongside Menace, got {:?}",
+            ward_face.keywords.contains(&expected_ward),
+            "Raffine must keep exact Ward {{1}} cost, got {:?}",
             ward_face.keywords
+        );
+    }
+
+    /// CR 702.11d: Nevinyrral, Urborg Tyrant ("Hexproof from artifacts,
+    /// creatures, and enchantments") must lower all three qualified
+    /// `HexproofFrom` abilities while dropping MTGJSON's bogus bare `Hexproof`.
+    /// Proven end to end across two players: an opposing creature's ETB ability
+    /// (Ravenous Chupacabra) cannot target Nevinyrral, while an opposing instant
+    /// (Lightning Bolt) can.
+    #[test]
+    fn synthesis_nevinyrral_lowers_hexproof_from_and_blocks_creature_ability_not_instant() {
+        use crate::game::layers::evaluate_layers;
+        use crate::game::printed_cards::apply_card_face_to_object;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::keywords::HexproofFilter;
+        use crate::types::phase::Phase;
+
+        let mut nev_card = counter_phrase_card(
+            "Nevinyrral, Urborg Tyrant",
+            "Hexproof from artifacts, creatures, and enchantments\nWhen Nevinyrral enters, create a tapped 2/2 black Zombie creature token for each creature that died this turn.\nWhen Nevinyrral dies, you may pay {1}. When you do, destroy all artifacts, creatures, and enchantments.",
+            &["Hexproof", "Hexproof from"],
+        );
+        nev_card.power = Some("3".to_string());
+        nev_card.toughness = Some("6".to_string());
+        let nev_face = build_oracle_face(&nev_card, None);
+
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !nev_face.keywords.contains(&Keyword::Hexproof),
+            "Nevinyrral must not carry bare Hexproof, got {:?}",
+            nev_face.keywords
+        );
+        for quality in ["artifacts", "creatures", "enchantments"] {
+            let expected = Keyword::HexproofFrom(HexproofFilter::CardType(quality.to_string()));
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                nev_face.keywords.contains(&expected),
+                "Nevinyrral must carry {expected:?}, got {:?}",
+                nev_face.keywords
+            );
+        }
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let nev_id = scenario
+            .add_creature(P1, "Nevinyrral, Urborg Tyrant", 3, 6)
+            .id();
+        // Two unprotected opposing creatures so Ravenous Chupacabra's mandatory
+        // ETB trigger always prompts `TriggerTargetSelection` (rather than
+        // auto-selecting a sole legal target).
+        let bear_a = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let bear_b = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+        let chupacabra_id = scenario
+            .add_creature_to_hand_from_oracle(
+                P0,
+                "Ravenous Chupacabra",
+                2,
+                2,
+                "When this creature enters, destroy target creature an opponent controls.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let bolt_id = scenario.add_bolt_to_hand(P0);
+
+        let mut runner = scenario.build();
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&nev_id)
+                .expect("Nevinyrral exists on battlefield"),
+            &nev_face,
+        );
+        evaluate_layers(runner.state_mut());
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&bolt_id)
+            .expect("Lightning Bolt exists in hand")
+            .mana_cost = ManaCost::zero();
+
+        // Cast Ravenous Chupacabra via public actions so we pause at its ETB
+        // `TriggerTargetSelection` prompt (rather than auto-picking).
+        let chupacabra_card_id = runner.state().objects[&chupacabra_id].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: chupacabra_id,
+                card_id: chupacabra_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("casting Ravenous Chupacabra must succeed");
+
+        let mut saw_trigger_target = false;
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::TriggerTargetSelection {
+                    target_slots,
+                    selection,
+                    ..
+                } => {
+                    let legal = &target_slots[selection.current_slot].legal_targets;
+                    assert!(
+                        legal.contains(&TargetRef::Object(bear_a))
+                            && legal.contains(&TargetRef::Object(bear_b)),
+                        "reach-guard: unprotected opposing creatures must be legal targets, got {legal:?}"
+                    );
+                    assert!(
+                        !legal.contains(&TargetRef::Object(nev_id)),
+                        "CR 702.11d: creature-sourced ETB trigger must not target Nevinyrral, got {legal:?}"
+                    );
+                    saw_trigger_target = true;
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(bear_a)),
+                        })
+                        .expect("targeting Grizzly Bears must succeed");
+                }
+                WaitingFor::Priority { .. }
+                    if runner.state().stack.is_empty() && saw_trigger_target =>
+                {
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("passing priority must succeed");
+                }
+                other => {
+                    panic!("unexpected prompt while resolving Ravenous Chupacabra ETB: {other:?}")
+                }
+            }
+        }
+        assert!(
+            saw_trigger_target,
+            "Ravenous Chupacabra ETB must prompt TriggerTargetSelection"
+        );
+        assert!(
+            !runner.state().battlefield.contains(&bear_a),
+            "reach-guard: Grizzly Bears must have been destroyed by Chupacabra"
+        );
+        assert!(
+            runner.state().battlefield.contains(&nev_id),
+            "CR 702.11d: Nevinyrral must survive on the battlefield"
+        );
+
+        // Now cast an opposing instant (Lightning Bolt) targeting Nevinyrral:
+        // Hexproof from artifacts/creatures/enchantments does NOT block instants.
+        runner.cast(bolt_id).target_object(nev_id).resolve();
+        assert_eq!(
+            runner.state().objects[&nev_id].damage_marked,
+            3,
+            "CR 702.11d: opposing instant must legally target and damage Nevinyrral"
         );
     }
 }
