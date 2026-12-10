@@ -15,8 +15,7 @@ import { getPlayerId } from "../hooks/usePlayerId";
 import { audioManager } from "../audio/AudioManager";
 import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
-import { flashCompletedScry, flashInGameRolls } from "./diceContest";
-import { flashUnActionEvents } from "./unActions";
+import { presentBatchOnce } from "./batchPresentation";
 import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
@@ -1010,11 +1009,10 @@ async function runAction(
   // 5b. Surface in-game dice/coin rolls out-of-band (DiceRollOverlay), the same
   // way the turn banner bypasses the animation queue. These events are marked
   // NON_VISUAL so normalizeEvents skips them below.
-  if (!skipPresentation) {
-    flashInGameRolls(events);
-    flashCompletedScry(events);
-    flashUnActionEvents(events);
-  }
+  // The same presentation runs when the store commits a delivered receipt
+  // (a modal's answer, a publication this dispatch did not make), once per batch.
+  // A stale correlated reply carries an older board's events, so it shows none.
+  if (!result.stale) presentBatchOnce(receipt ?? events, events);
 
   // 6. Normalize events into animation steps
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
@@ -1544,6 +1542,9 @@ export async function dispatchInteraction(
       logEntries: result.log_entries ?? [],
       extraState: { restoredStackAutomation: null },
     });
+    // The same presentation as the action route's non-local commit: a reply
+    // that settles this submission reaches no remote-update listener.
+    if (committed && !result.stale) presentBatchOnce(result.events, result.events);
     return { status: committed ? "applied" : "stale" };
   } catch (err) {
     if (isEnginePanic(err)) {
@@ -1639,11 +1640,7 @@ async function processRemoteUpdateInner(
   }
 
   // A catch-up or stale batch queues no per-event notices; history is retained.
-  if (!skipAnimation) {
-    flashInGameRolls(events);
-    flashCompletedScry(events);
-    flashUnActionEvents(events);
-  }
+  if (!skipAnimation) presentBatchOnce(events, events);
 
   // 3. Normalize events into animation steps
   const pacingMultipliers = usePreferencesStore.getState().pacingMultipliers;
@@ -1672,6 +1669,7 @@ async function processRemoteUpdateInner(
   if (!isCurrentDispatchGeneration(generation) || isEngineRecovering(useGameStore.getState())) return;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     events,
+    presentEvents: !skipAnimation,
     logEntries,
     extraState: { restoredStackAutomation: null },
   });

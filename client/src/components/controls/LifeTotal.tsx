@@ -1,29 +1,32 @@
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { lifeChangeImpactDelayMs } from "../../animation/types.ts";
+import { lifePopOwnsStep } from "../../animation/lifePop.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
+import type { StepEffect } from "../../animation/types.ts";
 import {
   formatLifeReadout,
   lifeReadoutTitle,
   lifeTierClass,
-  useDisplayedLife,
 } from "../../hooks/useDisplayedLife.ts";
-import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
+import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { damageCauseState } from "../animation/cardVfx/cardVfxSpecs.ts";
 import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 interface LifeTotalProps {
   playerId: number;
   size?: "sm" | "default" | "lg";
   hideLabel?: boolean;
+  /** This readout is the seat's HUD readout, which pops each change amount. A
+   *  second copy elsewhere (a correction panel) must not. */
+  pop?: boolean;
 }
 
-export function LifeTotal({ playerId, size = "default", hideLabel = false }: LifeTotalProps) {
+export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: popsAmount = false }: LifeTotalProps) {
   const { t } = useTranslation("game");
-  const readout = useDisplayedLife(playerId);
+  const { readout, model } = useLifeBarModel(playerId);
   const life = formatLifeReadout(readout);
   // Engine-derived: this seat has no life total (the Horde). Never inferred from
   // format/archenemy on the client — the engine publishes the fact.
@@ -39,10 +42,12 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   );
   const activeStep = useAnimationStore((s) => s.activeStep);
   const [flashColor, setFlashColor] = useState<"red" | "green" | null>(null);
-  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const pace = usePresentationPace();
-  const impactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Mock-up `.pop`: the engine's change amount floats up from the number.
+  // Display only: it is the event's own amount, never a second life total.
+  const [pop, setPop] = useState<{ amount: number; key: number } | null>(null);
+  const reducedMotion = useReducedMotion();
+  const flashTimerRef = useRef<number | undefined>(undefined);
+  const lastFlashedEffectRef = useRef<StepEffect | null>(null);
 
   // Engine-supplied totals are the sole authority for the displayed number —
   // the committed snapshot, or, while its animation is still playing, the
@@ -53,38 +58,39 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   // the flash when activeStep advances to the next step.
   useEffect(() => {
     if (!activeStep) return;
-    for (const effect of activeStep.effects) {
-      if (effect.event.type !== "LifeChanged") continue;
+    const mine = activeStep.effects.filter(
+      (candidate) => candidate.event.type === "LifeChanged" && candidate.event.data.player_id === playerId,
+    );
+    // The engine also reports a zero-valued LifeChanged (CR 119.9: gaining 0
+    // life is no life-gain event); it must not stand in for a real change in
+    // the same step.
+    const effect = mine.find((candidate) => candidate.event.type === "LifeChanged" && candidate.event.data.amount !== 0)
+      ?? mine[0];
+    if (effect?.event.type === "LifeChanged") {
       const lifeEvent = effect.event;
-      if (lifeEvent.data.player_id !== playerId) continue;
 
-      const flashLifeChange = () => {
+      return stepLandings(activeStep.effects).whenLife(effect, () => {
+        if (lastFlashedEffectRef.current === effect) return;
+        lastFlashedEffectRef.current = effect;
         setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
-        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
-        flashTimerRef.current = setTimeout(() => setFlashColor(null), 400);
-      };
-
-      // Same delay the overlay records the new total on, so the flash and the
-      // number it is flashing about land together.
-      const impactDelay = lifeChangeImpactDelayMs(effect, activeStep.effects, playerId, damageCauseState());
-      if (impactDelay > 0) {
-        impactTimerRef.current = setTimeout(flashLifeChange, impactDelay * pace);
-      } else {
-        flashLifeChange();
-      }
-      break;
+        clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400);
+        if (popsAmount && !reducedMotion && lifeEvent.data.amount !== 0 && lifePopOwnsStep(activeStep.effects, playerId)) {
+          setPop((previous) => ({ amount: lifeEvent.data.amount, key: (previous?.key ?? 0) + 1 }));
+        }
+      });
     }
+  }, [activeStep, playerId, reducedMotion, popsAmount]);
 
-    return () => {
-      if (impactTimerRef.current) {
-        clearTimeout(impactTimerRef.current);
-        impactTimerRef.current = null;
-      }
-    };
-  }, [activeStep, playerId, pace]);
-
-  const colorClass = lifeTierClass(readout);
+  const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
+  const numberColor = model?.numberColorHex ?? null;
   const title = lifeReadoutTitle(t, readout);
+  // Above the starting total the accessible name states the surplus; the bar is
+  // decorative and the number never grows a "+N" label.
+  const surplusLabel =
+    model && model.surplus > 0
+      ? t("lifeTotal.surplus", { life, surplus: model.surplus })
+      : undefined;
 
   const flashBg =
     flashColor === "red"
@@ -110,19 +116,34 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false }: Lif
   }
 
   return (
-    <div className={`flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}>
+    <div
+      className={`relative flex items-baseline ${size === "sm" ? "gap-1" : "gap-2"}`}
+      data-life-pop-host={popsAmount && !reducedMotion ? playerId : undefined}
+    >
       {!hideLabel && <span className="text-xs text-slate-400">{t("lifeTotal.playerLabel", { seat: playerId + 1 })}</span>}
       <motion.span
-        key={life}
+        key={`life-total-${life}`}
         initial={{ scale: 1.3 }}
         animate={{ scale: 1 }}
         transition={{ duration: 0.2 }}
-        title={title}
-        aria-label={title}
+        title={surplusLabel ?? title}
+        aria-label={surplusLabel ?? title}
+        style={numberColor ? { color: numberColor } : undefined}
         className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors duration-400 ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${colorClass} ${flashBg}`}
       >
         {life}
       </motion.span>
+      {/* The amount is drawn by CSS from `data-pop`, so it is never part of the
+          plate's text: the number's text stays the one displayed total. */}
+      {pop ? (
+        <span
+          key={`life-pop-${pop.key}`}
+          aria-hidden
+          data-testid="life-pop"
+          data-pop={pop.amount > 0 ? `+${pop.amount}` : String(pop.amount)}
+          className={`life-pop ${pop.amount < 0 ? "life-pop-loss" : "life-pop-gain"}`}
+        />
+      ) : null}
       {/* Shared-team indicator: two linked rings, so two equal totals read as
           one pool rather than coincidence (CR 810.9a). The engine lists the
           seat in `shared_life`; the glyph is decorative, the label is not. */}

@@ -183,7 +183,6 @@ mod issue_1350_reaver_cleaver_lethal_elimination;
 mod issue_1354_coveted_jewel;
 mod issue_1499_arabella;
 mod issue_1996_rot_wolf_draw;
-mod issue_2348_key_to_the_vault;
 mod issue_2355_fear_of_missing_out;
 mod issue_2386_lulu_stern_guardian;
 mod issue_2856_shatterskull_divide_softlock;

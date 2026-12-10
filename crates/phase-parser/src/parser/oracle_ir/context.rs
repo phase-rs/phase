@@ -747,6 +747,8 @@ pub struct ParseContext {
     /// dominate; only a context hand-off that also carries `in_trigger` (the
     /// effect-chain chunk context) copies the raw field.
     pub spell_anaphor_binding: SpellAnaphorBinding,
+    /// Quality of the spell face's optional choose-or-reveal cost.
+    pub printed_optional_behold_filter: Option<TargetFilter>,
     /// Contextual source for the exact bare aggregate surface "those cards".
     /// Set per effect-chain chunk from the nearest typed producer, or from a
     /// proven trigger subject batch when no compatible chain producer wins.

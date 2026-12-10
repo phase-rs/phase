@@ -391,6 +391,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
         land_object
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -398,6 +399,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -2057,6 +2059,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2064,6 +2067,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -2121,6 +2125,7 @@ fn add_play_from_exile_test_spell(
     ));
     obj.casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
@@ -2128,6 +2133,7 @@ fn add_play_from_exile_test_spell(
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission,
             card_filter: None,
@@ -2414,6 +2420,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2421,6 +2428,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -2468,6 +2476,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
         obj.card_types.core_types.push(CoreType::Land);
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -2475,6 +2484,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -11911,6 +11921,8 @@ fn cost_paid_object_resolves_as_put_counter_effect_target() {
         PlayerId(0),
     );
     ability.cost_paid_object = Some(CostPaidObjectSnapshot {
+        resolution_read_zone: None,
+        cost_origin: Default::default(),
         object_id: recipient,
         lki: snapshot,
         incarnation: 0,
@@ -12690,6 +12702,7 @@ fn play_from_exile_raise(
     modifier: Option<CastCostModifier>,
 ) -> CastingPermission {
     CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
         mode: crate::types::ability::CardPlayMode::Play,
         duration: Duration::Permanent,
@@ -12697,6 +12710,7 @@ fn play_from_exile_raise(
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
@@ -20387,6 +20401,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
         };
         obj.casting_permissions
             .push(crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
@@ -20394,6 +20409,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -20492,6 +20508,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
         };
         obj.casting_permissions
             .push(crate::types::ability::CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: crate::types::ability::Duration::Permanent,
@@ -20499,6 +20516,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -20668,6 +20686,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -20675,6 +20694,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -21056,11 +21076,13 @@ fn graveyard_timed_alt_cost_grant_omits_an_artifact_land_but_keeps_its_land_play
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
                 single_use_group: None,
                 single_use: false,
+                graveyard_replacement: None,
                 cast_cost_modifier: None,
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
@@ -22426,6 +22448,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
         ));
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -22433,6 +22456,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -22503,6 +22527,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
         ));
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::Permanent,
@@ -22510,6 +22535,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                 card_filter: None,
@@ -29548,6 +29574,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             alt_ability_cost: None,
         },
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilEndOfTurn,
@@ -29555,6 +29582,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: Some(ManaSpendPermission::AnyColor),
             card_filter: None,
@@ -35990,11 +36018,19 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let activating_source_cid = CardId(state.next_object_id);
+    let activating_source = create_object(
+        &mut state,
+        activating_source_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (a) Affected opponent, not their turn: bool true ⟺ sources non-empty, and
     // the single carrier surfaces. active=P0, activator=P1.
     state.active_player = p0;
-    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_blocked = cant_activate_during_sources(&state, p1, &ability);
+    let bool_blocked = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_blocked = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(bool_blocked);
     assert_eq!(bool_blocked, !src_blocked.is_empty());
     assert_eq!(src_blocked, vec![source]);
@@ -36002,15 +36038,16 @@ fn cant_activate_during_bool_and_sources_drivers_agree() {
     // (b) CR 102.1 timing gate exempts: affected player on their own turn.
     // active=P1, activator=P1 → bool false ⟺ sources empty.
     state.active_player = p1;
-    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, &ability);
-    let src_own_turn = cant_activate_during_sources(&state, p1, &ability);
+    let bool_own_turn = is_blocked_by_cant_activate_during(&state, p1, activating_source, &ability);
+    let src_own_turn = cant_activate_during_sources(&state, p1, activating_source, &ability);
     assert!(!bool_own_turn);
     assert_eq!(bool_own_turn, !src_own_turn.is_empty());
 
     // (c) Scope gate exempts an unaffected player: the source controller (P0) is
     // not among "opponents". active=P1, activator=P0 → bool false ⟺ sources empty.
-    let bool_unaffected = is_blocked_by_cant_activate_during(&state, p0, &ability);
-    let src_unaffected = cant_activate_during_sources(&state, p0, &ability);
+    let bool_unaffected =
+        is_blocked_by_cant_activate_during(&state, p0, activating_source, &ability);
+    let src_unaffected = cant_activate_during_sources(&state, p0, activating_source, &ability);
     assert!(!bool_unaffected);
     assert_eq!(bool_unaffected, !src_unaffected.is_empty());
 }
@@ -47482,16 +47519,32 @@ fn cant_activate_during_city_of_solitude_per_affected_player_matrix() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
 
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     // (A) active=P0, activator=P0 → NOT blocked.
     state.active_player = p0;
-    assert!(!is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (B) active=P0, activator=P1 → blocked.
-    assert!(is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
     // (C) active=P1, activator=P0 → blocked.
     state.active_player = p1;
-    assert!(is_blocked_by_cant_activate_during(&state, p0, &ability));
+    assert!(is_blocked_by_cant_activate_during(
+        &state, p0, src, &ability
+    ));
     // (D) active=P1, activator=P1 → NOT blocked.
-    assert!(!is_blocked_by_cant_activate_during(&state, p1, &ability));
+    assert!(!is_blocked_by_cant_activate_during(
+        &state, p1, src, &ability
+    ));
 }
 
 /// CR 605.1a + City of Solitude 2009-10-01 ruling: City of Solitude emits
@@ -47509,6 +47562,14 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::None,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Forest".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // Verify this IS classified as a mana ability (sanity).
     assert!(
@@ -47518,7 +47579,7 @@ fn city_of_solitude_blocks_mana_abilities_per_2009_ruling() {
     // On P0's turn, P1's mana ability is blocked because P0's turn ≠ P1's turn.
     state.active_player = p0;
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "City of Solitude must block P1's mana ability on P0's turn (exemption=None)"
     );
 }
@@ -47539,12 +47600,20 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
         ActivationExemption::ManaAbilities,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Mana Source".to_string(),
+        Zone::Battlefield,
+    );
     let mana_ability = make_tap_for_green_mana_ability();
     // On P0's turn, P1's mana ability must NOT be blocked because the exemption
     // permits mana abilities — even though the timing predicate is satisfied.
     state.active_player = p0;
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &mana_ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &mana_ability),
         "ManaAbilities exemption must permit P1's mana ability"
     );
     // Non-mana ability is still blocked.
@@ -47557,7 +47626,7 @@ fn cant_activate_during_with_mana_exemption_permits_mana_abilities() {
     )
     .cost(crate::types::ability::AbilityCost::Tap);
     assert!(
-        is_blocked_by_cant_activate_during(&state, p1, &non_mana_ability),
+        is_blocked_by_cant_activate_during(&state, p1, src, &non_mana_ability),
         "Non-mana ability still blocked under timing predicate"
     );
 }
@@ -47575,6 +47644,14 @@ fn fires_of_invention_does_not_block_ability_activations() {
         ProhibitionScope::Controller,
         CastingProhibitionCondition::NotDuringYourTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47585,7 +47662,7 @@ fn fires_of_invention_does_not_block_ability_activations() {
     .cost(crate::types::ability::AbilityCost::Tap);
     // No `CantActivateDuring` on the battlefield, so the activate gate is a no-op.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Fires of Invention is CantCastDuring only; activations must be unaffected"
     );
 }
@@ -47605,6 +47682,14 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
         ProhibitionScope::AllPlayers,
         CastingProhibitionCondition::NotDuringAffectedPlayersTurn,
     );
+    let src_cid = CardId(state.next_object_id);
+    let src = create_object(
+        &mut state,
+        src_cid,
+        p1,
+        "Test Source".to_string(),
+        Zone::Battlefield,
+    );
     let ability = AbilityDefinition::new(
         crate::types::ability::AbilityKind::Activated,
         crate::types::ability::Effect::Draw {
@@ -47616,7 +47701,7 @@ fn dosan_does_not_block_ability_activations_per_2004_ruling() {
     // Active player is P0; P1 tries to activate. Without a CantActivateDuring static,
     // the activation must NOT be blocked.
     assert!(
-        !is_blocked_by_cant_activate_during(&state, p1, &ability),
+        !is_blocked_by_cant_activate_during(&state, p1, src, &ability),
         "Dosan's cast-only prohibition must not affect activations (2004-12-01 ruling)"
     );
 }
@@ -48542,11 +48627,13 @@ fn play_from_exile_grant(
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
         single_use_group: None,
         single_use: false,
+        graveyard_replacement: None,
         cast_cost_modifier: None,
         alt_ability_cost: None,
         without_paying_mana_cost: false,
@@ -48571,11 +48658,13 @@ fn free_play_from_exile_grant(player: PlayerId) -> crate::types::ability::Castin
         frequency: CastFrequency::Unlimited,
         source_id: None,
         invalidation: None,
+        source_name: None,
         exiled_by_ability_controller: None,
         mana_spend_permission: None,
         card_filter: None,
         single_use_group: None,
         single_use: false,
+        graveyard_replacement: None,
         cast_cost_modifier: None,
         alt_ability_cost: None,
         without_paying_mana_cost: true,
@@ -49804,6 +49893,7 @@ fn add_impulse_exiled_card(
     obj.card_types.core_types = vec![core_type];
     obj.casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -49813,6 +49903,7 @@ fn add_impulse_exiled_card(
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source_id),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: Some(TargetFilter::Typed(TypedFilter {
@@ -50095,6 +50186,7 @@ fn grant_object_exile_land_play_permission(
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -50104,6 +50196,7 @@ fn grant_object_exile_land_play_permission(
             frequency,
             source_id: Some(source),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -50351,6 +50444,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
         .unwrap()
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: crate::types::ability::Duration::UntilEndOfNextTurnOf {
@@ -50360,6 +50454,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
             frequency: CastFrequency::Unlimited,
             source_id: Some(ObjectId(999)),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: Some(player),
             mana_spend_permission: None,
             card_filter: None,
@@ -53742,7 +53837,7 @@ fn plot_special_action_bypasses_activated_ability_prohibitions() {
         );
         let plot_def = state.objects[&plot_card].abilities[0].clone();
         assert!(
-            is_blocked_by_cant_activate_during(&state, PlayerId(0), &plot_def),
+            is_blocked_by_cant_activate_during(&state, PlayerId(0), plot_card, &plot_def),
             "A3 sanity: a CantActivateDuring static active on P0's own turn blocks plot \
                  absent the guard — proves the gate is live during plot's window"
         );
@@ -58239,6 +58334,7 @@ fn warped_space_free_exile_pending(
         .expect("Firebolt is in exile")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -58246,6 +58342,7 @@ fn warped_space_free_exile_pending(
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -59388,6 +59485,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
         obj.mana_cost = ManaCost::zero();
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -59395,6 +59493,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
                 frequency: CastFrequency::OncePerTurn,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,

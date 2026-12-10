@@ -8,6 +8,7 @@ import type { VisualPackBackend } from "../../services/visualPacks/backend.ts";
 import type { ResolutionKey, ResolutionResponse, ResolvedAsset, RevisionEvent } from "../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types.ts";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys.ts";
+import { localeArtFixtureResponse } from "../../services/__tests__/localeArtFixture.ts";
 import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -116,12 +117,11 @@ async function setup(options: SetupOptions = {}) {
       if (options.holdCatalog) await gate.promise;
       return printings;
     }
-    if (url.pathname.includes("scryfall-images.v2.")) {
-      return json({ [O1]: { id: O2, faces: [
-        { small: "/fr-small.jpg", normal: "/fr-owner.jpg", art_crop: "/fr-art.jpg" },
-        { small: "/fr-back-small.jpg", normal: "/fr-back.jpg", art_crop: "/fr-back-art.jpg" },
-      ] } });
-    }
+    const localeArt = localeArtFixtureResponse({ [A]: { [O1]: { id: O2, faces: [
+      { small: "/fr-small.jpg", normal: "/fr-owner.jpg", art_crop: "/fr-art.jpg" },
+      { small: "/fr-back-small.jpg", normal: "/fr-back.jpg", art_crop: "/fr-back-art.jpg" },
+    ] } } }, url.href);
+    if (localeArt) return localeArt;
     throw new Error(`Unexpected request ${String(input)}`);
   });
   vi.stubGlobal("fetch", fetcher);
@@ -768,7 +768,7 @@ describe("isolated owner catalog authority", () => {
         reader.subscribe(healthy),
       ];
       const load = () => resource === "main" ? env.service.loadScryfallData()
-        : resource === "catalog" ? env.service.loadPrintingsData() : env.service.loadLocaleArt("fr");
+        : resource === "catalog" ? env.service.loadPrintingsData() : env.service.loadLocaleArt("fr", A);
       const result = await load();
       if (withThrowers) {
         expect(throwing).toHaveBeenCalled();
@@ -781,8 +781,12 @@ describe("isolated owner catalog authority", () => {
       for (const unsubscribe of remove) unsubscribe();
       if (resource === "main") expect(env.service.resolveOracleIdSync("Alpha")).toBe(A);
       if (resource === "catalog") expect(await env.service.getCardPrintings(A)).toContainEqual(env.data.catalog[A][0]);
-      if (resource === "locale") expect(result instanceof Map && result.get(O1)?.faces[0].normal).toBe("/fr-owner.jpg");
-      return { result: result instanceof Map ? [...result] : result, fetchCount, readiness: healthy.mock.calls.length };
+      if (resource === "locale") {
+        expect(env.service.isLocaleArtReady("fr", A)).toBe(true);
+        const localized = { ...env.data.catalog[A][0], faces: [{ ...env.data.catalog[A][0].faces[0], normal: `https://cards.scryfall.io/normal/front/1/1/${O1}.jpg` }] };
+        expect(env.service.resolvePrintingImageUrl(localized, 0, "normal", A)).toBe("/fr-owner.jpg");
+      }
+      return { result, fetchCount, readiness: healthy.mock.calls.length };
     }
     expect(await observe(true)).toEqual(await observe(false));
   });
@@ -1484,10 +1488,11 @@ describe("owner private resource retention", () => {
     env.data.catalog[A][0].faces[0].normal = `https://cards.scryfall.io/normal/front/1/1/${O1}.jpg`;
     const original = env.fetcher.getMockImplementation()!;
     env.fetcher.mockImplementation(async (input, init) => {
-      const match = String(input).match(/scryfall-images\.v2\.([a-z]+)\.json/);
-      if (match) return json({ [O1]: { id: O2, faces: [{
-        small: `/${match[1]}-small.jpg`, normal: `/${match[1]}-owner.jpg`, art_crop: `/${match[1]}-art.jpg`,
-      }] } });
+      const match = String(input).match(/scryfall-images\.v2\.([a-z]+)\.shard-[0-9a-f]+\.json/);
+      const localized = match && localeArtFixtureResponse((lang) => ({ [A]: { [O1]: { id: O2, faces: [{
+        small: `/${lang}-small.jpg`, normal: `/${lang}-owner.jpg`, art_crop: `/${lang}-art.jpg`,
+      }] } } }), String(input));
+      if (localized) return localized;
       return original(input, init);
     });
     env.preferences.setState({ language: "fr" });
@@ -1513,7 +1518,7 @@ describe("owner private resource retention", () => {
     await settle();
     expect(hook.result.current.src).toBe("/fr-owner.jpg");
     expect(frenchRequests()).toBe(2);
-    expect(env.service.isLocaleArtReady("fr")).toBe(false);
+    expect(env.service.isLocaleArtReady("fr", A)).toBe(false);
   });
 });
 

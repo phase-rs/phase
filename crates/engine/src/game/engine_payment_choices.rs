@@ -3550,12 +3550,6 @@ fn hand_offer_prompt_to_mana_ability_child(state: &mut GameState, waiting_for: &
 /// activation is rooted at this offer, and its payer has left. Runs after the
 /// departure sweep and before those reconcilers.
 pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
-    if !state
-        .active_optional_effect_frame()
-        .is_some_and(|frame| frame.prompt_owner == OptionalEffectPromptOwner::ManaAbility)
-    {
-        return;
-    }
     let Some((carrier, root)) =
         optional_offer_activation_root(state).map(|(carrier, root)| (carrier, root.clone()))
     else {
@@ -3590,6 +3584,16 @@ pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
         }
     }
     state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
+}
+
+pub(super) fn optional_offer_owns_live_mana_prompt(state: &GameState) -> bool {
+    matches!(
+        optional_offer_activation_root(state),
+        Some((
+            OfferActivationCarrier::LivePrompt,
+            ManaAbilityResume::OptionalEffectPayment { .. }
+        ))
+    )
 }
 
 /// CR 616.1: the replacement choice a retired activation's cost payment was
@@ -3638,6 +3642,10 @@ fn optional_offer_activation_root(
     use crate::types::game_state::{
         DeferredLifeCostResume, ManaChoiceContext, ManaTriggerFixedPointResume,
     };
+    let frame = state.active_optional_effect_frame()?;
+    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
+        return None;
+    }
     if let Some(carrier) = state.pending_triggered_mana_resume.as_deref() {
         return match &carrier.outer_resume {
             ManaTriggerFixedPointResume::Root { resume, .. } => Some((
@@ -3651,6 +3659,10 @@ fn optional_offer_activation_root(
                 )),
                 ManaChoiceContext::ResolvingEffect(_) => None,
             },
+            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some((
+                OfferActivationCarrier::TriggeredMana,
+                outermost_suspended_root(&choice.pending),
+            )),
             ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
                 .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
         };

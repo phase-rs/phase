@@ -1,24 +1,36 @@
 //! Game log privacy, naming and dedupe across the cast, activation and elimination pipelines.
 
+use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
+use engine::game::engine::apply_with_rejection;
 use engine::game::game_object::{AttachTarget, BackFaceData};
 use engine::game::log::resolve_log_entries;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_events_for_viewer, filter_state_for_viewer};
-use engine::types::ability::{AbilityDefinition, AbilityKind, Effect, QuantityExpr, TargetFilter};
+use engine::types::ability::{
+    AbilityDefinition, AbilityKind, CardPlayMode, CastingPermission, Duration, Effect,
+    PlayFromExileProvenance, QuantityExpr, TargetFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    ActionResult, AutoPassRequest, ExileLinkKind, GameState, LookGrant, TurnBoundary, WaitingFor,
+    ActionResult, AutoPassRequest, CastPaymentMode, CastingVariant, ExileLinkKind, GameState,
+    LookGrant, PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization,
+    StackEntryKind, TurnBoundary, WaitingFor,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::keywords::{Keyword, WardCost};
 use engine::types::log::{GameLogEntry, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::Zone;
+use engine::types::statics::CastFrequency;
+use engine::types::zones::{EtbTapState, Zone};
+use engine::types::ActionRejectionCode;
+use serde_json::Value;
 
 const P2: PlayerId = PlayerId(2);
 const SPECTATOR: PlayerId = PlayerId(u8::MAX);
@@ -1006,8 +1018,45 @@ fn beseech_chain_keeps_the_card_unnamed() {
 
 const CULVERT_AMBUSHER: &str = "When this creature enters or is turned face up, target creature blocks this turn if able.\nDisguise {4}{G} (You may cast this card face down for {3} as a 2/2 creature with ward {2}. Turn it face up any time for its disguise cost.)";
 
-/// CR 708.5: only the controller may look at a card played face down, so only they receive the
-/// record naming it.
+/// Recursively walks a serialized `serde_json::Value` at arbitrary nesting depth to detect
+/// whether it exposes the hidden printed `name` (case-insensitively in any string) or
+/// `card_id` (under any `card_id` or `*_card_id` key as a u64 or array of u64).
+fn json_value_leaks_face_down_identity(value: &Value, name: &str, card_id: CardId) -> bool {
+    let needle = name.to_ascii_lowercase();
+    fn walk(value: &Value, needle: &str, card_id: u64) -> bool {
+        match value {
+            Value::String(text) => text.to_ascii_lowercase().contains(needle),
+            Value::Array(items) => items.iter().any(|item| walk(item, needle, card_id)),
+            Value::Object(map) => map.iter().any(|(key, entry)| {
+                let is_card_id_key = key == "card_id" || key.ends_with("_card_id");
+                let leaks_id = is_card_id_key
+                    && match entry {
+                        Value::Number(num) => num.as_u64() == Some(card_id),
+                        Value::Array(items) => {
+                            items.iter().any(|item| item.as_u64() == Some(card_id))
+                        }
+                        _ => false,
+                    };
+                leaks_id || walk(entry, needle, card_id)
+            }),
+            _ => false,
+        }
+    }
+    walk(value, &needle, card_id.0)
+}
+
+/// Whether `event` exposes the hidden printed `name` or `card_id` of a face-down spell/permanent.
+fn event_leaks_face_down_identity(event: &GameEvent, name: &str, card_id: CardId) -> bool {
+    json_value_leaks_face_down_identity(
+        &serde_json::to_value(event).expect("GameEvent must serialize to JSON"),
+        name,
+        card_id,
+    )
+}
+
+/// CR 702.168b + CR 708.5: casting a disguised card face down puts it on the stack and resolves
+/// it face down, hiding its printed name and card ID from opponents and spectators in both
+/// event batches and full projected game states.
 #[test]
 fn face_down_play_keeps_the_card_out_of_opponents_events() {
     let mut scenario = GameScenario::new();
@@ -1016,6 +1065,8 @@ fn face_down_play_keeps_the_card_out_of_opponents_events() {
         .add_creature_to_hand_from_oracle(P0, "Culvert Ambusher", 4, 5, CULVERT_AMBUSHER)
         .id();
     let mut runner = scenario.build();
+    let ambusher_card_id = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_card_id, CardId(0));
     for _ in 0..3 {
         runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
             ManaType::Green,
@@ -1024,31 +1075,1683 @@ fn face_down_play_keeps_the_card_out_of_opponents_events() {
             vec![],
         ));
     }
-    let card_id = runner.state().objects[&ambusher].card_id;
-    let played = runner
+
+    // Batch 1: public `GameAction::PlayFaceDown` casts Culvert Ambusher face down onto the stack.
+    let cast = runner
         .act(GameAction::PlayFaceDown {
             object_id: ambusher,
-            card_id,
+            card_id: ambusher_card_id,
         })
         .unwrap();
-    let state = runner.state();
-    assert_eq!(state.objects[&ambusher].zone, Zone::Battlefield);
-    assert!(state.objects[&ambusher].face_down);
-    let hand_to_battlefield = vec![(Zone::Hand, Zone::Battlefield)];
-    assert_eq!(
-        named_moves(&played.events, ambusher, "Culvert Ambusher"),
-        hand_to_battlefield
+    let cast_state = runner.state().clone();
+    assert_eq!(cast_state.objects[&ambusher].zone, Zone::Stack);
+    assert!(cast_state.objects[&ambusher].face_down);
+    assert_eq!(cast_state.stack.len(), 1);
+    assert!(
+        cast.events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCast {
+                object_id,
+                card_id,
+                ..
+            } if *object_id == ambusher && *card_id == ambusher_card_id
+        )),
+        "unfiltered cast batch must record SpellCast with Culvert Ambusher's card_id"
+    );
+    // Non-vacuity reach guard: the recursive detector must catch the unfiltered cast batch.
+    assert!(
+        cast.events
+            .iter()
+            .any(|event| event_leaks_face_down_identity(
+                event,
+                "Culvert Ambusher",
+                ambusher_card_id
+            )),
+        "non-vacuity: detector must trigger on unfiltered cast.events"
+    );
+    assert!(
+        cast.events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Hand),
+                to: Zone::Stack,
+                ..
+            } if *object_id == ambusher
+        )),
+        "unfiltered cast batch must record Hand -> Stack move for Culvert Ambusher"
+    );
+    let p0_cast_events = filter_events_for_viewer(&cast.events, &cast_state, P0);
+    assert!(
+        p0_cast_events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCast {
+                object_id,
+                card_id,
+                ..
+            } if *object_id == ambusher && *card_id == ambusher_card_id
+        )),
+        "controller must retain SpellCast card_id for their own face-down spell"
     );
     for viewer in [P1, SPECTATOR] {
+        let filtered = filter_events_for_viewer(&cast.events, &cast_state, viewer);
         assert!(
-            viewer_named_moves(&played.events, state, viewer, ambusher, "Culvert Ambusher")
-                .is_empty()
+            filtered.iter().any(|event| matches!(
+                event,
+                GameEvent::SpellCast {
+                    object_id,
+                    card_id,
+                    ..
+                } if *object_id == ambusher && *card_id == CardId(0)
+            )),
+            "viewer {viewer:?} must receive SpellCast with card_id masked to CardId(0)"
+        );
+        assert!(
+            !filtered.iter().any(|event| event_leaks_face_down_identity(
+                event,
+                "Culvert Ambusher",
+                ambusher_card_id
+            )),
+            "cast batch leaked Culvert Ambusher identity to {viewer:?}: {filtered:?}"
+        );
+        assert!(viewer_named_moves(
+            &cast.events,
+            &cast_state,
+            viewer,
+            ambusher,
+            "Culvert Ambusher"
+        )
+        .is_empty());
+        let viewer_cast_state = filter_state_for_viewer(&cast_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_cast_state)
+                    .expect("projected cast GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_card_id
+            ),
+            "projected cast state leaked Culvert Ambusher identity to {viewer:?}"
         );
     }
-    assert_eq!(
-        viewer_named_moves(&played.events, state, P0, ambusher, "Culvert Ambusher"),
-        hand_to_battlefield
+
+    // Batch 2: passing priority resolves the face-down spell onto the battlefield face down.
+    let pass_p0 = runner.act(GameAction::PassPriority).unwrap();
+    let pass_p0_state = runner.state().clone();
+    let resolved = runner.act(GameAction::PassPriority).unwrap();
+    let resolved_state = runner.state();
+    assert_eq!(resolved_state.objects[&ambusher].zone, Zone::Battlefield);
+    assert!(resolved_state.objects[&ambusher].face_down);
+    assert!(resolved_state.stack.is_empty());
+    let raw_stack_to_bf = resolved
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Stack),
+                    to: Zone::Battlefield,
+                    ..
+                } if *object_id == ambusher
+            )
+        })
+        .expect("unfiltered resolution batch must record Stack -> Battlefield move for Culvert Ambusher");
+    // Non-vacuity reach guard: the raw Stack -> Battlefield ZoneChanged carries
+    // `record.trigger_source_context.card_id == ambusher_card_id` and trips the detector.
+    assert!(
+        matches!(
+            raw_stack_to_bf,
+            GameEvent::ZoneChanged { record, .. }
+                if record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.card_id == ambusher_card_id)
+        ),
+        "non-vacuity: unfiltered Stack -> Battlefield event must carry trigger_source_context.card_id: {raw_stack_to_bf:?}"
     );
+    assert!(
+        event_leaks_face_down_identity(raw_stack_to_bf, "Culvert Ambusher", ambusher_card_id),
+        "non-vacuity: detector must trigger on unfiltered Stack -> Battlefield ZoneChanged"
+    );
+
+    // Controller (P0) positive control: retains trigger_source_context.card_id on resolved move.
+    let p0_resolved_events = filter_events_for_viewer(&resolved.events, resolved_state, P0);
+    assert!(
+        p0_resolved_events.iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Battlefield,
+                record,
+            } if *object_id == ambusher
+                && record
+                    .trigger_source_context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.card_id == ambusher_card_id)
+        )),
+        "controller must retain trigger_source_context.card_id on Stack -> Battlefield resolution: {p0_resolved_events:?}"
+    );
+
+    for viewer in [P1, SPECTATOR] {
+        let filtered_pass = filter_events_for_viewer(&pass_p0.events, &pass_p0_state, viewer);
+        assert!(
+            !filtered_pass
+                .iter()
+                .any(|event| event_leaks_face_down_identity(
+                    event,
+                    "Culvert Ambusher",
+                    ambusher_card_id
+                )),
+            "priority-pass batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_pass:?}"
+        );
+        let filtered_resolved = filter_events_for_viewer(&resolved.events, resolved_state, viewer);
+        assert!(
+            filtered_resolved.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Stack),
+                    to: Zone::Battlefield,
+                    record,
+                } if *object_id == ambusher && record.trigger_source_context.is_none()
+            )),
+            "viewer {viewer:?} must retain public Stack -> Battlefield move with redacted trigger_source_context: {filtered_resolved:?}"
+        );
+        assert!(
+            !filtered_resolved
+                .iter()
+                .any(|event| event_leaks_face_down_identity(
+                    event,
+                    "Culvert Ambusher",
+                    ambusher_card_id
+                )),
+            "resolution batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_resolved:?}"
+        );
+        assert!(viewer_named_moves(
+            &resolved.events,
+            resolved_state,
+            viewer,
+            ambusher,
+            "Culvert Ambusher"
+        )
+        .is_empty());
+        let viewer_state = filter_state_for_viewer(resolved_state, viewer);
+        let observed = &viewer_state.objects[&ambusher];
+        assert!(observed.face_down);
+        assert_ne!(observed.name, "Culvert Ambusher");
+        assert_eq!(observed.card_id, CardId(0));
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected resolved GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_card_id
+            ),
+            "projected resolved state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+}
+
+/// CR 402.3 + CR 702.168b: unauthorized `GameAction::PlayFaceDown` calls targeting cards in an
+/// opponent's hidden hand or library must produce the exact same projected `ActionRejection` as
+/// a nonexistent object so an opponent cannot probe hidden object existence, card IDs, or
+/// morph/disguise keywords.
+#[test]
+fn unauthorized_play_face_down_rejection_is_indistinguishable() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let llanowar = scenario.add_real_card(P0, "Llanowar Elves", Zone::Hand, db);
+    let ambusher = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Hand, db);
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    let library_card = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Library, db);
+    let runner = scenario.build();
+
+    let base_p0_state = runner.state().clone();
+    let llanowar_cid = base_p0_state.objects[&llanowar].card_id;
+    let ambusher_cid = base_p0_state.objects[&ambusher].card_id;
+    let forest_cid = base_p0_state.objects[&forest].card_id;
+    let library_cid = base_p0_state.objects[&library_card].card_id;
+    let wrong_cid = CardId(888_888);
+    for cid in [llanowar_cid, ambusher_cid, forest_cid, library_cid] {
+        assert_ne!(cid, CardId(0));
+        assert_ne!(cid, wrong_cid);
+    }
+
+    // Give P1 active priority with {3} available to probe P0's hidden zones.
+    let mut p1_probe_base = base_p0_state.clone();
+    p1_probe_base.active_player = P1;
+    p1_probe_base.priority_player = P1;
+    p1_probe_base.waiting_for = WaitingFor::Priority { player: P1 };
+    for _ in 0..3 {
+        p1_probe_base.players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+
+    let probes = [
+        ("llanowar matching", llanowar, llanowar_cid),
+        ("llanowar wrong", llanowar, wrong_cid),
+        ("ambusher matching", ambusher, ambusher_cid),
+        ("ambusher wrong", ambusher, wrong_cid),
+        ("forest matching", forest, forest_cid),
+        ("library matching", library_card, library_cid),
+        ("library wrong", library_card, wrong_cid),
+        ("nonexistent", ObjectId(999_999), CardId(999_999)),
+    ];
+
+    let mut baseline = None;
+    for (label, object_id, card_id) in probes {
+        let mut state = p1_probe_base.clone();
+        let rejection = apply_with_rejection(
+            &mut state,
+            P1,
+            GameAction::PlayFaceDown { object_id, card_id },
+        )
+        .expect_err(&format!("probe '{label}' must be rejected"));
+        assert_eq!(
+            rejection.code,
+            ActionRejectionCode::InvalidAction,
+            "probe '{label}' must produce InvalidAction: {rejection:?}"
+        );
+        assert!(
+            rejection.related_object_ids.is_empty(),
+            "probe '{label}' must not leak related_object_ids: {rejection:?}"
+        );
+        if let Some(expected) = &baseline {
+            assert_eq!(
+                &rejection, expected,
+                "probe '{label}' must be indistinguishable from baseline rejection"
+            );
+        } else {
+            baseline = Some(rejection);
+        }
+    }
+
+    // Positive control (a): P0 targeting own Llanowar Elves -> ActionNotAllowed.
+    let mut p0_state_a = base_p0_state.clone();
+    for _ in 0..3 {
+        p0_state_a.players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let own_non_morph = apply_with_rejection(
+        &mut p0_state_a,
+        P0,
+        GameAction::PlayFaceDown {
+            object_id: llanowar,
+            card_id: llanowar_cid,
+        },
+    )
+    .expect_err("P0 cannot play Llanowar Elves face down");
+    assert_eq!(own_non_morph.code, ActionRejectionCode::ActionNotAllowed);
+
+    // Positive control (b): P0 targeting own Culvert Ambusher -> succeeds onto Stack face down.
+    let mut p0_state_b = base_p0_state;
+    for _ in 0..3 {
+        p0_state_b.players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    apply_with_rejection(
+        &mut p0_state_b,
+        P0,
+        GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        },
+    )
+    .expect("P0 must be able to cast own Culvert Ambusher face down");
+    assert_eq!(p0_state_b.objects[&ambusher].zone, Zone::Stack);
+    assert!(p0_state_b.objects[&ambusher].face_down);
+
+    // Positive control (c): P1 casting P0's face-up exiled Culvert Ambusher with PlayFromExile
+    // granted to P1 -> succeeds onto Stack face down.
+    let mut exile_scenario = GameScenario::new();
+    exile_scenario.at_phase(Phase::PreCombatMain);
+    let exiled_ambusher = exile_scenario.add_real_card(P0, "Culvert Ambusher", Zone::Exile, db);
+    let mut exile_state = exile_scenario.build().state().clone();
+    exile_state.active_player = P1;
+    exile_state.priority_player = P1;
+    exile_state.waiting_for = WaitingFor::Priority { player: P1 };
+    for _ in 0..3 {
+        exile_state.players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let exiled_cid = exile_state.objects[&exiled_ambusher].card_id;
+    exile_state
+        .objects
+        .get_mut(&exiled_ambusher)
+        .unwrap()
+        .casting_permissions
+        .push(CastingPermission::PlayFromExile {
+            provenance: PlayFromExileProvenance::Impulse,
+            duration: Duration::UntilEndOfTurn,
+            granted_to: P1,
+            mode: CardPlayMode::Cast,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            source_name: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            graveyard_replacement: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost: false,
+            land_enter_tapped: EtbTapState::Unspecified,
+        });
+    apply_with_rejection(
+        &mut exile_state,
+        P1,
+        GameAction::PlayFaceDown {
+            object_id: exiled_ambusher,
+            card_id: exiled_cid,
+        },
+    )
+    .expect("P1 must be able to cast P0's PlayFromExile Culvert Ambusher face down");
+    assert_eq!(exile_state.objects[&exiled_ambusher].zone, Zone::Stack);
+    assert!(exile_state.objects[&exiled_ambusher].face_down);
+}
+
+/// CR 708.5 + CR 605.4a + CR 616.1: when a face-down cast pauses mid-payment on an interactive
+/// `WaitingFor::ReplacementChoice` (Overabundance + Furnace of Rath + Torbran while auto-tapping
+/// Mountains for `{3}`), `PendingCast.card_id` and `PendingCast.alternative_cost_keyword` remain
+/// redacted for opponents and spectators while the caster retains the real card ID.
+#[test]
+fn paused_face_down_cast_redacts_pending_cast_card_id() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Overabundance", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Torbran, Thane of Red Fell", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+    let willbender = scenario.add_real_card(P1, "Willbender", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    let willbender_cid = runner.state().objects[&willbender].card_id;
+    assert_ne!(willbender_cid, CardId(0));
+
+    let mut last_result = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: willbender,
+            card_id: willbender_cid,
+        })
+        .expect("P1 must be able to initiate PlayFaceDown for Willbender");
+
+    let mut replacement_pauses = 0usize;
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ) {
+        replacement_pauses += 1;
+        let state = runner.state();
+        let raw_pending = state
+            .pending_cast
+            .as_ref()
+            .expect("paused face-down cast must hold pending_cast");
+        assert_eq!(raw_pending.object_id, willbender);
+        assert_eq!(
+            raw_pending.card_id, willbender_cid,
+            "non-vacuity: authoritative pending_cast must carry Willbender's card_id"
+        );
+
+        let p1_view = filter_state_for_viewer(state, P1);
+        assert_eq!(
+            p1_view
+                .pending_cast
+                .as_ref()
+                .expect("caster keeps pending_cast")
+                .card_id,
+            willbender_cid,
+            "caster P1 must retain Willbender's card_id during payment pause"
+        );
+
+        for viewer in [P0, SPECTATOR] {
+            let filtered_events = filter_events_for_viewer(&last_result.events, state, viewer);
+            assert!(
+                !filtered_events.iter().any(|event| {
+                    event_leaks_face_down_identity(event, "Willbender", willbender_cid)
+                }),
+                "pause batch leaked Willbender identity to {viewer:?}: {filtered_events:?}"
+            );
+            let viewer_state = filter_state_for_viewer(state, viewer);
+            let projected_pending = viewer_state
+                .pending_cast
+                .as_ref()
+                .expect("observer still sees public pending_cast shell");
+            assert_eq!(
+                projected_pending.card_id,
+                CardId(0),
+                "viewer {viewer:?} must see masked pending_cast.card_id during face-down pause"
+            );
+            assert!(
+                projected_pending.alternative_cost_keyword.is_none(),
+                "viewer {viewer:?} must not see pending_cast.alternative_cost_keyword during pause"
+            );
+            assert!(
+                !json_value_leaks_face_down_identity(
+                    &serde_json::to_value(&viewer_state)
+                        .expect("projected paused GameState must serialize"),
+                    "Willbender",
+                    willbender_cid
+                ),
+                "projected paused state leaked Willbender identity to {viewer:?}"
+            );
+        }
+
+        last_result = runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P1 must be able to order Overabundance damage replacements");
+        assert!(
+            replacement_pauses <= 8,
+            "unexpectedly many replacement pauses while paying {{3}}"
+        );
+    }
+
+    assert!(
+        replacement_pauses >= 2,
+        "expected replacement pauses across both Mountain taps, saw {replacement_pauses}"
+    );
+
+    // Willbender must now be on the stack face down with {3} paid.
+    let stack_state = runner.state();
+    assert_eq!(stack_state.objects[&willbender].zone, Zone::Stack);
+    assert!(stack_state.objects[&willbender].face_down);
+    assert!(stack_state.pending_cast.is_none());
+    assert_eq!(
+        stack_state.players[1].mana_pool.total(),
+        1,
+        "two Mountains with Overabundance produce 4 red mana and spending {{3}} leaves 1"
+    );
+    for viewer in [P0, SPECTATOR] {
+        let filtered_events = filter_events_for_viewer(&last_result.events, stack_state, viewer);
+        assert!(
+            !filtered_events.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Willbender", willbender_cid)
+            }),
+            "cast-completion batch leaked Willbender identity to {viewer:?}: {filtered_events:?}"
+        );
+        let viewer_state = filter_state_for_viewer(stack_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected stack GameState must serialize"),
+                "Willbender",
+                willbender_cid
+            ),
+            "projected stack state leaked Willbender identity to {viewer:?}"
+        );
+    }
+
+    // Resolve Willbender onto the battlefield face down with zero leak to P0 or SPECTATOR.
+    let pass_p1 = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority");
+    let pass_p1_state = runner.state().clone();
+    let resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to resolve face-down Willbender");
+    let resolved_state = runner.state();
+    assert_eq!(resolved_state.objects[&willbender].zone, Zone::Battlefield);
+    assert!(resolved_state.objects[&willbender].face_down);
+    assert_eq!(resolved_state.objects[&willbender].controller, P1);
+    for viewer in [P0, SPECTATOR] {
+        let filtered_pass = filter_events_for_viewer(&pass_p1.events, &pass_p1_state, viewer);
+        assert!(
+            !filtered_pass.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Willbender", willbender_cid)
+            }),
+            "priority-pass batch leaked Willbender identity to {viewer:?}: {filtered_pass:?}"
+        );
+        let filtered_resolved = filter_events_for_viewer(&resolved.events, resolved_state, viewer);
+        assert!(
+            !filtered_resolved.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Willbender", willbender_cid)
+            }),
+            "resolution batch leaked Willbender identity to {viewer:?}: {filtered_resolved:?}"
+        );
+        let viewer_state = filter_state_for_viewer(resolved_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected resolved GameState must serialize"),
+                "Willbender",
+                willbender_cid
+            ),
+            "projected resolved state leaked Willbender identity to {viewer:?}"
+        );
+    }
+}
+
+/// CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5: copying an opponent's
+/// face-down spell creates a face-up copy with the face-down copiable characteristics (2/2
+/// colorless nameless creature with ward `{2}` for disguise), zero `card_id`, no `back_face`, and
+/// zero disclosure of the original face-down card's identity to the copy's controller or
+/// spectators on the stack or after resolving as a token.
+#[test]
+fn copying_opponents_face_down_spell_exposes_no_original_identity() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ambusher = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Hand, db);
+    let see_double = scenario.add_real_card(P1, "See Double", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let ambusher_cid = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_cid, CardId(0));
+
+    let cast_face_down = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        })
+        .expect("P0 must be able to cast Culvert Ambusher face down");
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Stack);
+    assert!(runner.state().objects[&ambusher].face_down);
+
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    let _ = runner
+        .cast(see_double)
+        .modes(&[0])
+        .target_object(ambusher)
+        .commit();
+    assert_eq!(
+        runner.state().players[1].mana_pool.total(),
+        0,
+        "CR 601.2h: printed See Double must spend {{2}}{{U}}{{U}}"
+    );
+
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority over See Double");
+    let copied = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority so See Double resolves");
+    let after_copy_state = runner.state();
+
+    let copy_entry = after_copy_state
+        .stack
+        .iter()
+        .find(|entry| entry.id != ambusher && entry.controller == P1)
+        .expect("P1's copy of P0's face-down spell must be on the stack")
+        .clone();
+    let copy_id = copy_entry.id;
+    assert!(
+        matches!(copy_entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == CardId(0)),
+        "copy StackEntryKind::Spell must carry CardId(0): {:?}",
+        copy_entry.kind
+    );
+    assert!(
+        copied.events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCopied {
+                card_id,
+                controller,
+                object_id,
+                original_id,
+            } if *card_id == CardId(0)
+                && *controller == P1
+                && *object_id == copy_id
+                && *original_id == ambusher
+        )),
+        "SpellCopied event must carry CardId(0) for a face-down original: {:?}",
+        copied.events
+    );
+
+    let copy_obj = &after_copy_state.objects[&copy_id];
+    assert!(
+        !copy_obj.face_down,
+        "CR 707.10: a copy of a face-down spell is face up"
+    );
+    assert!(
+        copy_obj.back_face.is_none(),
+        "copy of a face-down spell must not inherit back_face"
+    );
+    assert_eq!(copy_obj.card_id, CardId(0));
+    assert!(copy_obj.name.is_empty());
+    assert!(copy_obj.base_name.is_empty());
+    assert_eq!(copy_obj.power, Some(2));
+    assert_eq!(copy_obj.toughness, Some(2));
+    assert!(copy_obj.card_types.core_types.contains(&CoreType::Creature));
+    assert!(
+        copy_obj
+            .keywords
+            .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))),
+        "copy of a disguised spell must copy ward {{2}}: {:?}",
+        copy_obj.keywords
+    );
+
+    // Positive control: P0 still sees their own face-down Culvert Ambusher on the stack.
+    let p0_view = filter_state_for_viewer(after_copy_state, P0);
+    assert_eq!(p0_view.objects[&ambusher].name, "Culvert Ambusher");
+    assert_eq!(p0_view.objects[&ambusher].card_id, ambusher_cid);
+
+    for viewer in [P1, SPECTATOR] {
+        let filtered_cast =
+            filter_events_for_viewer(&cast_face_down.events, after_copy_state, viewer);
+        assert!(
+            !filtered_cast.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "cast events leaked Culvert Ambusher identity to {viewer:?}: {filtered_cast:?}"
+        );
+        let filtered_copied = filter_events_for_viewer(&copied.events, after_copy_state, viewer);
+        assert!(
+            !filtered_copied.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "SpellCopied batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_copied:?}"
+        );
+        let viewer_state = filter_state_for_viewer(after_copy_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected post-copy GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected post-copy state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+
+    // Resolve P1's copy onto the battlefield as a face-up 2/2 Creature token with Ward {2}.
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority over P1's spell copy");
+    let copy_resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority to resolve spell copy");
+    let resolved_state = runner.state();
+    let resolved_copy = &resolved_state.objects[&copy_id];
+    assert_eq!(resolved_copy.zone, Zone::Battlefield);
+    assert_eq!(resolved_copy.controller, P1);
+    assert!(resolved_copy.is_token);
+    assert!(!resolved_copy.face_down);
+    assert!(resolved_copy.back_face.is_none());
+    assert_eq!(resolved_copy.card_id, CardId(0));
+    assert!(resolved_copy.name.is_empty());
+    assert_eq!(resolved_copy.power, Some(2));
+    assert_eq!(resolved_copy.toughness, Some(2));
+    assert!(resolved_copy
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+    assert!(resolved_copy
+        .keywords
+        .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
+
+    for viewer in [P1, SPECTATOR] {
+        let filtered_resolved =
+            filter_events_for_viewer(&copy_resolved.events, resolved_state, viewer);
+        assert!(
+            !filtered_resolved.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "copy resolution batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_resolved:?}"
+        );
+        let viewer_state = filter_state_for_viewer(resolved_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected post-resolution GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected post-resolution state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+}
+
+/// CR 406.3a + CR 702.168b + CR 733.1: a card exiled face down by Gonti, Lord of Luxury may be
+/// cast face down via `GameAction::PlayFaceDown` by the authorized player, rejects unauthorized
+/// probes identically to a nonexistent object, preserves face-down exile status on failed payment,
+/// and resolves onto the battlefield face down under the caster's control without leaking its
+/// identity to the card's owner or spectators.
+#[test]
+fn play_face_down_from_gonti_face_down_exile() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ambusher = scenario.add_real_card(P1, "Culvert Ambusher", Zone::Library, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let gonti = scenario.add_real_card(P0, "Gonti, Lord of Luxury", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let ambusher_cid = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_cid, CardId(0));
+
+    // Cast Gonti and resolve its ETB dig, picking P1's Culvert Ambusher into face-down exile.
+    let _ = runner.cast(gonti).commit();
+    let mut picked_ambusher = false;
+    for _ in 0..24 {
+        match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let target = target_slots[0].legal_targets[0].clone();
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("Gonti ETB must target P1");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Gonti optional clause");
+            }
+            WaitingFor::DigChoice { cards, .. } => {
+                assert!(
+                    cards.contains(&ambusher),
+                    "Gonti dig must see P1's Culvert Ambusher: {cards:?}"
+                );
+                picked_ambusher = true;
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![ambusher],
+                    })
+                    .expect("select Culvert Ambusher for face-down exile");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() && picked_ambusher {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority resolving Gonti");
+            }
+            other => panic!("unexpected prompt while resolving Gonti ETB: {other:?}"),
+        }
+    }
+    assert!(picked_ambusher, "Gonti ETB must reach DigChoice");
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Exile);
+    assert!(runner.state().objects[&ambusher].face_down);
+    assert!(runner.state().objects[&ambusher].face_down_cause.is_none());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    // 1. Unauthorized P1 probing the face-down exiled card must get the exact same rejection as a
+    //    nonexistent ObjectId.
+    let mut p1_probe_base = runner.state().clone();
+    p1_probe_base.active_player = P1;
+    p1_probe_base.priority_player = P1;
+    p1_probe_base.waiting_for = WaitingFor::Priority { player: P1 };
+    for _ in 0..3 {
+        p1_probe_base.players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let nonexistent_rejection = apply_with_rejection(
+        &mut p1_probe_base.clone(),
+        P1,
+        GameAction::PlayFaceDown {
+            object_id: ObjectId(999_999),
+            card_id: CardId(999_999),
+        },
+    )
+    .expect_err("nonexistent object probe must fail");
+    assert_eq!(
+        nonexistent_rejection.code,
+        ActionRejectionCode::InvalidAction
+    );
+    assert!(nonexistent_rejection.related_object_ids.is_empty());
+
+    for probe_cid in [ambusher_cid, CardId(888_888)] {
+        let rejection = apply_with_rejection(
+            &mut p1_probe_base.clone(),
+            P1,
+            GameAction::PlayFaceDown {
+                object_id: ambusher,
+                card_id: probe_cid,
+            },
+        )
+        .expect_err("unauthorized P1 must not play Gonti-exiled card face down");
+        assert_eq!(
+            rejection, nonexistent_rejection,
+            "unauthorized PlayFaceDown on face-down exile must match nonexistent rejection"
+        );
+    }
+
+    // 2. Unfunded P0 attempting PlayFaceDown must fail while keeping Culvert Ambusher face down
+    //    with `face_down_cause == None` in Zone::Exile.
+    let mut unfunded_state = runner.state().clone();
+    assert_eq!(unfunded_state.players[0].mana_pool.total(), 0);
+    let unfunded_err = apply_with_rejection(
+        &mut unfunded_state,
+        P0,
+        GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        },
+    )
+    .expect_err("unfunded P0 cannot pay {3} for PlayFaceDown");
+    assert_ne!(unfunded_err.code, ActionRejectionCode::InvalidAction);
+    let restored = &unfunded_state.objects[&ambusher];
+    assert_eq!(restored.zone, Zone::Exile);
+    assert!(
+        restored.face_down,
+        "failed PlayFaceDown from face-down exile must preserve face_down == true"
+    );
+    assert!(
+        restored.face_down_cause.is_none(),
+        "failed PlayFaceDown rollback must clear face_down_cause"
+    );
+    assert!(
+        restored.back_face.is_none(),
+        "failed PlayFaceDown rollback must restore real face and clear back_face"
+    );
+
+    // 3. Funded P0 casts Culvert Ambusher face down from face-down exile onto Stack and resolves
+    //    it onto the Battlefield under P0's control, hidden from P1 and SPECTATOR throughout.
+    for _ in 0..3 {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let cast_result = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        })
+        .expect("funded P0 must be able to cast Gonti-exiled Culvert Ambusher face down");
+    let stack_state = runner.state();
+    assert_eq!(stack_state.objects[&ambusher].zone, Zone::Stack);
+    assert!(stack_state.objects[&ambusher].face_down);
+    assert_eq!(stack_state.objects[&ambusher].controller, P0);
+    assert_eq!(stack_state.objects[&ambusher].power, Some(2));
+    assert_eq!(stack_state.objects[&ambusher].toughness, Some(2));
+    assert!(stack_state.objects[&ambusher]
+        .keywords
+        .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
+    assert_eq!(
+        stack_state.players[0].mana_pool.total(),
+        0,
+        "{{3}} must be spent to cast face down"
+    );
+    for viewer in [P1, SPECTATOR] {
+        let filtered_cast = filter_events_for_viewer(&cast_result.events, stack_state, viewer);
+        assert!(
+            !filtered_cast.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "cast from face-down exile leaked identity to {viewer:?}: {filtered_cast:?}"
+        );
+        let viewer_state = filter_state_for_viewer(stack_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected stack GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected stack state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+
+    let pass_p0 = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    let pass_p0_state = runner.state().clone();
+    let resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority to resolve face-down Culvert Ambusher");
+    let resolved_state = runner.state();
+    let perm = &resolved_state.objects[&ambusher];
+    assert_eq!(perm.zone, Zone::Battlefield);
+    assert!(perm.face_down);
+    assert_eq!(perm.controller, P0);
+    assert_eq!(perm.power, Some(2));
+    assert_eq!(perm.toughness, Some(2));
+    assert!(perm
+        .keywords
+        .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
+    for viewer in [P1, SPECTATOR] {
+        let filtered_pass = filter_events_for_viewer(&pass_p0.events, &pass_p0_state, viewer);
+        assert!(
+            !filtered_pass.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "pass batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_pass:?}"
+        );
+        let filtered_resolved = filter_events_for_viewer(&resolved.events, resolved_state, viewer);
+        assert!(
+            !filtered_resolved.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "resolution batch leaked Culvert Ambusher identity to {viewer:?}: {filtered_resolved:?}"
+        );
+        let viewer_state = filter_state_for_viewer(resolved_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected resolved GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected resolved state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+}
+
+/// CR 406.3a + CR 601.2g + CR 616.1 + CR 708.5: when P0 casts P1's Gonti-exiled card face down
+/// via `GameAction::PlayFaceDown` and payment pauses at a replacement-order prompt before
+/// `finalize_cast` updates `objects[&id].controller`, P0 (the stack spell's controller) retains
+/// visibility of their own spell while P1 (the exiled card's owner) and spectators see zero
+/// printed identity in `objects`, `stack`, `pending_cast`, `zone_changes_this_turn`, or events.
+#[test]
+fn paused_gonti_face_down_cast_redacts_cross_owner_pending_cast() {
+    let db = shared_card_db().expect("integration card fixture must load");
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Overabundance", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Furnace of Rath", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Torbran, Thane of Red Fell", Zone::Battlefield, db);
+    let gonti = scenario.add_real_card(P0, "Gonti, Lord of Luxury", Zone::Hand, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    }
+    let ambusher = scenario.add_real_card(P1, "Culvert Ambusher", Zone::Library, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let ambusher_cid = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_cid, CardId(0));
+
+    // Cast Gonti and exile P1's Culvert Ambusher face down.
+    let _ = runner.cast(gonti).commit();
+    let mut picked_ambusher = false;
+    for _ in 0..24 {
+        match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let target = target_slots[0].legal_targets[0].clone();
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("Gonti ETB must target P1");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Gonti optional clause");
+            }
+            WaitingFor::DigChoice { cards, .. } => {
+                assert!(cards.contains(&ambusher));
+                picked_ambusher = true;
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![ambusher],
+                    })
+                    .expect("select Culvert Ambusher for face-down exile");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() && picked_ambusher {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority resolving Gonti");
+            }
+            other => panic!("unexpected prompt while resolving Gonti ETB: {other:?}"),
+        }
+    }
+    assert!(picked_ambusher);
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Exile);
+    assert!(runner.state().objects[&ambusher].face_down);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    // P0 casts P1's Gonti-exiled Culvert Ambusher face down using the two Mountains;
+    // Overabundance + Furnace + Torbran pause auto-payment at ReplacementChoice BEFORE finalize_cast.
+    let mut result = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        })
+        .expect("PlayFaceDown from Gonti exile must pause cleanly at ReplacementChoice");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == P0
+        ),
+        "expected ReplacementChoice for P0, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let mut pauses = 0usize;
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player, .. } if player == P0
+    ) {
+        pauses += 1;
+        let paused_state = runner.state();
+        // Reach guard: before finalize_cast, objects[&ambusher].controller is still P1 (owner)
+        // while the live stack entry controller is P0 (caster).
+        assert_eq!(paused_state.objects[&ambusher].controller, P1);
+        assert_eq!(paused_state.stack.len(), 1);
+        assert_eq!(paused_state.stack[0].id, ambusher);
+        assert_eq!(paused_state.stack[0].controller, P0);
+        assert_eq!(
+            paused_state
+                .pending_cast
+                .as_ref()
+                .expect("pending_cast must be stored during pause")
+                .card_id,
+            ambusher_cid
+        );
+
+        // Caster P0 retains full visibility of their own paused face-down spell.
+        let p0_state = filter_state_for_viewer(paused_state, P0);
+        assert_eq!(
+            p0_state
+                .pending_cast
+                .as_ref()
+                .expect("caster P0 retains pending_cast")
+                .card_id,
+            ambusher_cid
+        );
+        assert_eq!(p0_state.objects[&ambusher].name, "Culvert Ambusher");
+
+        // Opponent P1 (exiled card's owner) and SPECTATOR must receive zero printed identity.
+        for viewer in [P1, SPECTATOR] {
+            let filtered_events = filter_events_for_viewer(&result.events, paused_state, viewer);
+            assert!(
+                !filtered_events.iter().any(|event| {
+                    event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+                }),
+                "paused cross-owner cast events leaked identity to {viewer:?}: {filtered_events:?}"
+            );
+            let viewer_state = filter_state_for_viewer(paused_state, viewer);
+            assert_eq!(
+                viewer_state
+                    .pending_cast
+                    .as_ref()
+                    .expect("pending_cast remains present")
+                    .card_id,
+                CardId(0),
+                "paused cross-owner pending_cast.card_id must be masked for {viewer:?}"
+            );
+            assert!(
+                !json_value_leaks_face_down_identity(
+                    &serde_json::to_value(&viewer_state)
+                        .expect("projected paused GameState must serialize"),
+                    "Culvert Ambusher",
+                    ambusher_cid
+                ),
+                "paused cross-owner projected state leaked Culvert Ambusher identity to {viewer:?}"
+            );
+        }
+
+        result = runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P0 answers replacement-order choice");
+        assert!(pauses <= 4, "too many replacement pauses");
+    }
+    assert!(pauses >= 1);
+
+    // After answering replacement choices, Culvert Ambusher completes casting onto the stack face down.
+    let stack_state = runner.state();
+    assert_eq!(stack_state.objects[&ambusher].zone, Zone::Stack);
+    assert!(stack_state.objects[&ambusher].face_down);
+    assert_eq!(stack_state.objects[&ambusher].controller, P0);
+    assert!(stack_state.pending_cast.is_none());
+    for viewer in [P1, SPECTATOR] {
+        let viewer_state = filter_state_for_viewer(stack_state, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected stack GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "post-pause stack state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+}
+
+fn strip_json_field(value: &mut Value, field: &str) -> usize {
+    match value {
+        Value::Object(map) => {
+            let mut removed = usize::from(map.remove(field).is_some());
+            for child in map.values_mut() {
+                removed += strip_json_field(child, field);
+            }
+            removed
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .map(|item| strip_json_field(item, field))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// CR 406.3a + CR 702.168b + CR 733.1: Casting a Gonti face-down exiled card with Disguise via
+/// `CastSpell { payment_mode: CastPaymentMode::Manual }` enters `WaitingFor::ManaPayment` with
+/// `restore_face_down_in_origin_zone == Some(true)`. Round-tripping that paused state through
+/// `PersistedGameState` and cancelling preserves face-down exile without leaking identity, legacy
+/// saves missing `restore_face_down_in_origin_zone` are refused for exile face-down casts (both
+/// `Trusted` and `Raw`), and a face-up exile `PlayFromExile` control restores face up on cancel.
+#[test]
+fn gonti_manual_mana_payment_cancel_and_restore_preserves_face_down_exile() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ambusher = scenario.add_real_card(P1, "Culvert Ambusher", Zone::Library, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    }
+    let gonti = scenario.add_real_card(P0, "Gonti, Lord of Luxury", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let ambusher_cid = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_cid, CardId(0));
+
+    // Cast Gonti and resolve its ETB dig, exiling P1's Culvert Ambusher face down.
+    let _ = runner.cast(gonti).commit();
+    let mut picked_ambusher = false;
+    for _ in 0..24 {
+        match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { target_slots, .. } => {
+                let target = target_slots[0].legal_targets[0].clone();
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(target),
+                    })
+                    .expect("Gonti ETB must target P1");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Gonti optional clause");
+            }
+            WaitingFor::DigChoice { cards, .. } => {
+                assert!(cards.contains(&ambusher));
+                picked_ambusher = true;
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![ambusher],
+                    })
+                    .expect("select Culvert Ambusher for face-down exile");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() && picked_ambusher {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority resolving Gonti");
+            }
+            other => panic!("unexpected prompt while resolving Gonti ETB: {other:?}"),
+        }
+    }
+    assert!(picked_ambusher, "Gonti ETB must reach DigChoice");
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Exile);
+    assert!(runner.state().objects[&ambusher].face_down);
+    assert!(runner.state().objects[&ambusher].face_down_cause.is_none());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    // Fund P0 with {G}{G}{G} so CastSpell { payment_mode: Manual } auto-routes to
+    // CastingVariant::FaceDown -> WaitingFor::ManaPayment.
+    for _ in 0..3 {
+        runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+            ManaType::Green,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    let _ = runner
+        .act(GameAction::CastSpell {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual face-down CastSpell from Gonti exile must enter ManaPayment");
+
+    let paused_state = runner.state().clone();
+    assert!(
+        matches!(
+            paused_state.waiting_for,
+            WaitingFor::ManaPayment { player, .. } if player == P0
+        ),
+        "expected WaitingFor::ManaPayment for P0, got {:?}",
+        paused_state.waiting_for
+    );
+    let pending = paused_state
+        .pending_cast
+        .as_ref()
+        .expect("pending_cast must be present during ManaPayment");
+    assert_eq!(pending.casting_variant, CastingVariant::FaceDown);
+    assert_eq!(pending.origin_zone, Zone::Exile);
+    assert_eq!(pending.restore_face_down_in_origin_zone, Some(true));
+
+    // 1. Current save round-trip -> CancelCast preserves face-down exile and P0's look/cast grants
+    //    while leaking zero printed identity to P1 or SPECTATOR.
+    let current_json = serde_json::to_string(&PersistedGameState::capture(paused_state.clone()))
+        .expect("current PersistedGameState must serialize");
+    let mut restored = serde_json::from_str::<PersistedGameState>(&current_json)
+        .expect("current PersistedGameState must deserialize")
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .expect("current save must prepare for restore")
+        .finalize_immediately()
+        .expect("current save must finalize");
+
+    let cancel_result = apply_with_rejection(&mut restored, P0, GameAction::CancelCast)
+        .expect("P0 must be able to cancel restored face-down exile ManaPayment");
+    let restored_obj = &restored.objects[&ambusher];
+    assert_eq!(restored_obj.zone, Zone::Exile);
+    assert!(
+        restored_obj.face_down,
+        "CancelCast from face-down exile must preserve face_down == true"
+    );
+    assert!(
+        restored_obj.face_down_cause.is_none(),
+        "CancelCast rollback must clear face_down_cause"
+    );
+    assert!(
+        restored_obj.back_face.is_none(),
+        "CancelCast rollback must restore real face and clear back_face"
+    );
+    assert_eq!(
+        view_name(&restored, P0, ambusher),
+        "Culvert Ambusher",
+        "P0 must retain Gonti look grant after CancelCast"
+    );
+    assert!(
+        spell_objects_available_to_cast(&restored, P0).contains(&ambusher),
+        "P0 must retain Gonti cast grant after CancelCast"
+    );
+    for viewer in [P1, SPECTATOR] {
+        let filtered_events = filter_events_for_viewer(&cancel_result.events, &restored, viewer);
+        assert!(
+            !filtered_events.iter().any(|event| {
+                event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+            }),
+            "CancelCast events leaked Culvert Ambusher identity to {viewer:?}: {filtered_events:?}"
+        );
+        let viewer_state = filter_state_for_viewer(&restored, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected post-cancel GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected post-cancel state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
+
+    // 2. Legacy v0.141.0 save (restore_face_down_in_origin_zone stripped) is refused in both
+    //    Trusted and Raw forms.
+    for (label, mut wire) in [
+        (
+            "Trusted",
+            serde_json::to_value(PersistedGameState::capture(paused_state.clone()))
+                .expect("Trusted wire must serialize"),
+        ),
+        (
+            "Raw",
+            serde_json::to_value(PersistedGameState::Raw(Box::new(paused_state.clone())))
+                .expect("Raw wire must serialize"),
+        ),
+    ] {
+        let stripped = strip_json_field(&mut wire, "restore_face_down_in_origin_zone");
+        assert!(
+            stripped >= 1,
+            "{label} wire reach guard: expected restore_face_down_in_origin_zone in JSON"
+        );
+        let err = serde_json::from_value::<PersistedGameState>(wire)
+            .expect("legacy wire must decode")
+            .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+            .expect_err("legacy face-down exile pending cast must be refused on restore");
+        assert!(
+            matches!(
+                err,
+                PersistedRestoreError::LegacyPendingCastNotRestorable(_)
+            ),
+            "{label} legacy wire expected LegacyPendingCastNotRestorable, got {err:?}"
+        );
+    }
+
+    // 3. Control: face-up exile Culvert Ambusher (PlayFromExile) enters ManaPayment with
+    //    restore_face_down_in_origin_zone == Some(false), round-trips, and cancels face up.
+    let mut ctrl_scenario = GameScenario::new();
+    ctrl_scenario.at_phase(Phase::PreCombatMain);
+    let ctrl_ambusher = ctrl_scenario.add_real_card(P1, "Culvert Ambusher", Zone::Exile, db);
+    ctrl_scenario.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Green, ManaType::Green]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut ctrl_runner = ctrl_scenario.build();
+    let ctrl_cid = ctrl_runner.state().objects[&ctrl_ambusher].card_id;
+    ctrl_runner
+        .state_mut()
+        .objects
+        .get_mut(&ctrl_ambusher)
+        .expect("control Culvert Ambusher exists")
+        .casting_permissions
+        .push(CastingPermission::PlayFromExile {
+            provenance: PlayFromExileProvenance::Impulse,
+            duration: Duration::UntilEndOfTurn,
+            granted_to: P0,
+            mode: CardPlayMode::Cast,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            source_name: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            graveyard_replacement: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost: false,
+            land_enter_tapped: EtbTapState::Unspecified,
+        });
+    assert!(!ctrl_runner.state().objects[&ctrl_ambusher].face_down);
+
+    let _ = ctrl_runner
+        .act(GameAction::CastSpell {
+            object_id: ctrl_ambusher,
+            card_id: ctrl_cid,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("manual face-down CastSpell from face-up exile must enter ManaPayment");
+    let ctrl_paused = ctrl_runner.state().clone();
+    assert!(
+        matches!(
+            ctrl_paused.waiting_for,
+            WaitingFor::ManaPayment { player, .. } if player == P0
+        ),
+        "expected WaitingFor::ManaPayment for P0 control, got {:?}",
+        ctrl_paused.waiting_for
+    );
+    let ctrl_pending = ctrl_paused
+        .pending_cast
+        .as_ref()
+        .expect("control pending_cast must be present");
+    assert_eq!(ctrl_pending.casting_variant, CastingVariant::FaceDown);
+    assert_eq!(ctrl_pending.origin_zone, Zone::Exile);
+    assert_eq!(ctrl_pending.restore_face_down_in_origin_zone, Some(false));
+
+    let ctrl_json = serde_json::to_string(&PersistedGameState::capture(ctrl_paused))
+        .expect("control PersistedGameState must serialize");
+    let mut ctrl_restored = serde_json::from_str::<PersistedGameState>(&ctrl_json)
+        .expect("control PersistedGameState must deserialize")
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .expect("control save must prepare for restore")
+        .finalize_immediately()
+        .expect("control save must finalize");
+
+    let _ = apply_with_rejection(&mut ctrl_restored, P0, GameAction::CancelCast)
+        .expect("P0 must be able to cancel restored face-up exile ManaPayment");
+    let ctrl_obj = &ctrl_restored.objects[&ctrl_ambusher];
+    assert_eq!(ctrl_obj.zone, Zone::Exile);
+    assert!(
+        !ctrl_obj.face_down,
+        "CancelCast from face-up exile must restore face_down == false"
+    );
+    assert!(ctrl_obj.face_down_cause.is_none());
+    assert!(ctrl_obj.back_face.is_none());
+    assert_eq!(ctrl_obj.name, "Culvert Ambusher");
+}
+
+/// CR 702.168b + CR 707.2 + CR 707.10 + CR 708.2: Copying a face-down spell that has been
+/// modified by a non-copiable continuous effect (`Purelace`, making it white) builds the copy
+/// strictly from `CopiableValues`, so the original stays white and face down while the copy on
+/// the stack is colorless, face up, nameless, 2/2 Creature with `Ward {2}`, and leaks zero
+/// printed identity to opponents or spectators.
+#[test]
+fn copying_purelaced_face_down_spell_stays_colorless_on_stack() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ambusher = scenario.add_real_card(P0, "Culvert Ambusher", Zone::Hand, db);
+    let purelace = scenario.add_real_card(P1, "Purelace", Zone::Hand, db);
+    let see_double = scenario.add_real_card(P1, "See Double", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Green, ManaType::Green]
+            .into_iter()
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]
+        .into_iter()
+        .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+    let mut runner = scenario.build();
+
+    let ambusher_cid = runner.state().objects[&ambusher].card_id;
+    assert_ne!(ambusher_cid, CardId(0));
+
+    // P0 casts Culvert Ambusher face down via PlayFaceDown.
+    let cast_face_down = runner
+        .act(GameAction::PlayFaceDown {
+            object_id: ambusher,
+            card_id: ambusher_cid,
+        })
+        .expect("P0 casts Culvert Ambusher face down");
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Stack);
+    assert!(runner.state().objects[&ambusher].face_down);
+
+    // P0 passes priority to P1; P1 casts Purelace targeting the face-down spell and resolves it.
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1");
+    let _ = runner.cast(purelace).target_object(ambusher).commit();
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority over Purelace");
+    let purelace_resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to resolve Purelace");
+
+    // Reach guard: Purelace turned the face-down spell white on the stack.
+    assert_eq!(runner.state().objects[&ambusher].zone, Zone::Stack);
+    assert!(runner.state().objects[&ambusher].face_down);
+    assert_eq!(
+        runner.state().objects[&ambusher].color,
+        vec![ManaColor::White],
+        "reach guard: Purelace must make the face-down spell white on the stack"
+    );
+
+    // P0 passes priority to P1; P1 casts printed See Double (CR 601.2b mode 0 + CR 601.2h {2}{U}{U})
+    // targeting the Purelaced face-down spell.
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to P1 after Purelace");
+    let _ = runner
+        .cast(see_double)
+        .modes(&[0])
+        .target_object(ambusher)
+        .commit();
+    assert_eq!(
+        runner.state().players[1].mana_pool.total(),
+        0,
+        "CR 601.2h: printed Purelace ({{W}}) + See Double ({{2}}{{U}}{{U}}) must spend all 5 mana"
+    );
+    let _ = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority over See Double");
+    let see_double_resolved = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority to resolve See Double");
+
+    let after_copy = runner.state();
+    // Original stays white and face down on the stack.
+    let original = &after_copy.objects[&ambusher];
+    assert_eq!(original.zone, Zone::Stack);
+    assert!(original.face_down);
+    assert_eq!(original.color, vec![ManaColor::White]);
+
+    // Copy on the stack is colorless, face up, nameless 2/2 Creature with Ward {2}.
+    assert_eq!(after_copy.stack.len(), 2);
+    let copy_id = after_copy
+        .stack
+        .iter()
+        .find(|entry| entry.id != ambusher)
+        .expect("See Double must create a copy on the stack")
+        .id;
+    let copy_obj = &after_copy.objects[&copy_id];
+    assert_eq!(copy_obj.zone, Zone::Stack);
+    assert_eq!(copy_obj.controller, P1);
+    assert!(copy_obj.is_token);
+    assert!(
+        copy_obj.color.is_empty(),
+        "CR 707.2: copy of Purelaced face-down spell must be colorless, got {:?}",
+        copy_obj.color
+    );
+    assert!(
+        copy_obj.base_color.is_empty(),
+        "CR 707.2: copy base_color must be colorless, got {:?}",
+        copy_obj.base_color
+    );
+    assert!(!copy_obj.face_down);
+    assert!(copy_obj.back_face.is_none());
+    assert_eq!(copy_obj.card_id, CardId(0));
+    assert!(copy_obj.name.is_empty());
+    assert!(copy_obj.base_name.is_empty());
+    assert_eq!(copy_obj.power, Some(2));
+    assert_eq!(copy_obj.toughness, Some(2));
+    assert!(copy_obj.card_types.core_types.contains(&CoreType::Creature));
+    assert!(
+        copy_obj
+            .keywords
+            .contains(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))),
+        "copy of disguised spell must retain Ward {{2}}: {:?}",
+        copy_obj.keywords
+    );
+
+    // Zero printed identity leaks to P1 or SPECTATOR in events or state.
+    for viewer in [P1, SPECTATOR] {
+        for (label, batch) in [
+            ("cast_face_down", &cast_face_down.events),
+            ("purelace_resolved", &purelace_resolved.events),
+            ("see_double_resolved", &see_double_resolved.events),
+        ] {
+            let filtered = filter_events_for_viewer(batch, after_copy, viewer);
+            assert!(
+                !filtered.iter().any(|event| {
+                    event_leaks_face_down_identity(event, "Culvert Ambusher", ambusher_cid)
+                }),
+                "{label} events leaked Culvert Ambusher identity to {viewer:?}: {filtered:?}"
+            );
+        }
+        let viewer_state = filter_state_for_viewer(after_copy, viewer);
+        assert!(
+            !json_value_leaks_face_down_identity(
+                &serde_json::to_value(&viewer_state)
+                    .expect("projected post-copy GameState must serialize"),
+                "Culvert Ambusher",
+                ambusher_cid
+            ),
+            "projected post-copy state leaked Culvert Ambusher identity to {viewer:?}"
+        );
+    }
 }
 
 const KARN_SCION_OF_URZA: &str = "+1: Reveal the top two cards of your library. An opponent chooses one of them. Put that card into your hand and exile the other with a silver counter on it.\n−1: Put a card you own with a silver counter on it from exile into your hand.\n−2: Create a 0/0 colorless Construct artifact creature token with \"This token gets +1/+1 for each artifact you control.\"";

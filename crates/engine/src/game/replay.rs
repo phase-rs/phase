@@ -169,7 +169,7 @@ fn reconstruct_initial_state_for_version(
             // Compatible action logs reconstruct basic-land art using the current
             // catalog. Trusted full-state restore keeps the saved appearance.
             load_and_hydrate_decks(&mut state, &payload, Some(&**db));
-            state.all_card_names = db.card_names().into();
+            state.all_card_names = db.card_names();
             // CR 707.2 + CR 202.3: a replayed Momir game draws its random
             // creatures from the whole corpus at resolution time, so the
             // reconstructed state needs the same draw source a live game gets.

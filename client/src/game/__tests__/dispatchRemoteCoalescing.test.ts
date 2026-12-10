@@ -14,6 +14,9 @@
  * which needs `--expose-gc` (e.g. `NODE_OPTIONS=--expose-gc`) and is skipped
  * otherwise.
  */
+import { act, cleanup, render } from "@testing-library/react";
+import type * as Motion from "framer-motion";
+import { createElement, type HTMLAttributes } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -38,7 +41,36 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
+import { buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory";
+import { PermanentCard } from "../../components/board/PermanentCard";
 import { dispatchAction, isDispatchIdle, processRemoteUpdate } from "../dispatch";
+
+vi.mock("framer-motion", async (importOriginal) => {
+  const actual = await importOriginal<typeof Motion>();
+  // The hoisted mock runs before static React bindings initialize.
+  const React = await import("react");
+  const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
+    const rest = { ...props };
+    for (const key of ["animate", "transition", "initial", "exit", "layoutId", "whileHover", "whileTap"]) delete rest[key];
+    return React.createElement("div", {
+      ...rest as HTMLAttributes<HTMLDivElement>, ref,
+      "data-test-rotate": props["data-permanent-card"] === undefined
+        ? undefined : JSON.stringify((props.animate as { rotate?: unknown } | undefined)?.rotate),
+    });
+  });
+  return {
+    ...actual,
+    animate: (element: Element, keyframes: { rotate?: unknown }) => {
+      element.setAttribute("data-test-rotate", JSON.stringify(keyframes.rotate));
+      return { stop() {} };
+    },
+    motion: new Proxy(actual.motion, {
+      get: (target, property, receiver) => property === "div" ? Div : Reflect.get(target, property, receiver),
+    }),
+    useReducedMotion: () => false,
+  };
+});
+vi.mock("../../components/card/CardImage.tsx", () => ({ CardImage: () => null }));
 
 const PASS = { type: "PassPriority" } as unknown as GameAction;
 
@@ -52,6 +84,25 @@ function snapshot(turn: number): EngineSnapshot {
     legalResult: buildLegalActionsResult({ actions: [PASS] }),
     seq: nextSnapshotSeq(),
   };
+}
+
+function mountainSnapshot(turn: number, tapped = false): EngineSnapshot {
+  const next = snapshot(turn);
+  const mountain = gameObjectFactory.land().onBattlefield().withId(7).named("Mountain")
+    .params({ tapped, incarnation: 1 }).build();
+  return {
+    ...next,
+    state: { ...next.state, objects: buildObjectMap(mountain), battlefield: [7] },
+  };
+}
+
+function renderMountain() {
+  usePreferencesStore.setState({
+    battlefieldCardDisplay: "full_card", tapRotation: "classic",
+    pacingMultipliers: { effects: 1, combat: 1, banners: 1 },
+  });
+  useGameStore.getState().commitEngineSnapshot(mountainSnapshot(0), { events: [] });
+  return render(createElement(PermanentCard, { objectId: 7 }));
 }
 
 /** An event that normalizes to a real (timed) animation step; `amount` tags it. */
@@ -119,16 +170,20 @@ const LOCAL_PREFERENCE: GameAction = { type: "SetPhaseStops", data: { stops: [] 
 
 describe("processRemoteUpdate queue coalescing", () => {
   let originalCommit: ReturnType<typeof useGameStore.getState>["commitEngineSnapshot"];
+  let restorePreferences = () => {};
 
   beforeEach(() => {
     useGameStore.getState().reset();
     originalCommit = useGameStore.getState().commitEngineSnapshot;
+    const preferences = usePreferencesStore.getState();
+    restorePreferences = () => { usePreferencesStore.setState(preferences); };
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     setDocumentHidden(false);
     vi.useFakeTimers();
   });
 
   afterEach(async () => {
+    cleanup();
     await vi.runAllTimersAsync();
     useGameStore.setState({ commitEngineSnapshot: originalCommit });
     useAnimationStore.setState({ enqueueSteps: originalEnqueueSteps });
@@ -137,6 +192,7 @@ describe("processRemoteUpdate queue coalescing", () => {
       flashDiceRoll: originalFlashDiceRoll,
     });
     setDocumentHidden(false);
+    restorePreferences();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -393,6 +449,103 @@ describe("processRemoteUpdate queue coalescing", () => {
     expect(lifeAmounts()).toEqual(updates.map((i) => -i));
     expect(settled).toEqual(updates);
     expect(isDispatchIdle()).toBe(true);
+  });
+
+  it("settles a visible merge tap without a flash and presents the next ordinary tap", async () => {
+    const { container } = renderMountain();
+    const card = () => container.querySelector('[data-permanent-card="7"]');
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const commits = recordCommits();
+    const [beat] = normalizeEvents(lifeEvent());
+    const calls: Promise<void>[] = [];
+    await act(async () => {
+      for (let turn = 1; turn <= 6; turn++) {
+        calls.push(processRemoteUpdate(mountainSnapshot(turn, turn === 6),
+          turn === 6 ? [...lifeEvent(), tap] : lifeEvent()));
+      }
+      await vi.advanceTimersByTimeAsync(beat.duration * 4);
+      await Promise.all(calls);
+    });
+    expect(commits).to.deep.equal([1, 2, 3, 4, 6]);
+    expect(card()?.getAttribute("data-test-rotate")).to.equal("90");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
+
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(7), []);
+    });
+    expect(card()?.getAttribute("data-test-rotate")).to.equal("0");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(8, true), [tap]);
+    });
+    expect(card()?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+  });
+
+  it("settles a single unmerged hidden-arrival tap after becoming visible without a flash", async () => {
+    const { container } = renderMountain();
+    const card = container.querySelector('[data-permanent-card="7"]');
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const commits = recordCommits();
+    const [beat] = normalizeEvents(lifeEvent());
+    await act(async () => {
+      const running = processRemoteUpdate(mountainSnapshot(1), lifeEvent());
+      setDocumentHidden(true);
+      const queued = processRemoteUpdate(mountainSnapshot(2, true), [tap]);
+      setDocumentHidden(false);
+      await vi.advanceTimersByTimeAsync(beat.duration);
+      await Promise.all([running, queued]);
+    });
+    expect(commits).to.deep.equal([1, 2]);
+    expect(card?.getAttribute("data-test-rotate")).to.equal("90");
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
+
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(3), []);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal("0");
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(4, true), [tap]);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
+  });
+
+  it("does not replay a tap that finishes hidden when its card remounts, then presents the next ordinary tap", async () => {
+    const first = renderMountain();
+    first.unmount();
+    const tap: GameEvent = { type: "PermanentTapped", data: { object_id: 7 } };
+    const running = processRemoteUpdate(mountainSnapshot(1, true), [...lifeEvent(), tap]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useGameStore.getState().gameState?.objects[7].tapped).to.equal(false);
+    expect(useAnimationStore.getState().activeStep).not.to.equal(null);
+
+    setDocumentHidden(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await running;
+    expect(useGameStore.getState().gameState?.objects[7].tapped).to.equal(true);
+    expect(useGameStore.getState().events).to.deep.include(tap);
+    expect(useGameStore.getState().eventHistory).to.deep.include(tap);
+
+    // No time advances: remount within the pending edge's 100 ms mount window.
+    setDocumentHidden(false);
+    const { container } = render(createElement(PermanentCard, { objectId: 7 }));
+    const card = container.querySelector('[data-permanent-card="7"]');
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    expect(card?.getAttribute("data-test-rotate")).to.equal("90");
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(2), []);
+    });
+    expect(container.querySelector("[data-tap-flash]")).to.equal(null);
+    await act(async () => {
+      await processRemoteUpdate(mountainSnapshot(3, true), [tap]);
+    });
+    expect(card?.getAttribute("data-test-rotate")).to.equal(JSON.stringify([null, 95, 90]));
+    expect(container.querySelectorAll("[data-tap-flash]").length).to.equal(1);
   });
 
   it("(l) a merged batch spanning several turn starts flashes only the latest turn's banner", async () => {
