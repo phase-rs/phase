@@ -97,8 +97,9 @@ fn advance_to_main_of(runner: &mut GameRunner, player: PlayerId) {
     panic!("the turn did not reach {player:?}'s precombat main phase");
 }
 
-/// Add mana to a player's pool mid-game (pools empty as steps change, CR 500.4,
-/// so a pool seeded at build does not survive the turn advance).
+/// Add mana to a player's pool mid-game (CR 106.4 + CR 500.5: pools empty as
+/// each step and phase ends, so a pool seeded at build does not survive the
+/// turn advance).
 fn fund(runner: &mut GameRunner, player: PlayerId, units: &[ManaType]) {
     let seat = player.0 as usize;
     for unit in pool(units) {

@@ -267,14 +267,15 @@ fn game_preserve_puts_all_revealed_creatures_onto_the_battlefield_under_owners()
     assert_eq!(state.objects[&theirs].controller, P1);
 }
 
-/// CR 701.20b + CR 730.3: a merged pile put on top of its owner's library
-/// (Time Ebb) keeps its order — Gemrazer, the topmost component, is the
-/// revealed card. Revealing does not move the card (CR 701.20b), so the
-/// revealed publication carries no battlefield-departure origin for it; the
+/// CR 701.20b + CR 730.3a: a merged pile put on top of its owner's library
+/// (Time Ebb) splits into its components, and the owner arranges them in any
+/// order; here the owner puts Gemrazer on top, so it is the revealed card.
+/// Revealing does not move the card (CR 701.20b), so the revealed
+/// publication carries no battlefield-departure origin for it; the
 /// creature-card count must still read Gemrazer live in the library and put
 /// both revealed creatures onto the battlefield under their owners. The
-/// previous back-link-only collapse guard excluded any split component and
-/// read zero creature cards, so nothing entered.
+/// previous back-link-only collapse guard excluded Gemrazer, so it counted one
+/// of the two revealed creature cards and nothing entered.
 #[test]
 fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
@@ -303,8 +304,8 @@ fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
     );
     let mut runner = scenario.build();
 
-    // Gemrazer goes on TOP, so it is the pile's topmost card (CR 702.140c/e)
-    // and lands first on the library.
+    // Gemrazer goes on TOP, so it is the pile's topmost card (CR 702.140c/e).
+    // Its library position is chosen separately below (CR 730.3a).
     runner
         .cast(gemrazer)
         .casting_variant(CastingVariant::Mutate)
