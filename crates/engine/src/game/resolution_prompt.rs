@@ -16,6 +16,7 @@ use crate::game::engine::SimulationProbeGuard;
 use crate::game::{effects, replacement};
 use crate::types::ability::{
     Effect, QuantityExpr, RepeatContinuation, ResolvedAbility, TargetChoiceTiming,
+    TargetSelectionMode,
 };
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::proposed_event::ProposedEvent;
@@ -545,6 +546,46 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
     }
 }
 
+/// CR 608.2d + CR 701.9b: whether resolving `e` has a player choose an object it
+/// names. Only the listed arms answer true, so an unlisted choice reads as none.
+pub(crate) fn effect_names_choice(e: &Effect) -> bool {
+    use crate::types::ability::{
+        BounceSelection, CardSelectionMode, CopyRetargetPermission, QuantityRef, SacrificeSelection,
+    };
+    use crate::types::zones::Zone;
+    match e {
+        Effect::Sacrifice { target, count, .. } => {
+            !target.is_context_ref() && !matches!(count, SacrificeSelection::EntireReferent)
+        }
+        Effect::Discard {
+            selection, count, ..
+        } => {
+            matches!(selection, CardSelectionMode::Chosen)
+                && !matches!(
+                    count,
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::HandSize { .. }
+                    }
+                )
+        }
+        Effect::Bounce {
+            selection: BounceSelection::AtResolution,
+            ..
+        }
+        | Effect::ChangeZone {
+            origin: Some(Zone::Hand | Zone::Library),
+            ..
+        }
+        | Effect::ChooseOneOf { .. }
+        // CR 707.10c: the controller may choose new targets for the copy.
+        | Effect::CopySpell {
+            retarget: CopyRetargetPermission::MayChooseNewTargets,
+            ..
+        } => true,
+        _ => false,
+    }
+}
+
 /// CR 608.2d + CR 732.2a: can resolving this ability's whole chain enter a
 /// resolution-time player choice?
 ///
@@ -567,6 +608,15 @@ pub(crate) fn chain_offers_choice(a: &ResolvedAbility) -> bool {
         || a.coin_branches.is_some()
         || a.sub_ability.as_deref().is_some_and(chain_offers_choice)
         || a.else_ability.as_deref().is_some_and(chain_offers_choice)
+}
+
+/// CR 603.5 + CR 608.2d: whether this ability's chain names a game choice: the
+/// exact counterpart of the fail-closed [`chain_offers_choice`].
+pub(crate) fn chain_names_choice(a: &ResolvedAbility) -> bool {
+    node_names_choice(a)
+        || effect_names_choice(&a.effect)
+        || a.sub_ability.as_deref().is_some_and(chain_names_choice)
+        || a.else_ability.as_deref().is_some_and(chain_names_choice)
 }
 
 /// CR 101.4 + CR 616.1f: rank a prevention continuation by its first prompt.
@@ -722,13 +772,25 @@ pub(crate) fn prevention_rider_choice_rank(
 /// field-level half of [`chain_offers_choice`], shared with the scoped
 /// control-capture admission (`effects::fan_out_head_is_allowlisted`), so both
 /// read one exhaustive classification of every `ResolvedAbility` field.
+pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
+    // CR 608.2d: resolution-timed target selection is a resolution-time choice
+    // even though `targets` is empty on the stack.
+    node_names_choice(a) || matches!(a.target_choice_timing, TargetChoiceTiming::Resolution)
+}
+
+/// CR 603.5 + CR 115.1 + CR 700.2 + CR 608.2d: whether this node's modifiers name
+/// a choice a player makes: an optional action, an unless-pay, a chooser, a
+/// division, a mode, a controller-continued or "up to" repeat, or an object the
+/// controller selects on resolution. A random selection or a context referent is
+/// no player's choice.
 ///
 /// The `ResolvedAbility` destructure is EXHAUSTIVE with no `..`: a FUTURE field
 /// fails to compile here until classified for the choice question.
-pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
+pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
     let ResolvedAbility {
-        // ---- structural: classified by chain_offers_choice ----
-        effect: _,
+        // ---- structural: classified by chain_offers_choice; `effect` names the
+        //      resolution-selected object ----
+        effect,
         sub_ability: _,
         else_ability: _,
         coin_branches: _, // CR 705.1 + CR 601.2c: announced outcome carriers, classified by chain_offers_choice
@@ -807,7 +869,7 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
         amassed_army_object: _, // concrete captured-object snapshot
         ability_index: _, // usize provenance
         may_trigger_origin: _, // provenance tag
-        target_selection_mode: _, // Chosen/Random tag (announce-time)
+        target_selection_mode, // CR 115.1: the controller chooses, or the game at random
         chosen_players: _, // concrete chosen player ids (already selected)
         replacement_applied: _, // replacement provenance set, no prompt
         sub_link: _, // SubAbilityLink kind tag
@@ -840,9 +902,14 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
     if crate::game::ability_utils::resolution_time_division(a).is_some() {
         return true;
     }
-    // CR 608.2d: resolution-timed target selection is a resolution-time choice
-    // even though `targets` is empty on the stack.
-    if matches!(target_choice_timing, TargetChoiceTiming::Resolution) {
+    // CR 115.1 + CR 608.2d: a resolution-timed selection is the controller's choice
+    // only when chosen, not random, and of an object the filter describes.
+    if matches!(target_choice_timing, TargetChoiceTiming::Resolution)
+        && matches!(target_selection_mode, TargetSelectionMode::Chosen)
+        && effect
+            .target_filter()
+            .is_some_and(|filter| !filter.is_context_ref())
+    {
         return true;
     }
     // CR 700.2b + CR 603.3c: a modal header / reflexive per-mode abilities open a
@@ -2120,5 +2187,117 @@ mod tests {
             "ability_scan.rs is a pure AST walk and must hold no board — probing a resolution \
              needs one, which is why that classifier lives here instead"
         );
+    }
+
+    /// The `nth` outcome branch of the first coin flip or die roll on the card `name`, resolved
+    /// for a source P0 controls.
+    fn outcome_branch(name: &str, nth: usize) -> ResolvedAbility {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the fixture"));
+        let branches: Vec<&crate::types::ability::AbilityDefinition> = (face.triggers.iter())
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .chain(face.abilities.iter())
+            .find_map(|def| match &*def.effect {
+                Effect::RollDie { results, .. } => {
+                    Some(results.iter().map(|b| &*b.effect).collect())
+                }
+                Effect::FlipCoins {
+                    win_effect,
+                    lose_effect,
+                    ..
+                } => Some(win_effect.iter().chain(lose_effect).map(|b| &**b).collect()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} flips a coin or rolls a die"));
+        crate::game::ability_utils::build_resolved_from_def(branches[nth], ObjectId(1), PlayerId(0))
+    }
+
+    /// The execute of the first trigger on `name` that `pick` admits, resolved for P0.
+    fn trigger_execute(
+        name: &str,
+        pick: fn(&crate::types::ability::TriggerDefinition) -> bool,
+    ) -> ResolvedAbility {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the fixture"));
+        let def = (face.triggers.iter())
+            .filter(|trigger| pick(trigger))
+            .find_map(|trigger| trigger.execute.as_deref())
+            .unwrap_or_else(|| panic!("{name} has the trigger"));
+        crate::game::ability_utils::build_resolved_from_def(def, ObjectId(1), PlayerId(0))
+    }
+
+    /// CR 603.5 + CR 608.2d: the chain names a choice for a copy that may take new
+    /// targets, a sacrifice of a creature of the player's choice, and an object the controller
+    /// selects on resolution; it names none for keyword grants, counters, a random selection, a
+    /// whole-hand discard, a life drain, tokens or counters on itself.
+    #[test]
+    fn chain_names_choice_reads_the_choices_cards_name() {
+        use crate::types::ability::{DieResultFilter, TargetSelectionMode, TriggerDefinition};
+        fn faces(def: &TriggerDefinition, face: u8) -> bool {
+            matches!(&def.die_result, Some(DieResultFilter::Exact(f)) if f == &[face])
+        }
+        fn any(_: &TriggerDefinition) -> bool {
+            true
+        }
+        let named = [
+            (
+                "Goblin Blastronauts 6",
+                trigger_execute("Goblin Blastronauts", |d| faces(d, 6)),
+            ),
+            ("Myrkul's Edict 1-9", outcome_branch("Myrkul's Edict", 0)),
+            (
+                "The Deck of Many Things 20",
+                outcome_branch("The Deck of Many Things", 2),
+            ),
+        ];
+        for (case, resolved) in &named {
+            assert!(chain_names_choice(resolved), "{case}: {resolved:?}");
+        }
+        let random = outcome_branch("The Deck of Many Things", 0);
+        assert_eq!(
+            (&random.target_choice_timing, &random.target_selection_mode),
+            (
+                &TargetChoiceTiming::Resolution,
+                &TargetSelectionMode::Random
+            ),
+            "reach: a random selection on resolution"
+        );
+        // The flag is the fail-closed verdict, which a degraded predicate would return.
+        let unnamed = [
+            ("The Deck of Many Things 1-9", random, true),
+            (
+                "Monoxa",
+                trigger_execute("Monoxa, Midway Manager", any),
+                true,
+            ),
+            ("Hammer Jammer", trigger_execute("Hammer Jammer", any), true),
+            ("Chaotic Goo lose", outcome_branch("Chaotic Goo", 1), true),
+            (
+                "Strategy, Schmategy 5",
+                outcome_branch("Strategy, Schmategy", 4),
+                true,
+            ),
+            (
+                "Dee Kay 2",
+                trigger_execute("Dee Kay, Finder of the Lost", |d| faces(d, 2)),
+                false,
+            ),
+            (
+                "Swarming Goblins 1-9",
+                outcome_branch("Swarming Goblins", 0),
+                false,
+            ),
+            (
+                "Crazed Firecat win",
+                outcome_branch("Crazed Firecat", 0),
+                false,
+            ),
+        ];
+        for (case, resolved, fail_closed) in &unnamed {
+            assert!(!chain_names_choice(resolved), "{case}: {resolved:?}");
+            assert_eq!(chain_offers_choice(resolved), *fail_closed, "{case}");
+        }
     }
 }

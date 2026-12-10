@@ -4200,9 +4200,10 @@ fn mandatory_outcome(
             counted_take,
             residual,
             period,
+            count,
         } => {
             super::play_trace::note_offered(state, span);
-            offer_draw_without_end(state, result, residual, counted_take, *period);
+            offer_draw(state, result, residual, counted_take, *period, count);
             true
         }
         Witnessed::Refused | Witnessed::Breakable => false,
@@ -4263,6 +4264,7 @@ fn decide_mandatory_span(
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
+                count: reading.offered.clone(),
             }
         } else {
             Witnessed::Refused
@@ -4287,15 +4289,15 @@ fn decide_mandatory_span(
     MandatoryDecision::Keep(verdict)
 }
 
-/// CR 732.2a + CR 732.5: offers the priority holder a draw for a recurring period whose only
-/// non-mandatory member is an out; nobody is forced to use it. `period` is the one its take
-/// performs.
-fn offer_draw_without_end(
+/// CR 732.2a + CR 732.5: offers the priority holder a draw for a recurring period nobody is forced
+/// to stop, naming `count` repetitions. `period` is the one its take performs.
+fn offer_draw(
     state: &mut GameState,
     result: &mut ActionResult,
     residual: crate::analysis::resource::BoardDelta,
     counted_take: crate::analysis::loop_check::CountedTake,
     period: super::period_confirm::ConfirmedPeriod,
+    count: crate::analysis::decision_template::IterationCount,
 ) {
     let WaitingFor::Priority { player: proposer } = state.waiting_for else {
         unreachable!("the recorded block only runs during priority")
@@ -4312,11 +4314,7 @@ fn offer_draw_without_end(
             residual_board_delta: residual,
             per_cycle: None,
         },
-        schema: build_shortcut_schema(
-            Vec::new(),
-            crate::analysis::decision_template::IterationCount::WithoutEnd,
-            None,
-        ),
+        schema: build_shortcut_schema(Vec::new(), count, None),
         declaration: None,
         counted_take,
         period,

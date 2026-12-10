@@ -169,8 +169,8 @@ struct Board {
     tremors: bool,
     /// The affected player remembers the first replacement order asked, in prompt order.
     remember_order: bool,
-    /// Dee Kay, Finder of the Lost on P0's battlefield.
-    dee_kay: bool,
+    /// Dee Kay, Finder of the Lost on this player's battlefield.
+    dee_kay: Option<PlayerId>,
     /// The game's random seed, in place of the scenario's.
     seed: Option<u64>,
     /// Poison counters P0 starts with.
@@ -355,8 +355,8 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     if let Some(seat) = board.soul_warden {
         scenario.add_real_card(seat, "Soul Warden", Zone::Battlefield, db);
     }
-    if board.dee_kay {
-        scenario.add_creature_from_oracle(P0, "Dee Kay, Finder of the Lost", 1, 4, DEE_KAY);
+    if let Some(seat) = board.dee_kay {
+        scenario.add_creature_from_oracle(seat, "Dee Kay, Finder of the Lost", 1, 4, DEE_KAY);
     }
     let opponents_turn = board.opponents_turn.then(|| {
         let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Hand, db);
@@ -815,7 +815,7 @@ const PLAIN: Board = Board {
     wood_elves: None,
     tremors: false,
     remember_order: false,
-    dee_kay: false,
+    dee_kay: None,
     seed: None,
     p0_poison: 0,
     p1_library: (10, &["Swamp"]),
@@ -4420,7 +4420,7 @@ fn a_die_roll_another_players_trigger_reads_is_offered() {
 #[test]
 fn a_die_roll_a_trigger_keyed_on_the_roll_reads_is_not_certified() {
     let board = Board {
-        dee_kay: true,
+        dee_kay: Some(P0),
         seed: Some(1),
         ..GOBLINS
     };
@@ -6065,39 +6065,38 @@ fn a_lumberknot_trigger_reads_its_counters_on_each_members_start() {
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
 }
 
-/// CR 732.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
-/// untap target artifact or creature." opens a prompt on the repetition that rolls a 4, which
-/// halts the take there; no group applies past it, so the batched take delivers what the
-/// performed one does.
-#[test]
-fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
-    let leg = "V5";
-    let offered = random_offer(
-        Board {
-            optional: true,
-            dee_kay: true,
-            ..GOBLINS
+/// The count `state`'s open offer names.
+fn offered_count(state: &GameState) -> &IterationCount {
+    match &state.waiting_for {
+        WaitingFor::LoopShortcut { schema, .. } => &schema.iteration_count,
+        other => panic!("no offer: {other:?}"),
+    }
+}
+
+/// P0's `Fixed(12)` at the offered `state`, accepted by P1, which halts within 1 to 11
+/// repetitions.
+fn halted_take(state: &GameState, leg: &str) -> GameState {
+    let (proposed, _) = admitted(state, P0, declare(IterationCount::Fixed(12)), leg);
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
         },
         leg,
     );
-    let halted = |state: &GameState| {
-        let (proposed, _) = admitted(state, P0, declare(IterationCount::Fixed(12)), leg);
-        let (taken, events) = admitted(
-            &proposed,
-            P1,
-            GameAction::RespondToShortcut {
-                response: ShortcutResponse::Accept,
-            },
-            leg,
-        );
-        assert!(
-            (1..12).contains(&repetitions(&events)),
-            "{leg}: halted after {} repetitions",
-            repetitions(&events)
-        );
-        taken
-    };
-    let take = random_take_with(&offered, halted);
+    assert!(
+        (1..12).contains(&repetitions(&events)),
+        "{leg}: halted after {} repetitions",
+        repetitions(&events)
+    );
+    taken
+}
+
+/// Asserts a halted take from `offered`, run both ways, stops before Swarming Goblins rolls a 4,
+/// and returns the taken board.
+fn halts_before_a_four(offered: &GameState, leg: &str) -> GameState {
+    let take = random_take_with(offered, |state| halted_take(state, leg));
     let top = take.taken.stack.last().expect("the next roll's trigger");
     assert_eq!(
         (
@@ -6108,6 +6107,166 @@ fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
         (&WaitingFor::Priority { player: P0 }, "Swarming Goblins", 4),
         "{leg}: the take halts before the roll of a 4"
     );
+    take.taken
+}
+
+/// CR 732.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
+/// untap target artifact or creature." opens a prompt on the repetition that rolls a 4, which
+/// halts the take there; no group applies past it, so the batched take delivers what the
+/// performed one does. CR 104.4b + CR 603.5: that optional action makes the offer name a count.
+#[test]
+fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
+    let leg = "V5";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            dee_kay: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    assert_eq!(
+        offered_count(&offered),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+        "{leg}"
+    );
+    halts_before_a_four(&offered, leg);
+}
+
+/// CR 104.4b + CR 603.5 + CR 732.2a: with no out, Dee Kay's "Whenever you roll a 4, you may tap
+/// or untap target artifact or creature." and "Whenever you roll a 6, return target creature card
+/// from your graveyard to your hand." open choices on rolls the reading never drew, so the loop is
+/// offered with a count, not drawn. A take halts before the roll of a 4, and the choices that roll
+/// opens stay P0's: the target as the trigger is put on the stack (CR 603.3d), then whether to tap
+/// or untap (CR 608.2d).
+#[test]
+fn a_die_roll_whose_unrolled_results_open_a_choice_is_offered_a_count() {
+    let leg = "F6";
+    let offered = random_offer(
+        Board {
+            dee_kay: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    assert_eq!(
+        offered_count(&offered),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+        "{leg}"
+    );
+    let pass = |state: &GameState, seat| admitted(state, seat, GameAction::PassPriority, leg).0;
+    let rolled = pass(&pass(&halts_before_a_four(&offered, leg), P0), P1);
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        selection,
+        source_id,
+        ..
+    } = &rolled.waiting_for
+    else {
+        panic!("{leg}: the 4 asks for a target: {:?}", rolled.waiting_for);
+    };
+    assert_eq!(
+        (
+            *player,
+            source_id.map(|id| rolled.objects[&id].name.as_str())
+        ),
+        (P0, Some("Dee Kay, Finder of the Lost")),
+        "{leg}"
+    );
+    let legal: Vec<&str> = (selection.current_legal_targets.iter())
+        .filter_map(|target| match target {
+            TargetRef::Object(id) => Some(rolled.objects[id].name.as_str()),
+            TargetRef::Player(_) => None,
+        })
+        .collect();
+    for name in ["Dee Kay, Finder of the Lost", "Swarming Goblins", "Goblin"] {
+        assert!(legal.contains(&name), "{leg}: {name} in {legal:?}");
+    }
+    let target = selection.current_legal_targets.first().cloned();
+    let chosen = admitted(&rolled, P0, GameAction::ChooseTarget { target }, leg).0;
+    let resolving = pass(&pass(&chosen, P0), P1);
+    assert!(
+        matches!(
+            &resolving.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. }
+                if resolving.objects[source_id].name == "Dee Kay, Finder of the Lost"
+        ),
+        "{leg}: {:?}",
+        resolving.waiting_for
+    );
+}
+
+/// Asserts every drive at `board`, whose loop rolls a die each cycle, stops at P0's draw offer
+/// naming `count`.
+fn a_random_outcome_is_offered_with(board: Board, count: IterationCount) {
+    for drive in EVERY_DRIVE {
+        let Some(run) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
+            return;
+        };
+        assert_eq!(
+            run.terminal,
+            Terminal::Offer {
+                predicted_winner: None,
+                mandatory: false
+            },
+            "{drive:?}"
+        );
+        assert_eq!(offered_count(run.state()), &count, "{drive:?}");
+        assert!(
+            run.state().rng.outcome_draws() > 0,
+            "{drive:?}: reach: a d20 was rolled"
+        );
+    }
+}
+
+/// CR 104.4b + CR 603.2: Monoxa, Midway Manager ("Whenever you roll a 3 or higher, Monoxa gains
+/// first strike until end of turn. If the roll was 4 or higher, it gains menace until end of turn.
+/// If the roll was 5 or higher, it gains lifelink until end of turn.") reads the roll but names no
+/// choice, so every action in the loop is mandatory and the offer stays without end.
+#[test]
+fn a_die_roll_a_choiceless_trigger_reads_is_offered_without_end() {
+    a_random_outcome_is_offered_with(
+        Board {
+            p0_cards: &["Swarming Goblins", "Monoxa, Midway Manager"],
+            ..PLAIN
+        },
+        IterationCount::WithoutEnd,
+    );
+}
+
+/// CR 104.4b + CR 603.5 + CR 732.2a: Goblin Blastronauts ("Whenever you roll a 6, you may copy the
+/// spell, ability, or Attraction visit that caused you to roll that die. You may choose new
+/// targets for the copy.") makes a 6 an optional action, so the loop is offered with a count.
+#[test]
+fn a_die_roll_whose_six_offers_a_copy_is_offered_a_count() {
+    a_random_outcome_is_offered_with(
+        Board {
+            p0_cards: &["Swarming Goblins", "Goblin Blastronauts"],
+            ..PLAIN
+        },
+        IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+    );
+}
+
+/// CR 104.4b + CR 109.5 + CR 603.2: Dee Kay on P1's battlefield triggers only on P1's rolls
+/// ("Whenever you roll ..."), so P0's d20 never triggers it and the Goblins loop is a draw.
+#[test]
+fn a_die_roll_an_opponents_dee_kay_never_triggers_on_is_a_draw() {
+    a_random_outcome_is_drawn(Board {
+        dee_kay: Some(P1),
+        ..GOBLINS
+    });
+}
+
+/// CR 104.4b + CR 109.5 + CR 603.2 + CR 603.4: Goblin Blastronauts on P1's battlefield ("Whenever
+/// you roll a 6, ...") never triggers on P0's d20, so it reads none of the Goblin tokens the roll
+/// makes and the Goblins loop is a draw.
+#[test]
+fn a_die_roll_an_opponents_blastronauts_never_triggers_on_is_a_draw() {
+    a_random_outcome_is_drawn(Board {
+        p1_cards: &["Goblin Blastronauts"],
+        ..GOBLINS
+    });
 }
 
 /// CR 705.1 + CR 732.1b + CR 732.2a: beside P1's Soul Warden and Serra Ascendant ("As long as you

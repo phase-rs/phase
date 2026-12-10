@@ -1373,6 +1373,8 @@ struct Lifetime {
     authors: Vec<crate::types::ability::TriggerDefinitionRef>,
     /// An outcome fed a player or a prompt, or a confining move changed a player.
     escaped: bool,
+    /// The outcome-keyed triggers that fire on no outcome of a drawing step.
+    refused: Vec<crate::types::ability::TriggerDefinitionRef>,
 }
 
 impl Lifetime {
@@ -1388,6 +1390,8 @@ impl Lifetime {
 #[derive(Default)]
 struct OutcomeRecord {
     kept: u64,
+    /// Some outcome of a kept draw, drawn or not, opens a choice a card names.
+    unseen_choice: bool,
     written: Written,
     lifetime: Option<Lifetime>,
 }
@@ -1400,6 +1404,8 @@ struct BeforeStep {
     resolving: Option<crate::types::ability::TriggerDefinitionRef>,
     /// What any outcome of the ability resolving, or on top of the stack, can write.
     can_write: Option<OutcomeWrites>,
+    /// An outcome branch of that ability names a choice.
+    branch_choice: bool,
 }
 
 /// CR 705.1 + CR 706.1: what any outcome of a coin flip or die roll can write, read from its
@@ -1415,15 +1421,7 @@ impl OutcomeWrites {
     /// branched outcome or a branch does anything else.
     fn of(effect: &crate::types::ability::Effect, source: ObjectId) -> Option<Self> {
         use crate::types::ability::{Effect, TargetFilter};
-        let branches: Vec<&crate::types::ability::AbilityDefinition> = match effect {
-            Effect::FlipCoins {
-                win_effect,
-                lose_effect,
-                ..
-            } => win_effect.iter().chain(lose_effect).map(|b| &**b).collect(),
-            Effect::RollDie { results, .. } => results.iter().map(|b| &*b.effect).collect(),
-            _ => return None,
-        };
+        let branches = outcome_branches(effect);
         if branches.is_empty() {
             return None;
         }
@@ -1446,6 +1444,59 @@ impl OutcomeWrites {
         }
         Some(writes)
     }
+}
+
+/// CR 705.1 + CR 706.1: the outcome branches of a coin flip or die roll; none for any other
+/// effect.
+fn outcome_branches(
+    effect: &crate::types::ability::Effect,
+) -> Vec<&crate::types::ability::AbilityDefinition> {
+    use crate::types::ability::Effect;
+    match effect {
+        Effect::FlipCoins {
+            win_effect,
+            lose_effect,
+            ..
+        } => win_effect.iter().chain(lose_effect).map(|b| &**b).collect(),
+        Effect::RollDie { results, .. } => results.iter().map(|b| &*b.effect).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// CR 603.5 + CR 115.1 + CR 608.2d: whether `def`, resolved for `source` under `controller`,
+/// names a choice: an optional action, a target, a mode or a chosen object.
+fn outcome_names_choice(
+    def: &crate::types::ability::AbilityDefinition,
+    source: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    let resolved = crate::game::ability_utils::build_resolved_from_def(def, source, controller);
+    crate::game::resolution_prompt::chain_names_choice(&resolved)
+        || crate::game::ability_utils::find_first_target_filter_in_chain(&resolved).is_some()
+}
+
+/// Whether an outcome branch of `effect`, resolved for `source` under `controller`, names a
+/// choice.
+fn branch_names_choice(
+    effect: &crate::types::ability::Effect,
+    source: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    outcome_branches(effect)
+        .into_iter()
+        .any(|branch| outcome_names_choice(branch, source, controller))
+}
+
+/// CR 603.5: whether the outcome-keyed trigger `def`, on `source` under `controller`, names a
+/// choice: an optional trigger, or an execute that names one.
+fn keyed_names_choice(
+    def: &crate::types::ability::TriggerDefinition,
+    source: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    def.optional
+        || (def.execute.as_deref())
+            .is_some_and(|execute| outcome_names_choice(execute, source, controller))
 }
 
 /// CR 119 + CR 122.1 + CR 400.1: what of a player a random outcome could feed.
@@ -1486,6 +1537,9 @@ impl BeforeStep {
             resolving: ability.and_then(|ability| ability.trigger_definition_ref.clone()),
             can_write: ability
                 .and_then(|ability| OutcomeWrites::of(&ability.effect, ability.source_id)),
+            branch_choice: ability.is_some_and(|ability| {
+                branch_names_choice(&ability.effect, ability.source_id, ability.controller)
+            }),
         }
     }
 }
@@ -1496,18 +1550,25 @@ impl OutcomeRecord {
         let fed_a_player = before.players != player_marks(after);
         if drawn > 0 {
             self.kept += drawn;
+            let keyed = keyed_triggers(after, events);
+            // CR 603.5 + CR 104.4b: an outcome the replay did not draw may still open a choice.
+            self.unseen_choice |= before.branch_choice
+                || (keyed.firing.iter())
+                    .any(|(source, def)| keyed_names_choice(def, source.id, source.controller));
             let wrote = Written::of_step(&before.objects, after);
             if let Some(lifetime) = &mut self.lifetime {
                 // A sampled outcome is one of many: the subject is what any outcome can write,
-                // and a trigger keyed on the outcome itself reads every one (CR 603.2).
+                // and a trigger keyed on the outcome that fires on any result reads every one
+                // (CR 603.2).
                 lifetime.escaped |= fed_a_player
                     || !matches!(after.waiting_for, WaitingFor::Priority { .. })
                     || before
                         .can_write
                         .as_ref()
                         .is_none_or(|can| can.creates && wrote.created.is_empty())
-                    || outcome_keyed(after);
+                    || !keyed.firing.is_empty();
                 lifetime.authors.extend(before.resolving.clone());
+                lifetime.refused.extend(keyed.refused);
                 if !lifetime.second_cycle {
                     let derived = before.can_write.iter().flat_map(|can| can.objects.iter());
                     let ids: BTreeSet<ObjectId> = wrote
@@ -1566,6 +1627,14 @@ impl OutcomeRecord {
                         if *object_id == id && *from == zone)
                 })
         });
+        // CR 603.2 + CR 603.4: a keyed trigger refused on every outcome never triggers in the
+        // period, so neither its condition nor its execute reads a written object.
+        let skip: Vec<crate::types::ability::TriggerDefinitionRef> = lifetime
+            .authors
+            .iter()
+            .chain(&lifetime.refused)
+            .cloned()
+            .collect();
         let unread = || {
             lifetime.frames.iter().all(|frame| {
                 lifetime
@@ -1573,11 +1642,7 @@ impl OutcomeRecord {
                     .iter()
                     .filter(|(id, zone)| frame.objects.get(id).is_some_and(|o| o.zone == *zone))
                     .all(|(id, _)| {
-                        !crate::analysis::resource::written_member_read(
-                            frame,
-                            *id,
-                            &lifetime.authors,
-                        )
+                        !crate::analysis::resource::written_member_read(frame, *id, &skip)
                     })
             })
         };
@@ -1589,21 +1654,75 @@ impl OutcomeRecord {
     }
 }
 
-/// CR 603.2 + CR 705.1 + CR 706.1: whether a trigger functioning at `state` is keyed on a coin
-/// flip or die roll itself.
-fn outcome_keyed(state: &GameState) -> bool {
+/// The triggers keyed on a coin flip or die roll functioning at a step's end: those that fire on
+/// some outcome its draws could have shown, and those that fire on none.
+struct KeyedTriggers<'a> {
+    firing: Vec<(
+        &'a crate::game::game_object::GameObject,
+        &'a crate::types::ability::TriggerDefinition,
+    )>,
+    refused: Vec<crate::types::ability::TriggerDefinitionRef>,
+}
+
+/// CR 603.2 + CR 705.1 + CR 706.1: each trigger functioning at `after` keyed on a coin flip or
+/// die roll, asked whether it fires on any outcome the draws in `events` could have shown.
+fn keyed_triggers<'a>(after: &'a GameState, events: &[GameEvent]) -> KeyedTriggers<'a> {
     use crate::types::TriggerMode;
-    state.objects.values().any(|obj| {
-        crate::game::functioning_abilities::active_trigger_definitions(state, obj).any(|active| {
-            matches!(
-                active.definition.mode,
+    let outcomes = possible_outcomes(events);
+    let mut keyed = KeyedTriggers {
+        firing: Vec::new(),
+        refused: Vec::new(),
+    };
+    for obj in after.objects.values() {
+        for active in crate::game::functioning_abilities::active_trigger_definitions(after, obj) {
+            let def = active.definition;
+            if !matches!(
+                def.mode,
                 TriggerMode::RolledDie | TriggerMode::RolledDieOnce | TriggerMode::FlippedCoin
-            ) && crate::game::triggers::trigger_definition_functions_in_zone(
-                active.definition,
-                obj.zone,
-            )
+            ) || !crate::game::triggers::trigger_definition_functions_in_zone(def, obj.zone)
+            {
+                continue;
+            }
+            if crate::analysis::resource::trigger_fires_on(after, obj, def, &outcomes) {
+                keyed.firing.push((obj, def));
+            } else {
+                keyed.refused.push(active.definition_ref);
+            }
+        }
+    }
+    keyed
+}
+
+/// CR 706.1a + CR 705.2: every event the coin flips and numbered die rolls in `events` could have
+/// emitted. Only a roll instruction's own modifier is applied, so `1..=sides` holds every face an
+/// implemented roll shows; a planar roll has no numerical face (CR 706.7).
+fn possible_outcomes(events: &[GameEvent]) -> Vec<GameEvent> {
+    events
+        .iter()
+        .flat_map(|event| match event {
+            GameEvent::DieRolled {
+                player_id,
+                sides,
+                result: Some(_),
+                pre_entry_source,
+            } => (1..=*sides)
+                .map(|face| GameEvent::DieRolled {
+                    player_id: *player_id,
+                    sides: *sides,
+                    result: Some(face),
+                    pre_entry_source: *pre_entry_source,
+                })
+                .collect(),
+            GameEvent::DieRolled { result: None, .. } => vec![event.clone()],
+            GameEvent::CoinFlipped { player_id, .. } => [true, false]
+                .map(|won| GameEvent::CoinFlipped {
+                    player_id: *player_id,
+                    won,
+                })
+                .to_vec(),
+            _ => Vec::new(),
         })
-    })
+        .collect()
 }
 
 thread_local! {
@@ -1643,6 +1762,11 @@ impl OutcomesAdmitted {
         self.with(|record| record.kept > 0)
     }
 
+    /// Whether some outcome of a draw kept since this guard was entered opens a named choice.
+    fn unseen_choice(&self) -> bool {
+        self.with(|record| record.unseen_choice)
+    }
+
     /// What the replays wrote since this guard was entered.
     fn written(&self) -> Written {
         self.with(|record| record.written.clone())
@@ -1672,6 +1796,7 @@ impl Drop for OutcomesAdmitted {
             let inner = record.replace(self.0.take());
             if let (Some(inner), Some(outer)) = (inner, record.borrow_mut().as_mut()) {
                 outer.kept += inner.kept;
+                outer.unseen_choice |= inner.unseen_choice;
                 outer.written.extend(&inner.written);
             }
         });
@@ -4733,6 +4858,8 @@ pub(crate) struct MandatoryReading {
     pub(crate) residual: crate::analysis::resource::BoardDelta,
     pub(crate) winner: Option<PlayerId>,
     pub(crate) certificate: Option<OutcomeCertificate>,
+    /// The count a draw offer for the span names.
+    pub(crate) offered: crate::analysis::decision_template::IterationCount,
 }
 
 /// CR 104.4b + CR 732.5: the mandatory span `span` replayed for two cycles from `frame` itself,
@@ -4823,6 +4950,15 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         None if kept => crate::analysis::resource::BoardDelta::default(),
         None => crate::analysis::resource::board_delta(&s1, &s2),
     };
+    // CR 104.4b + CR 603.5: a loop with an optional action on some outcome is no draw, so its
+    // offer names a count (CR 732.2a).
+    let offered = if kept && outcomes.unseen_choice() {
+        crate::analysis::decision_template::IterationCount::Fixed(
+            crate::game::engine::repetition_budget(frame, &delta, &ResourceVector::default(), None),
+        )
+    } else {
+        crate::analysis::decision_template::IterationCount::WithoutEnd
+    };
     Some(MandatoryReading {
         profile,
         residual,
@@ -4830,6 +4966,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         loss,
         winner,
         certificate,
+        offered,
     })
 }
 
@@ -7989,5 +8126,98 @@ mod tests {
         assert!(run.take_to(11, &tapped).is_none());
         assert!(run.take_to(10, &start).is_none());
         assert!(adoptable(None).take_to(11, &start).is_none());
+    }
+
+    /// CR 603.5 + CR 115.1 + CR 608.2d: an outcome names a choice through an optional keyed
+    /// trigger, a keyed execute's target, or a drawing branch's target or chosen object, and
+    /// through nothing else.
+    #[test]
+    fn an_outcome_names_a_choice_through_a_keyed_trigger_or_a_drawing_branch() {
+        use crate::types::ability::{CoinFlipResult, DieResultFilter, TriggerDefinition};
+        let db = crate::test_support::shared_card_db();
+        let face = |name: &str| {
+            db.get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} is in the fixture"))
+        };
+        let keyed = |name: &str, pick: &dyn Fn(&TriggerDefinition) -> bool| {
+            let def = (face(name).triggers.iter())
+                .find(|def| pick(def))
+                .unwrap_or_else(|| panic!("{name} has the trigger"));
+            let resolved = def.execute.as_deref().map(|execute| {
+                crate::game::ability_utils::build_resolved_from_def(
+                    execute,
+                    ObjectId(1),
+                    PlayerId(0),
+                )
+            });
+            (
+                keyed_names_choice(def, ObjectId(1), PlayerId(0)),
+                def.optional,
+                resolved,
+            )
+        };
+        let rolls = |face: u8| move |def: &TriggerDefinition| matches!(&def.die_result, Some(DieResultFilter::Exact(f)) if f == &[face]);
+        let flips = |result| move |def: &TriggerDefinition| def.coin_flip_result == Some(result);
+        let target = |resolved: &Option<crate::types::ability::ResolvedAbility>| {
+            resolved.as_ref().is_some_and(|resolved| {
+                crate::game::ability_utils::find_first_target_filter_in_chain(resolved).is_some()
+            })
+        };
+        // An optional keyed trigger (CR 603.5).
+        let (named, optional, _) = keyed("Dee Kay, Finder of the Lost", &rolls(4));
+        assert!(named && optional, "Dee Kay 4");
+        let (named, optional, _) = keyed("Goblin Blastronauts", &rolls(6));
+        assert!(named && optional, "Goblin Blastronauts 6");
+        // A keyed execute's target.
+        for (case, (named, optional, resolved)) in [
+            ("Dee Kay 6", keyed("Dee Kay, Finder of the Lost", &rolls(6))),
+            (
+                "Minotaur win",
+                keyed("Karplusan Minotaur", &flips(CoinFlipResult::Won)),
+            ),
+            (
+                "Minotaur lose",
+                keyed("Karplusan Minotaur", &flips(CoinFlipResult::Lost)),
+            ),
+        ] {
+            assert!(named && !optional && target(&resolved), "{case}");
+        }
+        for (case, (named, ..)) in [
+            ("Dee Kay 2", keyed("Dee Kay, Finder of the Lost", &rolls(2))),
+            ("Monoxa", keyed("Monoxa, Midway Manager", &|_| true)),
+            ("Hammer Jammer", keyed("Hammer Jammer", &|_| true)),
+        ] {
+            assert!(!named, "{case}");
+        }
+        // A drawing branch, read from the ability that draws.
+        let drawing = |name: &str| {
+            let face = face(name);
+            let def = (face.triggers.iter())
+                .filter_map(|trigger| trigger.execute.as_deref())
+                .chain(face.abilities.iter())
+                .find(|def| !outcome_branches(&def.effect).is_empty())
+                .unwrap_or_else(|| panic!("{name} draws an outcome"));
+            let branches: Vec<bool> = outcome_branches(&def.effect)
+                .into_iter()
+                .map(|branch| outcome_names_choice(branch, ObjectId(1), PlayerId(0)))
+                .collect();
+            (
+                branch_names_choice(&def.effect, ObjectId(1), PlayerId(0)),
+                branches,
+            )
+        };
+        assert_eq!(drawing("Myrkul's Edict"), (true, vec![true, true, true]));
+        assert_eq!(
+            drawing("The Deck of Many Things"),
+            (true, vec![false, false, true])
+        );
+        assert_eq!(drawing("Chaotic Goo"), (false, vec![false, false]));
+        assert_eq!(
+            drawing("Swarming Goblins"),
+            (false, vec![false, false, false])
+        );
+        assert_eq!(drawing("Crazed Firecat"), (false, vec![false]));
+        let (named, branches) = drawing("Strategy, Schmategy");
+        assert!(!named && !branches[4], "Strategy, Schmategy: {branches:?}");
     }
 }

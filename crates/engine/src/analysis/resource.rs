@@ -5018,15 +5018,30 @@ pub(crate) fn departed_card_matches(
     to: Zone,
     departure: LibraryDeparture,
 ) -> bool {
-    let (Some(card), Some(matcher)) = (
-        state.objects.get(&id),
-        crate::game::trigger_matchers::trigger_matcher(def.mode.clone()),
-    ) else {
+    state.objects.get(&id).is_some_and(|card| {
+        trigger_fires_on(
+            state,
+            source,
+            def,
+            &library_departure_events(card, to, departure),
+        )
+    })
+}
+
+/// CR 603.2: whether `def`, functioning on `source`, triggers on one of `events`, read through
+/// its mode's matcher with `source` as `state` holds it.
+pub(crate) fn trigger_fires_on(
+    state: &GameState,
+    source: &GameObject,
+    def: &crate::types::ability::TriggerDefinition,
+    events: &[crate::types::events::GameEvent],
+) -> bool {
+    let Some(matcher) = crate::game::trigger_matchers::trigger_matcher(def.mode.clone()) else {
         return false;
     };
     let latched = crate::game::triggers::trigger_source_context_for_latch(state, source);
     let context = crate::game::triggers::source_context_for_definition(&latched, def);
-    library_departure_events(card, to, departure)
+    events
         .iter()
         .any(|event| matcher(event, def, &context, state))
 }
@@ -19803,6 +19818,59 @@ mod tests {
         assert!(matches(bears));
         assert!(!matches(swamp));
         assert!(!matches(blank));
+    }
+
+    /// CR 603.2 + CR 109.5: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
+    /// untap target artifact or creature." fires only on its controller's 4, and Karplusan
+    /// Minotaur's "Whenever you win a coin flip, this creature deals 1 damage to any target."
+    /// fires on its controller's won flip and on no die roll.
+    #[test]
+    fn trigger_fires_on_reads_the_roller_and_the_event_kind() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{CoinFlipResult, DieResultFilter, TriggerDefinition};
+        let db = crate::test_support::shared_card_db();
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new();
+        let dee_kay = [p0, p1].map(|seat| {
+            scenario.add_real_card(seat, "Dee Kay, Finder of the Lost", Zone::Battlefield, db)
+        });
+        let minotaur = scenario.add_real_card(p0, "Karplusan Minotaur", Zone::Battlefield, db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let fires = |id, pick: fn(&TriggerDefinition) -> bool, event: GameEvent| {
+            let source = &state.objects[&id];
+            crate::game::functioning_abilities::active_trigger_definitions(state, source).any(
+                |active| {
+                    pick(active.definition)
+                        && trigger_fires_on(state, source, active.definition, &[event.clone()])
+                },
+            )
+        };
+        let rolls_four = |def: &TriggerDefinition| matches!(&def.die_result, Some(DieResultFilter::Exact(faces)) if faces == &[4]);
+        let roll = |player_id, result| GameEvent::DieRolled {
+            player_id,
+            sides: 20,
+            result: Some(result),
+            pre_entry_source: None,
+        };
+        assert_eq!(
+            [
+                fires(dee_kay[0], rolls_four, roll(p0, 4)),
+                fires(dee_kay[0], rolls_four, roll(p1, 4)),
+                fires(dee_kay[1], rolls_four, roll(p1, 4)),
+                fires(dee_kay[1], rolls_four, roll(p0, 4)),
+                fires(dee_kay[0], rolls_four, roll(p0, 2)),
+            ],
+            [true, false, true, false, false]
+        );
+        let wins = |def: &TriggerDefinition| def.coin_flip_result == Some(CoinFlipResult::Won);
+        let flip = GameEvent::CoinFlipped {
+            player_id: p0,
+            won: true,
+        };
+        assert!(fires(minotaur, wins, flip), "reach: the win trigger fires");
+        assert!((1..=20).all(|face| !fires(minotaur, wins, roll(p0, face))));
     }
 
     /// CR 603.2d + CR 614.1a + CR 603.2 + CR 603.7a + CR 603.8: whether one hidden firing of Syr
