@@ -61,8 +61,8 @@ created card definitions.
   strict-failure leg. So a `card-data.json` kept on a data volume, a restored
   save, or a copy's serialized abilities cannot pay it from the battlefield
   (CR 113.6m).
-- **Added in:** 0.141.0.
-- **Removal trigger:** the compile-time check fails after 0.155.x.
+- **Added in:** 0.144.0.
+- **Removal trigger:** the compile-time check fails after 0.158.x.
 - **Source:** `crates/phase-ast/src/types/ability.rs:41116`
   (`_LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`).
 

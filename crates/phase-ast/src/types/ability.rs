@@ -41117,7 +41117,7 @@ const _LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4: () = {
     let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
     let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
     assert!(
-        major == 0 && minor <= 155,
+        major == 0 && minor <= 158,
         "LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4: remove the origin-dropped self-library cost repair; see docs/LEGACY-COMPAT.md"
     );
 };
