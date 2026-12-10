@@ -2306,18 +2306,36 @@ impl AbilityTargetingView<'_> {
         Ok(())
     }
 
-    /// CR 107.1b + CR 115.3: an optimistic subtotal includes every
-    /// remaining distinct negative addend, even if the player cannot choose
-    /// all of them. A subtotal that still exceeds the cap has no completion.
+    /// CR 107.1b + CR 601.2c: even the most negative distinct addends
+    /// that could fit in the remaining slots must bring the total under the cap.
     fn validate_signed_upper_bound(
         self,
         selected: &[Option<TargetRef>],
         constraint: &TargetSelectionConstraint,
         property: ObjectProperty,
     ) -> Result<(), EngineError> {
-        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+        if self
+            .specs
+            .get(selected.len()..self.target_slots.len())
+            .is_none()
+        {
             return Ok(());
-        };
+        }
+        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
+        optimistic.extend(self.optimistic_negative_targets(selected, property));
+        validate_target_constraints(
+            Some(self.state),
+            &optimistic,
+            std::slice::from_ref(constraint),
+            Some(self.ability),
+        )
+    }
+
+    fn optimistic_negative_targets(
+        self,
+        selected: &[Option<TargetRef>],
+        property: ObjectProperty,
+    ) -> impl Iterator<Item = TargetRef> {
         let mut counted: std::collections::HashSet<_> = self
             .specs
             .iter()
@@ -2327,31 +2345,33 @@ impl AbilityTargetingView<'_> {
                 Some(TargetRef::Player(_)) | None => None,
             })
             .collect();
-        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
-        // These pre-selection pools include candidates for all possible prior
-        // bindings. A bound based on just one binding could prune a legal answer.
-        for (spec, slot) in remaining.iter().zip(&self.target_slots[selected.len()..]) {
-            optimistic.extend(slot.legal_targets.iter().filter_map(|target| {
+        let mut negatives = Vec::new();
+        let remaining = self.target_slots.iter().skip(selected.len());
+        let capacity = remaining.len();
+        // These pools cover every prior binding. Taking the lowest values
+        // across their union can still overestimate which targets fit together.
+        for (spec, slot) in self.specs.iter().skip(selected.len()).zip(remaining) {
+            for target in &slot.legal_targets {
                 let TargetRef::Object(id) = target else {
-                    return None;
+                    continue;
                 };
                 if !counted.insert((spec.instance, *id)) {
-                    return None;
+                    continue;
                 }
-                self.state
-                    .objects
-                    .get(id)
-                    .and_then(|object| CharacteristicView::Object(object).property_value(property))
-                    .filter(|&value| value < 0)
-                    .map(|_| target.clone())
-            }));
+                let value =
+                    self.state.objects.get(id).and_then(|object| {
+                        CharacteristicView::Object(object).property_value(property)
+                    });
+                if let Some(value) = value.filter(|&value| value < 0) {
+                    negatives.push((value, target.clone()));
+                }
+            }
         }
-        validate_target_constraints(
-            Some(self.state),
-            &optimistic,
-            std::slice::from_ref(constraint),
-            Some(self.ability),
-        )
+        negatives.sort_unstable_by_key(|&(value, _)| value);
+        negatives
+            .into_iter()
+            .take(capacity)
+            .map(|(_, target)| target)
     }
 
     fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
@@ -12096,6 +12116,49 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
         WalkOutcome::Rejected
     }
 
+    /// Try a single lowest-total suffix for interchangeable optional slots.
+    /// The pools are optimistic, so a failed witness leaves the full search
+    /// available for any eligibility restrictions that depend on the prefix.
+    fn signed_completion_witness(&mut self, selected: &[Option<TargetRef>]) -> WalkOutcome {
+        let [TargetSelectionConstraint::Total {
+            property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+            comparator: Comparator::LE | Comparator::LT,
+            ..
+        }] = self.constraints
+        else {
+            return WalkOutcome::Rejected;
+        };
+        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+            return WalkOutcome::Rejected;
+        };
+        let Some((first, rest)) = remaining.split_first() else {
+            return WalkOutcome::Rejected;
+        };
+        if !self.target_slots[selected.len()..]
+            .iter()
+            .all(|slot| slot.optional)
+            || rest.iter().any(|spec| spec != first)
+            || validate_target_constraints(
+                Some(self.state),
+                &selected.iter().flatten().cloned().collect::<Vec<_>>(),
+                self.constraints,
+                Some(self.ability),
+            )
+            .is_ok()
+        {
+            return WalkOutcome::Rejected;
+        }
+
+        let mut completed = selected.to_vec();
+        completed.extend(
+            self.view()
+                .optimistic_negative_targets(selected, *property)
+                .map(Some),
+        );
+        completed.resize(self.target_slots.len(), None);
+        self.leaf(&completed)
+    }
+
     fn view(&self) -> AbilityTargetingView<'a> {
         AbilityTargetingView {
             state: self.state,
@@ -12167,7 +12230,7 @@ fn target_completion_outcome_with_specs(
     selected_slots: &[Option<TargetRef>],
 ) -> WalkOutcome {
     let mut budget = WorkBudget::unlimited();
-    let outcome = TargetCompletionWalk {
+    let mut walk = TargetCompletionWalk {
         state,
         ability,
         specs,
@@ -12176,8 +12239,11 @@ fn target_completion_outcome_with_specs(
         visitor: &mut ExistenceVisitor,
         budget: &mut budget,
         held: &[],
-    }
-    .frame(index, selected_slots, false);
+    };
+    let outcome = match walk.signed_completion_witness(selected_slots) {
+        WalkOutcome::Rejected => walk.frame(index, selected_slots, false),
+        outcome => outcome,
+    };
     // Check the existence walk against complete assignments in unit tests.
     #[cfg(test)]
     {
@@ -33885,24 +33951,44 @@ mod tests {
     #[test]
     fn existence_walk_checks_signed_power_completions_against_the_reference() {
         use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
 
+        let db = crate::test_support::load_fixture();
         let mut scenario = GameScenario::new();
-        let ghalta = scenario.add_creature(P0, "Ghalta", 12, 12).id();
-        let first = scenario.add_creature(P0, "First negative", -1, 3).id();
-        let second = scenario.add_creature(P0, "Second negative", -1, 3).id();
+        let reunion = scenario.add_real_card(P0, "Reunion of the House", Zone::Hand, &db);
+        let ghalta = scenario.add_real_card(P0, "Ghalta, Primal Hunger", Zone::Graveyard, &db);
+        let first = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let second = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
         let runner = scenario.build();
         let state = runner.state();
-        let ability = completion_walk_ability(0, 3);
+        let ability = build_resolved_from_def(&state.objects[&reunion].abilities[0], reunion, P0);
         let specs = target_slot_specs(state, &ability);
         let slots = build_target_slots(state, &ability).unwrap();
-        let constraints = [TargetSelectionConstraint::Total {
-            property: crate::types::ability::ObjectProperty::Power,
+        assert_eq!(slots.len(), 3);
+        let constraints = &ability.target_constraints;
+        let [TargetSelectionConstraint::Total {
+            property: ObjectProperty::Power,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 10 },
-        }];
+        }] = constraints.as_slice()
+        else {
+            panic!("expected Reunion's signed power cap, got {constraints:?}");
+        };
         let ghalta = Some(TargetRef::Object(ghalta));
         let first = Some(TargetRef::Object(first));
         let second = Some(TargetRef::Object(second));
+
+        // One remaining slot can contribute only one of the two eligible -1s.
+        let one_slot_left = AbilityTargetingView {
+            state,
+            ability: &ability,
+            specs: &specs[..2],
+            target_slots: &slots[..2],
+            constraints,
+        };
+        assert!(one_slot_left
+            .validate_prefix(std::slice::from_ref(&ghalta))
+            .is_err());
 
         for (selected, expected) in [
             (vec![ghalta.clone()], WalkOutcome::Accepted),
@@ -33919,7 +34005,7 @@ mod tests {
                     &ability,
                     &specs,
                     &slots,
-                    &constraints,
+                    constraints,
                     selected.len(),
                     &selected,
                 ),

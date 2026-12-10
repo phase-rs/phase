@@ -127,6 +127,68 @@ fn reunion_signed_total_accepts_both_orders_and_rejects_over_budget_completion()
 }
 
 #[test]
+fn reunion_offers_yargle_within_bounded_completion_work() {
+    for large_first in [true, false] {
+        let mut setup = GameScenario::new_with_format(FormatConfig::legacy(), 2, 42);
+        setup
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana_units(&[(ManaType::White, 7)]));
+        let reunion = hand(&mut setup, "Reunion of the House");
+        let yargle = grave(&mut setup, "Yargle and Multani");
+        let negatives = ["Char-Rumbler", "Spinal Parasite"]
+            .into_iter()
+            .flat_map(|name| (0..4).map(move |_| name))
+            .map(|name| grave(&mut setup, name))
+            .collect::<Vec<_>>();
+        for name in [
+            "Ornithopter",
+            "Phyrexian Walker",
+            "Kobolds of Kher Keep",
+            "Crimson Kobolds",
+            "Crookshank Kobolds",
+        ] {
+            for _ in 0..4 {
+                grave(&mut setup, name);
+            }
+        }
+        let mut runner = setup.build();
+        let recursive_entry = WalkOp::RecursiveEntry as usize;
+        let before = completion_walk_work_snapshot().per_op[recursive_entry];
+        begin_cast(&mut runner, reunion);
+        let work = completion_walk_work_snapshot().per_op[recursive_entry] - before;
+        assert!(offered_targets(&runner).contains(&TargetRef::Object(yargle)));
+        assert!(work < 50, "target prompt took {work} recursive entries");
+
+        // CR 107.1b + CR 601.2c: all eight negatives are needed to reach 10.
+        let mut order = negatives;
+        order.insert(if large_first { 0 } else { order.len() }, yargle);
+        for (index, &target) in order.iter().enumerate() {
+            assert!(offered_targets(&runner).contains(&TargetRef::Object(target)));
+            runner.act(choose(target)).unwrap();
+            if large_first && index == 7 {
+                offered_targets(&runner);
+                assert!(runner
+                    .act(GameAction::ChooseTarget { target: None })
+                    .is_err());
+            }
+        }
+        offered_targets(&runner);
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(
+            runner.state().stack[0].ability().unwrap().targets,
+            order.into_iter().map(TargetRef::Object).collect::<Vec<_>>()
+        );
+        runner.resolve_top();
+        assert_zone(&runner, yargle, Zone::Battlefield);
+        assert_zone(&runner, reunion, Zone::Exile);
+        assert_complete(&runner);
+    }
+}
+
+#[test]
 fn reunion_prunes_over_cap_prefix_without_opposing_graveyard_negatives() {
     let mut setup = GameScenario::new_with_format(FormatConfig::legacy(), 2, 42);
     setup
