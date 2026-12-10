@@ -163,8 +163,10 @@ test("choices stay clear of the prompt and on screen when the plate is dragged t
   await page.mouse.up();
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await page.locator(bottomHud).boundingBox())!.y).toBeLessThan(40);
-  await expect.poll(async () => {
-    const { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount } = await placement(page);
-    return { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount };
-  }).toEqual({ clearOfPrompt: true, promptCentered: true, promptOnBoard: true, fullAndClickable: true, choiceCount: 4 });
+  // Judged once the choices have followed the plate: a poll would pass on the
+  // frame before they move, when they still sit clear of the prompt.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await page.waitForTimeout(500);
+  const { clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount } = await placement(page);
+  expect({ clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount }).toEqual({ clearOfPrompt: true, promptCentered: true, promptOnBoard: true, fullAndClickable: true, choiceCount: 4 });
 });

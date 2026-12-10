@@ -112,9 +112,9 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
       boardObject("sorin, lord of innistrad", 195, 0, "Battlefield", { loyalty: 3, base_loyalty: 3 }),
       boardObject("progenitus", 197, 1, "Battlefield", { is_commander: true, entered_battlefield_turn: 0 }),
     ] : []),
-    // Seven face-down cards in every opponent's hand, for the dense split fans.
+    // Ten face-down cards in every opponent's hand, for the dense split fans.
     ...(scene === "opponent-hands" ? opponents.flatMap((seat) =>
-      Array.from({ length: 7 }, (_, index) => boardObject("forest", 600 + seat * 10 + index, seat, "Hand"))) : []),
+      Array.from({ length: 10 }, (_, index) => boardObject("forest", 600 + seat * 10 + index, seat, "Hand"))) : []),
     ...(scene === "zone-counts" || scene === "linked-exile" ? opponents.flatMap((seat) => [
       boardObject("forest", 180 + seat, scene === "linked-exile" ? 0 : seat, "Exile"),
       boardObject("forest", 190 + seat, scene === "linked-exile" ? 0 : seat, scene === "linked-exile" ? "Exile" : "Graveyard"),
@@ -134,7 +134,7 @@ function boardState(seats: 2 | 4 | 8 = 4, withBattle = false, scene?: ReviewScen
     } } : {}),
     players: libraries.slice(0, seats).map((library, id) => ({
       ...nativePlayerDefaults, id, library: library.map((object) => object.id),
-      hand: id === 0 ? [1] : scene === "opponent-hands" ? Array.from({ length: 7 }, (_, index) => 600 + id * 10 + index) : [],
+      hand: id === 0 ? [1] : scene === "opponent-hands" ? Array.from({ length: 10 }, (_, index) => 600 + id * 10 + index) : [],
       graveyard: scene === "zone-counts" && id > 0 ? [190 + id] : [],
       ...(scene === "linked-exile" && id === 0 ? { life: 16 } : {}),
     })),
@@ -3023,19 +3023,26 @@ test.describe("host header target hit ownership", () => {
   });
 });
 
-test("eight-seat split at 1440p with the log open: every opponent's seven-card hand stays inside its lane", async ({ page }) => {
-  await page.setViewportSize({ width: 2560, height: 1440 });
-  await loadBoard(page, { seats: 8, layout: "split", scene: "opponent-hands" });
-  const log = page.getByRole("region", { name: "Game log panel", exact: true });
-  if (!(await log.isVisible())) {
-    await page.getByRole("button", { name: "Game menu", exact: true }).click();
-    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  }
-  await expect(log).toBeVisible();
-  await expect.poll(() => page.locator("[data-testid^='opponent-seat-pane-']").evaluateAll((panes) =>
-    panes.map((pane) => {
-      const lane = pane.getBoundingClientRect();
-      const cards = Array.from(pane.querySelectorAll("[data-opponent-hand-card]")).map((card) => card.getBoundingClientRect());
-      return { seats: panes.length, cards: cards.length, inside: cards.every((card) => card.width > 0 && card.left >= lane.left - 1 && card.right <= lane.right + 1) };
-    }))).toEqual(Array.from({ length: 7 }, () => ({ seats: 7, cards: 7, inside: true })));
-});
+for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
+  test(`eight-seat split at ${width}x${height} with the log open: every opponent's ten-card hand stays inside its lane`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 8, layout: "split", scene: "opponent-hands" });
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    if (!(await log.isVisible())) {
+      await page.getByRole("button", { name: "Game menu", exact: true }).click();
+      await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    }
+    await expect(log).toBeVisible();
+    const lanes = () => page.locator("[data-testid^='opponent-seat-pane-']").evaluateAll((panes) =>
+      panes.map((pane) => {
+        const lane = pane.getBoundingClientRect();
+        const cards = Array.from(pane.querySelectorAll("[data-opponent-hand-card]")).map((card) => card.getBoundingClientRect());
+        return { panes: panes.length, cards: cards.length, inside: cards.every((card) => card.width > 0 && card.left >= lane.left - 1 && card.right <= lane.right + 1) };
+      }));
+    // Populated first, then judged once the fans settle: a poll would pass on
+    // an early frame, before the hands reach their final size.
+    await expect.poll(async () => (await lanes()).map((lane) => lane.cards)).toEqual(Array.from({ length: 7 }, () => 10));
+    await page.waitForTimeout(1000);
+    expect(await lanes()).toEqual(Array.from({ length: 7 }, () => ({ panes: 7, cards: 10, inside: true })));
+  });
+}
