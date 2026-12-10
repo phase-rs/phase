@@ -965,7 +965,7 @@ for (const [width, height, touch] of [
   [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
 ] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
   test.use({ hasTouch: touch });
-  for (const log of ["closed", "open"] as const) test(`is 800px times the scale, or its slot, with the log ${log}`, async ({ page }) => {
+  for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {
     await load(page, width, height, log);
     await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
     await page.waitForTimeout(400);
@@ -979,10 +979,39 @@ for (const [width, height, touch] of [
       const room = frame.getBoundingClientRect().width;
       frame.style.width = own;
       const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
-      return { scale, bar: bar.getBoundingClientRect().width, slot: room };
+      const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
+      return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
     });
-    const expected = Math.min(800 * read.scale, read.slot);
+    const expected = Math.min((read.touchTablet ? 970 : 800) * read.scale, read.slot);
     test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
     expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
   });
 });
+
+// A touch screen needs 44px targets and an 18px gap between the phase tiles, so
+// its full arrangement is wider. Where the room is there, the ten tiles stay in
+// the row in every game state, and the bar keeps one width.
+for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test.describe(`touch bar at ${width}x${height}`, () => {
+    test.use({ hasTouch: true });
+    test("keeps the full phase row and one width in every game state", async ({ page }) => {
+      test.setTimeout(180_000);
+      await load(page, width, height, "closed");
+      const seen: [string, string | null, number][] = [];
+      for (const [name, make] of widthStates) {
+        await page.goto("/");
+        await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+        await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+        await page.getByRole("button", { name: "Load", exact: true }).click();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+        await page.waitForTimeout(800);
+        const bar = page.locator("[data-player-bar-layout]");
+        seen.push([name, await bar.getAttribute("data-player-bar-layout"), (await bar.boundingBox())!.width]);
+      }
+      test.info().annotations.push({ type: "layout and width by state", description: JSON.stringify(seen) });
+      expect(seen.map(([, layout]) => layout)).toEqual(seen.map(() => "full"));
+      const widths = seen.map(([, , w]) => w);
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    });
+  });
+}

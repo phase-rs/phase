@@ -29,11 +29,14 @@ import {
 } from "./HudPlate.tsx";
 import type { TurnStepText } from "./turnStepText.ts";
 
-/** The bar's width, unscaled. It is one size in every game state: mana, badges
- *  and the turn owner fill the room inside it and never widen it. It holds the
- *  ten phase tiles and a plate's usual trailing content; where the slot is
- *  narrower, the bar takes the slot, as before, and degrades inside it. */
-export const PLAYER_BAR_WIDTH_PX = 800;
+/** The bar's width, unscaled, as Tailwind classes: `w-[800px]` for a pointer
+ *  that hovers, `touch-tablet:w-[970px]` on a touch screen of tablet size, whose
+ *  44px targets need an 18px gap between the phase tiles and so a wider full
+ *  arrangement. It is one size in every game state: mana, badges and the turn
+ *  owner fill the room inside it and never widen it. Each holds the ten phase
+ *  tiles and a plate's usual trailing content; where the slot is narrower, the
+ *  bar takes the slot, as before, and degrades inside it. */
+const PLAYER_BAR_WIDTH_CLASS = "w-[800px] touch-tablet:w-[970px]";
 
 /** How much of the bar its measured width can hold. `full` shows the ten
  *  phase tiles and the trailing plate content inline; `compact` gives the
@@ -373,8 +376,7 @@ export function PlayerBar({
   return (
     <div
       ref={frameRef}
-      className="relative inline-flex min-w-0 max-w-full justify-center"
-      style={{ width: `${PLAYER_BAR_WIDTH_PX}px` }}
+      className={`relative inline-flex min-w-0 max-w-full justify-center ${PLAYER_BAR_WIDTH_CLASS}`}
     >
       <div
         data-hud-plate=""
