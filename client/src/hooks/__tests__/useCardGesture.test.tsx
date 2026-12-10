@@ -222,6 +222,10 @@ describe("useCardGesture", () => {
     [{ status: "superseded", cause: "queue-dropped" }, false],
   ] as const)("returns an offered card after %j (refusal feedback=%s)", async (outcome, refusing) => {
     const glide = deferred<undefined>();
+    Object.defineProperty(animation.scope.current, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+    });
     animation.animate.mockReturnValueOnce(glide.promise);
     const { result, commitPlay } = setup({ outcome: async () => outcome });
     act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
@@ -278,6 +282,10 @@ describe("useCardGesture", () => {
   it("replaces the old refusal's suppression without letting its glide settle the new refusal", async () => {
     const firstGlide = deferred<undefined>();
     const secondGlide = deferred<undefined>();
+    Object.defineProperty(animation.scope.current, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+    });
     animation.animate.mockReturnValueOnce(firstGlide.promise).mockReturnValueOnce(secondGlide.promise);
     const { result } = setup({ eligible: false });
     const lift = pan({ x: 0, y: 0 });

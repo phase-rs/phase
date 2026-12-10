@@ -196,7 +196,7 @@ let adapter = buildEngineAdapterMock();
 
 async function expectRefusalRose(card: Element) {
   let endGlide!: () => void;
-  const glide = new Promise<void>((resolve) => { endGlide = resolve; });
+  const glide = new Promise<undefined>((resolve) => { endGlide = () => resolve(undefined); });
   dragDouble.animate.mockReturnValueOnce(glide);
   Object.defineProperty(card, "animate", {
     configurable: true,
