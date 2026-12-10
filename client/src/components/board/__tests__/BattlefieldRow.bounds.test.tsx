@@ -200,7 +200,7 @@ describe("BattlefieldRow fixed grid that wraps beside an open pile", () => {
 });
 
 describe("BattlefieldRow fixed grid with an open pile", () => {
-  it("keeps the cards where they are when a card beside an open pile taps and every tilt fits", () => {
+  it("keeps the cards on a single line where they are when a card beside an open pile taps and every tilt fits", () => {
     size(1920, 1080);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
