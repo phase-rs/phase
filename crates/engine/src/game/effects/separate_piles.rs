@@ -214,7 +214,7 @@ fn resolve_battlefield(
         eligible: first_pool,
         remaining_subjects,
         completed,
-        chooser: chooser_id,
+        chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
         chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
         unchosen_pile_effect: unchosen_pile_effect.clone(),
         source_id: ability.source_id,
@@ -319,7 +319,7 @@ fn resolve_revealed_from_library_top(
             eligible,
             remaining_subjects: crate::im::Vector::new(),
             completed: crate::im::Vector::new(),
-            chooser: chooser_id,
+            chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
             chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
@@ -394,7 +394,7 @@ fn resolve_exiled_this_way(
             eligible,
             remaining_subjects: crate::im::Vector::new(),
             completed: crate::im::Vector::new(),
-            chooser: chooser_id,
+            chooser: crate::types::game_state::PileChooserRole::Seat(chooser_id),
             chosen_pile_effect: Box::new(chosen_pile_effect.clone()),
             unchosen_pile_effect: unchosen_pile_effect.clone(),
             source_id: ability.source_id,
@@ -627,7 +627,10 @@ mod tests {
                 ..
             } => {
                 assert_eq!(*player, opp);
-                assert_eq!(*chooser, caster);
+                assert_eq!(
+                    *chooser,
+                    crate::types::game_state::PileChooserRole::Seat(caster)
+                );
                 assert!(eligible.contains(&c1));
                 assert!(eligible.contains(&c2));
                 assert!(eligible.contains(&c3));

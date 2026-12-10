@@ -8727,6 +8727,12 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() {
+        if capture.rider_frame == Some(dispatch.frame()) && capture.rider_dispatch.is_none() {
+            capture.rider_dispatch = Some(dispatch);
+            capture.rider_applied.clone_from(&replacement_applied);
+        }
+    }
     if let Some(amount) = captured_amount {
         state.last_effect_count = Some(crate::game::arithmetic::u32_to_i32_saturating(amount));
     }
@@ -8787,6 +8793,11 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
             ),
         })
     };
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() {
+        if capture.rider_dispatch == Some(dispatch) {
+            capture.rider_dispatch = None;
+        }
+    }
     // CR 614.12a + CR 616.1g: classify by what OWNS the outstanding prompt, never
     // by whether the two-deep positional accessor can currently see this frame.
     // The predecessor asked `active_post_replacement_drains()`, which returns None

@@ -6126,7 +6126,7 @@ pub(super) fn handle_resolution_choice(
                 eligible,
                 remaining_subjects: crate::im::Vector::new(),
                 completed: crate::im::Vector::new(),
-                chooser,
+                chooser: crate::types::game_state::PileChooserRole::Seat(chooser),
                 chosen_pile_effect,
                 unchosen_pile_effect,
                 source_id,
@@ -6155,6 +6155,11 @@ pub(super) fn handle_resolution_choice(
             },
             GameAction::SubmitPilePartition { pile_a },
         ) => {
+            let crate::types::game_state::PileChooserRole::Seat(chooser_seat) = chooser else {
+                return Err(EngineError::InvalidAction(
+                    "An opponent election requires private pile resolution".into(),
+                ));
+            };
             // CR 700.3a: Validate the partition is a subset of `eligible`
             // (no duplicates, no foreign ids). Empty `pile_a` is legal per
             // CR 700.3d.
@@ -6201,7 +6206,7 @@ pub(super) fn handle_resolution_choice(
                 // All subjects partitioned. Transition to chooser phase.
                 let (current, pending) = pop_first_pile_result(completed);
                 state.waiting_for = WaitingFor::SeparatePilesChoice {
-                    player: chooser,
+                    player: chooser_seat,
                     pending,
                     current,
                     chosen_pile_effect,

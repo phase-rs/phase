@@ -757,7 +757,7 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
       const { AlternativeCostModal } = await import("../../modal/AlternativeCostModal.tsx");
       const { PermanentTypeSlotModal } = await import("../../modal/PermanentTypeSlotModal.tsx");
       render(kind === "partition" ? <SeparatePilesPartitionModal data={{
-        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: 1, source_id: hovered.id,
+        player: 0, eligible: [object.id], remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id: hovered.id,
       }} /> : kind === "pile-choice" ? <SeparatePilesChoiceModal data={{
         player: 0, pending: [], current: { subject: 1, pile_a: [object.id], pile_b: [] }, source_id: hovered.id,
       }} /> : kind === "choice" ? <ChoiceModal title="Object choice" previewCardName="Alpha"

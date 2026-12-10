@@ -370,7 +370,7 @@ export const separatePilesPartitionWaitingForFactory =
       eligible: [],
       remaining_subjects: [],
       completed: [],
-      chooser: 0,
+      chooser: { kind: "Seat", player: 0 },
       source_id: 1,
     },
   }));

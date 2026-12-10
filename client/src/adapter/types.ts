@@ -3603,7 +3603,7 @@ export type WaitingFor =
       eligible: ObjectId[];
       remaining_subjects: [PlayerId, ObjectId[]][];
       completed: PileResult[];
-      chooser: PlayerId;
+      chooser: { kind: "Seat"; player: PlayerId } | { kind: "Opponent" };
       source_id: ObjectId;
     } }
   // CR 700.3 + CR 101.4c: Chooser picks pile A or pile B per completed
@@ -5054,7 +5054,6 @@ export interface DerivedViews {
   stack_revealed_cards?: Record<string, string[]>;
   arrangement_destination?: "Graveyard";
   private_library_pile?: {
-    chooser?: { kind: "Seat"; player: PlayerId } | { kind: "Opponent" };
     faces: "FaceDownFirst";
     face_down_count: number;
     face_up_names: string[];

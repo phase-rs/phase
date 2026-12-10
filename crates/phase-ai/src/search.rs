@@ -18177,7 +18177,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: engine::im::Vector::new(),
             completed: engine::im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: engine::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,

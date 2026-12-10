@@ -5233,6 +5233,21 @@ impl ResolutionStack {
         self.push_inner(ResolutionFrame::PostReplacement(frame));
     }
 
+    /// Parks and identifies the rider owned by a staged delivery's shuffle capture.
+    pub(crate) fn push_identified_post_replacement(
+        &mut self,
+        mut frame: PostReplacementDrainStack,
+    ) -> PostReplacementFrameId {
+        let candidate =
+            PostReplacementFrameId(self.last_post_replacement_frame_id.saturating_add(1));
+        let id = frame.stamp_frame_id(candidate);
+        if id == candidate {
+            self.last_post_replacement_frame_id = candidate.0;
+        }
+        self.push_post_replacement(frame);
+        id
+    }
+
     /// Re-parks the active general post-replacement frame without clearing its
     /// resident event context.
     pub fn replace_active_post_replacement(

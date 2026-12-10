@@ -108,7 +108,7 @@ pub fn resolve(
         subject: None,
     });
 
-    if !suppressed {
+    if !suppressed && !crate::game::library::capture_rider_shuffle(state, ability, target_player) {
         // CR 701.24a: Keep the pre-existing EffectResolved → ShuffledLibrary
         // event order while the shared resolved-command authority owns the
         // semantic library permutation and entropy receipt.

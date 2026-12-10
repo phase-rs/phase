@@ -434,8 +434,7 @@ fn fortunes_favor_replacement_shuffle_keeps_approved_sibling_moves() {
     }
 }
 
-#[test]
-fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
+fn pending_fortunes_favor_graveyard_order() -> (GameRunner, Vec<ObjectId>) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, fixture());
@@ -448,6 +447,13 @@ fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
     runner
         .act(GameAction::ChoosePile { pile: PileSide::B })
         .unwrap();
+    (runner, cards)
+}
+
+#[test]
+fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
+    let (runner, cards) = pending_fortunes_favor_graveyard_order();
+    let hidden = &cards[..2];
     let order = staged_order(&runner).expect("two approved arrivals need an order");
     assert_eq!(order.len(), 2);
     assert!(hidden.iter().all(|card| order.contains(card)));
@@ -491,6 +497,66 @@ fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
 }
 
 #[test]
+fn fortunes_favor_graveyard_arranger_can_concede_in_a_three_player_game() {
+    let (mut runner, cards) = pending_fortunes_favor_graveyard_order();
+    assert!(staged_order(&runner).is_some());
+    runner.act(GameAction::Concede { player_id: P0 }).unwrap();
+    assert!(runner.state().private_library_piles.is_none());
+    assert!(runner.state().active_batch_delivery().is_none());
+    assert_zones(&runner, &cards, Zone::Exile);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player } if player != P0
+    ));
+}
+
+#[test]
+fn fortunes_favor_ai_graveyard_order_is_private_in_bystander_replay() {
+    use engine::types::events::LibraryPileOperation;
+
+    let (mut runner, _) = pending_fortunes_favor_graveyard_order();
+    let expected = staged_order(&runner).expect("an actual order prompt");
+    let candidates = engine::ai_support::validated_candidate_actions(runner.state());
+    assert_eq!(candidates.len(), 1);
+    let action = candidates.into_iter().next().unwrap().action;
+    assert_eq!(
+        action,
+        GameAction::SelectCards {
+            cards: expected.clone()
+        }
+    );
+    let checkpoint = runner.state().clone();
+    let events = runner.act(action.clone()).unwrap().events;
+    let replay = replay_receipt(checkpoint, P0, action.clone(), &events);
+    let owner = replay.action_at_for_viewer(0, Some(P0)).unwrap();
+    let bystander = replay.action_at_for_viewer(0, Some(P2)).unwrap();
+    assert_eq!(owner.action, action);
+    assert_eq!(
+        bystander.action,
+        GameAction::SelectCards {
+            cards: vec![ObjectId(0); expected.len()]
+        }
+    );
+    let order = bystander
+        .pile_disclosures
+        .iter()
+        .find(|disclosure| disclosure.operation == LibraryPileOperation::GraveyardOrder)
+        .expect("the recording retains a projected arrangement event");
+    assert_eq!(order.private_cards, vec![ObjectId(0); expected.len()]);
+    assert_eq!(
+        runner
+            .state()
+            .graveyard_of(P0)
+            .iter()
+            .copied()
+            .filter(|id| expected.contains(id))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    finished(&runner);
+}
+
+#[test]
 fn fortunes_favor_reads_the_announced_separator_and_allows_both_empty_sides() {
     for (all_face_down, choose_empty) in
         [(true, false), (true, true), (false, false), (false, true)]
@@ -529,7 +595,8 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Sauron's Ransom", Zone::Hand, fixture());
-    let cards = seed(&mut scenario, 4);
+    let library = seed(&mut scenario, 5);
+    let cards = &library[..4];
     mana(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(spell).resolve();
@@ -568,6 +635,24 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
             ("/private_library_piles/look/cards", json!([])),
         ],
     );
+    let mut off_cohort = runner.state().clone();
+    let fifth = off_cohort.disclosed_occurrences(&library[4..])[0];
+    let frame = off_cohort.private_library_piles.as_mut().unwrap();
+    frame.cards[0] = fifth;
+    frame.look.as_mut().unwrap().cards[0] = fifth;
+    let WaitingFor::SeparatePilesPartition { eligible, .. } = &mut off_cohort.waiting_for else {
+        panic!("expected a live partition prompt");
+    };
+    eligible.set(0, fifth.object_id);
+    for save in [
+        PersistedGameState::Raw(Box::new(off_cohort.clone())),
+        PersistedGameState::capture(off_cohort),
+    ] {
+        assert!(serde_json::from_value::<PersistedGameState>(json!(save))
+            .unwrap_err()
+            .to_string()
+            .contains("private library pile resolution authority"));
+    }
     let mut over_count = runner.state().clone();
     let frame = over_count.private_library_piles.as_mut().unwrap();
     let PileSource::RevealedFromLibraryTop { count, .. } = &mut frame.source else {
@@ -586,7 +671,7 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
 
     for trusted in [false, true] {
         let mut restored = restore_pile_save(runner.state(), trusted);
-        partition(&mut restored, P3, &cards, &cards[..2]);
+        partition(&mut restored, P3, cards, &cards[..2]);
         assert_eq!(restored.state().ring_level.get(&P0), None);
         assert_rejected_pile_saves(
             restored.state(),
@@ -610,6 +695,56 @@ fn sauron_elects_the_separator_and_tempts_once_after_the_piles_settle() {
             1
         );
         finished(&restored);
+    }
+}
+
+#[test]
+fn real_private_pile_partition_prompts_publish_the_authoritative_chooser_role() {
+    use engine::types::game_state::PileChooserRole;
+    use serde_json::json;
+
+    for (name, separator, role, wire) in [
+        (
+            "Riddles in the Dark",
+            None,
+            PileChooserRole::Opponent,
+            json!({"kind": "Opponent"}),
+        ),
+        (
+            "Fortune's Favor",
+            Some(P2),
+            PileChooserRole::Seat(P0),
+            json!({"kind": "Seat", "player": P0}),
+        ),
+    ] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, name, Zone::Hand, fixture());
+        seed(&mut scenario, 4);
+        mana(&mut scenario);
+        let mut runner = scenario.build();
+        if let Some(separator) = separator {
+            runner.cast(spell).target_player(separator).resolve();
+        } else {
+            runner.cast(spell).resolve();
+        }
+        let prompt = &runner.state().waiting_for;
+        assert!(
+            matches!(prompt, WaitingFor::SeparatePilesPartition { chooser, .. } if *chooser == role)
+        );
+        assert_eq!(json!(prompt)["data"]["chooser"], wire);
+        if role == PileChooserRole::Opponent {
+            runner
+                .act(GameAction::SubmitPilePartition { pile_a: Vec::new() })
+                .unwrap();
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::SeparatePilesChooseOpponent {
+                    purpose: Some(PileElectionPurpose::Chooser),
+                    ..
+                }
+            ));
+        }
     }
 }
 

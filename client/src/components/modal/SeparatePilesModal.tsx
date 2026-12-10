@@ -94,10 +94,10 @@ export function SeparatePilesPartitionModal({
   const pileBCount = data.eligible.length - pileA.size;
   // The partitioner (CR 700.3) is the SUBJECT of `data.player`; the chooser
   // is announced so the partitioner understands who decides the outcome.
-  const chooser = pileDisplay?.chooser;
-  const chooserName = chooser?.kind === "Opponent"
+  const chooser = data.chooser;
+  const chooserName = chooser.kind === "Opponent"
     ? t("separatePiles.opponentChooserName")
-    : t("separatePiles.chooserName", { number: (chooser?.player ?? data.chooser) + 1 });
+    : t("separatePiles.chooserName", { number: chooser.player + 1 });
   const remaining = data.remaining_subjects.length;
   const faceDownFirst = pileDisplay?.faces === "FaceDownFirst";
   const faceDownLabel = t("separatePiles.faceDown");

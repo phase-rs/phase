@@ -1381,18 +1381,9 @@ pub struct DerivedViews {
 /// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateLibraryPileDisplay {
-    pub chooser: PrivateLibraryPileChooser,
     pub faces: crate::types::ability::PileFaceAssignment,
     pub face_down_count: usize,
     pub face_up_names: Vec<String>,
-}
-
-/// CR 608.2d: The seat or role that will choose the hand pile.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "player")]
-pub enum PrivateLibraryPileChooser {
-    Seat(PlayerId),
-    Opponent,
 }
 
 fn private_library_pile_display(
@@ -1560,16 +1551,7 @@ fn private_library_pile_display(
         | WaitingFor::CombatTaxPayment { .. }
         | WaitingFor::PhyrexianPayment { .. } => return None,
     };
-    use crate::types::ability::PileChooser;
-    let chooser = match (frame.bound_chooser, frame.chooser) {
-        (Some(player), _) => PrivateLibraryPileChooser::Seat(player),
-        (None, PileChooser::Controller) => {
-            PrivateLibraryPileChooser::Seat(frame.context.controller)
-        }
-        (None, PileChooser::ElectedOpponent) => PrivateLibraryPileChooser::Opponent,
-    };
     Some(PrivateLibraryPileDisplay {
-        chooser,
         faces: crate::types::ability::PileFaceAssignment::FaceDownFirst,
         face_down_count,
         face_up_names,

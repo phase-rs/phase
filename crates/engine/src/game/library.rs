@@ -15,24 +15,82 @@ use std::collections::HashSet;
 ///
 /// CR 701.24a: the ordinary path samples a clone of the current ChaCha20 stream
 /// to determine the final order. The real stream and library are changed only
-/// by [`apply_resolved_library_shuffle`]. A staged delivery may hold the
-/// shuffle until its approved sibling moves settle (CR 608.2f + CR 614.6).
+/// by [`apply_resolved_library_shuffle`].
 pub fn resolve_and_apply_library_shuffle(
     state: &mut GameState,
     player: PlayerId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), ResolvedLibraryShuffleReplayInvariantError> {
-    if let Some(capture) = state.staged_library_shuffle_captures.last_mut() {
-        if capture.source.player == player {
-            capture.requested = true;
-            return Ok(());
-        }
-    }
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
-/// CR 701.24b: Shuffle only the unselected subsequence, leaving excluded
-/// cards at their original indices until the instruction places them.
+/// Records a shuffle requested by the delivering member's own zone move.
+pub(super) fn capture_delivery_shuffle(
+    state: &mut GameState,
+    object: ObjectId,
+    from: crate::types::zones::Zone,
+    player: PlayerId,
+) -> bool {
+    let incarnation = state.objects.get(&object).map(|card| card.incarnation);
+    capture_shuffle(state, player, |capture| {
+        let member = capture.source.member;
+        member.object_id == object
+            && incarnation.is_some()
+            && incarnation
+                == member
+                    .incarnation
+                    .checked_add(u64::from(from != crate::types::zones::Zone::Library))
+    })
+}
+
+/// Records a direct shuffle instruction from the delivering member's own rider.
+pub(super) fn capture_rider_shuffle(
+    state: &mut GameState,
+    ability: &crate::types::ability::ResolvedAbility,
+    player: PlayerId,
+) -> bool {
+    let frame = state.active_post_replacement_drains().and_then(|drains| {
+        let resident = drains.resident()?;
+        if matches!(
+            resident.status,
+            crate::types::game_state::DrainStatus::Dispatching
+        ) {
+            drains.frame_id()
+        } else {
+            None
+        }
+    });
+    let dispatch = state
+        .staged_library_shuffle_captures
+        .last()
+        .and_then(Option::as_ref)
+        .and_then(|capture| capture.rider_dispatch)
+        .filter(|dispatch| {
+            Some(dispatch.frame()) == frame
+                && state.post_replacement_dispatch_is_resident_top(*dispatch)
+        });
+    capture_shuffle(state, player, |capture| {
+        dispatch.is_some() && capture.rider_applied == ability.replacement_applied
+    })
+}
+
+fn capture_shuffle(
+    state: &mut GameState,
+    player: PlayerId,
+    owns_request: impl FnOnce(&crate::types::game_state::StagedLibraryShuffleCapture) -> bool,
+) -> bool {
+    let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() else {
+        return false;
+    };
+    if capture.source.player != player || !owns_request(capture) {
+        return false;
+    }
+    capture.requests += 1;
+    true
+}
+
+/// CR 701.24b + CR 701.24g: Shuffle the unselected subsequence and leave
+/// excluded cards at their current indices.
 pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     state: &mut GameState,
     player: PlayerId,

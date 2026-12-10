@@ -9964,24 +9964,41 @@ impl PendingBatchDeliveries {
         {
             return Err("staged library shuffles require a delivery in progress".to_string());
         }
-        let mut shuffle_sources = HashSet::new();
-        for shuffle in &staged.deferred_library_shuffles {
-            let approved = members.iter().enumerate().any(|(index, member)| {
-                let delivered =
-                    index < staged.cursor && member.state == StagedBatchMemberState::Terminal;
-                let paused = index == staged.cursor
-                    && self.paused_current.as_ref().is_some_and(|paused| {
-                        paused.member == member.identity
-                            && Some(&paused.expected_event) == member.approved_event.as_ref()
-                    });
-                (delivered || paused) && member.approved_library_shuffle() == Some(*shuffle)
-            });
-            if !approved {
+        let mut expected_shuffles = Vec::new();
+        for (index, member) in members.iter().enumerate() {
+            let Some(count) = member.deferred_library_shuffle_count else {
+                continue;
+            };
+            let delivered =
+                index < staged.cursor && member.state == StagedBatchMemberState::Terminal;
+            let paused = index == staged.cursor
+                && self.paused_current.as_ref().is_some_and(|paused| {
+                    paused.member == member.identity
+                        && (paused.terminal_completion == Some(ZoneMoveCompletion::Moved)
+                            || paused.delivery_events.iter().any(|event| {
+                                matches!(
+                                    event,
+                                    GameEvent::EffectResolved {
+                                        kind: crate::types::ability::EffectKind::Shuffle,
+                                        ..
+                                    }
+                                )
+                            }))
+                        && Some(&paused.expected_event) == member.approved_event.as_ref()
+                });
+            let Some(mut shuffle) = member
+                .approved_library_shuffle()
+                .filter(|_| delivered || paused)
+            else {
                 return Err("a deferred library shuffle has no matching approved member".into());
-            }
-            if !shuffle_sources.insert(shuffle.member) {
-                return Err("a deferred library shuffle repeats its approved member".into());
-            }
+            };
+            shuffle.count = count;
+            expected_shuffles.push(shuffle);
+        }
+        if staged.deferred_library_shuffles != expected_shuffles {
+            return Err(
+                "deferred library shuffles do not match outstanding member obligations".into(),
+            );
         }
         self.validate_staged_stage(staged)?;
         self.validate_staged_terminals_match_group(staged)?;
@@ -10984,13 +11001,17 @@ impl PartialEq for StagedBatchDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StagedLibraryShuffleCapture {
     pub(crate) source: StagedLibraryShuffle,
-    pub(crate) requested: bool,
+    pub(crate) requests: usize,
+    pub(crate) rider_frame: Option<PostReplacementFrameId>,
+    pub(crate) rider_dispatch: Option<super::resolution::IdentifiedPostReplacementDispatch>,
+    pub(crate) rider_applied: HashSet<AppliedReplacementKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedLibraryShuffle {
     pub member: ObjectIncarnationRef,
     pub player: PlayerId,
+    pub count: std::num::NonZeroUsize,
 }
 
 /// The three distinct stages of one admitted batch. Consultation and
@@ -11073,6 +11094,9 @@ pub struct StagedBatchMember {
     /// CR 616.1: approved replacement work retained until member delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_post_replacement: Option<PostReplacementDrainStack>,
+    /// Requests captured during this member's delivery and still owed by the batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_library_shuffle_count: Option<std::num::NonZeroUsize>,
     /// CR 616.1 + CR 101.4: the decision this member's consultation parked,
     /// held while another member's decision is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -11104,6 +11128,7 @@ impl StagedBatchMember {
             .then_some(StagedLibraryShuffle {
                 member: self.identity,
                 player: self.owner,
+                count: std::num::NonZeroUsize::MIN,
             })
     }
 
@@ -28922,8 +28947,9 @@ pub enum WaitingFor {
         /// pile shapes are visible to later subjects (CR 101.4b) and the
         /// chooser can resolve each in turn.
         completed: im::Vector<PileResult>,
-        /// CR 700.3: The player who will choose one pile per subject.
-        chooser: PlayerId,
+        /// CR 700.3: The seat or role that will choose one pile per subject.
+        #[serde(deserialize_with = "deserialize_pile_chooser_role")]
+        chooser: PileChooserRole,
         /// CR 608.2c: Sub-effect applied to each chosen pile, once per
         /// object, with the subject rebound as controller.
         chosen_pile_effect: Box<super::ability::AbilityDefinition>,
@@ -34159,10 +34185,10 @@ declare_game_state! {
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
     pub(crate) replacement_destructions: Option<ReplacementDestructionConsult>,
-    /// CR 608.2f + CR 614.6: Active staged deliveries capture shuffles that
-    /// would retire a later member's approved library occurrence.
+    /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
+    /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
-    pub(crate) staged_library_shuffle_captures: Vec<StagedLibraryShuffleCapture>,
+    pub(crate) staged_library_shuffle_captures: Vec<Option<StagedLibraryShuffleCapture>>,
     /// CR 614.12a + CR 707.9 + CR 603.2: the park. Entry occurrences whose
     /// collection is deferred, written by every producer that pauses an entry:
     /// an as-enters continuation's bracket, a mid-entry choice's capture
@@ -40673,7 +40699,7 @@ impl PostReplacementDrainStack {
     /// "Unstamped" is carried by the type, not by a reserved value: a legacy
     /// payload, a freshly minted sibling frame, and a journal-replayed frame are
     /// all `None`, and `None` can never equal a handle's `Some(id)`.
-    pub(super) fn frame_id(&self) -> Option<PostReplacementFrameId> {
+    pub(crate) fn frame_id(&self) -> Option<PostReplacementFrameId> {
         self.id
     }
 
@@ -53898,6 +53924,29 @@ mod active_search_provenance_tests {
         });
         assert!(serde_json::from_value::<ActiveSearchDecisionControls>(decision).is_err());
     }
+}
+
+/// CR 608.2d: A partition can precede election of the player who chooses a pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "player")]
+pub enum PileChooserRole {
+    Seat(PlayerId),
+    Opponent,
+}
+
+fn deserialize_pile_chooser_role<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PileChooserRole, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Role(PileChooserRole),
+        LegacySeat(PlayerId),
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Role(role) => role,
+        Wire::LegacySeat(player) => PileChooserRole::Seat(player),
+    })
 }
 
 /// Default pile source is Battlefield (backward-compatible with pre-existing
@@ -73748,6 +73797,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }),
             approved_outer: None,
             approved_post_replacement: None,
+            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,
@@ -73807,6 +73857,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             operation: StagedMemberOperation::ZoneMove,
             approved_outer: None,
             approved_post_replacement: None,
+            deferred_library_shuffle_count: None,
             held_decision: None,
             blocked: false,
             merged_departure: None,

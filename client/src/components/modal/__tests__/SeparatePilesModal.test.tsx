@@ -64,7 +64,7 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
         eligible: [10, 11, 12],
         remaining_subjects: [],
         completed: [],
-        chooser: 0,
+        chooser: { kind: "Seat", player: 0 },
         source_id: 99,
       },
     };
@@ -99,13 +99,15 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
     compact, chooser, instruction,
   }) => {
     compactHeight = compact;
-    const waitingFor = useGameStore.getState().waitingFor!;
+    const current = useGameStore.getState().waitingFor;
+    if (current?.type !== "SeparatePilesPartition") throw new Error("Expected a partition prompt");
+    const waitingFor = { ...current, data: { ...current.data, chooser } };
     useGameStore.setState({
+      waitingFor,
       gameState: {
         ...baseState(waitingFor),
         derived: {
           private_library_pile: {
-            chooser,
             faces: "FaceDownFirst",
             face_down_count: 0,
             face_up_names: [],

@@ -1,4 +1,5 @@
 use crate::game::engine::EngineError;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players::{self, SubstituteChooserPreference};
 use crate::game::turn_control;
 use crate::game::visibility::private_view_audience;
@@ -170,6 +171,14 @@ fn offer_election(
     };
 }
 
+fn chooser_role(frame: &PrivateLibraryPiles) -> crate::types::game_state::PileChooserRole {
+    use crate::types::game_state::PileChooserRole;
+    match frame.chooser {
+        PileChooser::Controller => PileChooserRole::Seat(frame.context.controller),
+        PileChooser::ElectedOpponent => PileChooserRole::Opponent,
+    }
+}
+
 fn bind_separator(state: &mut GameState, player: PlayerId) {
     let frame = frame_mut(state);
     frame.substitute_for = None;
@@ -183,7 +192,7 @@ fn bind_separator(state: &mut GameState, player: PlayerId) {
         eligible: frame.cards.iter().map(|card| card.object_id).collect(),
         remaining_subjects: Default::default(),
         completed: Default::default(),
-        chooser: frame.context.controller,
+        chooser: chooser_role(frame),
         chosen_pile_effect: frame.chosen.clone(),
         unchosen_pile_effect: Some(frame.other.clone()),
         source_id: frame.context.source_id,
@@ -664,13 +673,12 @@ pub(crate) fn validate_restored_authority(state: &GameState) -> Result<(), Strin
     };
     if !seat_exists(library_owner)
         || frame.cards.len() > count as usize
+        // CR 700.3c: Before delivery, the original top cards are still in place.
         || (owner.is_none()
-            && frame.cards.iter().any(|card| {
-                !state.library_of(library_owner).contains(&card.object_id)
-                    || !state.objects.get(&card.object_id).is_some_and(|object| {
-                        object.zone == Zone::Library && object.incarnation == card.incarnation
-                    })
-            }))
+            && !state.library_of(library_owner).iter().take(count as usize).map(|id| {
+                state.objects.get(id).filter(|object| object.zone == Zone::Library)
+                    .map(ObjectIncarnationRef::from_object)
+            }).eq(frame.cards.iter().copied().map(Some)))
         || controller != library_owner
         || !seat_exists(controller)
         || frame.cards.is_empty()
@@ -806,10 +814,10 @@ pub(crate) fn validate_restored_authority(state: &GameState) -> Result<(), Strin
                     .look
                     .as_ref()
                     .is_some_and(|look| look.looker == *player)
-                && *chooser == controller
+                && *chooser == chooser_role(frame)
                 && remaining_subjects.is_empty()
                 && completed.is_empty()
-                && same_members(eligible.iter().copied(), card_ids())
+                && eligible.iter().copied().eq(card_ids())
                 && payload_matches(
                     *pile_source,
                     *source_id,
