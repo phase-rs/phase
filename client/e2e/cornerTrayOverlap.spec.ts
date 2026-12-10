@@ -270,13 +270,14 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.mouse.down();
   await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
   await page.mouse.up();
-  // The saved preference is the requested scale; the dock fits its painted
-  // footprint independently when that scale would spend the cards' width.
+  // Beside the slim bar the rail stops growing where the bar would no longer
+  // hold its controls (the board here is 704px wide), so the grip's 2x lands
+  // between 1x and 2x; the dock then fits that painted footprint itself.
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    return [a, e, f];
-  })).toEqual([2, 0, 0]);
+    return [a > 1.05 && a <= 2, e, f];
+  })).toEqual([true, 0, 0]);
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
     const layout = await geometry(page);
