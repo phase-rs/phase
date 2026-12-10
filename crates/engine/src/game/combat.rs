@@ -3437,6 +3437,19 @@ fn legal_block_pairs(
     pairs
 }
 
+/// CR 805.10d: the defending-team scope whose attackers `player`'s block
+/// requirements cover — every defending teammate on a shared team turn (the
+/// combined block "must be legal as a whole"), otherwise the seat alone.
+fn defending_team_scope(state: &GameState, player: PlayerId) -> HashSet<PlayerId> {
+    if super::topology::side_takes_shared_turn(state, player) {
+        super::topology::team_members(state, player)
+            .into_iter()
+            .collect()
+    } else {
+        HashSet::from([player])
+    }
+}
+
 /// CR 509.1c: the attacker-carried `MustBeBlocked` / `MustBeBlockedByAll`
 /// requirements functioning against `player`'s defense, restricted to the pairs
 /// in `pairs` (the legal blocker/attacker universe).
@@ -3447,27 +3460,52 @@ fn must_be_blocked_requirements(
 ) -> Vec<BlockDeclarationRequirement> {
     let mut requirements = Vec::new();
     let must_be_blocked = collect_must_be_blocked_statics(state);
+    // CR 805.10d: on a shared team turn the requirement set covers attackers
+    // aimed at any defending teammate, not only this seat — this player's
+    // creatures can block them, so the lure binds the combined defense.
+    let defending_scope = defending_team_scope(state, player);
     if let Some(combat) = &state.combat {
         for info in combat
             .attackers
             .iter()
-            .filter(|info| info.defending_player == player)
+            .filter(|info| defending_scope.contains(&info.defending_player))
         {
             let attacker = info.object_id;
             for (by, source, anchor) in
                 must_be_blocked_requirements_for_attacker(state, attacker, &must_be_blocked)
             {
-                if pairs.iter().any(|(blocker, aid)| {
-                    *aid == attacker
-                        && by.is_none_or(|filter| {
-                            matches_target_filter(
-                                state,
-                                *blocker,
-                                filter,
-                                &blocker_filter_context(state, source, anchor),
-                            )
-                        })
-                }) {
+                // CR 805.10d: a teammate's already-declared block can satisfy
+                // the requirement for the combined block; do not demand that
+                // this player block the attacker again.
+                let already_satisfied =
+                    combat
+                        .blocker_assignments
+                        .get(&attacker)
+                        .is_some_and(|blockers| {
+                            blockers.iter().any(|blocker| {
+                                by.is_none_or(|filter| {
+                                    matches_target_filter(
+                                        state,
+                                        *blocker,
+                                        filter,
+                                        &blocker_filter_context(state, source, anchor),
+                                    )
+                                })
+                            })
+                        });
+                if !already_satisfied
+                    && pairs.iter().any(|(blocker, aid)| {
+                        *aid == attacker
+                            && by.is_none_or(|filter| {
+                                matches_target_filter(
+                                    state,
+                                    *blocker,
+                                    filter,
+                                    &blocker_filter_context(state, source, anchor),
+                                )
+                            })
+                    })
+                {
                     requirements.push(BlockDeclarationRequirement::Attacker {
                         attacker,
                         by: by.cloned(),
@@ -4046,6 +4084,53 @@ pub fn complete_blocker_proposals(
         .collect()
 }
 
+/// CR 805.10d + CR 509.1a: can the remaining defenders' eligible blockers
+/// jointly cover every menace shortfall slot? Each creature can block only
+/// one attacker, so per-attacker supply counts overstate feasibility when
+/// attackers share the pool; this bipartite matching (blockers × needed
+/// slots, Kuhn's augmenting paths) judges the pool as a whole.
+fn joint_block_supply_feasible(pools: &[Vec<ObjectId>], needed: &[u32]) -> bool {
+    fn augment(
+        slot: usize,
+        slots: &[usize],
+        pools: &[Vec<ObjectId>],
+        assigned: &mut HashMap<ObjectId, usize>,
+        seen: &mut HashSet<ObjectId>,
+    ) -> bool {
+        for &blocker in &pools[slots[slot]] {
+            if !seen.insert(blocker) {
+                continue;
+            }
+            match assigned.get(&blocker).copied() {
+                None => {
+                    assigned.insert(blocker, slot);
+                    return true;
+                }
+                Some(other) => {
+                    if augment(other, slots, pools, assigned, seen) {
+                        assigned.insert(blocker, slot);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    let mut slots: Vec<usize> = Vec::new();
+    for (attacker_index, count) in needed.iter().enumerate() {
+        slots.extend(std::iter::repeat_n(attacker_index, *count as usize));
+    }
+    let mut assigned: HashMap<ObjectId, usize> = HashMap::new();
+    for slot in 0..slots.len() {
+        let mut seen = HashSet::new();
+        if !augment(slot, &slots, pools, &mut assigned, &mut seen) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
 pub fn validate_blockers_for_player(
     state: &GameState,
@@ -4355,22 +4440,9 @@ fn validate_blockers_core(
         }
     }
 
-    // CR 506.5 + CR 509.1b: CombatAlone(Block, NeedsCompanion) — creature must
-    // NOT be the sole blocker ("can't block alone"). Two such creatures may block together.
-    if attackers_per_blocker.len() == 1 {
-        let (&blocker_id, _) = attackers_per_blocker.iter().next().expect("len checked");
-        if let Some(obj) = state.objects.get(&blocker_id) {
-            if super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
-                sd.mode
-                    == (StaticMode::CombatAlone {
-                        action: CombatAloneAction::Block,
-                        requirement: CombatAloneRequirement::NeedsCompanion,
-                    })
-            }) {
-                return Err(format!("{blocker_id:?} can't block alone (CR 506.5)"));
-            }
-        }
-    }
+    // CR 506.5 ("can't block alone") is judged on the combined block below,
+    // beside the menace floor: under CR 805.10d a teammate's declared blocker
+    // is a companion, and a later teammate can still supply one.
 
     // CR 509.1a + CR 101.1: Enforce per-blocker limit on how many attackers it can block
     // (extra_block_limit / block_capacity own the ExtraBlockers arithmetic).
@@ -4443,60 +4515,49 @@ fn validate_blockers_core(
     } else {
         Vec::new()
     };
-    // Whether the defending teammates yet to declare could still add `needed`
-    // more legal blockers to `attacker_id` — untapped creatures they control
-    // that could legally block it and are not already blocking it.
-    let remaining_can_supply =
-        |attacker_id: ObjectId, needed: u32, combined: &HashSet<ObjectId>| {
-            let mut supplied = 0u32;
-            for &obj_id in &state.battlefield {
-                if supplied >= needed {
-                    break;
-                }
-                let Some(obj) = state.objects.get(&obj_id) else {
-                    continue;
-                };
-                if !remaining_defenders.contains(&obj.controller)
-                    || combined.contains(&obj_id)
-                    || !obj.card_types.core_types.contains(&CoreType::Creature)
-                    || obj.tapped
-                    || !obj.is_phased_in()
-                    || !obj.detained_by.is_empty()
-                {
-                    continue;
-                }
-                if can_block_pair_with_precomputed(
-                    state,
-                    obj_id,
-                    attacker_id,
-                    &blocker_restriction,
-                    &block_restriction,
-                    &blocker_allowed,
-                    can_block_shadow_exists,
-                ) {
-                    supplied += 1;
-                }
+    // The supply a defending teammate yet to declare could still add against
+    // `attacker_id` — untapped creatures they control that could legally block
+    // it and are not already blocking it. Shared by the joint menace
+    // feasibility check and the "can't block alone" deferral below.
+    let remaining_supply = |attacker_id: ObjectId, combined: &HashSet<ObjectId>| -> Vec<ObjectId> {
+        let mut supply = Vec::new();
+        for &obj_id in &state.battlefield {
+            let Some(obj) = state.objects.get(&obj_id) else {
+                continue;
+            };
+            if !remaining_defenders.contains(&obj.controller)
+                || combined.contains(&obj_id)
+                || !obj.card_types.core_types.contains(&CoreType::Creature)
+                || obj.tapped
+                || !obj.is_phased_in()
+                || !obj.detained_by.is_empty()
+            {
+                continue;
             }
-            supplied >= needed
-        };
+            if can_block_pair_with_precomputed(
+                state,
+                obj_id,
+                attacker_id,
+                &blocker_restriction,
+                &block_restriction,
+                &blocker_allowed,
+                can_block_shadow_exists,
+            ) {
+                supply.push(obj_id);
+            }
+        }
+        supply
+    };
+    // The menace floor and the blocker maximum, judged on the combined set.
+    // An attacker with no blockers at all is unblocked, which the floor
+    // always permits ("or not at all") — only a partial block is judged.
+    let mut shortfalls: Vec<(ObjectId, u32, u32)> = Vec::new();
     for (attacker_id, combined) in &combined_per_attacker {
         let required =
             min_blockers_required_from_precomputed(state, *attacker_id, &block_restriction);
         let count = combined.len() as u32;
-        // An attacker with no blockers at all is unblocked, which the floor
-        // always permits ("or not at all") — only a partial block is judged.
         if count > 0 && count < required {
-            let needed = required - count;
-            if remaining_defenders.is_empty()
-                || !remaining_can_supply(*attacker_id, needed, combined)
-            {
-                return Err(format!(
-                    "{:?} must be blocked by {} or more creatures",
-                    attacker_id, required
-                ));
-            }
-            // A defending teammate yet to declare can still complete the
-            // combined block; their declaration is judged on the final count.
+            shortfalls.push((*attacker_id, required, required - count));
         }
         // CR 509.1b: "can't be blocked by more than N creatures" — a per-creature
         // blocker maximum (Stalking Tiger). Inverse of the menace minimum above;
@@ -4510,6 +4571,69 @@ fn validate_blockers_core(
                     "{:?} can't be blocked by more than {} creature(s)",
                     attacker_id, max
                 ));
+            }
+        }
+    }
+    if !shortfalls.is_empty() {
+        shortfalls.sort_unstable();
+        // CR 805.10d joint feasibility: each remaining creature can block only
+        // one attacker (CR 509.1a), so attackers sharing the remaining supply
+        // pool are judged together. Per-attacker counts would defer two
+        // partial blocks that a single remaining blocker can never complete
+        // both of, leaving the last defender with no legal declaration.
+        let pools: Vec<Vec<ObjectId>> = shortfalls
+            .iter()
+            .map(|(attacker_id, _, _)| {
+                remaining_supply(
+                    *attacker_id,
+                    combined_per_attacker
+                        .get(attacker_id)
+                        .expect("shortfall attacker comes from the combined map"),
+                )
+            })
+            .collect();
+        let needed: Vec<u32> = shortfalls.iter().map(|(_, _, needed)| *needed).collect();
+        if !joint_block_supply_feasible(&pools, &needed) {
+            let (attacker_id, required, _) = shortfalls[0];
+            return Err(format!(
+                "{:?} must be blocked by {} or more creatures",
+                attacker_id, required
+            ));
+        }
+        // A defending teammate yet to declare can still complete every
+        // shortfall; the last declaration is judged on the final count.
+    }
+    // CR 506.5 + CR 509.1b: CombatAlone(Block, NeedsCompanion) — the creature
+    // must NOT be the only blocker declared in the step ("can't block alone",
+    // e.g. Mogg Flunkies). Judged on the combined set like the floor above: a
+    // teammate's declared blocker is a companion, and while a teammate yet to
+    // declare could still add any blocker the judgement defers to them.
+    let combined_blockers: HashSet<ObjectId> =
+        combined_per_attacker.values().flatten().copied().collect();
+    if combined_blockers.len() == 1 {
+        let sole = *combined_blockers.iter().next().expect("len checked");
+        let needs_companion = state.objects.get(&sole).is_some_and(|obj| {
+            super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
+                sd.mode
+                    == (StaticMode::CombatAlone {
+                        action: CombatAloneAction::Block,
+                        requirement: CombatAloneRequirement::NeedsCompanion,
+                    })
+            })
+        });
+        if needs_companion {
+            let can_still_add = !remaining_defenders.is_empty()
+                && combined_per_attacker.keys().any(|attacker_id| {
+                    !remaining_supply(
+                        *attacker_id,
+                        combined_per_attacker
+                            .get(attacker_id)
+                            .expect("key comes from the combined map"),
+                    )
+                    .is_empty()
+                });
+            if !can_still_add {
+                return Err(format!("{sole:?} can't block alone (CR 506.5)"));
             }
         }
     }
@@ -9409,10 +9533,14 @@ pub fn block_requirements_for_player(
     // Hoist the block-restriction slice once for the O(attackers × battlefield)
     // sweep — invoked from `engine_combat.rs` and `turns.rs` production paths.
     let block_restriction = BlockRestrictions::from_statics(state);
+    // CR 805.10d: on a shared team turn the floor is surfaced for attackers
+    // aimed at any defending teammate — this player may have to supply the
+    // missing blockers for the combined block.
+    let defending_scope = defending_team_scope(state, player);
     combat
         .attackers
         .iter()
-        .filter(|a| a.defending_player == player)
+        .filter(|a| defending_scope.contains(&a.defending_player))
         .filter_map(|a| {
             let count =
                 min_blockers_required_from_precomputed(state, a.object_id, &block_restriction);
