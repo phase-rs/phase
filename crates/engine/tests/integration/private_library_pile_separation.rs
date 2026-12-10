@@ -3,6 +3,7 @@
 use crate::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::derive_filtered_views;
+use engine::game::match_flow::apply_trusted_match_forfeit;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
@@ -17,6 +18,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::match_config::{MatchConfig, MatchForfeitCause, MatchPhase, MatchType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::PlayerId;
@@ -131,6 +133,61 @@ fn restore_pile_save(state: &GameState, trusted: bool) -> GameRunner {
         .into_game_state()
         .unwrap();
     GameRunner::from_state(snapshot)
+}
+
+fn ransom_at_partition(match_type: MatchType) -> GameRunner {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Sauron's Ransom", Zone::Hand, fixture());
+    let cards = seed(&mut scenario, 4);
+    mana(&mut scenario);
+    let mut runner = scenario.build();
+    runner.state_mut().set_match_config(MatchConfig {
+        match_type,
+        ..Default::default()
+    });
+    runner.cast(spell).resolve();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::SeparatePilesPartition { player: P1, eligible, .. }
+            if eligible.iter().copied().eq(cards)
+    ));
+    assert!(runner.state().private_library_piles.is_some());
+    runner
+}
+
+fn assert_terminal_pile_save(state: &GameState) {
+    let terminal_wait = WaitingFor::GameOver { winner: Some(P0) };
+    assert_eq!(state.waiting_for, terminal_wait);
+    for trusted in [false, true] {
+        let restored = restore_pile_save(state, trusted);
+        assert_eq!(restored.state().waiting_for, terminal_wait);
+        assert_eq!(
+            restored.state().match_forfeit_result,
+            state.match_forfeit_result
+        );
+        assert!(restored.state().private_library_piles.is_none());
+    }
+    assert!(state.private_library_piles.is_none());
+}
+
+#[test]
+fn trusted_match_forfeit_during_private_partition_round_trips() {
+    let mut runner = ransom_at_partition(MatchType::Bo3);
+    let events =
+        apply_trusted_match_forfeit(runner.state_mut(), P1, MatchForfeitCause::MatchConcede)
+            .expect("trusted match forfeit at the private partition");
+    assert_eq!(events, vec![GameEvent::GameOver { winner: Some(P0) }]);
+    assert_eq!(runner.state().match_phase, MatchPhase::Completed);
+    assert_terminal_pile_save(runner.state());
+}
+
+#[test]
+fn concession_during_private_partition_round_trips() {
+    let mut runner = ransom_at_partition(MatchType::Bo1);
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(!runner.state().players[0].is_eliminated);
+    assert_terminal_pile_save(runner.state());
 }
 
 fn assert_retired_pile_reveals(state: &GameState, old: &[ObjectIncarnationRef]) {
