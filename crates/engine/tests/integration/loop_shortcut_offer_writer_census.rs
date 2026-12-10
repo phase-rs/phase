@@ -306,6 +306,9 @@ fn census(needle: &str) -> Vec<Hit> {
 /// A tenth benign read, `normalize_restored_loop_shortcut_offer` in `types/game_state.rs`, retires
 /// a restored offer that carries no measured headroom to ordinary priority: it reads an offer a
 /// save already holds, mints none, and cannot run unless one is open.
+/// An eleventh benign read, the exhaustive `WaitingFor` arm in
+/// `derived_views.rs`'s private library pile projection, names the variant only to
+/// return no pile view: it reads no field, mints no offer, and certifies nothing.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -338,7 +341,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (30, 24),
+        (31, 24),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -353,7 +356,9 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
          open. That file holds no declare-time authority call. The exhaustive \
          `redact_paid_cast_cleanup_authority` match in `game/visibility.rs` is an additional \
          benign read on the same ground: it projects/redacts an already-open offer and owns no \
-         declaration or certification authority.\n\
+         declaration or certification authority. The exhaustive `WaitingFor` arm in \
+         `derived_views.rs`'s private library pile projection is another benign read: it \
+         returns no pile view and reads no offer field.\n\
          A new PRODUCTION site in a certification-path file means the period machinery may \
          certify without declaring or driving — §10 ruling condition (2), i.e. \
          answer-legality-at-certification becomes OWED WORK and the U-series stops. A new READ \
@@ -369,7 +374,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/ai_support/candidates.rs".to_string(), 1),
             ("engine/src/analysis/corpus.rs".to_string(), 1),
             ("engine/src/analysis/corpus_tests.rs".to_string(), 1),
-            ("engine/src/game/derived_views.rs".to_string(), 1),
+            ("engine/src/game/derived_views.rs".to_string(), 2),
             ("engine/src/game/engine.rs".to_string(), 5),
             ("engine/src/game/interaction.rs".to_string(), 5),
             ("engine/src/game/play_trace.rs".to_string(), 1),

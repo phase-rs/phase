@@ -550,6 +550,8 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         ("PublicStateDirty", "dirty_players", "HashSet"),
         ("TriggerIndex", "by_key", "im::HashMap"),
         ("ReplacementIndex", "by_event", "im::HashMap"),
+        // A lexical capture held only while one staged member delivers.
+        ("StagedLibraryShuffleCapture", "rider_applied", "HashSet"),
     ] {
         add_spec(
             &mut specs,
