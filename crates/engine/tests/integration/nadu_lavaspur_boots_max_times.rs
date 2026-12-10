@@ -6,7 +6,7 @@
 //! uses the production targeting and trigger-collection pipeline.
 
 use engine::game::layers::evaluate_layers;
-use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{ChoiceType, ChosenAttribute, TriggerConstraint};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -160,7 +160,7 @@ fn pass_until_prompt(runner: &mut GameRunner) {
         let state = runner.state();
         match &state.waiting_for {
             WaitingFor::Priority { .. } if !state.stack.is_empty() => {
-                runner.act(GameAction::PassPriority);
+                let _unused = runner.act(GameAction::PassPriority);
             }
             _ => return,
         }
@@ -170,7 +170,7 @@ fn pass_until_prompt(runner: &mut GameRunner) {
 
 /// Cast Roaming Throne from hand and choose Bird as the creature type.
 fn cast_throne_choose_bird(runner: &mut GameRunner, throne: ObjectId) {
-    let mut cast = runner.cast(throne);
+    let cast = runner.cast(throne);
     let commit = cast.commit();
     drop(commit);
     pass_until_prompt(runner);
@@ -181,7 +181,7 @@ fn cast_throne_choose_bird(runner: &mut GameRunner, throne: ObjectId) {
         ..
     } = &state.waiting_for
     {
-        runner.act(GameAction::ChooseOption {
+        let _unused = runner.act(GameAction::ChooseOption {
             choice: "Bird".to_string(),
         });
     }
