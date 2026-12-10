@@ -956,3 +956,26 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
     expect(wash.y, "the fade still reaches up into the board").toBeLessThan(board.y + board.height);
   });
 }
+
+// The bar's width follows the chrome scale like the rest of the chrome: 800px
+// times `--screen-scale`, and it gives way only to the slot it sits in.
+for (const [width, height, touch] of [
+  [1024, 768, false], [1180, 820, true], [1366, 1024, true], [1366, 768, false], [1440, 900, false],
+  [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
+] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
+  test.use({ hasTouch: touch });
+  for (const log of ["closed", "open"] as const) test(`is 800px times the scale, or its slot, with the log ${log}`, async ({ page }) => {
+    await load(page, width, height, log);
+    await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
+    await page.waitForTimeout(400);
+    const read = await page.evaluate(() => {
+      const bar = document.querySelector("[data-player-bar-layout]")!;
+      const frame = bar.parentElement!;
+      const slot = frame.parentElement!;
+      const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
+      return { scale, bar: bar.getBoundingClientRect().width, slot: slot.getBoundingClientRect().width };
+    });
+    const expected = Math.min(800 * read.scale, read.slot);
+    expect(Math.abs(read.bar - expected), `bar ${read.bar}px, scale ${read.scale}, slot ${read.slot}px, expected ${expected}px`).toBeLessThanOrEqual(1);
+  });
+});
