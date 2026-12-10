@@ -40,13 +40,20 @@ export function GameCardPreview() {
   // touch gesture is left alone: its release is decided by the hand, and closing
   // here would hide the lifted card while the finger can still play it.
   const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
-  const inspectedSessionRef = useRef(sessionGeneration);
+  const touchGestureLive = useUiStore((s) => s.mobileHandGesture != null);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
+  // The game an inspection began in. Taken while rendering, not in an effect, so
+  // the first render of a replaced game already knows the open inspection is
+  // from the old one; otherwise it would draw the new game's card for as long as
+  // the closing zoom stays on screen.
+  const inspectionRef = useRef({ objectId: inspectedObjectId, generation: sessionGeneration });
+  if (inspectionRef.current.objectId !== inspectedObjectId) {
+    inspectionRef.current = { objectId: inspectedObjectId, generation: sessionGeneration };
+  }
+  const inspectionReplaced = inspectionRef.current.generation !== sessionGeneration && !touchGestureLive;
   useEffect(() => {
-    if (inspectedSessionRef.current === sessionGeneration) return;
-    inspectedSessionRef.current = sessionGeneration;
-    if (useUiStore.getState().mobileHandGesture == null) dismissPreview();
-  }, [sessionGeneration, dismissPreview]);
+    if (inspectionReplaced) dismissPreview();
+  }, [inspectionReplaced, dismissPreview]);
   const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
@@ -57,7 +64,7 @@ export function GameCardPreview() {
 
   // Suppress the preview while a card is being dragged — the drag ghost is the
   // visual feedback, and the inspected object would otherwise flash behind it.
-  const inspectedObj = !isDragging ? obj : null;
+  const inspectedObj = !isDragging && !inspectionReplaced ? obj : null;
 
   // Scryfall lookups must use the front-face name (scryfall-data.json indexes
   // only front faces). When a permanent has transformed, the engine swaps
@@ -102,7 +109,8 @@ export function GameCardPreview() {
 
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
-  const previewSuppressed = cardPreviewMode === "shift" && !shiftHeld && !previewSticky;
+  const previewSuppressed =
+    inspectionReplaced || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview

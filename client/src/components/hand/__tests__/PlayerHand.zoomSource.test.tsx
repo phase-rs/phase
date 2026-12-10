@@ -329,6 +329,30 @@ describe("PlayerHand zoom source with the real preview", () => {
     await waitFor(() => expect(face(container, 402)).toHaveClass("opacity-0"));
   });
 
+  it("keeps a closing zoom on the card it was opened for when the game is replaced under it", async () => {
+    setHand(2);
+    patchCard(402, gameObjectFactory.withId(402).inHand().named("Serra Angel").build());
+    const { container } = render(
+      <>
+        <PlayerHand />
+        <GameCardPreview />
+      </>,
+    );
+    const zoomedName = () => container.querySelector("[data-card-preview] img")?.getAttribute("alt");
+    hoverCard(container, 402);
+    await waitFor(() => expect(zoomedName()).toBe("Serra Angel"));
+
+    // The same id now belongs to another card. Whatever is still on screen while the
+    // zoom closes must be the card it was opened for, never the new game's card.
+    const replacement = structuredClone(useGameStore.getState().gameState!);
+    replacement.objects[402].name = "Counterspell";
+    act(() => useGameStore.setState({ gameSessionGeneration: session() + 1, gameState: replacement }));
+    expect(zoomedName()).toBe("Serra Angel");
+
+    await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
   it("leaves a live touch gesture alone when the game is replaced", () => {
     setHand(2);
     function HeldCard() {
