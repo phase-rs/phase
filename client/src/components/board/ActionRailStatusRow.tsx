@@ -61,7 +61,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           <PriorityModeChip />
         </>
       ) : (
-        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+        <div data-tap-through className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <MobilePhaseChip compact={isMobile} />
           {isMobile && <PriorityModeChip />}
         </div>
