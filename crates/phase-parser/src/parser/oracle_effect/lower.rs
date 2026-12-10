@@ -11048,17 +11048,12 @@ pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTa
     // lands." — Frantic Search). Skip only that leading "you " so the verb
     // check and quantifier strip see the imperative; other verbs keep their
     // existing subject-prefixed lowering.
-    let subject_len = if tag::<_, _, OracleError<'_>>("you untap ")
-        .parse(lower.as_str())
-        .is_ok()
-        || tag::<_, _, OracleError<'_>>("you tap ")
-            .parse(lower.as_str())
-            .is_ok()
-    {
-        "you ".len()
-    } else {
-        0
-    };
+    let subject_len = terminated(
+        tag::<_, _, OracleError<'_>>("you "),
+        peek(alt((tag("untap "), tag("tap ")))),
+    )
+    .parse(lower.as_str())
+    .map_or(0, |(_, subject)| subject.len());
     let verb = lower[subject_len..].split_whitespace().next().unwrap_or("");
     if !MULTI_TARGET_VERBS.contains(&verb) {
         return (text.to_string(), None);

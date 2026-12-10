@@ -4487,18 +4487,7 @@ fn append_to_pending_continuation_with_scope(
         if scope.is_some() {
             frame.pending.install_player_scope_tail(scope);
         }
-        let mut cursor = frame.pending.chain.as_mut();
-        loop {
-            if cursor.sub_ability.is_none() {
-                cursor.sub_ability = Some(tail);
-                break;
-            }
-            cursor = cursor
-                .sub_ability
-                .as_mut()
-                .expect("sub_ability checked above")
-                .as_mut();
-        }
+        super::ability_utils::append_to_sub_chain(frame.pending.chain.as_mut(), *tail);
     } else if active_frame_requires_ability_continuation_parent(state) {
         let mut pending = PendingContinuation::new(tail, state);
         pending.install_player_scope_tail(scope);
