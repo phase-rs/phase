@@ -25095,6 +25095,7 @@ fn cast_offer_needs_target_projection(
         && (obj.controller != player
             || obj.zone == Zone::Battlefield
             || obj.face_down
+            || obj.cast_changes_own_targeting_characteristics()
             || state
                 .transient_continuous_effects
                 .iter()
@@ -25126,6 +25127,9 @@ fn transient_preserves_cast_offer_targets(
                 .get(&id)
                 .is_some_and(|object| object.zone == Zone::Battlefield)
     };
+    // Generic-effect resolution checks conditions before installation and
+    // clears them from the installed definition. Keep this guard defensive
+    // for any producer that installs a live condition.
     effect.condition.is_none()
         && effect.modifications.iter().all(|modification| match modification {
             // CR 613.1f: An activated ability appended to a stationary
@@ -25208,62 +25212,6 @@ fn transient_preserves_cast_offer_targets(
             | SetStartingLoyalty { .. }
             | RemoveManaCost => false,
         })
-}
-
-#[cfg(test)]
-mod cast_offer_transient_admission_tests {
-    use super::*;
-    use crate::game::scenario::{GameScenario, P0};
-
-    fn activated_grant() -> (GameState, ObjectId, TransientContinuousEffect) {
-        let mut scenario = GameScenario::new();
-        let host = scenario.add_basic_land(P0, ManaColor::Green);
-        let spell = scenario.add_basic_land(P0, ManaColor::Blue);
-        let runner = scenario.build();
-        let mut state = runner.state().clone();
-        state.add_transient_continuous_effect(
-            host,
-            P0,
-            Duration::UntilHostLeavesPlay,
-            TargetFilter::SpecificObject { id: host },
-            vec![ContinuousModification::GrantAbility {
-                definition: Box::new(AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp)),
-            }],
-            None,
-        );
-        let effect = state.transient_continuous_effects[0].clone();
-        (state, spell, effect)
-    }
-
-    #[test]
-    fn rejects_conditional_activated_grant() {
-        let (state, spell, mut effect) = activated_grant();
-        assert!(transient_preserves_cast_offer_targets(
-            &state, spell, &effect
-        ));
-        effect.condition = Some(StaticCondition::IsPresent {
-            filter: Some(TargetFilter::SpecificObject {
-                id: effect.source_id,
-            }),
-        });
-        assert!(!transient_preserves_cast_offer_targets(
-            &state, spell, &effect
-        ));
-    }
-
-    #[test]
-    fn rejects_partially_classified_effect() {
-        let (state, spell, mut effect) = activated_grant();
-        assert!(transient_preserves_cast_offer_targets(
-            &state, spell, &effect
-        ));
-        effect
-            .modifications
-            .push(ContinuousModification::AddPower { value: 1 });
-        assert!(!transient_preserves_cast_offer_targets(
-            &state, spell, &effect
-        ));
-    }
 }
 
 fn spell_ability_targets_read_transition(

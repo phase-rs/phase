@@ -3,6 +3,7 @@ use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::casting::{
     spell_cost_projections, spell_has_legal_targets_with_probe, PriorityCastProbe,
 };
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -122,16 +123,7 @@ fn sink_stack_candidate_needs_no_projection() {
     );
 }
 
-#[test]
-fn saga_activated_grant_needs_no_projection() {
-    let db = crate::support::shared_card_db().expect("card fixture");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let saga = scenario.add_real_card(P0, "Urza's Saga", Zone::Hand, db);
-    let spear = scenario.add_real_card(P0, "Searing Spear", Zone::Hand, db);
-    scenario.add_basic_land(P0, ManaColor::Red);
-    let mut runner = scenario.build();
-
+fn resolve_saga_chapter_one(runner: &mut GameRunner, saga: ObjectId) {
     runner
         .act(GameAction::PlayLand {
             object_id: saga,
@@ -166,6 +158,19 @@ fn saga_activated_grant_needs_no_projection() {
                     [ContinuousModification::GrantAbility { .. }]
                 )
         }));
+}
+
+#[test]
+fn saga_activated_grant_needs_no_projection() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let saga = scenario.add_real_card(P0, "Urza's Saga", Zone::Hand, db);
+    let spear = scenario.add_real_card(P0, "Searing Spear", Zone::Hand, db);
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+
+    resolve_saga_chapter_one(&mut runner, saga);
     assert_eq!(offer_projections(runner.state(), spear), 0);
     announce_spear(&mut runner, spear, TargetRef::Player(P1));
 }
@@ -345,4 +350,173 @@ fn shadowspear_removal_ends_when_the_permanent_blinks() {
     assert!(!target_slots[0]
         .legal_targets
         .contains(&TargetRef::Object(returned)));
+}
+
+#[test]
+fn split_spell_uses_elected_half_against_mana_value_protection() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let saga = scenario.add_real_card(P0, "Urza's Saga", Zone::Hand, db);
+    let dead = scenario.add_real_card(P0, "Dead", Zone::Hand, db);
+    let skulk = scenario.add_real_card(P1, "Mistmeadow Skulk", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+    resolve_saga_chapter_one(&mut runner, saga);
+
+    // CR 709.4b: The split card has combined mana value 4 in hand.
+    assert_eq!(runner.state().objects[&dead].effective_mana_value(), 4);
+    assert_cast_offered(runner.state(), dead);
+    runner
+        .act(GameAction::CastSpell {
+            object_id: dead,
+            card_id: runner.state().objects[&dead].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Dead // Gone");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == dead
+    ));
+    // CR 709.3a + CR 702.16b: Dead (MV 1) can target Skulk. Gone (MV 3) cannot.
+    let faces: Vec<_> = legal_actions(runner.state())
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseModalFace { back_face } => Some(back_face),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(faces, [false]);
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("elect Dead");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let spell = runner.state().stack.back().expect("Dead on the stack");
+    assert_eq!(spell.id, dead);
+    assert_eq!(
+        declared_targets_in_chain(spell.ability().expect("Dead's spell ability")),
+        [TargetRef::Object(skulk)]
+    );
+}
+
+#[test]
+fn shay_cormac_mixed_keyword_removal_keeps_projection() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let shay = scenario.add_real_card(P0, "Shay Cormac", Zone::Battlefield, db);
+    let bogle = scenario.add_real_card(P1, "Slippery Bogle", Zone::Battlefield, db);
+    let spear = scenario.add_real_card(P0, "Searing Spear", Zone::Hand, db);
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Red);
+    }
+    let mut runner = scenario.build();
+
+    assert_eq!(offer_projections(runner.state(), spear), 0);
+    runner.activate(shay, 0).resolve();
+    assert!(runner.state().stack.is_empty());
+    assert!(!has_keyword(
+        &runner.state().objects[&bogle],
+        &Keyword::Hexproof
+    ));
+
+    // CR 611.2c: Shay's resolved effect is bound to the affected permanent.
+    let effects = &runner.state().transient_continuous_effects;
+    assert_eq!(
+        effects.len(),
+        1,
+        "expected a single installed Shay Cormac effect"
+    );
+    let effect = &effects[0];
+    assert_eq!(effect.source_id, shay);
+    assert_eq!(effect.affected, TargetFilter::SpecificObject { id: bogle });
+    assert!(effect.affected_recipient.is_some_and(
+        |recipient| recipient.object_id == bogle && recipient.is_current(runner.state())
+    ));
+    for keyword in [Keyword::Hexproof, Keyword::Indestructible, Keyword::Shroud] {
+        assert!(effect
+            .modifications
+            .contains(&ContinuousModification::RemoveKeyword { keyword }));
+    }
+    assert!(
+        offer_projections(runner.state(), spear) > 0,
+        "an unadmitted removal in the mixed effect requires projection"
+    );
+    announce_spear(&mut runner, spear, TargetRef::Object(bogle));
+}
+
+#[test]
+fn archmages_charm_offer_needs_no_projection_and_cannot_counter_itself() {
+    let db = crate::support::shared_card_db().expect("card fixture");
+    for opposing_spell in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let charm = scenario.add_real_card(P0, "Archmage's Charm", Zone::Hand, db);
+        let ritual = scenario.add_real_card(P1, "Dark Ritual", Zone::Hand, db);
+        scenario.add_basic_land(P1, ManaColor::Black);
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+        }
+        let mut runner = scenario.build();
+        if opposing_spell {
+            runner.act(GameAction::PassPriority).expect("pass to P1");
+            let mut committed = runner.cast(ritual).commit();
+            if matches!(
+                committed.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            ) {
+                committed.act(GameAction::PassPriority).expect("pass to P0");
+            }
+            assert_eq!(committed.state().stack.back().unwrap().id, ritual);
+        } else {
+            assert!(runner.state().stack.is_empty());
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(
+            offer_projections(runner.state(), charm),
+            0,
+            "opposing spell: {opposing_spell}"
+        );
+        assert_cast_offered(runner.state(), charm);
+
+        runner
+            .act(GameAction::CastSpell {
+                object_id: charm,
+                card_id: runner.state().objects[&charm].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .expect("announce Archmage's Charm");
+        assert_eq!(runner.state().stack.back().unwrap().id, charm);
+        let WaitingFor::ModeChoice {
+            player,
+            pending_cast,
+            unavailable_modes,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Charm's mode prompt, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, P0);
+        assert_eq!(pending_cast.object_id, charm);
+        // CR 115.5 + CR 700.2a: Only Ritual can enable the counter mode.
+        assert_eq!(
+            unavailable_modes.contains(&0),
+            !opposing_spell,
+            "counter mode"
+        );
+        assert!(!unavailable_modes.contains(&1), "draw mode");
+    }
 }
