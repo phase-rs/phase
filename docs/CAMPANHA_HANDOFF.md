@@ -1,5 +1,7 @@
 # Handoff: Modo Campanha
 
+**Antes de tudo, leia `docs/CAMPAIGN_REFERENCE.md`** (a especificação completa do dono: god pack, kit inicial, Wildcard, economia, formatos, campeonatos). Depois este arquivo e `docs/CAMPANHA_PLANO.md`. Onde este handoff disser que a especificação "não está no repositório", isso está desatualizado: ela agora está nesse arquivo.
+
 Branch de trabalho: **`feat/campaign`** (tudo da campanha vai nela até o fim).
 Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que fazer a seguir.
 
