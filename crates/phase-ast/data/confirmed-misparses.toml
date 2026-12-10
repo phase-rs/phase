@@ -2303,7 +2303,6 @@ face = [
   { key = "tiefling outcasts", class = "extra_effect", clauses = ["Double team"] },
   { key = "tilonalli's skinshifter", class = "dropped_qualifier", clauses = ["Whenever this creature attacks, it becomes a copy of another target nonlegendary attacking creature until end of turn."] },
   { key = "time elemental", class = "wrong_duration", clauses = ["When this creature attacks or blocks, at end of combat, sacrifice it and it deals 5 damage to you."] },
-  { key = "time spiral", class = "wrong_count", clauses = ["You untap up to six lands."] },
   { key = "time to reflect", class = "dropped_qualifier", clauses = ["Exile target creature that blocked or was blocked by a Zombie this turn."] },
   { key = "timely reinforcements", class = "condition_wrong", clauses = ["If you have less life than an opponent, you gain 6 life.", "If you control fewer creatures than an opponent, create three 1/1 white Soldier creature tokens."] },
   { key = "tinder wall", class = "dropped_qualifier", clauses = ["{R}, Sacrifice this creature: It deals 2 damage to target creature it's blocking."] },
