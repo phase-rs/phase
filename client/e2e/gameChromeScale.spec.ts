@@ -924,9 +924,15 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   // Card art unavailable: the dock falls back to the name tile.
   await page.route("**/*", (route) => route.request().resourceType() === "image" || /scryfall\.(io|com)\//.test(route.request().url())
     ? route.abort() : route.fallback());
-  await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
+  // The saved game's command zone holds only an emblem: add a commander, whose
+  // art is unavailable, so the dock shows its name tile.
+  const save = structuredClone(dockSave) as { state: { objects: Record<number, unknown>; command_zone: number[]; next_object_id: number } };
+  save.state.objects[900] = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  save.state.command_zone.push(900);
+  save.state.next_object_id = Math.max(save.state.next_object_id, 901);
+  await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"], restoredState: save });
   const name = page.getByTestId("player-area-0").locator('[data-command-dock="player"] [data-testid="card-art-fallback"] [role="img"]').first();
-  await expect(name).toBeVisible({ timeout: 60_000 });
+  await expect(name).toBeVisible({ timeout: 30_000 });
   const lineHeight = async () => (await name.boundingBox())!.height;
   const base = await lineHeight();
   await page.setViewportSize({ width: 3840, height: 2160 });

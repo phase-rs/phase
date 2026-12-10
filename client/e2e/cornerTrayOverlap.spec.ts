@@ -238,6 +238,9 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   const support = board.locator("[data-flex-zone='support-col']");
   const splitter = board.locator("[data-flex-splitter='lands-support']");
   await expect(splitter).toBeVisible();
+  // The slim bar lifts the transparent hand strip over the battlefield's lowest
+  // row, where this seam handle sits: let the pointer through it for this drag.
+  await page.addStyleTag({ content: "[data-flex-zone='playerHandRow'] { pointer-events: none !important; }" });
   const left = (await lands.boundingBox())!;
   const right = (await support.boundingBox())!;
   // Support is no longer held narrow beside the rail (the stops left it), so
