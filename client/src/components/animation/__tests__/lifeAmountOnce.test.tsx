@@ -284,6 +284,22 @@ const blockedChildOfNight: GameEvent[] = [
   attackerChange(2, 22),
 ];
 
+/** A lifelink gain (CR 120.3f) for seat 0, named for the source whose damage caused it. */
+const lifelinkGain = (amount: number, newTotal: number, source: number): GameEvent =>
+  ({ type: "LifeChanged", data: { player_id: 0, amount, new_total: { total: newTotal }, damage_source: source } });
+
+/** Child of Night ("Lifelink", source 11), declared first, and Flying Men ("Flying", source 12)
+ *  attack seat 1 unblocked. The engine reports the lifelink gain after both hits. */
+const childAndFlyingMen = (gain: GameEvent): GameEvent[] => [
+  lose(2, 18, 11), strikeFrom(11, 2), lose(1, 17, 12), strikeFrom(12, 1), gain,
+];
+
+/** Child of Night, named, blocked by a 1/1: damage both ways, then its controller's gain. */
+const namedBlockedChildOfNight: GameEvent[] = [
+  ...blockedChildOfNight.slice(0, 2),
+  lifelinkGain(2, 22, 11),
+];
+
 /** Child of Night and eleven Warriors attack a Tainted Remedy controller: the
  *  lifelink gain becomes the attacker's loss (CR 614.1a). */
 const remediedAttackFlurry: GameEvent[] = [
@@ -415,6 +431,30 @@ describe("each hit paints its own amount at its own impact", () => {
               expect(paints[0].at).toBeGreaterThanOrEqual(owned ? impact : 0);
               expect(paints[0].at).toBeLessThan(impact + 40);
               expect(paints[0].total).toBe(total);
+              expect(landedAt).toBe(paints[0].at);
+            });
+          }
+        }
+      }
+
+      // The gain is its lifelink source's: it paints at that source's own impact, never at a later
+      // hit's. Flying Men's hit is the second step.
+      for (const [name, events, amount] of [
+        ["a named Child of Night's gain beside Flying Men's hit", childAndFlyingMen(lifelinkGain(2, 22, 11)), "+2"],
+        ["a named blocked Child of Night's gain", namedBlockedChildOfNight, "+2"],
+      ] as const) {
+        for (const readoutOnHud of [true, false]) {
+          for (const reduced of [false, true]) {
+            it(`${name} paints once at its source's impact, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+              motionPreference.reduced = reduced;
+              const { steps, paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
+              expect(paints.map((paint) => paint.amount)).toEqual([amount]);
+              expect(paints[0].at).toBeGreaterThanOrEqual(reduced ? CARD_SLAM_FLIGHT_MS : 0);
+              expect(paints[0].at).toBeLessThan(CARD_SLAM_FLIGHT_MS + 40);
+              // Not later than the first step: a gain merged into Flying Men's step would paint
+              // with that hit, after this step's whole duration.
+              expect(paints[0].at).toBeLessThan(steps[0].duration);
+              expect(paints[0].total).toBe(22);
               expect(landedAt).toBe(paints[0].at);
             });
           }

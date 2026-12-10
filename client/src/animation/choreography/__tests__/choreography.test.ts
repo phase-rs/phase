@@ -864,3 +864,105 @@ describe("engine-published shared-life impacts", () => {
     expect(useAnimationStore.getState().displayedLife).toBeNull();
   });
 });
+
+describe("a lifelink gain presented with the hits of its source", () => {
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+  });
+
+  // Child of Night ("Lifelink") is source X, Flying Men ("Flying") is source Y, both seat 0's;
+  // they hit seat 1. The gain is seat 0's.
+  const hitOf = (source: number, player: number, amount: number) =>
+    effectFor({ type: "DamageDealt", data: { source_id: source, target: { Player: player }, amount, is_combat: true } });
+  const namedGain = (source: number | undefined, player = 0) =>
+    effectFor({ type: "LifeChanged", data: { player_id: player, amount: 2, new_total: { total: 22 }, damage_source: source } });
+
+  function landingsOf(effects: StepEffect[], life: StepEffect) {
+    const landings = stepLandings(effects);
+    const landed: string[] = [];
+    landings.presentLife(life, () => landed.push("gain"));
+    const hit = (effect: StepEffect) => landings.registerHit(effect, () => {});
+    return { landed, hit };
+  }
+
+  it("C7: lands once all of its own source's hits have, and not on another source's", () => {
+    const own = hitOf(X, 1, 2);
+    const other = hitOf(Y, 1, 1);
+    const gain = namedGain(X);
+    const { landed, hit } = landingsOf([own, other, gain], gain);
+    const landOwn = hit(own);
+    const landOther = hit(other);
+
+    landOther();
+    expect(landed).toEqual([]);
+    landOwn();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: waits for every hit of its source, on whatever it hit", () => {
+    const onPlayer = hitOf(X, 1, 2);
+    const onCreature = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Object: TOKEN }, amount: 1, is_combat: true } });
+    const gain = namedGain(X);
+    const { landed, hit } = landingsOf([onPlayer, onCreature, gain], gain);
+    const landPlayer = hit(onPlayer);
+    const landCreature = hit(onCreature);
+
+    landPlayer();
+    expect(landed).toEqual([]);
+    landCreature();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: with none of its source's hits in the step it waits for every hit, as before", () => {
+    const first = hitOf(Y, 1, 1);
+    const second = hitOf(Y, 1, 2);
+    const gain = namedGain(TOKEN);
+    const { landed, hit } = landingsOf([first, second, gain], gain);
+    const landFirst = hit(first);
+    const landSecond = hit(second);
+
+    landFirst();
+    expect(landed).toEqual([]);
+    landSecond();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: an unnamed gain on a hit's own seat still lands on that seat's first hit", () => {
+    const first = hitOf(X, 1, 2);
+    const second = hitOf(Y, 1, 1);
+    const gain = namedGain(undefined, 1);
+    const { landed, hit } = landingsOf([first, second, gain], gain);
+    hit(second);
+    const landFirst = hit(first);
+
+    landFirst();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C12: a self-aimed lifelink step shows the gain's number and heal, and the loss only through its hit", () => {
+    // Archangel of Wrath ("Flying, lifelink"), kicked, aimed at its own controller, seat 0.
+    useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1).build(), engineCommitEpoch: 1 });
+    const hit = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Player: 0 }, amount: 2, is_combat: false } });
+    const loss = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -2, new_total: { total: 18 }, damage_source: X } });
+    const gain = namedGain(X);
+    const effects = [hit, loss, gain];
+    const calls: string[] = [];
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 500, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic(calls),
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    const landHit = stepLandings(effects).registerHit(hit, () => {});
+
+    presentEffect(loss, context);
+    presentEffect(gain, context);
+    landHit();
+
+    // Reach-guard: both changes were presented (the step holds both).
+    expect(calls.filter((call) => call.startsWith("float"))).toEqual(["float:2:#22c55e"]);
+    expect(calls).toContain("particles.healEffect");
+  });
+});

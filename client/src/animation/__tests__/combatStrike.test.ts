@@ -56,6 +56,11 @@ function lifeLoss(sourceId: number, amount = -2, newTotal = 18): GameEvent {
   };
 }
 
+/** The gain seat 0 gets from `sourceId`'s lifelink damage (CR 120.3f), named for that source. */
+function namedGain(sourceId: number, amount = 2, newTotal = 22): GameEvent {
+  return { type: "LifeChanged", data: { player_id: 0, amount, new_total: { total: newTotal }, damage_source: sourceId } };
+}
+
 function durationFor(band: CombatStrikeBand): number {
   return EVENT_DURATIONS.DamageDealt + band.flightMs + band.returnMs - CARD_SLAM_TOTAL_MS;
 }
@@ -207,6 +212,21 @@ describe("normalizeEvents combat strike timing", () => {
     const loss = { event: lifeLoss(DEFENDER), duration: 300 };
 
     expect(lifeChangeImpactDelayMs(loss, [first, own, loss], PLAYER)).toBe(CARD_SLAM_FLIGHT_MS);
+    expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
+  });
+
+  it("C10: times a lifelink gain by its own source's hits, not by another source's slower strike", () => {
+    // Seat 0's two attackers hit seat 1. The heavy one is unrelated to the gain; the
+    // lifelinker is the DEFENDER id here, with the fixed slam.
+    const heavy = { event: combatHit(ATTACKER, { Player: PLAYER }), duration: 900, strikeBand: COMBAT_STRIKE_BANDS.colossal };
+    const lifelinker = { event: combatHit(DEFENDER, { Player: PLAYER }), duration: 900 };
+    const named = { event: namedGain(DEFENDER), duration: 300 };
+    const unnamed = { event: { type: "LifeChanged", data: { player_id: 0, amount: 2 } } as GameEvent, duration: 300 };
+
+    expect(lifeChangeImpactDelayMs(named, [heavy, lifelinker, named], 0)).toBe(CARD_SLAM_FLIGHT_MS);
+    // An unnamed gain keeps today's delay: the latest landing of any damage in the step.
+    expect(lifeChangeImpactDelayMs(unnamed, [heavy, lifelinker, unnamed], 0))
+      .toBe(COMBAT_STRIKE_BANDS.colossal.flightMs);
     expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
   });
 

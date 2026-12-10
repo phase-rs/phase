@@ -1,4 +1,4 @@
-import { isLossOfHit, isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
+import { isGainOfSource, isLossOfHit, isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
 
 type Listener = () => void;
 interface Landing {
@@ -118,10 +118,19 @@ export class StepLandings {
     entry.paint = paint;
     const event = effect.event;
     if (event.type !== "LifeChanged") return;
-    const hits = this.hits.keys();
+    // CR 702.15e: a named gain follows ALL of its source's hits, whoever they hit.
+    // The gaining seat is not the damaged seat, so it never takes the same-seat
+    // fallback below; with none of the source's hits in the step it takes the
+    // all-hits wait, as any change with no hit of its own.
+    const named = event.data.damage_source !== undefined && event.data.amount > 0;
     let own: StepEffect | undefined;
     let first: StepEffect | undefined;
-    for (const hit of hits) {
+    const sourceHits: StepEffect[] = [];
+    for (const hit of this.hits.keys()) {
+      if (named) {
+        if (isGainOfSource(event, hit.event)) sourceHits.push(hit);
+        continue;
+      }
       if (isLossOfHit(event, hit.event)) { own = hit; break; }
       if (!first && isPlayerDamageAnimationEvent(hit.event, event.data.player_id)) first = hit;
     }
@@ -132,7 +141,7 @@ export class StepLandings {
       // Count once instead of rescanning a large flurry on every report.
       let remaining = 1;
       const reported = () => { if (--remaining === 0) this.land(entry); };
-      for (const hit of this.hits.keys()) {
+      for (const hit of sourceHits.length > 0 ? sourceHits : this.hits.keys()) {
         if (this.hits.get(hit)!.landed) continue;
         remaining += 1;
         this.whenHit(hit, reported);
