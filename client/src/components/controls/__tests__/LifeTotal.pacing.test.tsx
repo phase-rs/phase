@@ -589,6 +589,18 @@ describe("LifeTotal effects pacing", () => {
     expect(lifeTotal().classList.contains("bg-red-500/30")).toBe(false);
   });
 
+  it("cuts a flash already fading out when Effects becomes 0", () => {
+    render(<LifeTotal playerId={0} />);
+    lifeChange();
+    act(() => vi.advanceTimersByTime(401));
+    expect(lifeTotal().classList.contains("bg-transparent")).toBe(true);
+    expect(lifeTotal().style.transitionProperty).toBe("");
+    act(() => usePreferencesStore.setState({
+      pacingMultipliers: { ...preferences.pacingMultipliers, effects: 0 },
+    }));
+    expect(lifeTotal().style.transitionProperty).toBe("none");
+  });
+
   it("keeps a running flash on its schedule when the effects slider moves", () => {
     render(<LifeTotal playerId={0} />);
     lifeChange();
@@ -707,6 +719,8 @@ describe("LifeTotal effects pacing", () => {
     const expectStillAmount = (amount: string) => {
       expect(pops().map((pop) => [pop.dataset.pop, pop.style.animationName, pop.style.opacity]))
         .toEqual([[amount, "none", "1"]]);
+      // Beside the total, not over it.
+      expect([pops()[0].style.left, pops()[0].style.right]).toEqual(["100%", "auto"]);
       expect(floats(amount)).toBe(0);
     };
 

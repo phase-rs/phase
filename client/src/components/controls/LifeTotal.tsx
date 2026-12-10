@@ -20,6 +20,8 @@ import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 /** How long a change amount shows on the HUD (`.life-pop`), before pace. */
 const POP_MS = 900;
+/** The amount at instant effects: beside the total, where it covers nothing. */
+const STILL_POP = { animationName: "none", opacity: 1, left: "100%", right: "auto", top: 0, marginLeft: "0.25rem" } as const;
 
 interface LifeTotalProps {
   playerId: number;
@@ -174,6 +176,8 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
         aria-label={surplusLabel ?? title}
         style={{
           transitionDuration: `${400 * effectPace}ms`,
+          // A shorter duration would not stop a fade already running.
+          ...(instantEffects ? { transitionProperty: "none" } : {}),
           ...(numberColor ? { color: numberColor } : {}),
         }}
         className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${colorClass} ${flashBg}`}
@@ -188,7 +192,7 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
           aria-hidden
           data-testid="life-pop"
           data-pop={pop.amount > 0 ? `+${pop.amount}` : String(pop.amount)}
-          style={pop.riseMs === null ? { animationName: "none", opacity: 1 } : { animationDuration: `${pop.riseMs}ms` }}
+          style={pop.riseMs === null ? STILL_POP : { animationDuration: `${pop.riseMs}ms` }}
           className={`life-pop ${pop.amount < 0 ? "life-pop-loss" : "life-pop-gain"}`}
         />
       ) : null}
