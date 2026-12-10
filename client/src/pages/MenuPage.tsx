@@ -21,6 +21,7 @@ import { usePreferencesStore } from "../stores/preferencesStore";
  */
 export function MenuPage() {
   const { t } = useTranslation("menu");
+  const { t: tCampaign } = useTranslation("campaign");
   const navigate = useNavigate();
   const [loadModalOpen, setLoadModalOpen] = useState(false);
   const cardStatus = useCardDataStore((s) => s.status);
@@ -78,6 +79,13 @@ export function MenuPage() {
             <path d="M12 3a1 1 0 0 1 1 1v8.59l2.3-2.3a1 1 0 1 1 1.4 1.42l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.42l2.3 2.3V4a1 1 0 0 1 1-1ZM5 19a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Z" />
           </svg>
           {t("home.load.title")}
+        </button>
+
+        <button
+          onClick={() => navigate("/campaign")}
+          className="rounded-[8px] border border-hairline-strong bg-slate-950/72 px-4 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-hover hover:bg-slate-900 hover:text-white"
+        >
+          {tCampaign("menuLink")}
         </button>
 
         <div className="max-w-md rounded-[10px] border border-ember/20 bg-amber-950/20 px-4 py-2.5 text-center text-sm text-ember-text/70">

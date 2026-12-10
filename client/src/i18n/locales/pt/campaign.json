@@ -1,0 +1,68 @@
+{
+  "menuLink": "Campanha",
+  "title": "Campanha",
+  "eyebrow": "Modo solo",
+  "description": "Monte sua coleção, abra boosters e enfrente a IA. Cada campanha fica salva neste navegador.",
+  "back": "Voltar",
+  "new": {
+    "label": "Nova campanha",
+    "placeholder": "Nome da campanha",
+    "create": "Criar campanha"
+  },
+  "list": {
+    "heading": "Suas campanhas",
+    "loading": "Carregando campanhas…",
+    "empty": "Nenhuma campanha ainda. Crie a primeira acima.",
+    "loadError": "Não foi possível carregar suas campanhas.",
+    "gold": "{{gold}} de ouro",
+    "created": "Criada em {{date}}",
+    "updated": "Última partida em {{date}}"
+  },
+  "actions": {
+    "export": "Exportar",
+    "delete": "Excluir",
+    "confirmDelete": "Excluir esta campanha para sempre?",
+    "confirmDeleteYes": "Sim, excluir",
+    "confirmDeleteNo": "Cancelar",
+    "import": "Importar arquivo de campanha",
+    "open": "Abrir"
+  },
+  "notices": {
+    "imported": "Campanha \"{{name}}\" importada.",
+    "exported": "Campanha exportada.",
+    "exportFailed": "Não foi possível exportar a campanha."
+  },
+  "importErrors": {
+    "invalid-json": "Esse arquivo não é um JSON válido.",
+    "not-a-campaign-file": "Esse arquivo não é uma exportação de campanha.",
+    "invalid-save": "Esse arquivo de campanha está danificado ou incompleto.",
+    "newer-version": "Essa campanha foi salva por uma versão mais nova do app.",
+    "unknown": "Não foi possível importar esse arquivo."
+  },
+  "detail": {
+    "notFound": "Campanha não encontrada.",
+    "backToList": "Todas as campanhas",
+    "collection": "{{count}} cartas na sua coleção",
+    "boosters": {
+      "heading": "Abrir boosters",
+      "edition": "Edição",
+      "loading": "Carregando edições…",
+      "loadError": "Não foi possível carregar os dados das edições. Gere os arquivos de dados das cartas e recarregue.",
+      "openOne": "Abrir 1 booster",
+      "openThree": "Abrir 3 boosters",
+      "opening": "Abrindo…",
+      "openError": "Não foi possível abrir o booster.",
+      "result": "Booster {{number}}",
+      "foil": "foil",
+      "completion": "{{owned}} de {{total}} cartas desta edição"
+    }
+  },
+  "rarity": {
+    "common": "Comum",
+    "uncommon": "Incomum",
+    "rare": "Rara",
+    "mythic": "Mítica",
+    "special": "Especial",
+    "bonus": "Bônus"
+  }
+}

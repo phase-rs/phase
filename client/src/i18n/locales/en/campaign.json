@@ -1,0 +1,68 @@
+{
+  "menuLink": "Campaign",
+  "title": "Campaign",
+  "eyebrow": "Solo mode",
+  "description": "Build your collection, open boosters and take on the AI. Each campaign is saved in this browser.",
+  "back": "Back",
+  "new": {
+    "label": "New campaign",
+    "placeholder": "Campaign name",
+    "create": "Create campaign"
+  },
+  "list": {
+    "heading": "Your campaigns",
+    "loading": "Loading campaigns…",
+    "empty": "No campaigns yet. Create your first one above.",
+    "loadError": "Could not load your campaigns.",
+    "gold": "{{gold}} gold",
+    "created": "Created {{date}}",
+    "updated": "Last played {{date}}"
+  },
+  "actions": {
+    "export": "Export",
+    "delete": "Delete",
+    "confirmDelete": "Delete this campaign for good?",
+    "confirmDeleteYes": "Yes, delete",
+    "confirmDeleteNo": "Cancel",
+    "import": "Import campaign file",
+    "open": "Open"
+  },
+  "notices": {
+    "imported": "Campaign \"{{name}}\" imported.",
+    "exported": "Campaign exported.",
+    "exportFailed": "Could not export the campaign."
+  },
+  "importErrors": {
+    "invalid-json": "That file is not valid JSON.",
+    "not-a-campaign-file": "That file is not a campaign export.",
+    "invalid-save": "That campaign file is damaged or incomplete.",
+    "newer-version": "That campaign was saved by a newer version of the app.",
+    "unknown": "Could not import that file."
+  },
+  "detail": {
+    "notFound": "Campaign not found.",
+    "backToList": "All campaigns",
+    "collection": "{{count}} cards in your collection",
+    "boosters": {
+      "heading": "Open boosters",
+      "edition": "Edition",
+      "loading": "Loading editions…",
+      "loadError": "Could not load the edition data. Generate the card data files and reload.",
+      "openOne": "Open 1 booster",
+      "openThree": "Open 3 boosters",
+      "opening": "Opening…",
+      "openError": "Could not open the booster.",
+      "result": "Booster {{number}}",
+      "foil": "foil",
+      "completion": "{{owned}} of {{total}} cards of this edition"
+    }
+  },
+  "rarity": {
+    "common": "Common",
+    "uncommon": "Uncommon",
+    "rare": "Rare",
+    "mythic": "Mythic",
+    "special": "Special",
+    "bonus": "Bonus"
+  }
+}

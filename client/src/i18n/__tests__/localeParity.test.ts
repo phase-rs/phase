@@ -63,6 +63,11 @@ const namespaces = readdirSync(join(LOCALES_DIR, SOURCE)).filter((f) =>
 );
 const locales = readdirSync(LOCALES_DIR).filter((d) => d !== SOURCE);
 
+/** Campaign mode ships in English and Portuguese only, by product decision. */
+const CAMPAIGN_LOCALES: readonly string[] = [SOURCE, "pt"];
+const namespacesFor = (locale: string) =>
+  namespaces.filter((ns) => ns !== "campaign.json" || CAMPAIGN_LOCALES.includes(locale));
+
 const GROUP_BY_LABELS: Record<string, string> = {
   de: "Gruppieren nach",
   en: "Group by",
@@ -355,7 +360,7 @@ describe("locale parity", () => {
   });
 
   describe.each(locales)("%s", (locale) => {
-    it.each(namespaces)("%s has exactly the English key set", (ns) => {
+    it.each(namespacesFor(locale))("%s has exactly the English key set", (ns) => {
       const source = load(SOURCE, ns);
       const target = load(locale, ns);
 
@@ -365,7 +370,7 @@ describe("locale parity", () => {
       expect(Object.keys(target).filter((k) => !(k in source))).toEqual([]);
     });
 
-    it.each(namespaces)("%s interpolates the same placeholders", (ns) => {
+    it.each(namespacesFor(locale))("%s interpolates the same placeholders", (ns) => {
       const source = load(SOURCE, ns);
       const target = load(locale, ns);
 

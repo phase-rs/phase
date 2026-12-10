@@ -12,6 +12,7 @@ import draft from "./i18n/locales/en/draft.json";
 import settings from "./i18n/locales/en/settings.json";
 import multiplayer from "./i18n/locales/en/multiplayer.json";
 import tournament from "./i18n/locales/en/tournament.json";
+import campaign from "./i18n/locales/en/campaign.json";
 
 if (typeof window !== "undefined" && typeof window.Animation !== "undefined") {
   const cancel = window.Animation.prototype.cancel;
@@ -39,7 +40,7 @@ if (typeof window !== "undefined" && typeof window.Animation !== "undefined") {
 void i18n.use(initReactI18next).init({
   lng: "en",
   fallbackLng: "en",
-  ns: ["common", "menu", "game", "deck-builder", "draft", "settings", "multiplayer", "tournament"],
+  ns: ["common", "menu", "game", "deck-builder", "draft", "settings", "multiplayer", "tournament", "campaign"],
   defaultNS: "common",
   resources: {
     en: {
@@ -51,6 +52,7 @@ void i18n.use(initReactI18next).init({
       settings,
       multiplayer,
       tournament,
+      campaign,
     },
   },
   interpolation: { escapeValue: false }, // React already escapes

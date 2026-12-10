@@ -22,7 +22,7 @@ export type SelectableAiDifficulty = (typeof AI_DIFFICULTIES)[number]["id"];
  *  value every seat receives when cEDH mode is enabled. */
 export type AIDifficulty = SelectableAiDifficulty | "CEDH";
 
-export const DEFAULT_AI_DIFFICULTY: AIDifficulty = "Medium";
+export const DEFAULT_AI_DIFFICULTY: SelectableAiDifficulty = "Medium";
 
 export function isAiDifficulty(value: string): value is AIDifficulty {
   return value === "CEDH" || AI_DIFFICULTIES.some(({ id }) => id === value);

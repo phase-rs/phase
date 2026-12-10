@@ -1,6 +1,6 @@
 # Plano: Modo Campanha (sem mapa)
 
-Status: **rascunho para revisão** (nenhum código escrito ainda). Base: o prompt de especificação do Modo Campanha.
+Status: **Fases 1 e 2 implementadas (2 parcial: falta god pack e kit inicial; ouro inicial = 0 e pesos do Wildcard 4/3/2/1 já na config, ainda não usados)**; Fases 3–8 pendentes. Base: o prompt de especificação do Modo Campanha.
 
 ## 1. Decisões já tomadas
 
@@ -83,7 +83,7 @@ Uma carta é elegível se, em `scryfall-printings.json` / `draft-pools.json` da 
 
 ## 8. Fases (iguais às do prompt)
 
-1. **Fundação:** config única, RNG com seed, tipos do save, persistência + migração + importar/exportar, tela Campanhas.
+1. **Fundação (feita):** config única, RNG com seed, tipos do save, persistência + migração + importar/exportar, tela Campanhas.
 2. **Cartas e boosters:** catálogo/elegíveis (+ relatório), boosters (normal, god pack, Wildcard), kit inicial, inventário, abertura simples.
 3. **Coleção e decks:** tela da Coleção, editor de deck (Limitado), sideboard, sugerir terrenos.
 4. **Loja e economia:** gold, loja, loja do dia, Wildcards, reciclagem, edição completa.
@@ -98,4 +98,4 @@ Cada fase fecha com testes passando, app abrindo e commit.
 
 - Fase 1 usa rota base `/campaign`. OK?
 - Nome visível do modo na interface: "Campanha". OK?
-- Idioma da interface da campanha: português primeiro (o phase usa i18next, então ficará traduzível).
+- Idioma da interface da campanha: **somente português e inglês** (decisão do dono). Os testes de paridade de idiomas isentam a namespace `campaign` dos outros 7 idiomas.

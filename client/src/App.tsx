@@ -32,6 +32,8 @@ const GameSetupPage = lazy(() =>
 const JumpstartPage = lazy(() =>
   import("./pages/JumpstartPage").then((m) => ({ default: m.JumpstartPage })),
 );
+const CampaignListPage = lazy(() => import("./pages/CampaignListPage").then((m) => ({ default: m.CampaignListPage })));
+const CampaignDetailPage = lazy(() => import("./pages/CampaignDetailPage").then((m) => ({ default: m.CampaignDetailPage })));
 const MultiplayerPage = lazy(() => import("./pages/MultiplayerPage").then((m) => ({ default: m.MultiplayerPage })));
 const DeckBuilderPage = lazy(() => import("./pages/DeckBuilderPage").then((m) => ({ default: m.DeckBuilderPage })));
 const MyDecksPage = lazy(() => import("./pages/MyDecksPage").then((m) => ({ default: m.MyDecksPage })));
@@ -145,6 +147,8 @@ function AppContent() {
             <Route path="/" element={<DevStrict><MenuPage /></DevStrict>} />
             <Route path="/setup" element={<DevStrict><GameSetupPage /></DevStrict>} />
             <Route path="/jumpstart" element={<DevStrict><JumpstartPage /></DevStrict>} />
+            <Route path="/campaign" element={<DevStrict><CampaignListPage /></DevStrict>} />
+            <Route path="/campaign/:id" element={<DevStrict><CampaignDetailPage /></DevStrict>} />
             <Route path="/multiplayer" element={<DevStrict><MultiplayerPage /></DevStrict>} />
             <Route path="/my-decks" element={<DevStrict><MyDecksPage /></DevStrict>} />
             <Route path="/deck-builder" element={<DevStrict><DeckBuilderPage /></DevStrict>} />

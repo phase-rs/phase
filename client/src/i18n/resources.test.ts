@@ -123,7 +123,9 @@ describe("i18n locale key parity", () => {
     if (lng === "en") continue;
     it(`${lng} has exactly the same keys as en`, () => {
       const localeKeys = localeKeySet(lng);
-      const missing = [...enKeys].filter((k) => !localeKeys.has(k)).sort();
+      // Campaign mode ships in English and Portuguese only.
+      const required = [...enKeys].filter((k) => lng === "pt" || !k.startsWith("campaign."));
+      const missing = required.filter((k) => !localeKeys.has(k)).sort();
       const extra = [...localeKeys].filter((k) => !enKeys.has(k)).sort();
       // toEqual surfaces the offending keys directly in the failure diff.
       expect({ missing, extra }).toEqual({ missing: [], extra: [] });

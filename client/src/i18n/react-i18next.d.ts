@@ -3,6 +3,7 @@
 // types — other locales are runtime-only and may lag without breaking the build.
 // `import type` (not plain import) is required under `verbatimModuleSyntax` so the
 // JSON never becomes a runtime import in this declaration file.
+import type campaign from "./locales/en/campaign.json";
 import type common from "./locales/en/common.json";
 import type deckBuilder from "./locales/en/deck-builder.json";
 import type draft from "./locales/en/draft.json";
@@ -26,6 +27,7 @@ declare module "i18next" {
       multiplayer: typeof multiplayer;
       replay: typeof replay;
       tournament: typeof tournament;
+      campaign: typeof campaign;
     };
   }
 }
