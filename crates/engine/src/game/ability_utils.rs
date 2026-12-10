@@ -2271,6 +2271,14 @@ impl AbilityTargetingView<'_> {
         {
             return validation;
         }
+        self.validate_non_monotone_prefix(selected)
+    }
+
+    #[cold]
+    fn validate_non_monotone_prefix(
+        self,
+        selected: &[Option<TargetRef>],
+    ) -> Result<(), EngineError> {
         let monotone_constraints = self
             .constraints
             .iter()
@@ -2319,29 +2327,23 @@ impl AbilityTargetingView<'_> {
                 Some(TargetRef::Player(_)) | None => None,
             })
             .collect();
-        let negatives: Vec<_> = self
-            .state
-            .objects
-            .iter()
-            .filter(|(_, object)| {
-                CharacteristicView::Object(object)
-                    .property_value(property)
-                    .is_some_and(|value| value < 0)
-            })
-            .collect();
         let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
-        let mut visited = std::collections::HashSet::new();
-        for spec in remaining {
-            let zone = match &spec.filter {
-                TargetFilter::Typed(_) => spec.filter.extract_in_zone(),
-                _ => None,
-            };
-            if !visited.insert((spec.instance, zone)) {
-                continue;
-            }
-            optimistic.extend(negatives.iter().filter_map(|&(&id, object)| {
-                (zone.is_none_or(|zone| zone == object.zone) && counted.insert((spec.instance, id)))
-                    .then_some(TargetRef::Object(id))
+        // These pre-selection pools include candidates for all possible prior
+        // bindings. A bound based on just one binding could prune a legal answer.
+        for (spec, slot) in remaining.iter().zip(&self.target_slots[selected.len()..]) {
+            optimistic.extend(slot.legal_targets.iter().filter_map(|target| {
+                let TargetRef::Object(id) = target else {
+                    return None;
+                };
+                if !counted.insert((spec.instance, *id)) {
+                    return None;
+                }
+                self.state
+                    .objects
+                    .get(id)
+                    .and_then(|object| CharacteristicView::Object(object).property_value(property))
+                    .filter(|&value| value < 0)
+                    .map(|_| target.clone())
             }));
         }
         validate_target_constraints(
@@ -12176,8 +12178,7 @@ fn target_completion_outcome_with_specs(
         held: &[],
     }
     .frame(index, selected_slots, false);
-    // X3: every unit-test walk is checked against the pre-visitor body, so the
-    // existence visitor provably keeps upstream's exact answers.
+    // Check the existence walk against complete assignments in unit tests.
     #[cfg(test)]
     {
         let reference = has_legal_completion_with_specs_reference(
@@ -12193,14 +12194,14 @@ fn target_completion_outcome_with_specs(
         assert_eq!(
             outcome == WalkOutcome::Accepted,
             reference,
-            "the existence visitor diverged from the pre-visitor completion walk"
+            "the existence visitor diverged from the exhaustive completion reference"
         );
     }
     outcome
 }
 
-/// The completion walk as it stood before the visitor refactor, kept only as
-/// the differential oracle for [`has_legal_completion_with_specs`].
+/// Enumerate assignments without pruning on partial constraint totals.
+/// A later signed value can make an over-cap prefix legal.
 #[cfg(test)]
 fn has_legal_completion_with_specs_reference(
     state: &GameState,
@@ -12222,20 +12223,6 @@ fn has_legal_completion_with_specs_reference(
         )
         .is_ok();
     }
-    if target_slots[index..].iter().all(|slot| slot.optional) {
-        let mut completed_slots = selected_slots.to_vec();
-        completed_slots.resize(target_slots.len(), None);
-        return validate_selected_slots_with_specs(
-            state,
-            ability,
-            specs,
-            target_slots,
-            &completed_slots,
-            constraints,
-        )
-        .is_ok();
-    }
-
     let slot = &target_slots[index];
     if slot.optional {
         let mut skipped_slots = selected_slots.to_vec();
@@ -12258,24 +12245,15 @@ fn has_legal_completion_with_specs_reference(
         .any(|target| {
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            validate_selected_slots_with_specs(
+            has_legal_completion_with_specs_reference(
                 state,
                 ability,
                 specs,
                 target_slots,
-                &next_slots,
                 constraints,
+                index + 1,
+                &next_slots,
             )
-            .is_ok()
-                && has_legal_completion_with_specs_reference(
-                    state,
-                    ability,
-                    specs,
-                    target_slots,
-                    constraints,
-                    index + 1,
-                    &next_slots,
-                )
         })
 }
 
@@ -12388,14 +12366,7 @@ fn validate_selected_slots_with_specs(
         ));
     }
 
-    let mut compact_targets = Vec::new();
-    for (index, selected_slot) in selected_slots.iter().enumerate() {
-        let Some(slot) = target_slots.get(index) else {
-            return Err(EngineError::InvalidAction(
-                "Too many targets selected".to_string(),
-            ));
-        };
-
+    for (index, (selected_slot, slot)) in selected_slots.iter().zip(target_slots).enumerate() {
         match selected_slot {
             Some(target) => {
                 let legal_targets = specs
@@ -12438,7 +12409,6 @@ fn validate_selected_slots_with_specs(
                         "Targets do not satisfy the declaration's shared quality".to_string(),
                     ));
                 }
-                compact_targets.push(target.clone());
             }
             None if slot.optional => {}
             None => {
@@ -12449,7 +12419,15 @@ fn validate_selected_slots_with_specs(
         }
     }
 
-    validate_target_constraints(Some(state), &compact_targets, constraints, Some(ability))
+    if constraints.is_empty() {
+        return Ok(());
+    }
+    let occurrences: Vec<_> = selected_slots
+        .iter()
+        .flatten()
+        .map(|target| (target, None))
+        .collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability))
 }
 
 /// CR 601.2c + CR 115.3: this is the generic multi-target declaration whose
@@ -33885,7 +33863,7 @@ mod tests {
 
     /// X3 reach guard: target legality really runs through the differential.
     #[test]
-    fn existence_walk_is_checked_against_the_pre_visitor_walk() {
+    fn existence_walk_is_checked_against_the_exhaustive_reference() {
         let (state, _) = completion_walk_board(2, 1);
         let ability = completion_walk_ability(2, 2);
         let slots = build_target_slots(&state, &ability).unwrap();
@@ -33902,6 +33880,53 @@ mod tests {
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    #[test]
+    fn existence_walk_checks_signed_power_completions_against_the_reference() {
+        use crate::game::scenario::{GameScenario, P0};
+
+        let mut scenario = GameScenario::new();
+        let ghalta = scenario.add_creature(P0, "Ghalta", 12, 12).id();
+        let first = scenario.add_creature(P0, "First negative", -1, 3).id();
+        let second = scenario.add_creature(P0, "Second negative", -1, 3).id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = completion_walk_ability(0, 3);
+        let specs = target_slot_specs(state, &ability);
+        let slots = build_target_slots(state, &ability).unwrap();
+        let constraints = [TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::Power,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 10 },
+        }];
+        let ghalta = Some(TargetRef::Object(ghalta));
+        let first = Some(TargetRef::Object(first));
+        let second = Some(TargetRef::Object(second));
+
+        for (selected, expected) in [
+            (vec![ghalta.clone()], WalkOutcome::Accepted),
+            (
+                vec![ghalta.clone(), first.clone(), second],
+                WalkOutcome::Accepted,
+            ),
+            (vec![ghalta, first, None], WalkOutcome::Rejected),
+        ] {
+            let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+            assert_eq!(
+                target_completion_outcome_with_specs(
+                    state,
+                    &ability,
+                    &specs,
+                    &slots,
+                    &constraints,
+                    selected.len(),
+                    &selected,
+                ),
+                expected
+            );
+            assert!(EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before);
+        }
     }
 
     /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked

@@ -1,11 +1,16 @@
-use engine::ai_support::legal_actions;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::database::card_db::CardDatabase;
+use engine::game::ability_utils::WalkOp;
 use engine::game::combat::AttackTarget;
+use engine::game::perf_counters::completion_walk_work_snapshot;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{AbilityDefinition, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -119,6 +124,97 @@ fn reunion_signed_total_accepts_both_orders_and_rejects_over_budget_completion()
         assert_zone(&runner, reunion, Zone::Exile);
         assert_complete(&runner);
     }
+}
+
+#[test]
+fn reunion_prunes_over_cap_prefix_without_opposing_graveyard_negatives() {
+    let mut setup = GameScenario::new_with_format(FormatConfig::legacy(), 2, 42);
+    setup
+        .at_phase(Phase::PreCombatMain)
+        .with_mana_pool(P0, mana_units(&[(ManaType::White, 7)]));
+    let reunion = hand(&mut setup, "Reunion of the House");
+    let large = grave(&mut setup, "Ghalta, Primal Hunger");
+    let mut zeros = Vec::new();
+    for name in ["Ornithopter", "Phyrexian Walker", "Kobolds of Kher Keep"] {
+        for _ in 0..4 {
+            zeros.push(grave(&mut setup, name));
+        }
+    }
+    for _ in 0..2 {
+        setup.add_real_card(P1, "Char-Rumbler", Zone::Graveyard, fixture());
+    }
+    let mut runner = setup.build();
+    let recursive_entry = WalkOp::RecursiveEntry as usize;
+    let before = completion_walk_work_snapshot().per_op[recursive_entry];
+    begin_cast(&mut runner, reunion);
+    let work = completion_walk_work_snapshot().per_op[recursive_entry] - before;
+
+    let candidates = offered_targets(&runner);
+    assert_eq!(candidates.len(), zeros.len());
+    assert!(zeros
+        .iter()
+        .all(|&id| candidates.contains(&TargetRef::Object(id))));
+    assert!(!candidates.contains(&TargetRef::Object(large)));
+    assert!(work < 100, "target prompt took {work} recursive entries");
+}
+
+#[test]
+fn oversimplify_reads_departure_power_even_when_exile_has_live_cda_power() {
+    let mut setup = scenario(&[
+        (ManaType::Black, 2),
+        (ManaType::Green, 1),
+        (ManaType::Blue, 1),
+        (ManaType::Colorless, 4),
+    ]);
+    let zenith = hand(&mut setup, "Black Sun's Zenith");
+    let oversimplify = hand(&mut setup, "Oversimplify");
+    let forest = grave(&mut setup, "Forest");
+    let goyf = setup.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, fixture());
+    let mut runner = setup.build();
+
+    runner.cast(zenith).x(1).resolve();
+    assert_zone(&runner, zenith, Zone::Library);
+    assert_zone(&runner, forest, Zone::Graveyard);
+    let creature = &runner.state().objects[&goyf];
+    assert_eq!(creature.counters.get(&CounterType::Minus1Minus1), Some(&1));
+    assert_eq!((creature.power, creature.toughness), (Some(0), Some(1)));
+
+    let outcome = runner.cast(oversimplify).resolve();
+    assert!(outcome.events().iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Exile, record }
+            if *object_id == goyf && (record.power, record.toughness) == (Some(0), Some(1))
+    )));
+    let fractals: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id,
+                name,
+                source_id,
+            } if name == "Fractal" && *source_id == oversimplify => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fractals.len(), 2);
+    for fractal in fractals {
+        assert!(!outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::CounterAdded { object_id, counter_type: CounterType::Plus1Plus1, .. }
+                if *object_id == fractal
+        )));
+        assert!(outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. }
+                if *object_id == fractal
+        )));
+    }
+    assert_zone(&runner, goyf, Zone::Exile);
+    assert!(runner.state().objects[&goyf]
+        .power
+        .is_some_and(|power| power > 0));
+    assert_complete(&runner);
 }
 
 #[test]
@@ -471,6 +567,76 @@ fn eerie_chooses_on_resolution_and_returns_the_set_together() {
         assert_zone(&runner, eerie, Zone::Graveyard);
         assert_complete(&runner);
     }
+}
+
+#[test]
+fn eerie_offers_an_owned_creature_that_died_under_opponent_control() {
+    let mut setup = GameScenario::new();
+    setup.at_phase(Phase::PostCombatMain);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let bear = setup.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, fixture());
+    let control_magic = setup.add_real_card(P1, "Control Magic", Zone::Hand, fixture());
+    let bolt = setup.add_real_card(P1, "Lightning Bolt", Zone::Hand, fixture());
+    for (name, count) in [("Plains", 2), ("Swamp", 3), ("Forest", 2)] {
+        for _ in 0..count {
+            setup.add_real_card(P0, name, Zone::Battlefield, fixture());
+        }
+    }
+    let islands: Vec<_> = (0..4)
+        .map(|_| setup.add_real_card(P1, "Island", Zone::Battlefield, fixture()))
+        .collect();
+    setup.add_real_card(P1, "Mountain", Zone::Battlefield, fixture());
+    for player in [P0, P1] {
+        setup.add_real_card(player, "Forest", Zone::Library, fixture());
+    }
+    let mut runner = setup.build();
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    for island in islands {
+        let (_, _, mut by_object) = legal_actions_full(runner.state());
+        let tap = by_object
+            .remove(&island)
+            .into_iter()
+            .flatten()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("Island can pay for Control Magic");
+        runner.act(tap).unwrap();
+    }
+    runner.cast(control_magic).target_object(bear).resolve();
+    assert_zone(&runner, control_magic, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&bear].controller, P1);
+
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    runner.cast(eerie).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(bolt).target_object(bear).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    runner.resolve_top();
+    assert_zone(&runner, bolt, Zone::Graveyard);
+    assert_zone(&runner, bear, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bear].owner, P0);
+
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Eerie's resolution choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards.as_slice(), &[bear]);
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .unwrap();
+    assert_zone(&runner, bear, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&bear].controller, P0);
+    assert_complete(&runner);
 }
 
 fn open_redirect(runner: &mut GameRunner, redirect: ObjectId, originals: [ObjectId; 2]) {
