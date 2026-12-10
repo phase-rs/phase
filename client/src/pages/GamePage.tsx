@@ -1148,6 +1148,14 @@ function GamePageContent({
     const choice = getBoardChoiceView(waitingFor, objects, gameState?.allows_cancel_cast);
     return canActForWaitingState && choice != null;
   }, [canActForWaitingState, gameState?.allows_cancel_cast, objects, waitingFor]);
+  // Publish the overlay flag for card surfaces outside this subtree (the
+  // command-zone rail and the hand fan's wings) so an already-active drag can
+  // refuse its release behind the overlay.
+  const setBoardChoiceLayerActive = useUiStore((s) => s.setBoardChoiceLayerActive);
+  useEffect(() => {
+    setBoardChoiceLayerActive(boardChoiceLayerActive);
+    return () => setBoardChoiceLayerActive(false);
+  }, [boardChoiceLayerActive, setBoardChoiceLayerActive]);
   const helpSheetOpen = useUiStore((s) => s.helpSheetOpen);
   const setHelpSheetOpen = useUiStore((s) => s.setHelpSheetOpen);
   const dismissedFlowHelpNudge = usePreferencesStore((s) => s.dismissedFlowHelpNudge);

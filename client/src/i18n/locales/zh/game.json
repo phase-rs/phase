@@ -844,6 +844,8 @@
       "title": "移除指示物"
     },
     "reorderHint": "拖动以重新排序 · 最上面的牌最先被抓取",
+    "moveCardEarlier": "将{{card}}前移",
+    "moveCardLater": "将{{card}}后移",
     "repeatProcess": {
       "subtitle": "要再次重复此流程吗？",
       "title": "重复此流程"
@@ -1861,6 +1863,7 @@
     "title": "选择赠礼接收者"
   },
   "hand": {
+    "reorderCard": "拖动{{card}}来调整顺序",
     "cardBack": "牌背",
     "handLabel": "手牌{{count}}",
     "handTitle": "手牌（{{count}}）",

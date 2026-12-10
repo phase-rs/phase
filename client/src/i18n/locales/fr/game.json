@@ -770,6 +770,7 @@
     "fillHint": "(maj+clic pour ajouter toute une source)"
   },
   "hand": {
+    "reorderCard": "Faites glisser {{card}} pour changer l’ordre",
     "viewFullHand_one": "Voir la main complète ({{count}} carte)",
     "viewFullHand_other": "Voir la main complète ({{count}} cartes)",
     "handLabel": "Main {{count}}",
@@ -1556,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Glissez pour réorganiser · la première carte est piochée en premier",
+    "moveCardEarlier": "Déplacer {{card}} vers l’avant",
+    "moveCardLater": "Déplacer {{card}} vers l’arrière",
     "scry": {
       "title": "Cartomancie",
       "subtitle_one": "Regardez la {{count}} carte du dessus de votre bibliothèque",

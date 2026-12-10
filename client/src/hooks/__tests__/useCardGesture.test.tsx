@@ -1,0 +1,586 @@
+import { act, cleanup, renderHook } from "@testing-library/react";
+import type { PanInfo } from "framer-motion";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const animation = vi.hoisted(() => ({
+  animate: vi.fn(async () => undefined),
+  scope: { current: null as HTMLElement | null },
+  present: true,
+  drag: { cancel: vi.fn() },
+}));
+
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("framer-motion")>()),
+  useAnimate: () => [animation.scope, animation.animate],
+  useIsPresent: () => animation.present,
+  useDragControls: () => animation.drag,
+}));
+
+import { useCardGesture } from "../useCardGesture";
+import { decideCardRelease } from "../../game/cardGesture/release";
+import type { DispatchOutcome } from "../../game/dispatch";
+import { useGameStore } from "../../stores/gameStore";
+import { isCardGestureHeld, useUiStore } from "../../stores/uiStore";
+
+type DragEvent = MouseEvent | TouchEvent | PointerEvent;
+
+const pointerEvent = (type: string, pointerId = 1): DragEvent =>
+  ({ type, pointerId }) as unknown as PointerEvent;
+
+function press(pointerId = 1) {
+  return { pointerId, pointerType: "touch", button: 0, isPrimary: true } as ReactPointerEvent<HTMLElement>;
+}
+
+function clickWasBlocked(handler: (event: ReactMouseEvent<HTMLElement>) => void, detail = 1, pointerId?: number) {
+  const stopPropagation = vi.fn();
+  handler({ detail, nativeEvent: { pointerId }, stopPropagation, preventDefault: vi.fn() } as unknown as ReactMouseEvent<HTMLElement>);
+  return stopPropagation.mock.calls.length !== 0;
+}
+
+const pan = (offset: { x: number; y: number }): PanInfo => ({
+  point: { x: 400 + offset.x, y: 400 + offset.y },
+  offset,
+  delta: { x: 0, y: 0 },
+  velocity: { x: 0, y: 0 },
+}) as unknown as PanInfo;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+/** Let the hook's settled promises and their `.then` continuations run. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 8; i += 1) await Promise.resolve();
+  });
+}
+
+function setup(overrides: {
+  disabled?: boolean;
+  outcome?: (call: number) => Promise<DispatchOutcome>;
+} = {}) {
+  let call = 0;
+  const commitPlay = vi.fn(async (): Promise<DispatchOutcome | null> => {
+    call += 1;
+    return overrides.outcome ? overrides.outcome(call) : { status: "applied" };
+  });
+  const commitReorder = vi.fn();
+  const onCancel = vi.fn();
+  const onRelease = vi.fn();
+  const { result, rerender, unmount } = renderHook(
+    ({ disabled }: { disabled: boolean }) => useCardGesture({
+      source: "hand",
+      draggable: true,
+      disabled,
+      restY: () => 0,
+      decide: ({ offset }) => decideCardRelease({
+        source: "hand",
+        offset,
+        insideHand: false,
+        reorderAllowed: true,
+        eligible: true,
+        disabled,
+      }),
+      commitPlay,
+      commitReorder,
+      onCancel,
+      onRelease,
+    }),
+    { initialProps: { disabled: overrides.disabled ?? false } },
+  );
+  return { result, rerender, unmount, commitPlay, commitReorder, onCancel, onRelease };
+}
+
+beforeEach(() => {
+  animation.animate.mockReset();
+  animation.drag.cancel.mockClear();
+  animation.animate.mockImplementation(async () => undefined);
+  animation.scope.current = document.createElement("div");
+  animation.present = true;
+  useUiStore.setState({
+    isDragging: false,
+    cardGestureHoldOwners: new Set(),
+    draggingGestureOwners: new Set(),
+    boardChoiceLayerActive: false,
+  });
+  useGameStore.setState({ pendingUndoId: null, waitingFor: null });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("useCardGesture", () => {
+  it("sends nothing for a drag that never passed the pan start", async () => {
+    const { result, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: 0 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(animation.animate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ x: 0, y: 0 }),
+      expect.anything(),
+    );
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("returns a sideways drag without submitting", () => {
+    const { result, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 90, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 90, y: -10 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("submits exactly one action on a flick and holds the pose until it settles", async () => {
+    const settlement = deferred<{ status: "applied" }>();
+    const { result, rerender, commitPlay } = setup({ outcome: () => settlement.promise });
+    expect(result.current.armed).toBe(false);
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 0, y: -90 })));
+    expect(result.current.armed).toBe(true);
+    expect(result.current.phase).toBe("Armed");
+
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+    expect(result.current.phase).toBe("Releasing");
+    // Still held while the outcome is outstanding: auto-pass must not fire.
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    // The card has left its zone by the time the outcome arrives.
+    animation.present = false;
+    rerender({ disabled: false });
+    await act(async () => {
+      settlement.resolve({ status: "applied" });
+      await settlement.promise;
+    });
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(useUiStore.getState().isDragging).toBe(false);
+    // A card that left does not spring back; its exit starts where it was let go.
+    expect(animation.animate).not.toHaveBeenCalled();
+  });
+
+  it("brings home a card that is still shown after an applied play", async () => {
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("brings the card home when the release opens the player's choice", async () => {
+    const { result } = setup({ outcome: async () => null as unknown as DispatchOutcome });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("runs the owned return for a refused submission", async () => {
+    const { result, commitPlay } = setup({
+      outcome: async () => ({ status: "refused", error: new Error("nope") }),
+    });
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(animation.animate).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(useUiStore.getState().isDragging).toBe(false));
+  });
+
+  it("never acts on pointercancel", () => {
+    const { result, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointercancel"), pan({ x: 0, y: -200 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("cancels a live drag on the second pointerdown itself, which Framer never forwards", async () => {
+    const { result, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    // The second finger never reaches `onDrag`: Framer tracks the primary
+    // pointer's pan only. It must still take the gesture away.
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 2, isPrimary: false }));
+    });
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().isDragging).toBe(false);
+
+    // The first pointer's release acts on nothing.
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+    expect(animation.drag.cancel).toHaveBeenCalledOnce();
+  });
+
+  it("returns the card and releases the auto-pass hold when the tab hides mid-drag", async () => {
+    const { result, commitPlay, onCancel, onRelease } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 0, y: -90 })));
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+    expect(useUiStore.getState().isDragging).toBe(false);
+    // The lift's own work (previews, markers) is torn down by the cancel, not
+    // left waiting for a release that may never come.
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onRelease).not.toHaveBeenCalled();
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("does not release a hold that another surface owns when it unmounts", () => {
+    setup();
+    // Another card's gesture owns the shared hold.
+    act(() => useUiStore.getState().acquireCardGestureHold("neighbour", { hidesPreview: true }));
+    cleanup();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    expect(useUiStore.getState().isDragging).toBe(true);
+    act(() => useUiStore.getState().releaseCardGestureHold("neighbour"));
+  });
+
+  it("keeps a neighbour's live hold when a refused submission settles", async () => {
+    const settlement = deferred<{ status: "refused"; error: unknown }>();
+    const first = setup({ outcome: () => settlement.promise });
+    const second = setup();
+    act(() => first.result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => first.result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    act(() => first.result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+
+    act(() => second.result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => second.result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+
+    await act(async () => {
+      settlement.resolve({ status: "refused", error: new Error("nope") });
+      await settlement.promise;
+    });
+    await vi.waitFor(() => expect(first.result.current.phase).toBe("Idle"));
+    // The first card's return released only its own hold; the second card is
+    // still lifted and still keeps auto-pass from firing.
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    act(() => second.result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 })));
+    await vi.waitFor(() => expect(isCardGestureHeld(useUiStore.getState())).toBe(false));
+  });
+
+  it("keeps the first surface's hold when a second surface ends", () => {
+    const first = setup();
+    const second = setup();
+    act(() => first.result.current.surface.onDragStart(pointerEvent("pointerdown", 3), pan({ x: 0, y: 0 })));
+    act(() => first.result.current.surface.onDrag(pointerEvent("pointermove", 3), pan({ x: 0, y: -90 })));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+
+    act(() => second.result.current.surface.onDragStart(pointerEvent("pointerdown", 4), pan({ x: 0, y: 0 })));
+    act(() => second.result.current.surface.onDrag(pointerEvent("pointermove", 4), pan({ x: 90, y: -10 })));
+    act(() => second.result.current.surface.onDragEnd(pointerEvent("pointerup", 4), pan({ x: 90, y: -10 })));
+
+    // The second card returned to rest; the first card's lift still owns the
+    // auto-pass hold and the preview suppression.
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    expect(useUiStore.getState().isDragging).toBe(true);
+  });
+
+  it("cancels a lift when an overlay appears, and the release sends nothing", () => {
+    const { result, rerender, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    rerender({ disabled: true });
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -200 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("cancels a lift when an undo begins", () => {
+    const { result, commitPlay } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -200 })));
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("swallows exactly one click after a moved drag", () => {
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 0, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -10 })));
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("does not swallow the next real click after a pointercancel", () => {
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 0, y: -80 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointercancel"), pan({ x: 0, y: -80 })));
+    // No compatibility click follows a cancel, so the guard must not stay armed.
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("does not re-arm the guard when the click beats Framer's deferred drag end", () => {
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 0, y: -80 })));
+    // The browser's click lands before Framer dispatches `onDragEnd`.
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(true);
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -80 })));
+    // The next deliberate click must reach the card, not be eaten by a re-arm.
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("clears an unconsumed guard on a fresh pointerdown", () => {
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -80 })));
+    // Browsers can deliver no click after pointerup when the targets differ.
+    // A normal moved release leaves the guard armed, unlike pointercancel.
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -80 })));
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 9, isPrimary: true, button: 0 }));
+    });
+    expect(clickWasBlocked(result.current.surface.onClickCapture)).toBe(false);
+  });
+
+  it("ends a Motion pan before the drag threshold and blocks that press, not the next tap", () => {
+    const { result, onCancel, commitPlay } = setup();
+    act(() => result.current.surface.onPointerDownCapture(press()));
+    act(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, isPrimary: false })));
+    expect(animation.drag.cancel).toHaveBeenCalledOnce();
+    expect(onCancel).not.toHaveBeenCalled(); // This press never lifted the card.
+    act(() => window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 })));
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 0)).toBe(false);
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 2)).toBe(false);
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 1, 1)).toBe(true);
+
+    // The browser can count the blocked click as the first half of a double
+    // click. The second tap itself is still available, but not the double.
+    act(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 3, isPrimary: true, button: 0 })));
+    expect(clickWasBlocked(result.current.surface.onClickCapture, 2)).toBe(false);
+    expect(clickWasBlocked(result.current.surface.onDoubleClickCapture, 2)).toBe(true);
+    expect(commitPlay).not.toHaveBeenCalled();
+  });
+
+  it("resumes the return on a plain press even if the stopped spring resolves late", async () => {
+    const stoppedSpring = deferred<undefined>();
+    const resumedSpring = deferred<undefined>();
+    const stop = vi.fn();
+    animation.animate.mockReturnValueOnce(Object.assign(stoppedSpring.promise, { stop }))
+      .mockReturnValueOnce(resumedSpring.promise);
+    const { result } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove"), pan({ x: 110, y: 0 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 110, y: 0 })));
+    act(() => result.current.surface.onPointerDownCapture(press(2)));
+    expect(stop).toHaveBeenCalledOnce();
+    act(() => window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 })));
+    expect(animation.animate).toHaveBeenNthCalledWith(2, animation.scope.current, { x: 0, y: 0 }, expect.anything());
+    stoppedSpring.resolve(undefined);
+    await flush();
+    expect(result.current.phase).toBe("Cancelled");
+    resumedSpring.resolve(undefined);
+    await flush();
+    expect(result.current.phase).toBe("Idle");
+  });
+
+  it("cancels the lift's work on unmount, not just its auto-pass hold", () => {
+    const { result, onCancel, onRelease, unmount } = setup();
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 })));
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    unmount();
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onRelease).not.toHaveBeenCalled();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
+  // The same hook instance: one card dragged again while its earlier gesture is
+  // still in flight. Only the newest pointer may own the phase, the pose, the
+  // callbacks and the cancel state.
+
+  it("keeps a newer drag when the older submission is refused late", async () => {
+    const first = deferred<DispatchOutcome>();
+    const { result, commitPlay } = setup({ outcome: () => first.promise });
+
+    // Gesture one submits and parks in Releasing.
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+    expect(result.current.phase).toBe("Releasing");
+
+    // The same card lifts again while that submission is still in flight.
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    expect(result.current.phase).toBe("Armed");
+
+    // The older refusal arrives: it may not pull this card home or end it.
+    await act(async () => {
+      first.resolve({ status: "refused", error: new Error("nope") });
+      await first.promise;
+    });
+    await flush();
+    expect(result.current.phase).toBe("Armed");
+    expect(animation.animate).not.toHaveBeenCalled();
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    // The newer gesture still owns its own return.
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -10 })));
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(result.current.phase).toBe("Idle");
+    expect(useUiStore.getState().isDragging).toBe(false);
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a newer drag when an older return animation completes", async () => {
+    const settled = deferred<void>();
+    const stop = vi.fn();
+    animation.animate.mockImplementationOnce(
+      () => Object.assign(settled.promise, { stop }) as unknown as Promise<undefined>,
+    );
+    const { result, commitPlay } = setup();
+
+    // Gesture one returns home; its spring is still running.
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -10 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -10 })));
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+
+    // A newer drag takes the card while that return is mid-flight.
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    expect(result.current.phase).toBe("Armed");
+    // The old spring is stopped, not left to drag the new pose home.
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    // The old spring finishing must not settle or end the newer gesture.
+    await act(async () => {
+      settled.resolve();
+      await settled.promise;
+    });
+    await flush();
+    expect(result.current.phase).toBe("Armed");
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(result.current.phase).toBe("Idle");
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("cancels a newer drag when its prompt is replaced during an older submission", async () => {
+    const first = deferred<DispatchOutcome>();
+    const { result, commitPlay, onCancel } = setup({ outcome: () => first.promise });
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    expect(result.current.phase).toBe("Armed");
+
+    // Any update may replace the prompt while the older submission is pending.
+    act(() => useGameStore.setState({ waitingFor: { type: "GameOver", data: { winner: 0 } } }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    // Releasing above the boundary sends nothing against the new prompt.
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.resolve({ status: "applied" });
+      await first.promise;
+    });
+    await flush();
+    expect(result.current.phase).toBe("Idle");
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("lets a second finger cancel a newer drag while the older submission is pending", async () => {
+    const first = deferred<DispatchOutcome>();
+    const { result, commitPlay, onCancel } = setup({ outcome: () => first.promise });
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    expect(result.current.phase).toBe("Armed");
+
+    // The second contact never reaches Framer's pan; it still takes the drag.
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 3, isPrimary: false }));
+    });
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+    // The older submission still holds auto-pass until its outcome arrives.
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    // The cancelled drag's release sends nothing.
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.resolve({ status: "applied" });
+      await first.promise;
+    });
+    await flush();
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+
+  it("settles a second release of the same card on its own submission", async () => {
+    const first = deferred<DispatchOutcome>();
+    const { result, commitPlay } = setup({
+      // `dispatch.ts` refuses a repeat of the same action against the same
+      // prompt while a submission is in flight (`DispatchSupersededCause`
+      // "duplicate"), so the second release gets `superseded` and comes home.
+      outcome: (call) => (call === 1
+        ? first.promise
+        : Promise.resolve({ status: "superseded", cause: "duplicate" } as const)),
+    });
+
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 1), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 1), pan({ x: 0, y: -90 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 1), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(1);
+
+    // A second release of the same card while the first is still deciding.
+    act(() => result.current.surface.onDragStart(pointerEvent("pointerdown", 2), pan({ x: 0, y: 0 })));
+    act(() => result.current.surface.onDrag(pointerEvent("pointermove", 2), pan({ x: 0, y: -90 })));
+    act(() => result.current.surface.onDragEnd(pointerEvent("pointerup", 2), pan({ x: 0, y: -90 })));
+    expect(commitPlay).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(result.current.phase).toBe("Idle"));
+    // The duplicate never played, so only its own return ran.
+    expect(animation.animate).toHaveBeenCalledTimes(1);
+    // The first submission still holds auto-pass until its outcome arrives.
+    expect(useUiStore.getState().isDragging).toBe(true);
+
+    await act(async () => {
+      first.resolve({ status: "applied" });
+      await first.promise;
+    });
+    await flush();
+    expect(useUiStore.getState().isDragging).toBe(false);
+  });
+});

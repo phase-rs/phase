@@ -770,6 +770,7 @@
     "fillHint": "(shift+clique para adicionar todos de uma fonte)"
   },
   "hand": {
+    "reorderCard": "Arraste {{card}} para mudar a ordem",
     "viewFullHand_one": "Ver mão completa ({{count}} carta)",
     "viewFullHand_other": "Ver mão completa ({{count}} cartas)",
     "handLabel": "Mão {{count}}",
@@ -1556,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Arraste para reordenar · a primeira carta é comprada primeiro",
+    "moveCardEarlier": "Mover {{card}} para antes",
+    "moveCardLater": "Mover {{card}} para depois",
     "scry": {
       "title": "Vidência",
       "subtitle_one": "Olhe a {{count}} carta do topo de seu grimório",

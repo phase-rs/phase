@@ -649,6 +649,7 @@ export function PlayerArea({
               : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      data-play-surface={playerId}
       data-turn-active={turnActive ? "true" : undefined}
       data-phased-out={isPhasedOut ? "true" : undefined}
       // Turn mark: a soft glow in the seat's own colour, with no hard line, as an

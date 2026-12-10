@@ -292,7 +292,22 @@ interface UiStoreState {
   blockerAssignments: BlockerAssignments;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** Desktop drags hide the hover preview; a mobile held card must keep its
+   *  own preview visible, so this stays a desktop-only derived flag. */
   isDragging: boolean;
+  /** Unique ids of every card gesture or pending submission that currently
+   *  holds the priority decision. Auto-pass may fire only when this is empty,
+   *  and a gesture releases only its own id — never a neighbour's. */
+  cardGestureHoldOwners: ReadonlySet<string>;
+  /** The subset of hold owners whose desktop drag suppresses the hover
+   *  preview. */
+  draggingGestureOwners: ReadonlySet<string>;
+  /**
+   * A board choice layer (a modal prompt) is covering the board. Cards read
+   * this to refuse a drag that was already active when the overlay appeared;
+   * the overlay's own pointer-events guard only stops NEW gestures.
+   */
+  boardChoiceLayerActive: boolean;
   showTurnBanner: boolean;
   turnBannerText: string;
   turnBannerNumber: number | null;
@@ -447,7 +462,12 @@ interface UiStoreActions {
   clearCombatSelection: () => void;
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
-  setDragging: (dragging: boolean) => void;
+  /** Claim the auto-pass hold for one gesture/submission owner. `hidesPreview`
+   *  additionally suppresses the hover preview for a desktop drag. */
+  acquireCardGestureHold: (owner: string, options?: { hidesPreview?: boolean }) => void;
+  /** Release one owner's hold. Another owner's hold is untouched. */
+  releaseCardGestureHold: (owner: string) => void;
+  setBoardChoiceLayerActive: (active: boolean) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
   /** Cancel visible and deferred banners at a game-session boundary. */
   resetTurnBanner: () => void;
@@ -516,6 +536,25 @@ interface UiStoreActions {
 
 export type UiStore = UiStoreState & UiStoreActions;
 
+let nextCardGestureHoldOwnerId = 0;
+
+/** A fresh, never-reused owner id for one card gesture or pending submission. */
+export function newCardGestureHoldOwner(): string {
+  nextCardGestureHoldOwnerId += 1;
+  return `card-gesture-${nextCardGestureHoldOwnerId}`;
+}
+
+/**
+ * Whether a card gesture currently owns the priority decision. Every desktop
+ * drag and every mobile held gesture or in-flight cast claims its own owner
+ * id, so a settling gesture can only release its own hold.
+ */
+export function isCardGestureHeld(
+  state: Pick<UiStoreState, "cardGestureHoldOwners">,
+): boolean {
+  return state.cardGestureHoldOwners.size > 0;
+}
+
 export const useUiStore = create<UiStore>()((set, get) => ({
   selectedObjectId: null,
   hoveredObjectId: null,
@@ -536,6 +575,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   combatClickHandler: null,
   previewSticky: false,
   isDragging: false,
+  cardGestureHoldOwners: new Set(),
+  draggingGestureOwners: new Set(),
+  boardChoiceLayerActive: false,
   showTurnBanner: false,
   turnBannerText: "",
   turnBannerNumber: null,
@@ -852,7 +894,37 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
-  setDragging: (dragging) => set({ isDragging: dragging }),
+  acquireCardGestureHold: (owner, options) =>
+    set((state) => {
+      const holds = new Set(state.cardGestureHoldOwners);
+      holds.add(owner);
+      if (options?.hidesPreview !== true) {
+        return { cardGestureHoldOwners: holds };
+      }
+      const dragging = new Set(state.draggingGestureOwners);
+      dragging.add(owner);
+      return {
+        cardGestureHoldOwners: holds,
+        draggingGestureOwners: dragging,
+        isDragging: true,
+      };
+    }),
+  releaseCardGestureHold: (owner) =>
+    set((state) => {
+      const holds = new Set(state.cardGestureHoldOwners);
+      const dragging = new Set(state.draggingGestureOwners);
+      const held = holds.delete(owner);
+      const dragged = dragging.delete(owner);
+      if (!held && !dragged) return {};
+      return {
+        cardGestureHoldOwners: holds,
+        draggingGestureOwners: dragging,
+        isDragging: dragging.size > 0,
+      };
+    }),
+  setBoardChoiceLayerActive: (active) => {
+    if (get().boardChoiceLayerActive !== active) set({ boardChoiceLayerActive: active });
+  },
   flashTurnBanner: (text, turnNumber, isYourTurn, isCurrent) => {
     // Only the latest turn matters when a background tab catches up. Replace
     // both the previous hide timer and any deferred visibility listener.

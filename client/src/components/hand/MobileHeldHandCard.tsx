@@ -9,6 +9,8 @@ import {
   useVelocity,
 } from "framer-motion";
 
+import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import type { GameObject } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -91,7 +93,10 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
     ? "ring-2 ring-amber-300 shadow-[0_0_22px_6px_rgba(251,191,36,0.72)]"
     : gesture.playable
       ? "ring-2 ring-cyan-400 shadow-[0_0_16px_4px_rgba(34,211,238,0.6)]"
-      : "";
+      // A card with no engine offer, held past the play line, will not be cast.
+      : gesture.offsetY < HAND_PLAY_THRESHOLD_PX
+        ? UNPLAYABLE_ROSE_EDGE
+        : "";
 
   return createPortal(
     <motion.div

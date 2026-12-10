@@ -1,0 +1,332 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+// One release contract for a card dragged from the hand: past the play line it
+// is played, inside the fan it is reordered, without an engine offer it is
+// refused and comes home, and a double-click does what the flick does.
+// Real WASM adapter and the shipped Load Game State UI; printed card text only.
+
+const contract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+const native = (contract as { data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> } }).data.state;
+const playerDefaults = native.players[0];
+
+const printed = (name: string, mana_cost: unknown, core_types: string[], subtypes: string[], supertypes: string[], oracle_text: string) => ({
+  name, mana_cost, card_type: { supertypes, core_types, subtypes }, power: null, toughness: null,
+  loyalty: null, defense: null, oracle_text, abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+});
+const database: Record<string, ReturnType<typeof printed>> = {
+  forest: printed("Forest", { type: "NoCost" }, ["Land"], ["Forest"], ["Basic"], "({T}: Add {G}.)"),
+  counterspell: printed("Counterspell", { type: "Cost", generic: 0, shards: ["Blue", "Blue"] }, ["Instant"], [], [], "Counter target spell."),
+  island: printed("Island", { type: "NoCost" }, ["Land"], ["Island"], ["Basic"], "({T}: Add {U}.)"),
+};
+// With no mana and an empty stack the engine offers the lands and not Counterspell.
+const HAND = ["counterspell", "forest", "counterspell", "island", "counterspell"];
+
+function handObject(id: number, owner: number, key: string) {
+  const c = database[key];
+  return {
+    id, card_id: id, owner, controller: owner, zone: "Hand", tapped: false, face_down: false, flipped: false, transformed: false,
+    damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {},
+    name: c.name, base_name: c.name, power: null, toughness: null, base_power: null, base_toughness: null, loyalty: null,
+    card_types: c.card_type, base_card_types: c.card_type, mana_cost: c.mana_cost, base_mana_cost: c.mana_cost,
+    keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [], color: [],
+    base_keywords: [], base_color: [], base_abilities: [], base_trigger_definitions: [], base_replacement_definitions: [],
+    base_static_definitions: [], timestamp: id, entered_battlefield_turn: null,
+  };
+}
+
+function handState(seats: number) {
+  const objects: Record<number, ReturnType<typeof handObject>> = {};
+  const hands: number[][] = [];
+  let next = 1;
+  for (let seat = 0; seat < seats; seat++) {
+    hands[seat] = [];
+    for (const key of seat === 0 ? HAND : ["island", "forest", "island"]) {
+      objects[next] = handObject(next, seat, key);
+      hands[seat].push(next++);
+    }
+  }
+  const ffa = seats > 2;
+  return {
+    ...native, rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    format_config: { ...(native.format_config as object), format: ffa ? "FreeForAll" : "Standard", starting_life: ffa ? 40 : 20,
+      min_players: 2, max_players: Math.max(seats, 2), team_based: false },
+    players: Array.from({ length: seats }, (_, id) => ({ ...playerDefaults, id, life: ffa ? 40 : 20, library: [], hand: hands[id], graveyard: [] })),
+    seat_order: Array.from({ length: seats }, (_, id) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
+    next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
+
+async function loadHand(page: Page, seats: number) {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  // Sandbox tooltips can sit over the hand; they appear one after another.
+  for (let i = 0; i < 5; i++) {
+    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
+  }
+  await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+}
+
+/** Hand object ids, left to right, as shown. */
+const shownHand = (page: Page) =>
+  page.locator("[data-hand-card]").evaluateAll((cards) => cards.map((c) => Number(c.getAttribute("data-object-id"))));
+
+/** A point that really lands on the given card (the fan overlaps and bars cover its lower edge). */
+async function pointOn(page: Page, id: number) {
+  const at = () => page.evaluate((objectId) => {
+    const card = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`);
+    if (!card) return null;
+    const r = card.getBoundingClientRect();
+    for (let fy = 0.15; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
+      const x = r.left + r.width * fx, y = r.top + r.height * fy;
+      if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
+    }
+    return null;
+  }, id);
+  await expect.poll(at).not.toBeNull();
+  return (await at())!;
+}
+
+async function mouseDrag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }) {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 16 });
+  await page.mouse.up();
+}
+
+/** The card's box once its return has stopped moving. */
+async function restingBox(page: Page, id: number) {
+  const card = page.locator(`[data-hand-card][data-object-id="${id}"]`);
+  let last = "";
+  await expect.poll(async () => {
+    const box = JSON.stringify(await card.boundingBox());
+    const still = box === last;
+    last = box;
+    return still;
+  }, { intervals: [250] }).toBe(true);
+  return (await card.boundingBox())!;
+}
+
+/** The size of the square, centred on the control, in which every probed point
+ *  still hits it: what a finger can actually press, pseudo-elements included. */
+const pressable = (page: Page, selector: string) =>
+  page.locator(selector).first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const hits = (x: number, y: number) => {
+      const at = document.elementFromPoint(x, y);
+      return at !== null && el.contains(at);
+    };
+    const span = (dx: number, dy: number) => {
+      let n = 0;
+      while (n < 60 && hits(cx + dx * (n + 0.5), cy + dy * (n + 0.5))) n++;
+      return n;
+    };
+    return { width: span(-1, 0) + span(1, 0), height: span(0, -1) + span(0, 1) };
+  });
+
+async function expectTouchSized(page: Page, selector: string) {
+  const size = await pressable(page, selector);
+  expect(size.width, `${selector} width`).toBeGreaterThanOrEqual(44);
+  expect(size.height, `${selector} height`).toBeGreaterThanOrEqual(44);
+}
+
+test.describe("iPad landscape, touch targets", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  test("the hand organizer and its selects are 44px to a finger", async ({ page }) => {
+    await loadHand(page, 2);
+    const trigger = 'button[aria-label="Organize hand"]';
+    await expectTouchSized(page, trigger);
+    await page.locator(trigger).tap();
+    await expectTouchSized(page, "select >> nth=0");
+    await expectTouchSized(page, "select >> nth=1");
+  });
+});
+
+test.describe("iPad portrait, touch targets", () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+
+  test("the drawer's close button and selects are 44px to a finger", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    await expect(page.locator(dialog)).toBeVisible();
+    await expectTouchSized(page, `${dialog} button:text-is("Close")`);
+    await expectTouchSized(page, `${dialog} select >> nth=0`);
+    await expectTouchSized(page, `${dialog} select >> nth=1`);
+  });
+
+  test("a tap on the drawer reorder controls moves the card without a drag", async ({ page }) => {
+    await loadHand(page, 2);
+    const before = await shownHand(page);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    for (const label of ["Move Forest earlier", "Drag Forest to reorder", "Move Forest later"]) {
+      await expectTouchSized(page, `${dialog} button[aria-label="${label}"]`);
+    }
+    await page.getByRole("button", { name: "Move Forest later" }).tap();
+    await expect.poll(() => shownHand(page)).toEqual([before[0], before[2], before[1], ...before.slice(3)]);
+  });
+});
+
+test.describe("desktop card return while the pointer stays at the drop point", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("returns an unoffered card without waiting for another mouse movement", async ({ page }) => {
+    await loadHand(page, 2);
+    const [spell] = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+    const before = await restingBox(page, spell);
+    const from = await pointOn(page, spell);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 250, { steps: 12 });
+    await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+    await page.mouse.up();
+    await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(3);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+  });
+
+  test("the primary pointer cannot move the card again after a second contact cancels", async ({ page }) => {
+    await loadHand(page, 2);
+    const [, forest] = await shownHand(page);
+    const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+    const before = await restingBox(page, forest);
+    const from = await pointOn(page, forest);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 220, { steps: 12 });
+    await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+    await page.locator("body").dispatchEvent("pointerdown", {
+      bubbles: true, pointerId: 17, pointerType: "touch", isPrimary: false,
+    });
+    // Keep the primary held and moving. A still-live Motion session overwrites
+    // the return on this move, even when the app's release handler is disabled.
+    await page.mouse.move(from.x + 120, from.y - 290, { steps: 12 });
+    await expect.poll(async () => {
+      const box = (await card.boundingBox())!;
+      return Math.hypot(box.x - before.x, box.y - before.y);
+    }).toBeLessThan(3);
+    await page.mouse.up();
+    await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+  });
+});
+
+for (const seats of [2, 4]) {
+  for (const [name, width, height, hasTouch] of [
+    ["desktop 1440", 1440, 900, false],
+    ["desktop 4K", 3840, 2160, false],
+    ["iPad landscape", 1024, 768, true],
+  ] as const) {
+    test.describe(`${seats} players, ${name}, drag`, () => {
+      test.use({ viewport: { width, height }, hasTouch });
+
+      test("a flick past the line plays the land, an unoffered card comes home, and a sideways drag reorders", async ({ page }) => {
+        await loadHand(page, seats);
+        const [spell, forest, , island] = await shownHand(page);
+        const area = page.getByTestId("player-area-0");
+
+        // No engine offer: the card is refused and returns to where it rested.
+        const before = await restingBox(page, spell);
+        const from = await pointOn(page, spell);
+        await mouseDrag(page, from, { x: from.x, y: from.y - height * 0.45 });
+        await page.mouse.move(width / 2, 8);
+        const after = await restingBox(page, spell);
+        expect(Math.abs(after.x - before.x)).toBeLessThan(3);
+        expect(Math.abs(after.y - before.y)).toBeLessThan(3);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+
+        // The flick plays the offered land.
+        const land = await pointOn(page, forest);
+        await mouseDrag(page, land, { x: land.x, y: land.y - height * 0.45 });
+        await expect(area.locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+
+        // A drag that stays in the fan reorders and plays nothing. The fan
+        // re-spreads after a play, so wait for it before aiming.
+        await page.mouse.move(width / 2, 8);
+        const order = await shownHand(page);
+        await restingBox(page, order[0]);
+        await restingBox(page, island);
+        const left = await pointOn(page, order[0]);
+        const right = await pointOn(page, island);
+        await mouseDrag(page, left, { x: right.x + 20, y: left.y });
+        await expect.poll(async () => (await shownHand(page))[0]).not.toBe(order[0]);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      });
+
+      test("a double-click plays the same land the flick would", async ({ page }) => {
+        await loadHand(page, seats);
+        const [, forest] = await shownHand(page);
+        const land = await pointOn(page, forest);
+        await page.mouse.dblclick(land.x, land.y);
+        await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      });
+    });
+  }
+
+  test.describe(`${seats} players, iPad portrait, touch hold`, () => {
+    test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+    test("holding a card and lifting it past the hand plays an offered land and refuses the rest", async ({ page }) => {
+      await loadHand(page, seats);
+      const [spell, forest] = await shownHand(page);
+      const cdp = await page.context().newCDPSession(page);
+      // Below 1024px the fan cards take no pointer events: the hand itself is
+      // the touch surface and picks the card under the finger.
+      const handPointFor = async (id: number) => {
+        await restingBox(page, id);
+        const at = () => page.evaluate((objectId) => {
+          const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight - 1); y += 4) {
+            if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+          }
+          return null;
+        }, id);
+        await expect.poll(at).not.toBeNull();
+        return (await at())!;
+      };
+      const holdAndLift = async (id: number) => {
+        const from = await handPointFor(id);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+        await expect(page.locator("[data-card-preview]")).toBeVisible();
+        for (let step = 1; step <= 10; step++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 40 }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+
+      await holdAndLift(spell);
+      await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+
+      await holdAndLift(forest);
+      await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+      await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+    });
+  });
+}
