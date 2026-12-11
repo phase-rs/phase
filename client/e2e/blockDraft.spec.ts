@@ -254,7 +254,8 @@ for (const { name, viewport } of SETUPS) {
       await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
 
       // Nothing picked: the blockers can still be added to the pile, so it is open.
-      await expect.poll(lionSpread, { message: "the pile is open with nothing picked" }).toBeGreaterThan(1.5);
+      // The pile is open with nothing picked. (No custom assertion message: the lanes tell an assertion failure from an error by the leading "expect(".)
+      await expect.poll(lionSpread).toBeGreaterThan(1.5);
       await frame("1-nothing-picked");
 
       // Grizzly Bears block one creature, and now hold Goblin Guide: it cannot be added to the Lions.
@@ -263,13 +264,15 @@ for (const { name, viewport } of SETUPS) {
       await click(page, GUIDE);
       await expect(confirm(page, 1), "precondition: Grizzly Bears already holds its one block").toBeVisible();
       await expect(pickPrompt, "precondition: Grizzly Bears is still the picked blocker").toBeVisible();
-      await expect.poll(lionSpread, { message: "the pile of Lions is stacked while Grizzly Bears (full) is the picked blocker" }).toBeLessThan(0.5);
+      // The pile of Lions is stacked while Grizzly Bears (full) is the picked blocker.
+      await expect.poll(lionSpread).toBeLessThan(0.5);
       await frame("2-bears-full");
 
       // Foriysian Brigade can block two: the pile opens again and a Lion can be picked.
       await click(page, BRIGADE);
       await expect(pickPrompt, "precondition: Foriysian Brigade is the picked blocker").toBeVisible();
-      await expect.poll(lionSpread, { message: "the pile of Lions opens for Foriysian Brigade" }).toBeGreaterThan(1.5);
+      // The pile of Lions opens for Foriysian Brigade.
+      await expect.poll(lionSpread).toBeGreaterThan(1.5);
       await frame("3-brigade-picked");
       await click(page, PILE[1]);
       await expect(confirm(page, 2)).toBeVisible();
