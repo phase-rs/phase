@@ -67,9 +67,18 @@ export function GameCardPreview() {
     inspectedObjectId != null ? s.gameState?.objects[inspectedObjectId] ?? null : null,
   );
 
+  const promptCardName = useGameStore((s) =>
+    inspectedObjectId != null
+      ? s.gameState?.derived?.graveyard_arrangement_names?.[inspectedObjectId]
+      : undefined,
+  );
+
   // Suppress the preview while a card is being dragged — the drag ghost is the
   // visual feedback, and the inspected object would otherwise flash behind it.
-  const inspectedObj = !isDragging && !inspectionReplaced ? obj : null;
+  const arrangementName = !isDragging && !inspectionReplaced ? promptCardName : undefined;
+  // An arrival's printed name is available through the prompt. Its live
+  // library object still carries masked display data.
+  const inspectedObj = !isDragging && !inspectionReplaced && arrangementName === undefined ? obj : null;
 
   // Scryfall lookups must use the front-face name (scryfall-data.json indexes
   // only front faces). When a permanent has transformed, the engine swaps
@@ -119,7 +128,7 @@ export function GameCardPreview() {
 
   return (
     <CardPreview
-      cardName={previewSuppressed ? null : resolvedCardName}
+      cardName={previewSuppressed ? null : arrangementName ?? resolvedCardName}
       objectId={inspectedObj?.id ?? null}
       objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}

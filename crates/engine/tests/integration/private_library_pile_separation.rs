@@ -485,15 +485,38 @@ fn darksteel_colossus_lone_discard_shuffles_once() {
     scenario.at_phase(Phase::PreCombatMain);
     let colossus = scenario.add_real_card(P0, "Darksteel Colossus", Zone::Hand, fixture());
     let trickster = scenario.add_real_card(P1, "Cosi's Trickster", Zone::Battlefield, fixture());
-    let discard = scenario
-        .add_spell_to_hand_from_oracle(P0, "Discard spell", false, "Discard a card.")
-        .with_mana_cost(engine::types::mana::ManaCost::zero())
-        .id();
+    let discard = scenario.add_real_card(P0, "Raven's Crime", Zone::Hand, fixture());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+    );
     let mut runner = scenario.build();
-    let outcome = runner.cast(discard).accept_optional().resolve();
-    assert_one_colossus_shuffle(outcome.events(), colossus);
+    let mut cast = runner.cast(discard).target_player(P0).commit();
+    let caster = &cast.state().players[P0.0 as usize];
+    assert!(
+        caster.mana_pool.is_empty(),
+        "Raven's Crime costs the one black mana"
+    );
+    assert!(caster.hand.iter().copied().eq([colossus]));
+    cast.act(GameAction::PassPriority).unwrap();
+    let events = cast.act(GameAction::PassPriority).unwrap().events;
+    assert_one_colossus_shuffle(&events, colossus);
+    assert_eq!(
+        cast.state().stack.len(),
+        1,
+        "one shuffle triggers Trickster once"
+    );
+    let trigger = cast.state().stack.back().unwrap();
+    assert!(matches!(
+        trigger.kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+    assert_eq!(trigger.source_id, trickster);
+    assert_eq!(trigger.controller, P1);
+    let outcome = cast.accept_optional().resolve();
     outcome.assert_counters(trickster, CounterType::Plus1Plus1, 1);
-    assert_zones(&runner, &[colossus], Zone::Library);
+    assert!(runner.state().library_of(P0).contains(&colossus));
+    finished(&runner);
 }
 
 fn pending_fortunes_favor_graveyard_order() -> (GameRunner, Vec<ObjectId>) {
