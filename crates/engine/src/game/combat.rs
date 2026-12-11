@@ -5396,8 +5396,9 @@ fn validate_blockers_core(
 
     // CR 509.1b (Tromokratis): "can't be blocked unless all creatures defending
     // player controls block it." If the attacker carries this static and has at
-    // least one blocker assigned, then EVERY untapped creature the defending player
-    // controls that could legally block it must also be assigned as a blocker.
+    // least one blocker assigned, then every creature the defending player
+    // controls must be able to join the block and must be assigned to it; a
+    // tapped creature can't block, so its presence makes any block illegal.
     // Unblocked (zero blockers) is always legal — the restriction only fires when
     // at least one creature is declared as a blocker.
     //
@@ -5411,8 +5412,8 @@ fn validate_blockers_core(
     // attacker order so multi-attacker errors are deterministic. Judging
     // only the current declaration would let a later empty declaration
     // strand an earlier teammate's partial scope with no legal
-    // continuation. Outside shared turns the combined map is exactly
-    // this declaration, so duel behavior is unchanged.
+    // continuation. Outside shared turns the combined map contains only
+    // the current declaration.
     let mut combined_attackers: Vec<ObjectId> = combined_per_attacker.keys().copied().collect();
     combined_attackers.sort_unstable();
     for attacker_id in &combined_attackers {
