@@ -2188,8 +2188,8 @@ fn build_earthbend_ability(
 ) -> ResolvedAbility {
     use engine::types::ability::TypeFilter;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, TargetRef,
-        TypedFilter,
+        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+        DelayedTriggerLifetime, TargetRef, TypedFilter,
     };
 
     // Inner delayed-trigger payload — an `AbilityDefinition` per the
@@ -2228,6 +2228,7 @@ fn build_earthbend_ability(
         Effect::CreateDelayedTrigger {
             condition: DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             effect: Box::new(return_effect_def),
             uses_tracked_set: false,
@@ -2815,7 +2816,7 @@ fn earthbend_registers_dies_or_exiled_delayed_trigger_on_target() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let trigger = &runner.state().delayed_triggers[0];
     match &trigger.condition {
-        DelayedTriggerCondition::WhenDiesOrExiled { filter } => match filter {
+        DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => match filter {
             TargetFilter::SpecificObject { id } => assert_eq!(*id, land_id),
             other => panic!(
                 "Expected SpecificObject filter bound to land_id, got {:?}",

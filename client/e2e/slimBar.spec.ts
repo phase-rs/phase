@@ -905,3 +905,164 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   }).toEqual([]);
   for (const control of controls) await control.click({ trial: true });
 });
+
+// One bar, one width. Mana in the pool, a poison badge, whose turn it is and
+// what the step is must not widen or narrow it: they fill the room inside it.
+const pooled = (count: number) => Array.from({ length: count }, (_, index) => ({
+  color: index % 2 ? "Blue" : "Green", source_id: 1, pip_id: index + 1, snow: false, restrictions: [],
+}));
+const withSeat0 = (state: ReturnType<typeof stateWithHand>, change: Record<string, unknown>) => ({
+  ...state,
+  players: state.players.map((player, seat) => (seat === 0 ? { ...player, ...change } : player)),
+});
+const widthStates: [string, (state: ReturnType<typeof stateWithHand>) => unknown][] = [
+  ["my main", (state) => state],
+  ["the opponent's turn", (state) => ({ ...state, active_player: 1, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } })],
+  ["my end step", (state) => ({ ...state, phase: "End" })],
+  ["1 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(1) } })],
+  ["3 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(3) } })],
+  ["7 mana in the pool", (state) => withSeat0(state, { mana_pool: { mana: pooled(7) } })],
+  ["3 poison counters", (state) => withSeat0(state, { poison_counters: 3 })],
+];
+for (const [width, height] of [[1366, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test(`the bar keeps one width in every game state at ${width}x${height}`, async ({ page }) => {
+    test.setTimeout(180_000);
+    await load(page, width, height, "closed");
+    const widths = new Map<string, number>();
+    for (const [name, make] of widthStates) {
+      await page.goto("/");
+      await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+      await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+      await page.getByRole("button", { name: "Load", exact: true }).click();
+      await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+      await page.waitForTimeout(800);
+      widths.set(name, (await page.locator("[data-player-bar-layout]").boundingBox())!.width);
+    }
+    const all = [...widths.values()];
+    test.info().annotations.push({ type: "bar width by state", description: JSON.stringify([...widths]) });
+    expect(Math.max(...all) - Math.min(...all)).toBeLessThanOrEqual(1);
+  });
+}
+
+// The wash that shows who the table waits on starts at the true bottom of the
+// screen, under the hand and the bar, in every bottom-side tone: the box ends at
+// the screen's edge and the paint reaches it (an ancestor's clip can cut a box
+// that sits where it should).
+const BOTTOM_TONES = ["emerald", "amber", "rose"] as const;
+for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  for (const tone of BOTTOM_TONES) {
+    test(`the ${tone} table wash starts at the bottom of the screen at ${width}x${height}`, async ({ page }) => {
+      await load(page, width, height, "closed");
+      await expect(page.locator('.state-light[data-state-lit="true"]')).toHaveCount(1);
+      // Light the tone under test on the bottom side, and no other.
+      await page.evaluate((lit) => {
+        document.querySelectorAll<HTMLElement>(".state-light").forEach((wash) => {
+          const on = wash.dataset.stateTone === lit;
+          wash.style.transition = "none";
+          wash.dataset.stateLit = on ? "true" : "false";
+          if (on) wash.dataset.stateSide = "bottom";
+        });
+      }, tone);
+      await page.waitForTimeout(600);
+      const wash = (await page.locator(`.state-light[data-state-tone="${tone}"]`).boundingBox())!;
+      const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+      expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
+      expect(wash.y).toBeLessThan(board.y + board.height);
+      // Paint: a strip at the very bottom of the screen, clear of the hand and the
+      // bar, differs with the wash and without it.
+      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 10, width: width * 0.1, height: 8 } });
+      const lit = await strip();
+      await page.addStyleTag({ content: ".state-light { display: none !important }" });
+      expect((await strip()).equals(lit)).toBe(false);
+    });
+  }
+}
+
+// Reset in Customize Layout moves the board rows back without resizing the board
+// row, so the wash has to measure again: it must still reach the screen's edge.
+test("the table wash still reaches the bottom of the screen after Customize Layout is reset", async ({ page }) => {
+  await load(page, 1920, 1080, "closed");
+  const wash = page.locator('.state-light[data-state-lit="true"]');
+  await expect(wash).toHaveCount(1);
+  const gap = async () => { const box = (await wash.boundingBox())!; return Math.abs(box.y + box.height - 1080); };
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Control+Shift+L");
+  const drag = async (side: "top" | "bottom", dy: number) => {
+    const handle = page.locator(`[data-flex-splitter="${side}"]`);
+    await expect(handle).toBeVisible();
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + dy, { steps: 6 });
+    await page.mouse.up();
+  };
+  const battlefield = page.locator('[data-flex-zone="battlefield"]');
+  const home = (await battlefield.boundingBox())!;
+  await drag("top", 30);
+  await drag("bottom", 30);
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeGreaterThan(5);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Reset layout", exact: true }).click();
+  await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(500);
+  expect(await gap()).toBeLessThanOrEqual(1);
+});
+
+// The bar's width follows the chrome scale like the rest of the chrome: 800px
+// times `--screen-scale`, and it gives way only to the slot it sits in.
+for (const [width, height, touch] of [
+  [1024, 768, false], [1180, 820, true], [1366, 1024, true], [1366, 768, false], [1440, 900, false],
+  [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
+] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
+  test.use({ hasTouch: touch });
+  for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {
+    await load(page, width, height, log);
+    await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
+    await page.waitForTimeout(400);
+    const read = await page.evaluate(() => {
+      const bar = document.querySelector("[data-player-bar-layout]")!;
+      const frame = bar.parentElement!;
+      // The room the frame can take: ask for far more and let its max-width
+      // answer, so the reading does not depend on what the bar holds.
+      const own = frame.style.width;
+      frame.style.width = "100000px";
+      const room = frame.getBoundingClientRect().width;
+      frame.style.width = own;
+      const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
+      const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
+      return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
+    });
+    const expected = Math.min((read.touchTablet ? 970 : 800) * read.scale, read.slot);
+    test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
+    expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
+  });
+});
+
+// A touch screen needs 44px targets and an 18px gap between the phase tiles, so
+// its full arrangement is wider. Where the room is there, the ten tiles stay in
+// the row in every game state, and the bar keeps one width.
+for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
+  test.describe(`touch bar at ${width}x${height}`, () => {
+    test.use({ hasTouch: true });
+    test("keeps the full phase row and one width in every game state", async ({ page }) => {
+      test.setTimeout(180_000);
+      await load(page, width, height, "closed");
+      const seen: [string, string | null, number][] = [];
+      for (const [name, make] of widthStates) {
+        await page.goto("/");
+        await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+        await page.getByRole("textbox").fill(JSON.stringify(make(stateWithHand(7))));
+        await page.getByRole("button", { name: "Load", exact: true }).click();
+        await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+        await page.waitForTimeout(800);
+        const bar = page.locator("[data-player-bar-layout]");
+        seen.push([name, await bar.getAttribute("data-player-bar-layout"), (await bar.boundingBox())!.width]);
+      }
+      test.info().annotations.push({ type: "layout and width by state", description: JSON.stringify(seen) });
+      expect(seen.map(([, layout]) => layout)).toEqual(seen.map(() => "full"));
+      const widths = seen.map(([, , w]) => w);
+      expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    });
+  });
+}
