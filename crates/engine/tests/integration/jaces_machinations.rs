@@ -11,6 +11,9 @@
 //!   \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")"
 //! - Jace, the Mind Sculptor (verbatim MTGJSON Oracle text)
 //! - Ajani Goldmane (verbatim MTGJSON Oracle text)
+//! - Glint-Horn Buccaneer (verbatim MTGJSON Oracle text) — R6's printed
+//!   cleanup discard trigger
+//! - Sudden Shock (verbatim MTGJSON Oracle text) — R7's split-second carrier
 
 use engine::ai_support::legal_actions;
 use engine::game::layers::evaluate_layers;
@@ -20,7 +23,7 @@ use engine::types::ability::{AbilityCost, ContinuousModification};
 use engine::types::actions::{DebugAction, DebugTokenRequest, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -39,6 +42,10 @@ const AJANI_GOLDMANE: &str = "[+1]: You gain 2 life.\n[\u{2212}1]: Put a +1/+1 c
 
 /// Sudden Shock (verbatim MTGJSON Oracle text) — split second's printed carrier.
 const SUDDEN_SHOCK: &str = "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nSudden Shock deals 2 damage to any target.";
+
+/// Glint-Horn Buccaneer (verbatim MTGJSON Oracle text) — the printed discard
+/// trigger that opens cleanup's first priority window in R6.
+const GLINT_HORN_BUCCANEER: &str = "Haste\nWhenever you discard a card, this creature deals 1 damage to each opponent.\n{1}{R}, Discard a card: Draw a card. Activate only if this creature is attacking.";
 
 /// FRA Jace planeswalker token preset UUID (known-tokens.toml).
 const JACE_TOKEN_PRESET_ID: &str = "635f825d-d6fb-59ac-a807-af08713a3794";
@@ -496,15 +503,18 @@ fn jaces_machinations_survives_source_in_graveyard_and_exile() {
 /// it stays legal through the last end-step priority window and is refused at
 /// cleanup's first priority window, before the turn changes. Observing the
 /// cleanup boundary (not merely P1's next turn) rules out a runtime
-/// registration that expires early, e.g. at end of combat.
+/// registration that expires early, e.g. at end of combat. The window is opened
+/// by Glint-Horn Buccaneer's printed discard trigger (CR 514.3a), not a
+/// synthetic ability.
 #[test]
 fn jaces_machinations_expires_at_cleanup() {
     let mut s = GameScenario::new();
     s.at_phase(Phase::PostCombatMain);
     s.with_library_top(P0, &["P0 Card 1", "P0 Card 2"]);
     s.with_library_top(P1, &["P1 Card 1", "P1 Card 2"]);
-    // P0 casts down to eight cards; the cleanup discard (CR 514.1) fires this
-    // trigger, which opens cleanup's first priority window (CR 514.3a).
+    // P0 casts down to eight cards; the cleanup discard (CR 514.1) then fires
+    // Glint-Horn Buccaneer's printed discard trigger, which opens cleanup's
+    // first priority window (CR 514.3a).
     s.with_cards_in_hand(
         P0,
         &[
@@ -512,11 +522,10 @@ fn jaces_machinations_expires_at_cleanup() {
             "Filler 8",
         ],
     );
-    s.add_enchantment_from_oracle(
-        P0,
-        "Cleanup Discard Watcher",
-        "Whenever you discard a card, you gain 1 life.",
-    );
+    let buccaneer = s
+        .add_creature(P0, "Glint-Horn Buccaneer", 2, 4)
+        .from_oracle_text_with_keywords(&["Haste"], GLINT_HORN_BUCCANEER)
+        .id();
     let spell = s
         .add_spell_to_hand_from_oracle(P0, "Jace's Machinations", true, JACES_MACHINATIONS)
         .id();
@@ -562,6 +571,24 @@ fn jaces_machinations_expires_at_cleanup() {
     })
     .expect("discard down to hand size");
 
+    // CR 514.3a: the printed Buccaneer trigger is the ability that opened this
+    // priority window — it is the only stack entry and its source is the
+    // Buccaneer, so the window cannot be attributed to anything else.
+    assert_eq!(
+        r.state().stack.len(),
+        1,
+        "cleanup's first priority window must hold exactly the Buccaneer trigger"
+    );
+    assert!(
+        matches!(
+            &r.state().stack[0].kind,
+            StackEntryKind::TriggeredAbility { source_id, .. } if *source_id == buccaneer
+        ),
+        "the stack entry must be Glint-Horn Buccaneer's discard trigger, got {:?}",
+        r.state().stack[0].kind
+    );
+    let opponent_life = r.state().players[1].life;
+
     // CR 514.3a + CR 514.2: the discard trigger opens cleanup's first priority
     // window, and the until-end-of-turn permission has already ended.
     assert_eq!(
@@ -587,8 +614,9 @@ fn jaces_machinations_expires_at_cleanup() {
         "CR 514.2: direct activation of Jace token must fail at cleanup's first priority window"
     );
 
-    // Finish the cleanup (resolve the life-gain trigger and run the repeated
-    // cleanup) so the test also proves the turn does change afterwards.
+    // Finish the cleanup (resolve the Buccaneer trigger and run the repeated
+    // cleanup) so the test also proves the trigger resolved and the turn
+    // changes afterwards.
     for _ in 0..16 {
         if r.state().turn_number != turn {
             break;
@@ -598,6 +626,11 @@ fn jaces_machinations_expires_at_cleanup() {
     }
     assert_eq!(r.state().turn_number, turn + 1, "cleanup ends the turn");
     assert_eq!(r.state().active_player, P1);
+    assert_eq!(
+        r.state().players[1].life,
+        opponent_life - 1,
+        "the Buccaneer trigger resolved for 1 damage before the turn changed"
+    );
 }
 
 /// R7 (CR 702.61a + CR 304.5 + CR 606.3): the instant-timing permission must
