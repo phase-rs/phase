@@ -354,7 +354,7 @@ async function loadBoard(page: Page) {
     id: card.printingId, set: card.set, collector_number: card.number, finishes: card.finishes,
     set_name: card.setName, released_at: card.releasedAt, border_color: card.borderColor,
     frame_effects: card.frameEffects, full_art: card.fullArt,
-    games: card.games, promo_types: card.promoTypes, faces: [{ normal: imageUrl(card), art_crop: imageUrl(card) }],
+    games: card.games, promo_types: card.promoTypes, faces: [{ normal: imageUrl(card) }],
   }));
   const catalog = Object.fromEntries(cards.map(({ oracle }) => [
     oracle, printingRows.filter((_, index) => cards[index].oracle === oracle),
@@ -362,7 +362,7 @@ async function loadBoard(page: Page) {
   const names = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
     oracle_id: card.oracle, name: card.name, layout: "normal", type_line: card.typeLine,
     mana_cost: card.mana, cmc: card.cmc, colors: card.colors, color_identity: card.colorIdentity, keywords: card.keywords,
-    face_names: [card.name.toLowerCase()], faces: [{ normal: card.canonicalImage, art_crop: card.canonicalImage, orientation: "portrait" }],
+    face_names: [card.name.toLowerCase()], faces: [{ normal: card.canonicalImage, orientation: "portrait" }],
   }]));
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: names }));
@@ -383,8 +383,9 @@ async function loadBoard(page: Page) {
 
   await page.addInitScript(() => {
     if (localStorage.getItem("phase-preferences") !== null) return;
-    localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
-      language: "en", battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
+      // These specs assert the exact full-card image, so opt out of the art-crop surfaces.
+      language: "en", battlefieldCardDisplay: "full_card", fullCardArtCrop: false, cardPreviewMode: "side",
       animationSpeedMultiplier: 0, showOwnerPrintings: true, nativeEngineEnabled: false, priorityPassingMode: "FullControl",
     } }));
   });
