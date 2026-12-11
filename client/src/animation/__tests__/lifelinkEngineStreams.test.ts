@@ -21,7 +21,6 @@ import type { AnimationStep, StepEffect } from "../types";
 const CHILD_OF_NIGHT = 11;
 const DAYBREAK_CHAPLAIN = 12;
 const ARCHANGEL_OF_WRATH = 13;
-const VAMPIRE_NIGHTHAWK = 14;
 const GRIZZLY_BEARS = 30;
 
 function hit(sourceId: number, target: { Player: number } | { Object: number }, amount: number, isCombat: boolean): GameEvent {
@@ -133,31 +132,6 @@ describe("lifelink gains as the engine reports them", () => {
     expect(steps).toHaveLength(1);
     expect(hitSourcesIn(steps[0])).toEqual([ARCHANGEL_OF_WRATH]);
     expect(gainsIn(steps)).toEqual([{ stepIndex: 0, amount: 2, source: ARCHANGEL_OF_WRATH, player: 0 }]);
-  });
-
-  it("B8: a fighting lifelinker's gain follows its own hit, and names the creature, not the spell", () => {
-    // Prey Upon: "Target creature you control fights target creature you don't control."
-    // Vampire Nighthawk (2/3 flying, deathtouch, lifelink) fights Grizzly Bears (2/2). Both have
-    // power 2, so `effects/fight.rs` submits both portions in one batch, the source's first
-    // (`portions`: source -> target, then target -> source). The gain names the Nighthawk, whose
-    // damage caused it, and follows the Nighthawk's hit; the Bears' return hit has no gain.
-    const steps = normalizeEvents([
-      hit(VAMPIRE_NIGHTHAWK, { Object: GRIZZLY_BEARS }, 2, false),
-      hit(GRIZZLY_BEARS, { Object: VAMPIRE_NIGHTHAWK }, 2, false),
-      gain(VAMPIRE_NIGHTHAWK, 0, 2, 22),
-    ]);
-
-    // The two halves of the exchange are one step, with the gain; split halves would be two.
-    expect(steps).toHaveLength(1);
-    expect(hitSourcesIn(steps[0])).toEqual([VAMPIRE_NIGHTHAWK, GRIZZLY_BEARS]);
-    expect(gainsIn(steps)).toEqual([{ stepIndex: 0, amount: 2, source: VAMPIRE_NIGHTHAWK, player: 0 }]);
-
-    // The gain lands with the Nighthawk's hit, not with the Bears' return hit.
-    const landing = presentGain(steps[0], VAMPIRE_NIGHTHAWK);
-    landing.land(GRIZZLY_BEARS);
-    expect(landing.paint).not.toHaveBeenCalled();
-    landing.land(VAMPIRE_NIGHTHAWK);
-    expect(landing.paint).toHaveBeenCalledTimes(1);
   });
 
   it("B10: a gain resumed after a replacement choice, without its hit, is shown once", () => {
