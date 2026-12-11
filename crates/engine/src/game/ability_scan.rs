@@ -6258,10 +6258,23 @@ fn scan_delayed_trigger_condition(c: &DelayedTriggerCondition, mode: ScanMode) -
         DelayedTriggerCondition::WhenLeavesPlay { object_id: _ } => Axes::NONE,
         // CR 603.7c: under the loop firewall a matcher naming one particular object reads no
         // population; every other matcher, and every matcher under `Conservative`, is a census.
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => {
             let ctx = match mode {
                 ScanMode::Conservative => FilterReadContext::LiveBoardCensus,
                 ScanMode::LoopFirewall => particular_object_ctx(filter),
@@ -15165,24 +15178,28 @@ mod tests {
                 "WhenDies",
                 DelayedTriggerCondition::WhenDies {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenLeavesPlayFiltered",
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenEntersBattlefield",
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenDiesOrExiled",
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
@@ -15317,24 +15334,28 @@ mod tests {
                     "WhenDies",
                     DelayedTriggerCondition::WhenDies {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenLeavesPlayFiltered",
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenEntersBattlefield",
                     DelayedTriggerCondition::WhenEntersBattlefield {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenDiesOrExiled",
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
             ];
@@ -15419,6 +15440,7 @@ mod tests {
         let filter_bearing = delayed_node(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             inert_delayed_body(),
         );
