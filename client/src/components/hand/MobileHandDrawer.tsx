@@ -54,7 +54,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
 
@@ -158,7 +158,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
       const allActions = collectObjectActions(legalActionsByObject, objectId as ObjectId);
       if (allActions.length === 0) return;
 
-      inspectObject(null);
+      leaveInspect(objectId);
       setOpen(false);
 
       // #506: a lone card-consuming action (cycling / Channel — its cost
@@ -172,7 +172,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
         setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: allActions });
       }
     },
-    [hasPriority, objects, legalActionsByObject, inspectObject, setPendingAbilityChoice, setOpen],
+    [hasPriority, objects, legalActionsByObject, leaveInspect, setPendingAbilityChoice, setOpen],
   );
 
   if (interactionDisabled || !player || !objects) return null;

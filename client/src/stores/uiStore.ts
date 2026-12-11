@@ -823,12 +823,21 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           return;
         }
         cancelPendingShow();
-        set(CLEARED_PREVIEW);
+        // A request closed by its pointer leaving is not kept for a later refusal to restore.
+        set({
+          ...CLEARED_PREVIEW,
+          deliberateInspection: get().previewSticky ? null : get().deliberateInspection,
+        });
       }, 50);
     }
   },
 
   leaveInspect: (id) => {
+    // A refusal drops every hover event, a leave included: close what this surface asked for now.
+    if (get().cardReturnPreviewOwners.size > 0) {
+      get().closePreviewOf(hoverOwner(id));
+      return;
+    }
     leavingCardId = id;
     try {
       get().inspectObject(null);

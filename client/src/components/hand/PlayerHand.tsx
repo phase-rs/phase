@@ -240,7 +240,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (objectId: number) => {
       const plan = planPlay(objectId);
       if (!plan) return;
-      inspectObject(null);
+      leaveInspect(objectId);
       if (plan.kind === "dispatch") dispatchAction(plan.action);
       else {
         // The chooser rings this card; a zoom still open over it would hide the
@@ -249,7 +249,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
       }
     },
-    [planPlay, inspectObject, setPendingAbilityChoice],
+    [planPlay, leaveInspect, setPendingAbilityChoice],
   );
 
   /**
@@ -261,7 +261,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     async (objectId: number, source: "hand" | "wing"): Promise<DispatchOutcome | null> => {
       const plan = planPlay(objectId);
       if (!plan) return { status: "refused", error: new Error("No playable action") };
-      inspectObject(null);
+      leaveInspect(objectId);
       if (plan.kind === "choose") {
         useUiStore.getState().dismissPreview();
         setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
@@ -275,7 +275,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       }
       return dispatchActionWithOutcome(plan.action);
     },
-    [planPlay, inspectObject, setPendingAbilityChoice],
+    [planPlay, leaveInspect, setPendingAbilityChoice],
   );
   const commitHandPlay = useCallback((objectId: number) => commitPlay(objectId, "hand"), [commitPlay]);
   const commitWingPlay = useCallback((objectId: number) => commitPlay(objectId, "wing"), [commitPlay]);
@@ -1022,7 +1022,7 @@ const HandCard = memo(function HandCard({
   onMouseEnter,
   onMouseLeave,
 }: HandCardProps) {
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
   // The hand zoom grew out of this card and now stands in for it, so the fan
   // hides just this card's face and cost pips (opacity, not visibility: the
@@ -1137,7 +1137,7 @@ const HandCard = memo(function HandCard({
     commitPlay: () => commitPlay(objectId),
     commitReorder: (point) => commitReorder(objectId, point),
     onLift: () => {
-      inspectObject(null);
+      leaveInspect(objectId);
       // A lifted card is never hidden for the hand zoom's exit.
       setHandZoomSourceId(null);
       onDragStartProp(objectId);
@@ -1385,7 +1385,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   onMouseEnter,
   onMouseLeave,
 }: ZoneFanCardProps) {
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
     // A deliberate request: it waits out a refusal instead of being dropped.
@@ -1436,7 +1436,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     }),
     commitPlay: () => commitPlay(objectId),
     onLift: () => {
-      inspectObject(null);
+      leaveInspect(objectId);
       onDragStart(objectId);
     },
     onRelease: onDragStop,
