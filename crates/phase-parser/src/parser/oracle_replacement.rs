@@ -25462,8 +25462,11 @@ mod tests {
             assert!(parse_replacement_line(fragment, "Test Creature").is_some(), "{fragment:?}");
             assert_eq!(enters_with_fails_closed(fragment, "Test Creature"), None);
         }
+        // The fully read clause carries a token-creation rider: a counter-doubling
+        // rider is not a token-creation event (CR 614.1a + CR 111.1), so it never
+        // reaches the token-replacement builder.
         let read = parse_replacement_line(
-            &format!("This creature enters with a +1/+1 counter on it and with {Q2}"),
+            &format!("This creature enters with a +1/+1 counter on it and with {QT}"),
             "Test Creature",
         )
         .expect("reach guard: a single placement with a rider parses");
