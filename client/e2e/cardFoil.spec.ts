@@ -354,7 +354,7 @@ async function loadBoard(page: Page) {
     id: card.printingId, set: card.set, collector_number: card.number, finishes: card.finishes,
     set_name: card.setName, released_at: card.releasedAt, border_color: card.borderColor,
     frame_effects: card.frameEffects, full_art: card.fullArt,
-    games: card.games, promo_types: card.promoTypes, faces: [{ normal: imageUrl(card) }],
+    games: card.games, promo_types: card.promoTypes, faces: [{ normal: imageUrl(card), art_crop: imageUrl(card) }],
   }));
   const catalog = Object.fromEntries(cards.map(({ oracle }) => [
     oracle, printingRows.filter((_, index) => cards[index].oracle === oracle),
@@ -362,7 +362,7 @@ async function loadBoard(page: Page) {
   const names = Object.fromEntries(cards.map((card) => [card.name.toLowerCase(), {
     oracle_id: card.oracle, name: card.name, layout: "normal", type_line: card.typeLine,
     mana_cost: card.mana, cmc: card.cmc, colors: card.colors, color_identity: card.colorIdentity, keywords: card.keywords,
-    face_names: [card.name.toLowerCase()], faces: [{ normal: card.canonicalImage, orientation: "portrait" }],
+    face_names: [card.name.toLowerCase()], faces: [{ normal: card.canonicalImage, art_crop: card.canonicalImage, orientation: "portrait" }],
   }]));
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route((url) => url.pathname === "/scryfall-data.json", (route) => route.fulfill({ json: names }));
