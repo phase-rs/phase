@@ -21,6 +21,9 @@ import { gameStateFactory } from "../../../test/factories/gameStateFactory";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers";
 import { GameCardPreview } from "../../card/GameCardPreview";
 import { ZoneViewer } from "../ZoneViewer";
+// The art-crop face translates names over the network; tests stay offline.
+
+vi.mock("../../../hooks/usePortugueseCardContent", () => ({ usePortugueseCardContent: () => null }));
 
 const parseDetails: ParsedItem[] = [
   { category: "keyword", label: "Flying", supported: true },
