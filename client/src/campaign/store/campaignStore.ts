@@ -15,6 +15,7 @@ import { createDeck, deckIssues, type CampaignDeck } from "../core/deck";
 import { drawEnemyDeck, type EnemyDeck } from "../core/enemyDeck";
 import { buildCampaignLaunch, type CampaignLaunch } from "../core/launch";
 import { drawEnemySeed, expireStaleMatch, finishQuickMatch, startQuickMatch } from "../core/quickMatch";
+import { claimSpoil, type SpoilRefusal } from "../core/spoils";
 import { loadEnemyFacts } from "../persistence/enemyFacts";
 import { createCampaignSave, normalizeCampaignName } from "../core/save";
 import { deleteDeck, upsertDeck } from "../core/saveDecks";
@@ -64,6 +65,8 @@ export interface CampaignStoreState {
   startMatch: (id: string, input: { deckId: string; difficulty: SelectableAiDifficulty; enemy: EnemyDeck }) => Promise<CampaignLaunch | null>;
   /** Settles the match in progress (pays gold, writes history). `null` when nothing was settled. */
   settleMatch: (id: string, input: { matchId: string; result: MatchResult; abandoned: boolean; stats: MatchStats | null }) => Promise<MatchRecord | null>;
+  /** Takes one card of a pending spoil offer; reports the editions it completed (their reward is paid). */
+  claimSpoil: (id: string, matchId: string, cardKey: string) => Promise<ActionResult<SpoilRefusal> & { completedEditions?: string[] }>;
   /** Counts a match left unfinished for too long as an abandoned loss. */
   expireStaleMatch: (id: string) => Promise<void>;
   /** File name and contents for downloading a save. */
@@ -288,6 +291,18 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     if (!out.record) return null;
     await commitSave(save, { ...out.save, updatedAt: now.toISOString() });
     return out.record;
+  },
+
+  async claimSpoil(id, matchId, cardKey) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const pools = await loadLimitedPools();
+    const now = new Date().toISOString();
+    const result = claimSpoil(save, matchId, cardKey, now);
+    if (!result.ok) return result;
+    const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(result.key)], now);
+    await commitSave(save, bonus.save);
+    return { ok: true, completedEditions: bonus.claimed };
   },
 
   async expireStaleMatch(id) {

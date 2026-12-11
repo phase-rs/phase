@@ -34,7 +34,7 @@ describe("computeMatchGold", () => {
 
   it("adds 1200 for the first win of the day and multiplies everything", () => {
     const gold = computeMatchGold({ result: "win", difficulty: "Hard", firstWinOfDay: true });
-    expect(gold).toEqual({ base: 270, firstWin: 1200, multiplier: 1.1, total: Math.round(1470 * 1.1) });
+    expect(gold).toEqual({ base: 270, firstWin: 1200, objectives: 0, multiplier: 1.1, total: Math.round(1470 * 1.1) });
   });
 
   it("never gives the first-win bonus to a loss and uses the difficulty table", () => {
@@ -136,7 +136,7 @@ describe("save v6", () => {
     const { quick: _q, activeMatch: _a, history: _h, ...rest } = v6;
     const migrated = migrateSave({ ...rest, schemaVersion: 5 });
     expect(migrated.schemaVersion).toBe(SAVE_SCHEMA_VERSION);
-    expect(migrated.quick).toEqual({ lastDifficulty: "Medium", enemiesDrawn: 0, lastFirstWinDay: "" });
+    expect(migrated.quick).toEqual({ lastDifficulty: "Medium", enemiesDrawn: 0, lastFirstWinDay: "", matchesStarted: 0 });
     expect(migrated.activeMatch).toBeNull();
     expect(migrated.history).toEqual([]);
     expect(() => assertValidSave(migrated)).not.toThrow();
@@ -145,6 +145,6 @@ describe("save v6", () => {
   it("accepts a save with a match in progress and rejects a broken one", () => {
     expect(() => assertValidSave(started())).not.toThrow();
     expect(() => assertValidSave({ ...started(), activeMatch: { id: "" } })).toThrow();
-    expect(() => assertValidSave({ ...fresh(), quick: { lastDifficulty: "Nope", enemiesDrawn: 0, lastFirstWinDay: "" } })).toThrow();
+    expect(() => assertValidSave({ ...fresh(), quick: { lastDifficulty: "Nope", enemiesDrawn: 0, lastFirstWinDay: "", matchesStarted: 0 } })).toThrow();
   });
 });

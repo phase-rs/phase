@@ -85,4 +85,32 @@ describe("CampaignQuickMatchPage", () => {
     expect(screen.getByText("Difficulty multiplier: ×1.10")).toBeInTheDocument();
     expect(screen.getByText("Total: 1617 gold")).toBeInTheDocument();
   });
+
+  it("shows the objectives of a win and lets the player take one spoil card", async () => {
+    const richEnemy: EnemyDeck = {
+      ...enemy,
+      cards: [
+        { key: "TST:1", name: "C1", rarity: "common" },
+        { key: "TST:20", name: "R1", rarity: "rare" },
+        { key: "TST:22", name: "M1", rarity: "mythic" },
+      ],
+    };
+    const id = await setup((s) => {
+      const started = startQuickMatch(s, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Mono", enemy: richEnemy });
+      const stats = { turns: 2, spellsCast: 12, bigSpellsCast: 6, lifeLost: 0, finalLife: 20 };
+      return finishQuickMatch(started, { matchId: "g1", result: "win", endedAt: "2026-01-02T10:20:00.000Z", day: "2026-01-02", abandoned: false, stats }).save;
+    });
+    at(`/campaign/${id}/quick?result=g1`);
+    await screen.findByText("Victory!");
+    expect(screen.getAllByRole("list").some((l) => l.textContent?.includes("gold") || l.textContent?.includes("Wildcard"))).toBe(true);
+    expect(screen.getByRole("region", { name: "Objectives" })).toBeInTheDocument();
+    expect(screen.getByText("Spoils of war")).toBeInTheDocument();
+    const before = useCampaignStore.getState().saves[0].inventory["TST:22"] ?? 0;
+    fireEvent.click(screen.getAllByRole("button", { name: "Take" })[0]);
+    await waitFor(() => expect(useCampaignStore.getState().saves[0].pendingSpoils).toEqual([]));
+    await screen.findByText(/Added to your collection/);
+    const inventory = useCampaignStore.getState().saves[0].inventory;
+    expect(Object.values(inventory).reduce((a, b) => a + b, 0)).toBeGreaterThan(before);
+    expect(screen.queryByText("Spoils of war")).not.toBeInTheDocument();
+  });
 });

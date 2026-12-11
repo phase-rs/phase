@@ -11,7 +11,9 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 - **Fase 2 (Cartas e boosters): feita, parcial.** Booster fiel ao `PackGenerator` do motor, cartas elegíveis, inventário (save v2), tela `/campaign/:id` para abrir boosters.
 - **Fase 3 (Coleção e decks): feita.** Save v3 com `decks`, regras de deck, tela da coleção (`/campaign/:id/collection`) e editor (`/campaign/:id/decks/:deckId`). Verificada no navegador com dados reais.
 - **Fase 4 (Loja e economia): feita, parcial.** Save v5 (carteira de Wildcards, boosters fechados com seed própria, loja do dia, contadores, pity do god pack, edições premiadas), kit inicial, god pack, Wildcard em booster, loja de boosters, loja do dia, compra com Wildcard, reciclagem e bônus de edição completa. Telas `/campaign/:id/shop` e `/campaign/:id/recycle`.
-- **Fases 5 a 8: não começadas.**
+- **Fase 5 (Partida rápida): feita.** 5a inimigo selado (`core/enemyDeck.ts`), 5b ouro/histórico/partida em andamento (`core/quickMatch.ts`, save v6), 5c tela `/campaign/:id/quick` e integração com o jogo (`source=campaign` no `GameProvider`, `CampaignMatchTracker`).
+- **Fase 6 (Objetivos e espólios): feita.** Save v7. Sorteio de 2 objetivos por partida (`core/objectives.ts`, tabela `OBJECTIVES` na config), progresso ao vivo durante o jogo, prêmios (ouro com multiplicador, Wildcard 70% comum / 30% incomum) e espólios (`core/spoils.ts`, `pendingSpoils` no save, painel `CampaignSpoilsPanel`).
+- **Fases 7 e 8: não começadas.**
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -95,6 +97,17 @@ Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` 
 - Frontend de campanha pode ter lógica (é meta-jogo), mas **regra de Magic nunca**. Se precisar de dado do jogo, o motor tem que expor.
 - Testes novos de i18n: a namespace `campaign` só existe em `en`/`pt` (isenção em `src/i18n/resources.test.ts` e `src/i18n/__tests__/localeParity.test.ts`). Também está registrada em `src/test-setup.ts`, `src/i18n/index.ts` e `src/i18n/react-i18next.d.ts`.
 - Envio para a `main`: este é um fork sem fila de merge; usar PR + merge pelo GitHub (`gh api`, REST).
+
+## Fase 6: suposições e o que ficou de fora
+
+- **"Antes do turno N"** usa o contador de turnos do jogo (os dois jogadores somam), que é o `turn_number` do evento `TurnStarted`.
+- **Vida perdida** só conta dano (evento `DamageDealt`). Para "sem perder vida" exigimos também vida final >= 20 (`LIMITED_STARTING_LIFE`), o que pega perda por pagar vida.
+- **Objetivo difícil sempre entrega Wildcard** (a carteira é única), então o plano B de 180g da referência nunca é usado e não foi implementado.
+- **Espólio não escolhido**: a oferta fica no save e aparece de novo na tela da partida rápida (o jogador escolhe depois). Interpretei "concedida na próxima vez" assim; confirme com o dono.
+- **Sorteio de objetivos** usa `save.id + quick.matchesStarted` (contador novo no save v7). Quem já tinha partida em andamento ao migrar fica sem objetivos nela.
+- Gold dos objetivos entra na conta antes do multiplicador e arredonda uma vez só: `round((base + 1ª vitória + objetivos) × multiplicador)`.
+- Aviso de edição completa vem do espólio (mostrado na tela). Prêmios de objetivo não entregam cartas, então não completam edição.
+- Não feito: mostrar os objetivos antes de jogar (só aparecem durante a partida e no resultado).
 
 ## Fase 4: o que ficou de fora e suposições
 

@@ -4,6 +4,7 @@ import {
   DIFFICULTY_GOLD_MULTIPLIER,
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
+  OBJECTIVES,
   QUICK_MATCH,
   WILDCARD_RARITIES,
   SAVE_SCHEMA_VERSION,
@@ -49,9 +50,10 @@ export function createCampaignSave({ id, name, startEdition, now, seed }: NewCam
     counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0 },
     godPackPity: 0,
     claimedEditions: [],
-    quick: { lastDifficulty: QUICK_MATCH.defaultDifficulty, enemiesDrawn: 0, lastFirstWinDay: "" },
+    quick: { lastDifficulty: QUICK_MATCH.defaultDifficulty, enemiesDrawn: 0, lastFirstWinDay: "", matchesStarted: 0 },
     activeMatch: null,
     history: [],
+    pendingSpoils: [],
   };
   // Starter kit: normal boosters of the chosen edition (never a god pack) and some Wildcards.
   return grantBoosters(empty, Array<string>(STARTER_KIT.boosters).fill(startEdition.toUpperCase()), { kit: true });
@@ -117,10 +119,14 @@ function isMatchEnd(value: unknown): boolean {
   );
 }
 
+const isObjectiveId = (value: unknown): boolean => typeof value === "string" && value in OBJECTIVES;
+
 function isActiveMatch(value: unknown): boolean {
   return (
     isMatchEnd(value) &&
     isRecord(value) &&
+    Array.isArray(value.objectives) &&
+    value.objectives.every(isObjectiveId) &&
     typeof value.startedAt === "string" &&
     !Number.isNaN(Date.parse(value.startedAt)) &&
     isRecord(value.enemy) &&
@@ -139,7 +145,24 @@ function isMatchRecord(value: unknown): boolean {
     (value.result === "win" || value.result === "loss") &&
     typeof value.abandoned === "boolean" &&
     isRecord(value.gold) &&
-    isNonNegativeInt(value.gold.total)
+    isNonNegativeInt(value.gold.total) &&
+    isNonNegativeInt(value.gold.objectives) &&
+    Array.isArray(value.objectives) &&
+    value.objectives.every((o) => isRecord(o) && isObjectiveId(o.id) && typeof o.met === "boolean") &&
+    typeof value.spoilsOffered === "boolean"
+  );
+}
+
+function isPendingSpoil(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.matchId === "string" &&
+    value.matchId.length > 0 &&
+    Array.isArray(value.options) &&
+    value.options.length > 0 &&
+    value.options.every(
+      (card) => isRecord(card) && typeof card.key === "string" && card.key.length > 0 && !card.key.endsWith(":foil") && typeof card.name === "string" && typeof card.rarity === "string",
+    )
   );
 }
 
@@ -177,8 +200,10 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
     typeof quick.lastDifficulty !== "string" ||
     !(quick.lastDifficulty in DIFFICULTY_GOLD_MULTIPLIER) ||
     !isNonNegativeInt(quick.enemiesDrawn) ||
-    typeof quick.lastFirstWinDay !== "string"
+    typeof quick.lastFirstWinDay !== "string" ||
+    !isNonNegativeInt(quick.matchesStarted)
   ) return fail("quick");
+  if (!Array.isArray(value.pendingSpoils) || !value.pendingSpoils.every(isPendingSpoil)) return fail("pendingSpoils");
   if (value.activeMatch !== null && !isActiveMatch(value.activeMatch)) return fail("activeMatch");
   if (!Array.isArray(value.history) || value.history.length > QUICK_MATCH.historyLimit || !value.history.every(isMatchRecord)) return fail("history");
   if (!Array.isArray(value.decks) || value.decks.length > MAX_DECKS_PER_SAVE) return fail("decks");

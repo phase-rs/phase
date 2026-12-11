@@ -1,8 +1,10 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
 import { DIFFICULTY_GOLD_MULTIPLIER, QUICK_MATCH } from "../config/campaignConfig";
 import type { EnemyDeck } from "./enemyDeck";
+import { drawObjectives, objectiveGold, objectiveWildcards, settleObjectives } from "./objectives";
 import { hashSeed } from "./rng";
-import type { ActiveMatch, CampaignSave, GoldBreakdown, MatchRecord, MatchResult, MatchStats } from "./types";
+import { spoilOffer } from "./spoils";
+import type { ActiveMatch, CampaignSave, GoldBreakdown, MatchRecord, MatchResult, MatchStats, PendingSpoil } from "./types";
 
 /** Gold multiplier of a difficulty, never below {@link QUICK_MATCH.minMultiplier}. */
 export function difficultyMultiplier(difficulty: SelectableAiDifficulty): number {
@@ -11,20 +13,23 @@ export function difficultyMultiplier(difficulty: SelectableAiDifficulty): number
 
 /**
  * Gold of a settled quick match (reference spec, sections 5 and 11): win or
- * loss gold, plus the first win of the local day, all multiplied by the
- * difficulty factor and rounded to a whole number.
+ * loss gold, plus the first win of the local day and the gold of the met
+ * objectives, all multiplied by the difficulty factor and rounded to a whole number.
  */
 export function computeMatchGold(input: {
   result: MatchResult;
   difficulty: SelectableAiDifficulty;
   /** Whether no first-win bonus was paid yet today. Ignored for a loss. */
   firstWinOfDay: boolean;
+  /** Gold of the objectives met, before the multiplier. Defaults to none. */
+  objectiveGold?: number;
 }): GoldBreakdown {
   const won = input.result === "win";
   const base = won ? QUICK_MATCH.winGold : QUICK_MATCH.lossGold;
   const firstWin = won && input.firstWinOfDay ? QUICK_MATCH.firstWinOfDayGold : 0;
+  const objectives = input.objectiveGold ?? 0;
   const multiplier = difficultyMultiplier(input.difficulty);
-  return { base, firstWin, multiplier, total: Math.round((base + firstWin) * multiplier) };
+  return { base, firstWin, objectives, multiplier, total: Math.round((base + firstWin + objectives) * multiplier) };
 }
 
 /**
@@ -53,8 +58,13 @@ export interface StartQuickMatchInput {
  * it and persist the result BEFORE the game starts (reference spec, section 15).
  */
 export function startQuickMatch(save: CampaignSave, input: StartQuickMatchInput): CampaignSave {
-  const activeMatch: ActiveMatch = { ...input };
-  return { ...save, activeMatch, quick: { ...save.quick, lastDifficulty: input.difficulty } };
+  const objectives = drawObjectives(hashSeed(`${save.id}:objectives:${save.quick.matchesStarted}`));
+  const activeMatch: ActiveMatch = { ...input, objectives };
+  return {
+    ...save,
+    activeMatch,
+    quick: { ...save.quick, lastDifficulty: input.difficulty, matchesStarted: save.quick.matchesStarted + 1 },
+  };
 }
 
 export interface FinishQuickMatchInput {
@@ -77,8 +87,8 @@ export interface FinishQuickMatchOutput {
 }
 
 /**
- * Settles the match in progress: pays gold, stores the history record and
- * clears the match. Keyed by game id, so settling the same game twice (or a
+ * Settles the match in progress: pays gold and the objectives, queues the spoil
+ * offer of a win, stores the history record and clears the match. Keyed by game id, so settling the same game twice (or a
  * game that is not the one in progress) returns the save untouched.
  */
 export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInput): FinishQuickMatchOutput {
@@ -86,11 +96,22 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
   if (!match || match.id !== input.matchId) return { save, record: null };
 
   const result: MatchResult = input.abandoned ? "loss" : input.result;
+  const objectives = settleObjectives({
+    objectives: match.objectives,
+    result,
+    stats: input.stats,
+    seedText: `${save.id}:${match.id}`,
+  });
   const gold = computeMatchGold({
     result,
     difficulty: match.difficulty,
     firstWinOfDay: save.quick.lastFirstWinDay !== input.day,
+    objectiveGold: objectiveGold(objectives),
   });
+  const offer = result === "win" ? spoilOffer(match.enemy, hashSeed(`${save.id}:${match.id}:spoils`)) : [];
+  const pendingSpoils: PendingSpoil[] = offer.length > 0 ? [...save.pendingSpoils, { matchId: match.id, options: offer }] : save.pendingSpoils;
+  const wildcards = { ...save.wildcards };
+  for (const rarity of objectiveWildcards(objectives)) wildcards[rarity] += 1;
   const record: MatchRecord = {
     id: match.id,
     endedAt: input.endedAt,
@@ -105,11 +126,15 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
     tournament: false,
     gold,
     stats: input.stats,
+    objectives,
+    spoilsOffered: offer.length > 0,
   };
   return {
     save: {
       ...save,
       gold: save.gold + gold.total,
+      wildcards,
+      pendingSpoils,
       activeMatch: null,
       quick: { ...save.quick, lastFirstWinDay: gold.firstWin > 0 ? input.day : save.quick.lastFirstWinDay },
       history: [record, ...save.history].slice(0, QUICK_MATCH.historyLimit),

@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 
 import { useGameStore } from "../stores/gameStore";
 import type { CampaignLaunch } from "./core/launch";
+import { CampaignObjectivesLive } from "./CampaignObjectivesList";
 import { collectMatchStats, type CampaignGameEvent } from "./core/matchStats";
+import { LIMITED_STARTING_LIFE } from "./config/campaignConfig";
 import { useCampaignStore } from "./store/campaignStore";
 
 /** In an AI game the human always sits in seat 0. */
@@ -21,6 +23,19 @@ export function CampaignMatchTracker({ launch }: { launch: CampaignLaunch }) {
   const over = useGameStore((s) => s.waitingFor?.type === "GameOver");
   const started = useRef(false);
   const [settled, setSettled] = useState(false);
+  const objectives = useCampaignStore((s) => s.saves.find((x) => x.id === launch.saveId)?.activeMatch?.objectives);
+  const events = useGameStore((s) => s.eventHistory);
+  const life = useGameStore((s) => s.gameState?.players.find((p) => p.id === LOCAL_SEAT)?.life);
+  const liveStats = useMemo(
+    () => collectMatchStats(events as readonly CampaignGameEvent[], LOCAL_SEAT, life ?? LIMITED_STARTING_LIFE),
+    [events, life],
+  );
+
+  // The save is read from storage when the game page is opened straight (reload, resume).
+  useEffect(() => {
+    const store = useCampaignStore.getState();
+    if (store.status === "idle") void store.hydrate();
+  }, []);
 
   useEffect(() => {
     if (!over || started.current) return;
@@ -47,7 +62,14 @@ export function CampaignMatchTracker({ launch }: { launch: CampaignLaunch }) {
     })();
   }, [over, launch.saveId, launch.matchId]);
 
-  if (!settled) return null;
+  if (!settled) {
+    if (!objectives || objectives.length === 0 || over) return null;
+    return (
+      <div className="pointer-events-none fixed bottom-24 left-3 z-[40]">
+        <CampaignObjectivesLive objectives={objectives} stats={liveStats} />
+      </div>
+    );
+  }
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[60] flex justify-center">
       <button

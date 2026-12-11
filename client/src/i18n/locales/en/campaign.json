@@ -257,7 +257,44 @@
       "against": "Against a sealed deck {{colors}} ({{set}}) on {{difficulty}}",
       "again": "Play again",
       "back": "Back to campaign",
-      "notFound": "Result not found."
+      "notFound": "Result not found.",
+      "objectives": "Objectives: +{{gold}} gold",
+      "wildcard": "Objective prize: {{rarity}} Wildcard"
+    },
+    "objectives": {
+      "title": "Objectives",
+      "state": {
+        "met": "Counting",
+        "pending": "In progress",
+        "lost": "Lost"
+      },
+      "met": "Done",
+      "missed": "Missed",
+      "progress": "{{current}}/{{target}}",
+      "goldReward": "{{gold}} gold",
+      "wildcardReward": "{{rarity}} Wildcard",
+      "names": {
+        "fast10": "Win before turn 10",
+        "fast8": "Win before turn 8",
+        "fast6": "Win before turn 6",
+        "big1": "Cast 1 spell with mana value 5 or more",
+        "big3": "Cast 3 spells with mana value 5 or more",
+        "big5": "Cast 5 spells with mana value 5 or more",
+        "cast6": "Cast 6 spells",
+        "cast10": "Cast 10 spells",
+        "finish10": "Finish with 10 life or more",
+        "finish15": "Finish with 15 life or more",
+        "flawless": "Win without losing any life"
+      }
+    },
+    "spoils": {
+      "title": "Spoils of war",
+      "body": "Choose 1 card from the enemy deck to add to your collection.",
+      "take": "Take",
+      "taken": "Added to your collection: {{name}}.",
+      "error": "Could not take that card.",
+      "completed": "Edition {{set}} completed! Reward paid.",
+      "pending": "You have a spoils offer waiting."
     }
   }
 }

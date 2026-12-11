@@ -257,7 +257,44 @@
       "against": "Contra um deck selado {{colors}} ({{set}}) em {{difficulty}}",
       "again": "Jogar de novo",
       "back": "Voltar à campanha",
-      "notFound": "Resultado não encontrado."
+      "notFound": "Resultado não encontrado.",
+      "objectives": "Objetivos: +{{gold}} de ouro",
+      "wildcard": "Prêmio de objetivo: Wildcard {{rarity}}"
+    },
+    "objectives": {
+      "title": "Objetivos",
+      "state": {
+        "met": "Valendo",
+        "pending": "Em andamento",
+        "lost": "Perdido"
+      },
+      "met": "Cumprido",
+      "missed": "Não cumprido",
+      "progress": "{{current}}/{{target}}",
+      "goldReward": "{{gold}} de ouro",
+      "wildcardReward": "Wildcard {{rarity}}",
+      "names": {
+        "fast10": "Vença antes do turno 10",
+        "fast8": "Vença antes do turno 8",
+        "fast6": "Vença antes do turno 6",
+        "big1": "Conjure 1 mágica com valor de mana 5 ou mais",
+        "big3": "Conjure 3 mágicas com valor de mana 5 ou mais",
+        "big5": "Conjure 5 mágicas com valor de mana 5 ou mais",
+        "cast6": "Conjure 6 mágicas",
+        "cast10": "Conjure 10 mágicas",
+        "finish10": "Termine com 10 de vida ou mais",
+        "finish15": "Termine com 15 de vida ou mais",
+        "flawless": "Vença sem perder nenhum ponto de vida"
+      }
+    },
+    "spoils": {
+      "title": "Espólios",
+      "body": "Escolha 1 carta do deck inimigo para levar para a sua coleção.",
+      "take": "Levar",
+      "taken": "Adicionada à sua coleção: {{name}}.",
+      "error": "Não foi possível pegar essa carta.",
+      "completed": "Edição {{set}} completa! Recompensa paga.",
+      "pending": "Você tem uma oferta de espólios esperando."
     }
   }
 }

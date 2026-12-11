@@ -89,8 +89,8 @@ Uma carta é elegível se, em `scryfall-printings.json` / `draft-pools.json` da 
 2. **Cartas e boosters:** catálogo/elegíveis (+ relatório), boosters (normal, god pack, Wildcard), kit inicial, inventário, abertura simples.
 3. **Coleção e decks (feita):** tela da Coleção, editor de deck (Limitado), sideboard, sugerir terrenos.
 4. **Loja e economia:** gold, loja, loja do dia, Wildcards, reciclagem, edição completa.
-5. **Partida rápida:** dificuldade + multiplicador, inimigo selado, integração com o motor, fim de partida, abandono, histórico.
-6. **Objetivos e espólios.**
+5. **Partida rápida (feita):** dificuldade + multiplicador, inimigo selado, integração com o motor, fim de partida, abandono, histórico.
+6. **Objetivos e espólios (feita).**
 7. **Campeonatos** (diários e semanal).
 8. **Missões, estatísticas, treino**, Expandido e demais formatos, polimento.
 

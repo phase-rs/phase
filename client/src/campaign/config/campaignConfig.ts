@@ -6,7 +6,7 @@ import type { SelectableAiDifficulty } from "../../constants/ai";
  */
 
 /** Current save-file schema. Bump together with a new entry in `core/migrations.ts`. */
-export const SAVE_SCHEMA_VERSION = 6;
+export const SAVE_SCHEMA_VERSION = 7;
 
 /** Marker written into exported files so imports can reject unrelated JSON. */
 export const EXPORT_FORMAT = "phase-campaign-save";
@@ -185,3 +185,57 @@ export const QUICK_MATCH = {
   /** Difficulty preselected before the player ever chose one. */
   defaultDifficulty: "Medium",
 } as const;
+
+// --- Phase 6: match objectives and spoils (reference spec, section 12) ---
+
+/** Life total every player starts a Limited game with (CR 103.4). */
+export const LIMITED_STARTING_LIFE = 20;
+
+/** Difficulty of an objective; unrelated to the AI difficulty. */
+export type ObjectiveLevel = "easy" | "medium" | "hard";
+
+/** What an objective counts; its target comes from the table below. */
+export type ObjectiveKind = "winBeforeTurn" | "bigSpells" | "spells" | "finishLife" | "noLifeLost";
+
+/** Objectives that share a family are never drawn together in one match. */
+export type ObjectiveFamily = "turns" | "big" | "many" | "life" | "flawless";
+
+export interface ObjectiveDefinition {
+  family: ObjectiveFamily;
+  level: ObjectiveLevel;
+  kind: ObjectiveKind;
+  /** The number to reach (`noLifeLost` has none). */
+  target: number;
+}
+
+export const OBJECTIVES = {
+  fast10: { family: "turns", level: "easy", kind: "winBeforeTurn", target: 10 },
+  fast8: { family: "turns", level: "medium", kind: "winBeforeTurn", target: 8 },
+  fast6: { family: "turns", level: "hard", kind: "winBeforeTurn", target: 6 },
+  big1: { family: "big", level: "easy", kind: "bigSpells", target: 1 },
+  big3: { family: "big", level: "medium", kind: "bigSpells", target: 3 },
+  big5: { family: "big", level: "hard", kind: "bigSpells", target: 5 },
+  cast6: { family: "many", level: "easy", kind: "spells", target: 6 },
+  cast10: { family: "many", level: "medium", kind: "spells", target: 10 },
+  finish10: { family: "life", level: "easy", kind: "finishLife", target: 10 },
+  finish15: { family: "life", level: "medium", kind: "finishLife", target: 15 },
+  flawless: { family: "flawless", level: "hard", kind: "noLifeLost", target: 0 },
+} as const satisfies Record<string, ObjectiveDefinition>;
+
+export type ObjectiveId = keyof typeof OBJECTIVES;
+
+/** Objectives per match: the first is drawn from these levels, the second from the next row. */
+export const OBJECTIVE_DRAW_LEVELS: readonly (readonly ObjectiveLevel[])[] = [
+  ["easy", "medium"],
+  ["medium", "hard"],
+];
+
+/** Prize per level: gold (before the difficulty multiplier) or one Wildcard. */
+export const OBJECTIVE_REWARDS = {
+  easy: { gold: 60 },
+  medium: { gold: 120 },
+  hard: { wildcard: { common: 70, uncommon: 30 } },
+} as const;
+
+/** Spoils: cards of the beaten enemy deck offered to the winner, rarest first. */
+export const SPOILS = { offered: 3 } as const;

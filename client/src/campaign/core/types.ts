@@ -1,4 +1,5 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
+import type { ObjectiveId } from "../config/campaignConfig";
 import type { CampaignDeck } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import type { Rarity } from "./limitedPool";
@@ -42,6 +43,22 @@ export interface CampaignSave {
   activeMatch: ActiveMatch | null;
   /** Settled matches, newest first, at most `QUICK_MATCH.historyLimit`. */
   history: MatchRecord[];
+  /** Spoil offers won and not yet chosen; each stays until the player picks a card. */
+  pendingSpoils: PendingSpoil[];
+}
+
+/** Cards of a beaten enemy deck the winner may take one of (reference spec, section 12). */
+export interface PendingSpoil {
+  /** Game id of the match that earned it. */
+  matchId: string;
+  options: SpoilCard[];
+}
+
+export interface SpoilCard {
+  /** Printing key (`SET:number`, never foil). */
+  key: string;
+  name: string;
+  rarity: Rarity;
 }
 
 export interface QuickState {
@@ -51,6 +68,8 @@ export interface QuickState {
   enemiesDrawn: number;
   /** Local day (`YYYY-MM-DD`) of the last first-win-of-the-day bonus; empty before the first. */
   lastFirstWinDay: string;
+  /** Matches started so far; part of the objectives seed, so each match draws new ones. */
+  matchesStarted: number;
 }
 
 export type MatchResult = "win" | "loss";
@@ -64,9 +83,11 @@ export interface ActiveMatch {
   /** Snapshot, so the history still reads right if the deck is renamed or deleted. */
   deckName: string;
   enemy: EnemyDeck;
+  /** The two objectives drawn for this match (Phase 6). */
+  objectives: ObjectiveId[];
 }
 
-/** Numbers read from the game's events (used by objectives in Phase 6). */
+/** Numbers read from the game's events (what objectives are judged on). */
 export interface MatchStats {
   turns: number;
   spellsCast: number;
@@ -81,9 +102,21 @@ export interface GoldBreakdown {
   base: number;
   /** First win of the local day bonus; 0 when not earned. */
   firstWin: number;
+  /** Gold of the objectives met, before the multiplier. */
+  objectives: number;
   multiplier: number;
-  /** `round((base + firstWin) * multiplier)`. */
+  /** `round((base + firstWin + objectives) * multiplier)`. */
   total: number;
+}
+
+/** What one objective paid. */
+export type ObjectiveReward = { gold: number } | { wildcard: WildcardRarity };
+
+export interface ObjectiveOutcome {
+  id: ObjectiveId;
+  met: boolean;
+  /** `null` when the objective was not met. */
+  reward: ObjectiveReward | null;
 }
 
 export interface MatchRecord {
@@ -102,6 +135,10 @@ export interface MatchRecord {
   tournament: boolean;
   gold: GoldBreakdown;
   stats: MatchStats | null;
+  /** How each objective ended; empty for a match played before Phase 6. */
+  objectives: ObjectiveOutcome[];
+  /** Whether a spoil offer was earned (it is in `pendingSpoils` until chosen). */
+  spoilsOffered: boolean;
 }
 
 export type WildcardRarity = "common" | "uncommon" | "rare" | "mythic";

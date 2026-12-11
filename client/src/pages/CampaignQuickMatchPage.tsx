@@ -9,6 +9,8 @@ import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import { AI_DIFFICULTIES, type SelectableAiDifficulty } from "../constants/ai";
 import { saveActiveGame, useGameStore } from "../stores/gameStore";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
+import { CampaignObjectivesResult } from "../campaign/CampaignObjectivesList";
+import { CampaignSpoilsPanel } from "../campaign/CampaignSpoilsPanel";
 import { CampaignStatusBar } from "../campaign/CampaignStatusBar";
 import { buildCatalog } from "../campaign/core/collection";
 import { deckIssues } from "../campaign/core/deck";
@@ -40,6 +42,7 @@ export function CampaignQuickMatchPage() {
   const [enemyFailed, setEnemyFailed] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState(false);
+  const [spoilNotice, setSpoilNotice] = useState<{ name: string; completed: readonly string[] } | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -124,6 +127,7 @@ export function CampaignQuickMatchPage() {
     navigate(`/campaign/${id}/quick?result=${inProgress.id}`);
   }
 
+  const pendingSpoil = save?.pendingSpoils[0] ?? null;
   const record = resultId ? save?.history.find((r) => r.id === resultId) : undefined;
   const colorsText = (colors: readonly string[]) => colors.map((c) => t(`quick.colors.${c as "W"}`)).join(t("quick.colorJoin"));
   const bonus = (d: SelectableAiDifficulty) => Math.round((difficultyMultiplier(d) - 1) * 100);
@@ -159,8 +163,15 @@ export function CampaignQuickMatchPage() {
                         <li>{t("quick.result.base", { gold: record.gold.base })}</li>
                         {record.gold.firstWin > 0 && <li>{t("quick.result.firstWin", { gold: record.gold.firstWin })}</li>}
                         <li>{t("quick.result.multiplier", { value: record.gold.multiplier.toFixed(2) })}</li>
+                        {record.gold.objectives > 0 && <li>{t("quick.result.objectives", { gold: record.gold.objectives })}</li>}
                         <li className="font-semibold text-amber-300">{t("quick.result.total", { gold: record.gold.total })}</li>
                       </ul>
+                      {record.objectives.flatMap((o) =>
+                        o.reward && "wildcard" in o.reward ? [t("quick.result.wildcard", { rarity: t(`rarity.${o.reward.wildcard}`) })] : [],
+                      ).map((line) => (
+                        <p key={line} className="text-sm text-amber-300">{line}</p>
+                      ))}
+                      <CampaignObjectivesResult outcomes={record.objectives} />
                       <p className="text-xs text-white/50">
                         {t("quick.result.against", { colors: colorsText(record.enemyColors), set: record.enemySet, difficulty: tMenu(`aiDifficulty.levels.${record.difficulty}`) })}
                       </p>
@@ -176,6 +187,26 @@ export function CampaignQuickMatchPage() {
                   ) : (
                     <p className="text-sm text-white/60">{t("quick.result.notFound")}</p>
                   )}
+                </MenuPanel>
+              )}
+
+              {spoilNotice && (
+                <MenuPanel>
+                  <p className="text-sm text-emerald-300">{t("quick.spoils.taken", { name: spoilNotice.name })}</p>
+                  {spoilNotice.completed.map((set) => (
+                    <p key={set} className="mt-1 text-sm text-amber-300">{t("quick.spoils.completed", { set })}</p>
+                  ))}
+                </MenuPanel>
+              )}
+
+              {pendingSpoil && (
+                <MenuPanel>
+                  <CampaignSpoilsPanel
+                    key={pendingSpoil.matchId}
+                    saveId={id}
+                    offer={pendingSpoil}
+                    onTaken={(name, completed) => setSpoilNotice({ name, completed })}
+                  />
                 </MenuPanel>
               )}
 

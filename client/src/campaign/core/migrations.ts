@@ -36,6 +36,24 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
     activeMatch: null,
     history: [],
   }),
+  // v6 -> v7: objectives, spoils and the match counter (Phase 6). Older matches get no
+  // objectives, so an unfinished one is settled without them.
+  6: (save) => {
+    const quick = (save.quick ?? {}) as Record<string, unknown>;
+    const history = Array.isArray(save.history) ? save.history : [];
+    const activeMatch = save.activeMatch as Record<string, unknown> | null | undefined;
+    return {
+      ...save,
+      quick: { ...quick, matchesStarted: history.length },
+      pendingSpoils: [],
+      activeMatch: activeMatch ? { ...activeMatch, objectives: [] } : (activeMatch ?? null),
+      history: history.map((record) => {
+        const entry = record as Record<string, unknown>;
+        const gold = (entry.gold ?? {}) as Record<string, unknown>;
+        return { ...entry, gold: { ...gold, objectives: 0 }, objectives: [], spoilsOffered: false };
+      }),
+    };
+  },
 };
 
 /**
