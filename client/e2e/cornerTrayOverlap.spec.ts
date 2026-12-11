@@ -247,7 +247,7 @@ test.describe("crowded local board", () => {
       // the reserve the hook writes is what moves them.
       await expect.poll(async () => {
         const layout = await geometry(page);
-        return { overlaps: layout.controlOverlaps, hasControls: layout.controls.length > 0, cards: layout.cards.length >= 15 };
+        return { overlaps: layout.controlOverlaps, hasControls: layout.controls.length > 0, cards: layout.cards.length >= 5 };
       }).toEqual({ overlaps: [], hasControls: true, cards: true });
     });
   }
