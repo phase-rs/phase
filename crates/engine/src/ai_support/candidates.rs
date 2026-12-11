@@ -10,8 +10,8 @@ use crate::game::keywords;
 use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::types::ability::{
-    ChoiceType, CounterCostSelection, ObjectSelectionCardinality, TapCreaturesSelectionMode,
-    TargetRef,
+    ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
+    SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -1458,16 +1458,24 @@ pub fn candidate_actions_broad_with_probe(
             keep_count,
             up_to,
             selectable_cards,
+            constraint,
             ..
         } => {
             // Use pre-filtered selectable_cards for combination generation
             let max_keep = (*keep_count).min(selectable_cards.len());
-            if *up_to {
+            let sizes = if *up_to {
                 // Generate combinations for all valid sizes 0..=max_keep
-                bounded_select_card_candidates(*player, selectable_cards, 0..=max_keep)
+                (0..=max_keep).collect::<Vec<_>>()
             } else {
-                bounded_select_card_candidates(*player, selectable_cards, [max_keep])
-            }
+                vec![max_keep]
+            };
+            constrained_select_card_candidates(
+                state,
+                *player,
+                selectable_cards,
+                sizes,
+                constraint.as_ref(),
+            )
         }
         // CR 401.2 + CR 401.4 + CR 608.2c: the submission is a full
         // arrangement of the fixed remainder pile — leading `top_count`
@@ -1710,85 +1718,30 @@ pub fn candidate_actions_broad_with_probe(
             constraint,
             ..
         } => {
-            let legal = |combo: &[ObjectId]| {
-                crate::game::effects::choose_from_zone::selection_satisfies_constraint(
-                    state,
-                    combo,
-                    constraint.as_ref(),
-                )
-            };
             let sizes = if *up_to {
                 (0..=*count).collect()
             } else {
                 vec![*count]
             };
-            let mut selections = bounded_combinations_for_sizes(
-                cards,
-                sizes,
-                SELECTION_POOL_CAP,
-                SELECTION_CANDIDATE_CAP,
-            );
-            selections.retain(|combo| legal(combo));
-            if let Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
-                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
-                ..
-            }) = constraint
+            if let Some(
+                constraint @ ChooseFromZoneConstraint::SharesQualities {
+                    relation: SharedQualityRelation::DoesNotShare,
+                    ..
+                },
+            ) = constraint
             {
-                // Keep every legal sampled selection. Use spare slots first for
-                // singletons whose cards appear in no selection, then for the
-                // greedy full-pool set, then for any remaining legal singletons.
-                if *up_to && *count > 0 {
-                    for &card in cards.iter() {
-                        if selections.len() >= SELECTION_CANDIDATE_CAP {
-                            break;
-                        }
-                        if !selections.iter().flatten().any(|&id| id == card)
-                            && legal(std::slice::from_ref(&card))
-                        {
-                            selections.push(vec![card]);
-                        }
-                    }
-                }
-                if selections.len() < SELECTION_CANDIDATE_CAP {
-                    let mut maximal = Vec::new();
-                    for &card in cards.iter() {
-                        if maximal.len() == *count {
-                            break;
-                        }
-                        maximal.push(card);
-                        if !legal(&maximal) {
-                            maximal.pop();
-                        }
-                    }
-                    if maximal.len() >= 2
-                        && (*up_to || maximal.len() == *count)
-                        && !selections.contains(&maximal)
-                    {
-                        selections.push(maximal);
-                    }
-                }
-                if *up_to && *count > 0 {
-                    for &card in cards.iter() {
-                        if selections.len() >= SELECTION_CANDIDATE_CAP {
-                            break;
-                        }
-                        let singleton = vec![card];
-                        if !selections.contains(&singleton) && legal(&singleton) {
-                            selections.push(singleton);
-                        }
-                    }
-                }
+                distinct_quality_select_card_candidates(
+                    state, *player, cards, sizes, *count, *up_to, constraint,
+                )
+            } else {
+                constrained_select_card_candidates(
+                    state,
+                    *player,
+                    cards,
+                    sizes,
+                    constraint.as_ref(),
+                )
             }
-            selections
-                .into_iter()
-                .map(|combo| {
-                    candidate(
-                        GameAction::SelectCards { cards: combo },
-                        TacticalClass::Selection,
-                        Some(*player),
-                    )
-                })
-                .collect()
         }
         // CR 701.4a: behold picks exactly one beholdable object. Each candidate is
         // a single-object `SelectCards`. The choice is rational-neutral for the
@@ -5987,6 +5940,149 @@ fn bounded_select_card_candidates(
         .collect()
 }
 
+/// CR 608.2d: bounded selections of a resolution-time chosen set, keeping only
+/// those that satisfy its whole-set constraint (the same authority the handler
+/// applies). An unconstrained choice offers the unfiltered bounded enumeration.
+///
+/// The candidate cap counts legal selections only. Each requested size is
+/// enumerated lazily over the capped pool and filtered through the constraint;
+/// a first pass takes an equal share of the cap (at least one) from every size,
+/// so each size with a legal selection is offered one whenever the sizes fit in
+/// the cap, and a second pass fills what is left of the cap, smallest size
+/// first. Every combination is built and checked at most once, so the
+/// constraint checks are bounded by the capped pool's subset count,
+/// 2^`SELECTION_POOL_CAP`, plus one per size above the pool cap (which offers
+/// only its leading cards, as the unconstrained enumeration does).
+fn constrained_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+    constraint: Option<&ChooseFromZoneConstraint>,
+) -> Vec<CandidateAction> {
+    let Some(constraint) = constraint else {
+        return bounded_select_card_candidates(player, cards, sizes);
+    };
+    let is_legal = |selection: &Vec<ObjectId>| {
+        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
+            state,
+            selection,
+            Some(constraint),
+        )
+    };
+    let mut legal_by_size: Vec<_> = sizes
+        .into_iter()
+        .filter(|&size| size <= cards.len())
+        .map(|size| {
+            let pool_len = if size > SELECTION_POOL_CAP {
+                size
+            } else {
+                cards.len().min(SELECTION_POOL_CAP)
+            };
+            LazyCombinations::new(&cards[..pool_len], size).filter(&is_legal)
+        })
+        .collect();
+    let share = (SELECTION_CANDIDATE_CAP / legal_by_size.len().max(1)).max(1);
+    let mut seen = HashSet::new();
+    let mut selections = Vec::new();
+    for per_size_limit in [share, SELECTION_CANDIDATE_CAP] {
+        for legal in &mut legal_by_size {
+            let room = per_size_limit.min(SELECTION_CANDIDATE_CAP - selections.len());
+            selections.extend(
+                legal
+                    .by_ref()
+                    .filter(|selection| seen.insert(selection.clone()))
+                    .take(room),
+            );
+        }
+    }
+    selections
+        .into_iter()
+        .map(|cards| {
+            candidate(
+                GameAction::SelectCards { cards },
+                TacticalClass::Selection,
+                Some(player),
+            )
+        })
+        .collect()
+}
+
+/// CR 201.2b + CR 608.2d: bounded selections of a "different names" chosen set.
+/// The legal sampled selections keep priority and are never truncated. Spare
+/// capacity goes first to a singleton for every legal card no selection offers
+/// yet, then to the greedy full-pool set (which can reach past the sampled
+/// pool), then to the remaining legal singletons.
+fn distinct_quality_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    sizes: Vec<usize>,
+    count: usize,
+    up_to: bool,
+    constraint: &ChooseFromZoneConstraint,
+) -> Vec<CandidateAction> {
+    let legal = |combo: &[ObjectId]| {
+        crate::game::effects::choose_from_zone::selection_satisfies_constraint(
+            state,
+            combo,
+            Some(constraint),
+        )
+    };
+    let mut selections =
+        bounded_combinations_for_sizes(cards, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP);
+    selections.retain(|combo| legal(combo));
+    if up_to && count > 0 {
+        for &card in cards {
+            if selections.len() >= SELECTION_CANDIDATE_CAP {
+                break;
+            }
+            if !selections.iter().flatten().any(|&id| id == card)
+                && legal(std::slice::from_ref(&card))
+            {
+                selections.push(vec![card]);
+            }
+        }
+    }
+    if selections.len() < SELECTION_CANDIDATE_CAP {
+        let mut maximal = Vec::new();
+        for &card in cards {
+            if maximal.len() == count {
+                break;
+            }
+            maximal.push(card);
+            if !legal(&maximal) {
+                maximal.pop();
+            }
+        }
+        if maximal.len() >= 2 && (up_to || maximal.len() == count) && !selections.contains(&maximal)
+        {
+            selections.push(maximal);
+        }
+    }
+    if up_to && count > 0 {
+        for &card in cards {
+            if selections.len() >= SELECTION_CANDIDATE_CAP {
+                break;
+            }
+            let singleton = vec![card];
+            if !selections.contains(&singleton) && legal(&singleton) {
+                selections.push(singleton);
+            }
+        }
+    }
+    selections
+        .into_iter()
+        .map(|cards| {
+            candidate(
+                GameAction::SelectCards { cards },
+                TacticalClass::Selection,
+                Some(player),
+            )
+        })
+        .collect()
+}
+
 /// CR 401.4 + CR 608.2d + CR 702.60a: The bottom-order response is a full
 /// permutation of the revealed pile. The owner of those cards may arrange them
 /// in any order (CR 401.4). `bounded_select_card_permutations` yields bounded
@@ -6737,6 +6833,50 @@ fn generate_bounded_combinations(
     generate_bounded_combinations(&items[1..], k, prefix, output_cap, seen, output);
 }
 
+/// The `k`-element combinations of `items` in lexicographic index order, built
+/// one at a time so a caller that stops early never builds the rest.
+struct LazyCombinations<'a> {
+    items: &'a [ObjectId],
+    /// Indices of the next combination; `None` once every one has been yielded.
+    indices: Option<Vec<usize>>,
+}
+
+impl<'a> LazyCombinations<'a> {
+    fn new(items: &'a [ObjectId], k: usize) -> Self {
+        Self {
+            items,
+            indices: (k <= items.len()).then(|| (0..k).collect()),
+        }
+    }
+}
+
+impl Iterator for LazyCombinations<'_> {
+    type Item = Vec<ObjectId>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let indices = self.indices.as_mut()?;
+        let combination = indices.iter().map(|&index| self.items[index]).collect();
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_selection_combinations(1);
+        // Advance the rightmost index with room left, and set every index after
+        // it to follow consecutively; none with room means this was the last.
+        let slack = self.items.len() - indices.len();
+        match (0..indices.len())
+            .rev()
+            .find(|&position| indices[position] < slack + position)
+        {
+            Some(position) => {
+                let first = indices[position] + 1;
+                for (offset, index) in indices[position..].iter_mut().enumerate() {
+                    *index = first + offset;
+                }
+            }
+            None => self.indices = None,
+        }
+        Some(combination)
+    }
+}
+
 fn bounded_combinations_for_sizes(
     items: &[crate::types::identifiers::ObjectId],
     sizes: impl IntoIterator<Item = usize>,
@@ -7458,6 +7598,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, library_card, main_phase_state, resolve_dig, BudgetPile, P0,
+    };
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, BasicLandType,
@@ -9480,6 +9623,167 @@ mod tests {
 
         let actions = candidate_actions_broad(&state);
         assert_eq!(actions.len(), SELECTION_CANDIDATE_CAP);
+    }
+
+    /// CR 608.2d + CR 202.3: a dig keep under a total mana value budget offers
+    /// the AI only sets within the budget; without a budget the offered list
+    /// is the unfiltered bounded enumeration it always was.
+    #[test]
+    fn budgeted_dig_choice_candidates_are_within_the_budget() {
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions_broad(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { mut cards } => {
+                        cards.sort();
+                        Some(cards)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let set = |mut cards: Vec<ObjectId>| {
+            cards.sort();
+            cards
+        };
+
+        let BudgetPile {
+            mut state,
+            source,
+            mv1,
+            mv3,
+            mv2,
+            mv5,
+            ..
+        } = BudgetPile::new();
+        resolve_dig(&mut state, source, budget_dig(Some(budget_le_4())));
+        let budgeted = selections(&state);
+        assert!(budgeted.iter().all(|cards| {
+            cards
+                .iter()
+                .map(|id| state.objects[id].effective_mana_value())
+                .sum::<u32>()
+                <= 4
+        }));
+        assert!(budgeted.contains(&vec![]));
+        assert!(budgeted.contains(&set(vec![mv1, mv3])));
+        assert!(!budgeted.contains(&vec![mv5]));
+        assert!(!budgeted.contains(&set(vec![mv3, mv2])));
+
+        let BudgetPile {
+            mut state,
+            source,
+            mv5,
+            ..
+        } = BudgetPile::new();
+        resolve_dig(&mut state, source, budget_dig(None));
+        assert!(selections(&state).contains(&vec![mv5]));
+        let WaitingFor::DigChoice {
+            selectable_cards, ..
+        } = &state.waiting_for
+        else {
+            panic!("expected the unbudgeted DigChoice");
+        };
+        let actions = |candidates: Vec<CandidateAction>| {
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            actions(candidate_actions_broad(&state)),
+            actions(bounded_select_card_candidates(P0, selectable_cards, 0..=5)),
+            "an unbudgeted keep offers the unfiltered bounded enumeration"
+        );
+    }
+
+    /// A keep of any number of the looked-at cards with total mana value 4 or
+    /// less, looking at the whole library: one artifact card per entry of
+    /// `mana_values`, top first. Returns the state at the `DigChoice` and the
+    /// cards in library order.
+    fn budgeted_keep_prompt(mana_values: &[u32]) -> (GameState, Vec<ObjectId>) {
+        let (mut state, source) = main_phase_state();
+        let cards: Vec<_> = mana_values
+            .iter()
+            .map(|&mana_value| {
+                library_card(
+                    &mut state,
+                    ManaCost::generic(mana_value),
+                    CoreType::Artifact,
+                )
+            })
+            .collect();
+        let mut dig = budget_dig(Some(budget_le_4()));
+        let Effect::Dig { count, .. } = &mut dig else {
+            panic!("budget_dig builds a Dig");
+        };
+        *count = QuantityExpr::Fixed {
+            value: i32::try_from(cards.len()).expect("a small library"),
+        };
+        resolve_dig(&mut state, source, dig);
+        (state, cards)
+    }
+
+    /// The `SelectCards` candidates offered at `state`, each sorted.
+    fn offered_selections(state: &GameState) -> Vec<Vec<ObjectId>> {
+        candidate_actions_broad(state)
+            .into_iter()
+            .filter_map(|candidate| {
+                if let GameAction::SelectCards { mut cards } = candidate.action {
+                    cards.sort();
+                    Some(cards)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// CR 608.2d: every keep size that has a legal set is offered one, however
+    /// many smaller legal sets there are. Seven mana value 0 cards fit the
+    /// budget together, and their 64 subsets of three or fewer cards would
+    /// fill the cap on their own.
+    #[test]
+    fn budgeted_dig_choice_offers_every_legal_keep_size() {
+        let (state, cards) = budgeted_keep_prompt(&[0; 7]);
+        let offered = offered_selections(&state);
+        assert_eq!(offered.len(), SELECTION_CANDIDATE_CAP);
+        for size in 0..=cards.len() {
+            assert!(
+                offered.iter().any(|selection| selection.len() == size),
+                "a keep of {size} cards is offered"
+            );
+        }
+        assert!(offered.contains(&vec![]), "keeping nothing is offered");
+        assert!(offered.contains(&cards), "keeping all seven is offered");
+    }
+
+    /// CR 608.2d: the candidate cap counts legal sets only. Six mana value 5
+    /// cards on top are each over the budget, so the combinations enumerated
+    /// first are refused; the cap still fills with all 64 subsets of the six
+    /// mana value 0 cards beneath them, including the six-card keep, which is
+    /// the last six-card combination of the pool.
+    #[test]
+    fn budgeted_dig_choice_cap_counts_only_legal_sets() {
+        let (state, cards) = budgeted_keep_prompt(&[5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0]);
+        let free = &cards[6..];
+        let offered = offered_selections(&state);
+        assert_eq!(offered.len(), SELECTION_CANDIDATE_CAP);
+        assert!(
+            offered
+                .iter()
+                .all(|selection| selection.iter().all(|id| free.contains(id))),
+            "no set holding an over-budget card is offered"
+        );
+        assert!(offered.contains(&vec![]), "keeping nothing is offered");
+        assert!(
+            offered.contains(&free[..2].to_vec()),
+            "a free pair is offered"
+        );
+        assert!(
+            offered.contains(&free.to_vec()),
+            "all six free cards are offered"
+        );
     }
 
     #[test]

@@ -1333,6 +1333,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
+            constraint: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
