@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -66,6 +66,23 @@ function cornerButtonClass(
   className = "",
 ): string {
   return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
+}
+
+function revealSecondaryAction({ currentTarget: lane, target }: FocusEvent<HTMLDivElement>) {
+  if (lane.childElementCount < 3 || !(target instanceof HTMLButtonElement)
+    || target.parentElement !== lane) return;
+
+  // Native focus can leave a partially visible control clipped. Scroll only
+  // this lane; for a fitting button, preserve the hit area under the pointer.
+  const viewport = lane.getBoundingClientRect();
+  const button = target.getBoundingClientRect();
+  const delta = button.width > viewport.width || button.left < viewport.left
+    ? button.left - viewport.left
+    : Math.max(0, button.right - viewport.right);
+  if (delta !== 0) {
+    // The action rail can be scaled by Flex Layout; scrollLeft uses layout px.
+    lane.scrollLeft += delta * (parseFloat(getComputedStyle(lane).width) / viewport.width);
+  }
 }
 
 // A pointer click on Confirm Attackers this soon after Attack with All is the
@@ -537,7 +554,7 @@ export function ActionButton() {
 
         {showPriorityPanel && (
           <>
-            <div className="corner-action-secondary">
+            <div className="corner-action-secondary" onFocus={revealSecondaryAction}>
               {turnControl}
               {showStackPanel && !isResolvingStack && (
                 <button

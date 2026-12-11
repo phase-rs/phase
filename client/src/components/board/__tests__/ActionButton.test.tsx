@@ -531,6 +531,31 @@ describe("ActionButton", () => {
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
   });
 
+  it("ignores a repeat click on Confirm Attackers by its click count alone, however long after Attack with All", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    const now = vi.spyOn(performance, "now");
+    try {
+      now.mockReturnValue(40_000);
+      render(<ActionButton />);
+      fireEvent.click(screen.getByRole("button", { name: "Attack with All" }), { detail: 1 });
+      // Well past the tap window: only the click count marks this as a repeat.
+      now.mockReturnValue(45_000);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 2 });
+      expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 1 });
+      expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("ignores a pointer click on Confirm Attackers within a moment of Attack with All even without a click count", () => {
     const wf = attackerPrompt();
     useGameStore.setState({

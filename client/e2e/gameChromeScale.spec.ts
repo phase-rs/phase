@@ -1763,59 +1763,73 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
-for (const { width, height, touch } of [
-  { width: 1920, height: 1080, touch: false },
-  { width: 1180, height: 820, touch: true },
-]) {
-  test.describe(`${width}x${height} ${touch ? "touch" : "desktop"}`, () => {
+for (const { width, height, touch, logPanelLastChoice, panelSize } of [
+  { width: 1920, height: 1080, touch: false, logPanelLastChoice: "closed", panelSize: [270, 88.5] },
+  { width: 1180, height: 820, touch: true, logPanelLastChoice: "closed", panelSize: [270, 62] },
+  { width: 1180, height: 820, touch: true, logPanelLastChoice: "open", panelSize: [200, 54] },
+] as const) {
+  test.describe(`${width}x${height} ${touch ? "touch" : "desktop"}, log ${logPanelLastChoice}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
-    for (const count of [1, 2] as const) {
-      test(`each of ${count + 2} secondary actions on a live stack is reachable and the panel keeps its size`, async ({ page }) => {
-        await loadBoard(page, { layout: "split", scene: "stack-creature", licidCount: count });
-        await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+    for (const count of [1, 2, 3, 4] as const) {
+      test(`each of ${count} secondary actions is reachable and the panel keeps its size`, async ({ page }) => {
+        const licidCount = count === 4 ? 2 : count === 3 ? 1 : undefined;
+        const scene = count === 1 ? "tapped" : "stack-creature";
+        await loadBoard(page, { layout: "split", scene, licidCount, logPanelLastChoice });
+        await expect(page.locator("[data-stack-entry]")).toHaveCount(count === 1 ? 0 : 1);
         const panel = page.locator("[data-action-button-panel]");
         const lane = panel.locator(".corner-action-secondary");
-        await expect(lane.getByRole("button")).toHaveCount(count + 2);
-        await expect(lane.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(count);
+        const buttons = lane.getByRole("button");
+        await expect(buttons).toHaveCount(count);
+        await expect(lane.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(licidCount ?? 0);
         const sizeBefore = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
-        // A mouse wheel over the lane scrolls the last button into view.
-        if (!touch) {
-          const lastBox = await lane.getByRole("button").last().boundingBox();
-          const laneBox = await lane.boundingBox();
-          await page.mouse.move(laneBox!.x + 4, laneBox!.y + 4);
+        expect(sizeBefore).toEqual(panelSize);
+        if (count < 3) {
+          const laneBox = (await lane.boundingBox())!;
+          expect(laneBox.height).toBe(touch ? 44 : count === 1 ? 28 : 32);
+        } else if (!touch) {
+          // A horizontal mouse wheel over the lane exposes the last button.
+          const last = buttons.last();
+          const laneBox = (await lane.boundingBox())!;
+          await page.mouse.move(laneBox.x + 4, laneBox.y + 4);
           await page.mouse.wheel(400, 0);
           await expect.poll(async () => {
-            const box = await lane.getByRole("button").last().boundingBox();
-            return box !== null && box.x + box.width <= laneBox!.x + laneBox!.width + 0.5;
-          }, { message: `the last button (was at x=${lastBox?.x}) scrolls into the lane` }).toBe(true);
+            const box = (await last.boundingBox())!;
+            return box.x >= laneBox.x - 0.5 && box.x + box.width <= laneBox.x + laneBox.width + 0.5;
+          }, { message: "the wheel reveals the last secondary action" }).toBe(true);
         }
-        // The lane holds two buttons in view and scrolls for the rest; focus (Tab) brings a button into view.
-        const buttons = lane.getByRole("button");
-        const reached: Array<{ label: string; fullyVisible: boolean; centerHit: boolean; targetFits: boolean }> = [];
-        for (let index = 0; index < count + 2; index += 1) {
-          await buttons.nth(index).focus();
-          reached.push(...(await lane.evaluate((lane, [focusIndex, touch]) => {
-            const panelBounds = lane.closest("[data-action-button-panel]")!.getBoundingClientRect();
-            const laneBounds = lane.getBoundingClientRect();
-            const button = lane.querySelectorAll("button")[focusIndex as number];
+        // Visit in both directions: the next button can already be partly shown.
+        const order = Array.from({ length: count }, (_, index) => index);
+        if (count >= 3) order.push(count - 2, 1, 0);
+        for (const index of order) {
+          const button = buttons.nth(index);
+          await button.focus();
+          await expect(button).toBeFocused();
+          const { label, ...reach } = await button.evaluate((button, touch) => {
+            const lane = button.parentElement!.getBoundingClientRect();
+            const panel = button.closest("[data-action-button-panel]")!.getBoundingClientRect();
             const { left, top, right, bottom, width, height } = button.getBoundingClientRect();
-            return [{
-              label: button.innerText,
-              fullyVisible: left >= Math.max(0, panelBounds.left, laneBounds.left) - 0.5
-                && top >= Math.max(0, panelBounds.top, laneBounds.top) - 0.5
-                && right <= Math.min(innerWidth, panelBounds.right, laneBounds.right) + 0.5
-                && bottom <= Math.min(innerHeight, panelBounds.bottom, laneBounds.bottom) + 0.5,
-              centerHit: button.contains(document.elementFromPoint(left + width / 2, top + height / 2)),
-              targetFits: !touch || (width >= 44 && height >= 44),
-            }];
-          }, [index, touch] as const)));
-        }
-        for (const { label, ...control } of reached) {
-          expect.soft(control, label).toEqual({ fullyVisible: true, centerHit: true, targetFits: true });
+            const laneLeft = Math.max(0, panel.left, lane.left);
+            const laneRight = Math.min(innerWidth, panel.right, lane.right);
+            const visibleLeft = Math.max(left, laneLeft);
+            const visibleRight = Math.min(right, laneRight);
+            const visibleWidth = visibleRight - visibleLeft;
+            const fitsLane = width <= laneRight - laneLeft + 0.5;
+            return {
+              label: button.textContent,
+              inView: top >= Math.max(0, panel.top, lane.top) - 0.5
+                && bottom <= Math.min(innerHeight, panel.bottom, lane.bottom) + 0.5
+                && (fitsLane ? left >= laneLeft - 0.5 && right <= laneRight + 0.5
+                  // A wider button must fill the lane from its start, not its middle.
+                  : Math.abs(left - laneLeft) <= 0.5 && visibleWidth >= laneRight - laneLeft - 0.5),
+              centerHit: visibleWidth > 0
+                && button.contains(document.elementFromPoint((visibleLeft + visibleRight) / 2, top + height / 2)),
+              targetFits: !touch || (visibleWidth >= 44 && height >= 44),
+            };
+          }, touch);
+          expect.soft(reach, label ?? undefined).toEqual({ inView: true, centerHit: true, targetFits: true });
         }
         const sizeAfter = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
         expect(sizeAfter).toEqual(sizeBefore);
-        expect(sizeBefore).toEqual(touch ? [270, 62] : [270, 88.5]);
       });
     }
   });

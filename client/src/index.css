@@ -149,8 +149,9 @@
     touch-action: pan-x;
 
     > .corner-action-secondary-button {
-      flex-basis: max(68px, (100% - var(--corner-gap)) / 2);
-      flex-shrink: 0;
+      flex: 0 0 auto;
+      min-width: max(68px, (100% - var(--corner-gap)) / 2);
+      white-space: nowrap;
     }
   }
 }
