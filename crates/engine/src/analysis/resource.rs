@@ -1743,9 +1743,9 @@ impl PeriodicDelta {
             )
         });
         // Each non-life axis crosses where `first_rate_crossing` says, over its own headroom.
-        // CR 701.17a + CR 121.1 + CR 704.5b: milling an empty library loses nothing, so the
-        // library crosses only on a draw; each repetition mills first, so the draw that finds it
-        // empty comes in the repetition the whole per-repetition draw exhausts it.
+        // CR 701.17b + CR 704.5b: a mill takes only the cards the library holds and never loses,
+        // so the library crosses on the first draw attempted from an already empty library; a
+        // draw that takes the last card is survived.
         let is_shared_library = state.shared_zone_holder(Zone::Library).is_some();
         let library_rate: Box<dyn Fn(&PeriodicDelta) -> i64> = if is_shared_library {
             // Shared library (Dandân format override): the crossing is driven by this seat's
