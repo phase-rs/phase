@@ -13493,12 +13493,12 @@ mod tests {
         bind_interaction_authority(&mut state, InteractionSessionId("team-attack".into()))
             .expect("a valid interaction authority binding");
 
-        for viewer in [rep, ally] {
+        for (name, viewer) in [("representative", rep), ("ally", ally)] {
             let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
             let view = derive_viewer_interaction(&state, &filtered, viewer);
             assert!(
                 view.can_submit,
-                "teammate {viewer:?} must be able to submit the shared declaration"
+                "teammate {name} must be able to submit the shared declaration"
             );
             assert!(
                 view.opportunities.iter().any(|opportunity| matches!(
@@ -13508,7 +13508,7 @@ mod tests {
                         ..
                     }
                 )),
-                "teammate {viewer:?} must receive the attack opportunity"
+                "teammate {name} must receive the attack opportunity"
             );
         }
 
