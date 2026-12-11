@@ -4895,7 +4895,9 @@ fn resolve_keyword_action(
 // executor (`resolve_bulk_token_run`) runs member 1's full post-action
 // checkpoint and elides the later ones its admission proves inert, and the
 // sequential proof (`resolve_proven_inert_trigger_batch`) runs the normal
-// post-action pipeline after every member.
+// post-action pipeline after every member; for a run of delayed triggers it
+// also stops at the first member whose window a non-consenting seat holds on
+// that member's board (`engine::stack_resolution_session_passes_delayed_member_window`).
 
 /// CR 608.2: Resolve the next stack object, collapsing a batch-safe run when
 /// one begins at the top. Returns the number of stack entries consumed
@@ -5474,7 +5476,9 @@ fn top_matches_captured_member(state: &GameState, member: &CapturedBatchMember) 
 /// sequential `resolve_top` → post-action-pipeline path on a clone and stops at
 /// the first member whose checkpoint creates events, pushes triggers, pauses, or
 /// fails the optional class invariant, committing the members before it; refuses
-/// when that is the first. Callers specialize only run-key / candidate shape.
+/// when that is the first. Callers specialize the run-key / candidate shape, and
+/// the delayed-trigger caller also stops before a member whose window a
+/// non-consenting seat holds (`MemberWindows::EachMemberBoard`).
 fn resolve_proven_inert_trigger_batch(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
