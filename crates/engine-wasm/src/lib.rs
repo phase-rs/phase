@@ -17634,6 +17634,11 @@ mod teammate_browser_ai_tests {
         clear_game_state();
     }
 }
+
+#[cfg(test)]
+#[path = "../../engine/tests/fixtures/legacy_replacement_witnesses.rs"]
+mod legacy_replacement_witnesses;
+
 /// PR #10440 B2: an old save (no `dealt_damage_kinds`, the OLD `Unrecognized`
 /// Ruric static) restored through `restore_game_state_inner`. Rows i, ii, iii,
 /// ix and x of the shared recipe (the engine file
@@ -18018,5 +18023,50 @@ mod ruric_legacy_restore_tests {
             assert_restored(history, &pre, &restored, ruric);
         }
         clear_game_state();
+    }
+}
+
+/// Saves from before structured Mill counts and Stagger recipients restore
+/// through the production reader and still play their printed behavior.
+#[cfg(test)]
+mod legacy_replacement_restore_tests {
+    use super::legacy_replacement_witnesses::{
+        legacy_export, replacement_export, ReplacementWitnesses,
+    };
+    use super::*;
+    use engine::game::scenario::GameRunner;
+    use engine::types::game_state::PersistedGameState;
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    #[test]
+    fn restore_game_state_inner_plays_legacy_mill_and_stagger() {
+        let export = replacement_export();
+        let legacy_db = CardDatabase::from_json_str(&legacy_export(export.clone()))
+            .expect("read old printed faces for the save");
+        let (runner, witnesses) = ReplacementWitnesses::stage(&legacy_db);
+        let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+            .expect("serialize the old live definitions");
+
+        let mut without_faces = export.clone();
+        without_faces.remove("bruvac the grandiloquent");
+        without_faces.remove("lightning, army of one");
+        // Restore refreshes printed definitions from any matching database faces.
+        // Without those faces, the saved definitions reach the runtime fallbacks.
+        for restore_export in [export, without_faces] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            let db = CardDatabase::from_json_str(&Value::Object(restore_export).to_string())
+                .expect("read installed card database");
+            CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+            restore_game_state_inner(&json).expect("restore legacy game state");
+            let state =
+                with_installed_state(|state| state.clone()).expect("restored game installed");
+            let mut runner = GameRunner::from_state(state);
+            witnesses.assert_mill(&mut runner);
+            witnesses.assert_stagger(&mut runner);
+        }
+        clear_game_state();
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
     }
 }

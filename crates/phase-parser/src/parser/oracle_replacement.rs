@@ -787,11 +787,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- Token creation replacement: "if one or more tokens would be created..." ---
-    if nom_primitives::scan_contains(&lower, "tokens would be created")
-        || nom_primitives::scan_contains(&lower, "token would be created")
-        || nom_primitives::scan_contains(&lower, "would create one or more tokens")
-        || nom_primitives::scan_contains(&lower, "would create a token")
-    {
+    if names_token_creation_event(&lower) {
         // CR 614.1a + CR 614.4: Moonlit Meditation's "the first time … each turn"
         // copy-of-host substitution must be tried first — its specific antecedent
         // tag cannot steal Jinnie ("if you would create…") or Doubling Season
@@ -10214,6 +10210,7 @@ fn damage_target_filter_to_prevent_target(
             DamageTargetPlayerScope::Controller => Some(TargetFilter::Controller),
             DamageTargetPlayerScope::Opponent
             | DamageTargetPlayerScope::SourceChosenPlayer
+            | DamageTargetPlayerScope::InstallTarget
             | DamageTargetPlayerScope::Specific(_) => None,
         },
         Some(DamageTargetFilter::CreatureOnly) => None,
@@ -13041,8 +13038,9 @@ enum MillReplacementSubject {
     Opponent,
 }
 
+/// CR 614.1a + CR 701.17a: Modify the count of the proposed mill.
 fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<ReplacementDefinition> {
-    let ((subject, count), rest) = nom_on_lower(lower, lower, |input| {
+    let ((subject, modification), rest) = nom_on_lower(lower, lower, |input| {
         let (input, _) = tag("if ").parse(input)?;
         let (input, subject) = alt((
             value(MillReplacementSubject::Opponent, tag("an opponent")),
@@ -13052,25 +13050,17 @@ fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<Repl
         .parse(input)?;
         let (input, _) = tag(" would mill one or more cards, ").parse(input)?;
         let (input, _) = alt((tag("they mill "), tag("you mill "))).parse(input)?;
-        let (input, count) = parse_mill_replacement_count.parse(input)?;
+        let (input, modification) = parse_mill_replacement_count.parse(input)?;
         let (input, _) = alt((tag(" cards instead"), tag(" instead"))).parse(input)?;
         let (input, _) = opt(char('.')).parse(input)?;
-        Ok((input, (subject, count)))
+        Ok((input, (subject, modification)))
     })?;
     if !rest.trim().is_empty() {
         return None;
     }
 
     let mut def = ReplacementDefinition::new(ReplacementEvent::Mill)
-        .execute(AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Mill {
-                count,
-                target: TargetFilter::Controller,
-                destination: Zone::Graveyard,
-                position: LibraryPosition::Top,
-            },
-        ))
+        .quantity_modification(modification)
         .description(original_text.to_string());
 
     if matches!(subject, MillReplacementSubject::Opponent) {
@@ -13080,31 +13070,14 @@ fn parse_mill_count_replacement(lower: &str, original_text: &str) -> Option<Repl
     Some(def)
 }
 
-fn parse_mill_replacement_count(input: &str) -> nom::IResult<&str, QuantityExpr, OracleError<'_>> {
+fn parse_mill_replacement_count(
+    input: &str,
+) -> nom::IResult<&str, QuantityModification, OracleError<'_>> {
     alt((
-        value(
-            QuantityExpr::Multiply {
-                factor: 2,
-                inner: Box::new(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                }),
-            },
-            tag("twice that many"),
-        ),
+        value(QuantityModification::DOUBLE, tag("twice that many")),
         nom::combinator::map(
             preceded(tag("that many cards plus "), nom_primitives::parse_number),
-            |value| QuantityExpr::Offset {
-                inner: Box::new(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
-                }),
-                offset: value as i32,
-            },
-        ),
-        value(
-            QuantityExpr::Ref {
-                qty: QuantityRef::EventContextAmount,
-            },
-            tag("that many"),
+            |value| QuantityModification::Plus { value },
         ),
     ))
     .parse(input)
@@ -14210,6 +14183,40 @@ fn parse_first_time_token_copy_of_host_replacement(
             .mode(ReplacementMode::Optional { decline: None })
             .description(original_text.to_string()),
     )
+}
+
+/// CR 614.1a + CR 111.1: does this clause name a token-creation event as the event
+/// it replaces ("if one or more tokens would be created", "if an effect would
+/// create one or more tokens")? The single gate for both token-replacement routes:
+/// a printed static (`parse_replacement_line`) and a resolution-installed
+/// replacement (`oracle_effect::parse_token_creation_replacement_effect`, Kaya,
+/// Geist Hunter −2). The shape builder `parse_token_replacement` scans for
+/// multiplier/halving phrases anywhere, so it must never run on a clause this
+/// rejects.
+pub(crate) fn names_token_creation_event(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |i| {
+        alt((
+            value(
+                (),
+                (
+                    alt((
+                        tag::<_, _, OracleError<'_>>("tokens"),
+                        tag::<_, _, OracleError<'_>>("token"),
+                    )),
+                    tag(" would be created"),
+                ),
+            ),
+            value(
+                (),
+                (
+                    tag::<_, _, OracleError<'_>>("would create "),
+                    alt((tag("one or more tokens"), tag("a token"))),
+                ),
+            ),
+        ))
+        .parse(i)
+    })
+    .is_some()
 }
 
 /// CR 614.1a: Parse token creation replacement effects.
@@ -25409,30 +25416,36 @@ mod tests {
         const QT: &str = "\"If one or more tokens would be created under your control, twice that many of those tokens are created instead.\"";
         const DOUBLER: &str = "If one or more counters would be put on this creature, twice that many of those counters are put on it instead.";
         let lines = [
-            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on target creature and with {Q2}"),
-            format!("This creature enters with a +1/+1 counter on it and a number of charge counters on it equal to the number of creatures you control and with {Q2}"),
-            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on it and with {Q2}"),
+            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on target creature and with {QT}"),
+            format!("This creature enters with a +1/+1 counter on it and a number of charge counters on it equal to the number of creatures you control and with {QT}"),
             format!("This creature enters with a +1/+1 counter on it and a lifelink counter on it and with {QT}"),
             format!("{DOUBLER} This creature enters with a +1/+1 counter on it and a lifelink counter on it."),
             format!("{DOUBLER} This creature enters with a +1/+1 counter on it and a lifelink counter on target creature."),
-            format!("This creature enters with a +1/+1 counter and a lifelink counter on him and with {Q2}"),
-            format!("This creature enters with two +1/+1 counters and a lifelink counter on it and a trample counter on it and with {Q2}"),
-            format!("This creature enters with half X +1/+1 counters and a lifelink counter on it, rounded up, and with {Q2}"),
+            format!("This creature enters with a +1/+1 counter and a lifelink counter on him and with {QT}"),
+            format!("This creature enters with two +1/+1 counters and a lifelink counter on it and a trample counter on it and with {QT}"),
+            format!("This creature enters with half X +1/+1 counters and a lifelink counter on it, rounded up, and with {QT}"),
         ];
+        let mut unexpected = Vec::new();
         for line in &lines {
-            assert_eq!(
-                enters_with_fails_closed(line, "Test Creature"),
-                Some(EntersWithGap::Clause),
-                "{line:?}"
-            );
-            assert!(
-                parse_replacement_line(line, "Test Creature").is_none(),
-                "{line:?}: the general replacement boundary preserves the Clause decline"
-            );
+            let gap = enters_with_fails_closed(line, "Test Creature");
+            let claimed = parse_replacement_line(line, "Test Creature").is_some();
+            if gap != Some(EntersWithGap::Clause) || claimed {
+                unexpected.push((line, gap, claimed));
+            }
         }
+        assert!(
+            unexpected.is_empty(),
+            "unread placements must fail closed and the general replacement boundary \
+             must preserve the Clause decline (line, gap, claimed): {unexpected:#?}"
+        );
         // Reach guards: the rider's and sentence's own replacement parsers fire
-        // on those fragments alone, and a fully read clause with the same rider
-        // keeps its enters-with reading.
+        // on those fragments alone, and a fully read clause with the same
+        // token-creation rider keeps its enters-with reading, so each
+        // quoted-rider decline above is the unread placement's. The two
+        // sibling-sentence lines decline here as multi-sentence lines
+        // (`multi_sentence_enters_with_decline`) whatever their placement;
+        // `issue_9662_enters_with_second_placement.rs` pins their placement
+        // declines through the whole parse.
         for fragment in [
             DOUBLER,
             "If one or more tokens would be created under your control, twice that many of those tokens are created instead.",
@@ -25441,11 +25454,25 @@ mod tests {
             assert_eq!(enters_with_fails_closed(fragment, "Test Creature"), None);
         }
         let read = parse_replacement_line(
-            &format!("This creature enters with a +1/+1 counter on it and with {Q2}"),
+            &format!("This creature enters with a +1/+1 counter on it and with {QT}"),
             "Test Creature",
         )
         .expect("reach guard: a single placement with a rider parses");
         assert_eq!(read.event, ReplacementEvent::Moved);
+        // The rider's own decline, not a placement decline: a counter-doubling
+        // rider names no token-creation event (CR 614.1a + CR 111.1), so the
+        // token-replacement builder refuses it, the quoted rider is unreadable,
+        // and a fully read placement carrying it fails closed on the rider
+        // alone. That is why the unread-placement lines above carry the
+        // token-creation rider. SYNTHETIC: no printed card has an enters-with
+        // clause with a quoted counter-doubling rider.
+        assert_eq!(
+            enters_with_fails_closed(
+                &format!("This creature enters with a +1/+1 counter on it and with {Q2}"),
+                "Test Creature"
+            ),
+            Some(EntersWithGap::Clause)
+        );
         // A where-X definition the enters-with reader cannot read is not an
         // unread placement and keeps base's dispatch.
         assert_eq!(
@@ -33877,28 +33904,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
         assert_eq!(def.event, ReplacementEvent::Mill);
         assert_eq!(def.valid_player, Some(ReplacementPlayerScope::Opponent));
-        let execute = def.execute.as_ref().expect("mill replacement must execute");
-        match &*execute.effect {
-            Effect::Mill {
-                count,
-                target,
-                destination,
-                ..
-            } => {
-                assert_eq!(target, &TargetFilter::Controller);
-                assert_eq!(destination, &Zone::Graveyard);
-                assert_eq!(
-                    count,
-                    &QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount
-                        })
-                    }
-                );
-            }
-            other => panic!("expected Mill execute, got {other:?}"),
-        }
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::DOUBLE)
+        );
+        assert!(def.execute.is_none());
     }
 
     #[test]
@@ -33909,19 +33919,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
 
         assert_eq!(def.event, ReplacementEvent::Mill);
         assert_eq!(def.valid_player, Some(ReplacementPlayerScope::Opponent));
-        let execute = def.execute.as_ref().expect("mill replacement must execute");
-        match &*execute.effect {
-            Effect::Mill { count, .. } => assert_eq!(
-                count,
-                &QuantityExpr::Offset {
-                    inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount
-                    }),
-                    offset: 4
-                }
-            ),
-            other => panic!("expected Mill execute, got {other:?}"),
-        }
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::Plus { value: 4 })
+        );
+        assert!(def.execute.is_none());
     }
 
     /// CR 614.1a: Rain of Gore — "If a spell or ability would cause its

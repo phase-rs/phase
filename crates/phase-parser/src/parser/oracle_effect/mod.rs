@@ -5545,7 +5545,8 @@ pub(crate) fn try_parse_leave_battlefield_exile_replacement(lower: &str) -> Opti
 /// The token-doubling shape (`token_owner_scope`, `quantity_modification`,
 /// `event: CreateToken`) is built by the shared `parse_token_replacement`
 /// building block, so any future ×N / halving / plus-spec until-EOT installer
-/// reuses this path.
+/// reuses this path. It gates on `names_token_creation_event`, the same predicate
+/// the static route uses.
 fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
     // Strip the optional leading "until end of turn[, ]" duration prefix via nom;
     // the EOT lifetime is carried explicitly on the def below, so the remainder
@@ -5557,6 +5558,13 @@ fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
     let (rest, _) = opt(alt((tag::<_, _, OracleError<'_>>(", "), tag(" "))))
         .parse(rest)
         .ok()?;
+
+    // CR 614.1a + CR 111.1: only a clause whose replaced event IS token creation may
+    // install a token replacement. This fn is dispatched on every effect clause, and the
+    // shape builder below scans for "twice/half/N times that many" anywhere — without this
+    // gate, "mill twice that many cards" or a granted combat-damage clause ("… draw half
+    // that many cards") lowered to a CreateToken replacement.
+    crate::parser::oracle_replacement::names_token_creation_event(rest).then_some(())?;
 
     let mut def = crate::parser::oracle_replacement::parse_token_replacement(rest, rest)?;
     // CR 514.2: The installed replacement lasts "until end of turn"; stamp the
@@ -5679,7 +5687,10 @@ fn parse_source_deals_double_instead(input: &str) -> Option<&str> {
     Some(rest)
 }
 
+/// CR 614.1a: Install the printed damage recipient relative to the triggering player.
 fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
+    use crate::types::ability::{DamageTargetFilter, DamageTargetPlayerScope, SourceExclusion};
+
     let (rest, _) = nom::combinator::opt(tag::<_, _, OracleError<'_>>("if "))
         .parse(lower)
         .ok()?;
@@ -5693,7 +5704,12 @@ fn try_parse_triggered_damage_replacement(lower: &str) -> Option<Effect> {
     parse_optional_period_and_end(rest)?;
 
     let replacement = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-        .damage_modification(DamageModification::Double);
+        .damage_modification(DamageModification::Double)
+        .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+            player: DamageTargetPlayerScope::InstallTarget,
+            permanent_type: None,
+            source_scope: SourceExclusion::Include,
+        });
 
     Some(Effect::AddTargetReplacement {
         replacement: Box::new(replacement),

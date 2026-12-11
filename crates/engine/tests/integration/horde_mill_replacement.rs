@@ -12,8 +12,8 @@ use engine::game::effects::life::{apply_damage_life_loss, ReplacementDeferred};
 use engine::game::scenario::GameRunner;
 use engine::game::zones::create_object;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, LibraryPosition, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ReplacementPlayerScope, TargetFilter,
+    AbilityDefinition, AbilityKind, Effect, QuantityModification, ReplacementDefinition,
+    ReplacementPlayerScope, TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -57,22 +57,8 @@ fn stock_library(state: &mut GameState, owner: PlayerId, n: usize) {
 /// shape (`parses_opponent_mill_replacement_with_multiplier`): opponent-scoped,
 /// folding `2 × EventContextAmount` into the substituted Mill event.
 fn bruvac_replacement() -> ReplacementDefinition {
-    let mut def =
-        ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Mill {
-                count: QuantityExpr::Multiply {
-                    factor: 2,
-                    inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount,
-                    }),
-                },
-                target: TargetFilter::Controller,
-                destination: Zone::Graveyard,
-                // CR 701.17a: the doubled event is a top-edge mill.
-                position: LibraryPosition::Top,
-            },
-        ));
+    let mut def = ReplacementDefinition::new(ReplacementEvent::Mill)
+        .quantity_modification(QuantityModification::DOUBLE);
     def.valid_player = Some(ReplacementPlayerScope::Opponent);
     def.description("Bruvac the Grandiloquent doubling".to_string())
 }
