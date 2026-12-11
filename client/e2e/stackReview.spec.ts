@@ -454,6 +454,8 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
         observation.stackReviewCompletedMessages.includes(action));
   })).toBe(true);
   await page.mouse.move(0, 0);
+  // Opening the callout and moving focus above may have scrolled the board (see resetBoardScroll).
+  await resetBoardScroll(page);
   // A pre-cast board has no stack yet; its caster waits for the panel after casting.
   if (custom?.count === 0) return;
   await waitForStackPanel(page);
@@ -471,6 +473,8 @@ async function loadBoard(page: Page, { language = "en", dock = "right", dx = 0, 
       }).click();
     }
     await expectLogState(page, logPanelLastChoice, language);
+    // The menu clicks may have scrolled the board again (see resetBoardScroll).
+    await resetBoardScroll(page);
     await waitForStill(page.getByTestId("stack-panel"));
     await page.mouse.move(0, 0);
   }
@@ -1112,12 +1116,26 @@ async function castOptPair(page: Page, options: CastOptions = {}) {
   return page.locator("[data-stack-entry]").first();
 }
 
+/** Puts every paint-contained board back at its scroll origin so geometry checks start from it.
+ *  The board hides its overflow, so a wheel or touch drag cannot scroll it, but focus can, and
+ *  Playwright scrolls such a box to bring a control into view before it clicks (the hand card's
+ *  double click moved the board 192px sideways or 84px down on a 1920x1080 page), and the stack
+ *  panel then sits that far off from where its layout puts it: hit tests and gaps measured
+ *  against it fail only in the runs where the click scrolled. */
+async function resetBoardScroll(page: Page) {
+  await page.evaluate(() => {
+    document.querySelectorAll<HTMLElement>(".contain-paint").forEach((board) => board.scrollTo(0, 0));
+  });
+}
+
 async function castOnBoard(page: Page, { viewport, ...options }: CastOptions, state: unknown, cast: (language: "en" | "ja") => Promise<void>, count = 1) {
   // Cast at a desktop size where the hand fan and every target stay clear of even a 2x stack card,
   // then show the stack at the test's size.
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { ...options, custom: { state, count: 0 } });
   await cast(options.language ?? "en");
+  // The clicks above may have scrolled the board (see resetBoardScroll).
+  await resetBoardScroll(page);
   await expect(page.locator("[data-stack-entry]")).toHaveCount(count);
   // Leave no hovered card inspected: at a phone size an inspected card opens as a modal preview.
   const preview = page.locator("[data-card-preview]");
