@@ -1776,7 +1776,7 @@ mod tests {
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Spirit".to_string(),
+            "Devil".to_string(),
             Zone::Battlefield,
         );
         state.objects.remove(&token);
@@ -1956,6 +1956,7 @@ mod tests {
 
     fn optional_cost_prompt(
         state: &mut GameState,
+        name: &str,
         cost: engine::types::ability::AdditionalCost,
         origin: engine::types::ability::AdditionalCostOrigin,
         gift_kind: Option<engine::types::keywords::GiftKind>,
@@ -1965,13 +1966,7 @@ mod tests {
         use engine::types::game_state::{PendingCast, WaitingFor};
         use engine::types::mana::ManaCost;
 
-        let spell = create_object(
-            state,
-            CardId(1),
-            PlayerId(0),
-            "Into the Flood Maw".to_string(),
-            Zone::Stack,
-        );
+        let spell = create_object(state, CardId(1), PlayerId(0), name.to_string(), Zone::Stack);
         let ability = ResolvedAbility::new(
             Effect::Unimplemented {
                 name: "test".to_string(),
@@ -2009,6 +2004,7 @@ mod tests {
         let mut state = empty_state();
         optional_cost_prompt(
             &mut state,
+            "Into the Flood Maw",
             AdditionalCost::Optional {
                 cost: AbilityCost::Mana {
                     cost: ManaCost::zero(),
@@ -2043,16 +2039,18 @@ mod tests {
         };
         use engine::types::mana::ManaCost;
 
-        let life = AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value: 4 },
+        let life = |value| AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value },
         };
         let mana = AbilityCost::Mana {
             cost: ManaCost::generic(2),
         };
         let mut state = empty_state();
+        // Redirect Lightning: "pay 5 life or pay {2}".
         optional_cost_prompt(
             &mut state,
-            AdditionalCost::Choice(vec![mana.clone(), life.clone()]),
+            "Redirect Lightning",
+            AdditionalCost::Choice(vec![life(5), mana]),
             AdditionalCostOrigin::Printed,
             None,
         );
@@ -2063,21 +2061,23 @@ mod tests {
                 &GameAction::DecideOptionalCost { index },
             )
         };
-        assert_eq!(decide(&state, 0), "Pay {2}");
-        assert_eq!(decide(&state, 1), "Pay 4 life");
+        assert_eq!(decide(&state, 0), "Pay 5 life");
+        assert_eq!(decide(&state, 1), "Pay {2}");
         assert!(
-            describe_decision(&state).ends_with("— offered: {2} or Pay 4 life"),
+            describe_decision(&state).ends_with("— offered: Pay 5 life or {2}"),
             "{}",
             describe_decision(&state)
         );
 
+        // Fumarole: "pay 3 life".
         optional_cost_prompt(
             &mut state,
-            AdditionalCost::Required(life),
+            "Fumarole",
+            AdditionalCost::Required(life(3)),
             AdditionalCostOrigin::Printed,
             None,
         );
-        assert_eq!(decide(&state, 0), "Pay 4 life");
+        assert_eq!(decide(&state, 0), "Pay 3 life");
         assert!(
             !decide(&state, 1).starts_with("Pay"),
             "{}",

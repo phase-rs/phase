@@ -2053,6 +2053,13 @@ mod tests {
         use engine::types::game_state::{StackEntry, StackEntryKind};
 
         let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
         let mut cast = |name: &str, targets: Vec<TargetRef>| {
             let id = create_object(
                 &mut state,
@@ -2083,7 +2090,10 @@ mod tests {
             state.stack.push_back(entry.clone());
             entry
         };
-        let command = cast("Kolaghan's Command", vec![TargetRef::Player(PlayerId(1))]);
+        let command = cast(
+            "Kolaghan's Command",
+            vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(bears)],
+        );
         let chord = cast("Chord of Calling", Vec::new());
         let chalice = cast("Everflowing Chalice", Vec::new());
         let mut details = derive_views(&state, None).stack_entry_details;
@@ -2104,7 +2114,7 @@ mod tests {
         assert_eq!(
             line(&command, &modal),
             "Kolaghan's Command (controlled by Player 0) [modes: Target player discards a \
-             card.; Kolaghan's Command deals 2 damage to any target.; targeting You]"
+             card.; Kolaghan's Command deals 2 damage to any target.; targeting You, Grizzly Bears (controlled by You)]"
         );
         let mut convoked = detail(&chord);
         convoked.paid = vec![
