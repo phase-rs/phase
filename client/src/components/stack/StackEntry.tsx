@@ -117,22 +117,18 @@ interface StackEntryProps {
 }
 
 /**
- * The stack entry whose request is the stack's latest card preview, shown or still waiting out
- * the hover delay. Any other surface's preview replaces the stack's source, and another entry's
- * request replaces this owner, so an entry only ever closes a preview it asked for.
+ * Each entry names itself as the owner of the previews it asks for, and the preview store
+ * keeps that owner with the request: shown, waiting out the hover delay, or held back by a
+ * refusal. A request the store drops (a hover or focus during a refusal) never takes the
+ * owner over, and an entry only ever closes what it asked for.
  */
-let stackPreviewOwner: object | null = null;
-function claimStackPreview(owner: object) {
-  stackPreviewOwner = owner;
-}
-function ownsStackPreview(owner: object) {
-  return stackPreviewOwner === owner && useUiStore.getState().previewSource === "stack";
-}
-function releaseStackPreview(owner: object) {
-  if (stackPreviewOwner !== owner) return;
-  stackPreviewOwner = null;
+const stackPreviewOwnerKey = (entryId: number | string) => `stack:${entryId}`;
+function ownsStackPreview(owner: string) {
   const ui = useUiStore.getState();
-  if (ui.previewSource === "stack") ui.dismissPreview();
+  return ui.previewOwner === owner || ui.deliberateInspection?.owner === owner;
+}
+function releaseStackPreview(owner: string) {
+  useUiStore.getState().closePreviewOf(owner);
 }
 
 /** How long the pointer rests on a stack card before its preview first opens: long enough to
@@ -167,7 +163,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   );
   const inspectObject = useUiStore((s) => s.inspectObject);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   // A spell's stack entry id is its object id, so a card flight veils the
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
@@ -189,30 +184,33 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // stack's and this entry's, so the entry closes its own when it leaves the stack or unmounts
   // (the final entry goes with the panel's exit), and only its own: never another entry's
   // preview, nor one of the same card opened elsewhere (a trigger's source on the battlefield).
-  const previewOwner = useRef<object>({});
+  const previewOwner = stackPreviewOwnerKey(entry.id);
   const openPreview = useCallback(() => {
     // Defence behind inertness: a card that is not live opens nothing.
     if (!isLiveRef.current) return;
-    // The entry owns the stack's preview only when the store took its request: a hover or
-    // focus dropped while a refusal holds previews back leaves the earlier owner in place.
-    if (inspectObject(entry.source_id, undefined, undefined, undefined, "stack")) {
-      claimStackPreview(previewOwner.current);
-    }
-  }, [inspectObject, entry.source_id]);
-  // A long press is a deliberate request: it waits out a refusal instead of being dropped.
+    inspectObject(entry.source_id, undefined, undefined, undefined, "stack", previewOwner);
+  }, [inspectObject, entry.source_id, previewOwner]);
+  // A long press, or a click while a card's release is still being decided, is a deliberate
+  // request: it waits out a refusal instead of being dropped.
   const openStickyPreview = useCallback(() => {
     if (!isLiveRef.current) return;
-    claimStackPreview(previewOwner.current);
-    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack");
-  }, [inspectObjectSticky, entry.source_id]);
+    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack", previewOwner);
+  }, [inspectObjectSticky, entry.source_id, previewOwner]);
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
   // shown or still waiting out the hover delay, and not since replaced by another surface's.
   const closeOwnPreview = useCallback(() => {
-    if (!ownsStackPreview(previewOwner.current)) return false;
-    inspectObject(null);
+    if (!ownsStackPreview(previewOwner)) return false;
+    const ui = useUiStore.getState();
+    // A request (long press, click while a release is pending) closes at once and by
+    // owner; a hover goes through the leave's short grace period.
+    if (ui.previewSticky || ui.deliberateInspection?.owner === previewOwner || ui.cardReturnPreviewOwners.size > 0) {
+      ui.closePreviewOf(previewOwner);
+    } else {
+      inspectObject(null);
+    }
     return true;
-  }, [inspectObject]);
+  }, [inspectObject, previewOwner]);
   // The panel this card sits in, kept for the moment the card is already gone (a menu of its
   // bubble unmounting with focus inside it).
   const stackPanelRef = useRef<HTMLElement | null>(null);
@@ -242,17 +240,14 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // already handed back by the menu, whose layout effects run before this one.
   useLayoutEffect(() => {
     if (isLive) return;
-    releaseStackPreview(previewOwner.current);
+    releaseStackPreview(previewOwner);
     const card = cardRef.current;
     const active = document.activeElement;
     if (!card || !(active instanceof HTMLElement)) return;
     if (!card.contains(active) && !calloutRef.current?.contains(active)) return;
     moveFocusToPanel();
-  }, [isLive, moveFocusToPanel]);
-  useEffect(() => {
-    const owner = previewOwner.current;
-    return () => releaseStackPreview(owner);
-  }, []);
+  }, [isLive, moveFocusToPanel, previewOwner]);
+  useEffect(() => () => releaseStackPreview(previewOwner), [previewOwner]);
   // The pointer on the card itself: not on its bubble (native mouse events follow the DOM,
   // where the bubble is portaled outside the card), and not on its bolt tab, a control of its
   // own. Arriving there asks for the bubble again (after Escape) and opens the card preview. The
@@ -483,8 +478,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const performEntryAction = () => {
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
-    } else if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
-      // A tap made while a refusal holds previews back is a request, not a hover: it waits.
+    } else if (
+      useUiStore.getState().cardReturnPreviewOwners.size > 0 ||
+      useUiStore.getState().cardGestureHoldOwners.size > 0
+    ) {
+      // A click made while a refusal holds previews back, or a card's release is still being
+      // decided, is a request, not a hover: it waits.
       openStickyPreview();
     } else {
       openPreview();
@@ -519,7 +518,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     // focus back on the card opens none, nor does a rest the pointer began before it (a later
     // hover starts a new one).
     cancelHoverRest.current();
-    releaseStackPreview(previewOwner.current);
+    releaseStackPreview(previewOwner);
     onDismissCallout?.();
     return true;
   };
@@ -629,7 +628,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     if (open) {
       openCalloutMenus.current += 1;
       setCalloutMenuOpen(true);
-      if (closeOwnPreview()) setPreviewSticky(false);
+      closeOwnPreview();
       onFocusChange?.(true);
       return;
     }

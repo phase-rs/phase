@@ -1,12 +1,10 @@
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { usePreferencesStore } from "../preferencesStore";
 import { blockerAssignmentPairs, useUiStore } from "../uiStore";
 
 // Read through loose types so these tests also compile against a tree without the request store.
-const pendingRequest = () =>
-  (useUiStore.getState() as unknown as { deliberateInspection?: { id: number } | null }).deliberateInspection;
 const restoreSince = (mark: number) => ({ restoreRequestsSince: mark }) as never;
 
 describe("uiStore", () => {
@@ -99,108 +97,6 @@ describe("uiStore", () => {
       inspectedObjectId: 6,
       previewSticky: true,
       altHeld: false,
-    });
-  });
-
-  it("closing one surface's sticky preview keeps another surface's pending request", () => {
-    const store = useUiStore.getState();
-    act(() => {
-      store.inspectObjectSticky(5);
-      // A hover from another surface replaces the shown card, then closes its own sticky flag.
-      store.inspectObject(9, undefined, "immediate");
-      store.setPreviewSticky(false);
-    });
-    expect(pendingRequest()?.id).toBe(5);
-
-    act(() => {
-      useUiStore.getState().inspectObjectSticky(5);
-      useUiStore.getState().setPreviewSticky(false);
-    });
-    expect(pendingRequest()).toBeNull();
-  });
-
-  it("closing a stack preview of the same card keeps the board's request, and clears a queued one", () => {
-    act(() => {
-      useUiStore.getState().inspectObjectSticky(5, 0, "cursor", undefined, "playerHand");
-      // The stack's own preview of the same card replaces what is shown.
-      useUiStore.getState().inspectObject(5, undefined, "immediate", "cursor", "stack");
-      useUiStore.getState().setPreviewSticky(false);
-    });
-    expect(pendingRequest()?.id).toBe(5);
-
-    act(() => {
-      useUiStore.getState().suppressCardReturnPreview("refusal");
-      useUiStore.getState().inspectObjectSticky(7, 0, "cursor", undefined, "stack");
-      useUiStore.getState().setPreviewSticky(false);
-      useUiStore.getState().releaseCardReturnPreview("refusal");
-    });
-    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, deliberateInspection: null });
-  });
-
-  describe("the leave of a card whose enter a refusal swallowed", () => {
-    beforeEach(() => vi.useFakeTimers());
-    afterEach(() => vi.useRealTimers());
-
-    it("retires a hover that came and went during the refusal, so a later close still closes", () => {
-      act(() => {
-        useUiStore.getState().suppressCardReturnPreview("refusal");
-        useUiStore.getState().inspectObjectSticky(42, 0, "cursor", undefined, "stack");
-        useUiStore.getState().inspectObject(9, undefined, "immediate");
-        useUiStore.getState().inspectObject(null);
-        useUiStore.getState().releaseCardReturnPreview("refusal");
-      });
-      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, swallowedHovers: 0 });
-
-      // Focus leaving the request's own card, unrelated to the retired hover, closes it.
-      act(() => {
-        useUiStore.getState().inspectObject(null);
-        vi.advanceTimersByTime(80);
-      });
-      expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    });
-
-    it("keeps the request for the matching leave after the refusal, when the hover entered during it", () => {
-      act(() => {
-        useUiStore.getState().suppressCardReturnPreview("refusal");
-        useUiStore.getState().inspectObjectSticky(42);
-        useUiStore.getState().inspectObject(9, undefined, "immediate");
-        useUiStore.getState().releaseCardReturnPreview("refusal");
-      });
-      expect(useUiStore.getState().swallowedHovers).toBe(1);
-      act(() => {
-        useUiStore.getState().inspectObject(null);
-        vi.advanceTimersByTime(80);
-      });
-      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, swallowedHovers: 0 });
-    });
-
-    it("drops the sticky flag when a hover replaces another card's request", () => {
-      act(() => {
-        useUiStore.getState().inspectObjectSticky(42);
-        useUiStore.getState().inspectObject(9, undefined, "immediate");
-      });
-      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, previewSticky: false });
-    });
-
-    it("keeps a request made during the refusal; an unswallowed leave clears it", () => {
-      act(() => {
-        useUiStore.getState().suppressCardReturnPreview("refusal");
-        useUiStore.getState().inspectObject(9, undefined, "immediate");
-        useUiStore.getState().inspectObjectSticky(42);
-        useUiStore.getState().releaseCardReturnPreview("refusal");
-      });
-      act(() => {
-        useUiStore.getState().inspectObject(null);
-        vi.advanceTimersByTime(80);
-      });
-      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
-
-      // No enter was swallowed this time: the leave closes the preview as before.
-      act(() => {
-        useUiStore.getState().inspectObject(null);
-        vi.advanceTimersByTime(80);
-      });
-      expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
   });
 
