@@ -218,7 +218,8 @@ describe("DialogShell", () => {
 
   // Tablets with a coarse pointer get a 44px touch target. It is an invisible
   // hit area (a pseudo-element) so the control and the content around it look the
-  // same as on a mouse. `touch-tablet` is a coarse pointer on a 700px+ screen.
+  // same as on a mouse. `touch-tablet` requires a coarse primary pointer and a
+  // viewport at least 700px wide and 700px tall.
   describe("touch targets", () => {
     it("extends the close button's hit area to 44px on a coarse tablet without resizing it", () => {
       render(
