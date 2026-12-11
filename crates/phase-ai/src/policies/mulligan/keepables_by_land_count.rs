@@ -216,7 +216,6 @@ impl MulliganPolicy for KeepablesByLandCount {
         // surplus lands), but still require the land floor: the redraw is seven
         // cards, and a one-lander stays a one-lander after bottoming. A mana
         // source the hand's lands can cast stands in for a land.
-        // `MulliganCardFloor` force-keeps before this can chain toward zero.
         if mulligans_taken >= 2 {
             let has_spell = spell_count >= 1;
             let mana_sources = if land_count >= 1 {
