@@ -6,23 +6,46 @@
 //! 2HG seating (`FormatConfig::two_headed_giant()`, 4 players): P0+P1 are team
 //! A, P2+P3 team B (see `game::topology::teammates`).
 
-use engine::game::combat::{block_requirements_for_player, AttackTarget};
+use engine::game::combat::AttackTarget;
 use engine::game::engine as game_engine;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::StaticDefinition;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::{
-    BlockExceptionKind, CombatAloneAction, CombatAloneRequirement, StaticMode,
-};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
+
+// Printed Oracle texts (rules text verbatim from card data; reminder text
+// omitted per house convention) for every rules-bearing creature in these
+// tests. Synthetic keyword/static injection cannot catch broken
+// printed-card wiring, so mechanics under review always come from real
+// cards; vanilla walls and bears remain synthetic load.
+const GOBLIN_TRAILBLAZER: &str = "Menace";
+const MOGG_FLUNKIES: &str = "This creature can't attack or block alone.";
+const AVATAR_OF_HOPE: &str = "If you have 3 or less life, this spell costs {6} less to cast.\nFlying\nThis creature can block any number of creatures.";
+const SILENT_ARBITER: &str =
+    "No more than one creature can attack each combat.\nNo more than one creature can block each combat.";
+const RAMPAGING_CERATOPS: &str =
+    "This creature can't be blocked except by three or more creatures.";
+const STALKING_TIGER: &str = "This creature can't be blocked by more than one creature.";
+const GOBLIN_WAR_DRUMS: &str = "Creatures you control have menace.";
+const TROMOKRATIS: &str = "Tromokratis has hexproof unless it's attacking or blocking.\nTromokratis can't be blocked unless all creatures defending player controls block it.";
+const BENALISH_HERO: &str = "Banding";
+const DIMIR_SPYBUG: &str =
+    "Flying\nMenace\nWhenever you surveil, put a +1/+1 counter on this creature.";
+const CRAVEN_HULK: &str = "This creature can't block alone.";
+const STORM_CROW: &str = "Flying";
+const CANOPY_STALKER: &str =
+    "This creature must be blocked if able.\nWhen this creature dies, you gain 1 life for each creature that died this turn.";
+const GIANT_SPIDER: &str = "Reach";
+const DEEPROOT_WARRIOR: &str =
+    "Whenever this creature becomes blocked, it gets +1/+1 until end of turn.";
+const BATTLE_STRAIN: &str =
+    "Whenever a creature blocks, this enchantment deals 1 damage to that creature's controller.";
 
 fn team_board() -> GameScenario {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -191,7 +214,9 @@ fn unattacked_teammate_is_prompted_and_can_block_for_the_team() {
 #[test]
 fn menace_block_can_be_split_across_defending_teammates() {
     let mut sc = team_board();
-    let attacker = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let attacker = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let p2_blocker = sc.add_creature(P2, "P2 Wall", 0, 4).id();
     let p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
@@ -235,7 +260,9 @@ fn menace_block_can_be_split_across_defending_teammates() {
 fn menace_floor_stays_per_defender_without_shared_team_turns() {
     let mut sc = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
     sc.at_phase(Phase::PreCombatMain);
-    let attacker = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let attacker = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let other_attacker = sc.add_creature(P0, "Plain Bear", 2, 2).id();
     let p1_blocker = sc.add_creature(PlayerId(1), "P1 Wall", 0, 4).id();
     let _p2_blocker = sc.add_creature(P2, "P2 Wall", 0, 4).id();
@@ -272,7 +299,9 @@ fn menace_floor_stays_per_defender_without_shared_team_turns() {
 #[test]
 fn incomplete_split_menace_block_is_rejected_at_the_last_defender() {
     let mut sc = team_board();
-    let attacker = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let attacker = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let p2_blocker = sc.add_creature(P2, "P2 Wall", 0, 4).id();
     let p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
@@ -319,8 +348,12 @@ fn incomplete_split_menace_block_is_rejected_at_the_last_defender() {
 #[test]
 fn split_menace_shortfalls_sharing_one_remaining_blocker_are_rejected_together() {
     let mut sc = team_board();
-    let menace_one = sc.add_creature(P0, "Menace Bear One", 3, 3).menace().id();
-    let menace_two = sc.add_creature(P0, "Menace Bear Two", 3, 3).menace().id();
+    let menace_one = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let menace_two = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let p2_first = sc.add_creature(P2, "P2 Wall One", 0, 4).id();
     let p2_second = sc.add_creature(P2, "P2 Wall Two", 0, 4).id();
     let p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
@@ -371,19 +404,15 @@ fn split_menace_shortfalls_sharing_one_remaining_blocker_are_rejected_together()
 
 /// CR 506.5 + CR 805.10d: "can't block alone" (printed on Mogg Flunkies) is
 /// judged on the combined block — a teammate's already-declared blocker is a
-/// companion, so the Flunkies-shaped creature may block as the second
-/// creature of the team block.
+/// companion, so Mogg Flunkies may block as the second creature of the
+/// team block.
 #[test]
 fn cant_block_alone_creature_blocks_with_teammates_blocker() {
     let mut sc = team_board();
     let attacker = sc.add_creature(P0, "Host Bear", 2, 2).id();
     let p2_blocker = sc.add_creature(P2, "P2 Wall", 0, 4).id();
     let p3_flunkies = sc
-        .add_creature(P3, "P3 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P3, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let mut runner = sc.build();
 
@@ -414,11 +443,7 @@ fn cant_block_alone_blocker_defers_to_teammate_then_is_enforced() {
     let mut sc = team_board();
     let attacker = sc.add_creature(P0, "Host Bear", 2, 2).id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
@@ -441,11 +466,14 @@ fn cant_block_alone_blocker_defers_to_teammate_then_is_enforced() {
 
 /// CR 805.10d: the menace floor surfaced to the unattacked teammate covers
 /// attackers aimed at their partner — they may have to supply the missing
-/// blockers for the combined block.
+/// blockers for the combined block. Read from P3's live prompt payload
+/// after P2 declines, not from the helper directly.
 #[test]
 fn teammate_sees_menace_floor_for_attacker_aimed_at_partner() {
     let mut sc = team_board();
-    let attacker = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let attacker = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let _p2_blocker = sc.add_creature(P2, "P2 Wall", 0, 4).id();
     let _p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
@@ -454,34 +482,48 @@ fn teammate_sees_menace_floor_for_attacker_aimed_at_partner() {
     declare_attackers_as(&mut runner, P0, &[(attacker, AttackTarget::Player(P2))]);
     drive_to_declare_blockers(&mut runner);
 
-    let requirements = block_requirements_for_player(runner.state(), P3);
-    assert!(
-        requirements
-            .get(&attacker)
-            .is_some_and(|requirement| requirement.count == 2),
-        "P3 sees the menace floor for the attacker aimed at P2: {requirements:?}"
-    );
+    let (first, _, _) = blocker_prompt(&runner);
+    assert_eq!(first, P2, "reach: the attacked defender declares first");
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline to block");
+
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers {
+            player,
+            block_requirements,
+            ..
+        } => {
+            assert_eq!(
+                *player,
+                P3,
+                "reach: the teammate is prompted next, got {:?}",
+                runner.state().waiting_for
+            );
+            assert!(
+                block_requirements
+                    .get(&attacker)
+                    .is_some_and(|requirement| requirement.count == 2),
+                "P3's live prompt carries the menace floor for the attacker aimed at P2: {block_requirements:?}"
+            );
+        }
+        other => panic!("expected P3's DeclareBlockers prompt, got {other:?}"),
+    }
 }
 
-/// CR 509.1c + CR 805.10d: a must-be-blocked attacker aimed at P2 binds the
-/// teammate who can actually block it. P2's ground creature cannot block the
-/// flying lure (P2 is not prompted at all); P3's flying creature must block.
+/// CR 509.1c + CR 805.10d: a must-be-blocked attacker aimed at P2 binds
+/// the teammate when P2 has no legal blocker at all (P2 is not prompted);
+/// Canopy Stalker ("This creature must be blocked if able") must then be
+/// blocked by P3's creature.
 #[test]
 fn teammate_must_block_lure_aimed_at_partner() {
     let mut sc = team_board();
-    let lure = sc
-        .add_creature(P0, "Flying Lure", 2, 2)
-        .flying()
-        .with_static_definition(StaticDefinition::new(StaticMode::MustBeBlocked {
-            by: None,
-        }))
+    let stalker = sc
+        .add_creature_from_oracle(P0, "Canopy Stalker", 4, 2, CANOPY_STALKER)
         .id();
-    let _p2_ground = sc.add_creature(P2, "P2 Ground Wall", 0, 4).id();
-    let p3_flying = sc.add_creature(P3, "P3 Flying Wall", 0, 4).flying().id();
+    let p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
 
     drive_to_declare_attackers(&mut runner);
-    declare_attackers_as(&mut runner, P0, &[(lure, AttackTarget::Player(P2))]);
+    declare_attackers_as(&mut runner, P0, &[(stalker, AttackTarget::Player(P2))]);
     drive_to_declare_blockers(&mut runner);
 
     let (first, _, _) = blocker_prompt(&runner);
@@ -498,7 +540,7 @@ fn teammate_must_block_lure_aimed_at_partner() {
         format!("{error:?}").contains("block requirement"),
         "the rejection names the block requirement: {error:?}"
     );
-    declare_blockers_as(&mut runner, P3, &[(p3_flying, lure)])
+    declare_blockers_as(&mut runner, P3, &[(p3_blocker, stalker)])
         .expect("P3 blocks the lure for the team");
 }
 
@@ -509,15 +551,16 @@ fn teammate_must_block_lure_aimed_at_partner() {
 #[test]
 fn multi_block_teammate_can_complete_two_menace_shortfalls() {
     let mut sc = team_board();
-    let menace_one = sc.add_creature(P0, "Menace Bear One", 3, 3).menace().id();
-    let menace_two = sc.add_creature(P0, "Menace Bear Two", 3, 3).menace().id();
+    let menace_one = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let menace_two = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let p2_first = sc.add_creature(P2, "P2 Wall One", 0, 4).id();
     let p2_second = sc.add_creature(P2, "P2 Wall Two", 0, 4).id();
     let p3_avatar = sc
-        .add_creature(P3, "P3 Avatar", 4, 9)
-        .with_static_definition(StaticDefinition::new(StaticMode::ExtraBlockers {
-            count: None,
-        }))
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
         .id();
     let mut runner = sc.build();
 
@@ -558,23 +601,16 @@ fn multi_block_teammate_can_complete_two_menace_shortfalls() {
 
 /// CR 506.5 + CR 509.1b: no deferral when the only companion target is
 /// already at its blocker maximum ("can't be blocked by more than one
-/// creature", printed on Stalking Tiger) — the lone Flunkies-shaped blocker
+/// creature", printed on Stalking Tiger) — the lone Flunkies blocker
 /// is rejected at its own declaration instead of soft-locking the teammate.
 #[test]
 fn cant_block_alone_is_not_deferred_when_only_companion_target_is_full() {
     let mut sc = team_board();
     let tiger = sc
-        .add_creature(P0, "Host Tiger", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
-            max: 1,
-        }))
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
         .id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let _p3_blocker = sc.add_creature(P3, "P3 Wall", 0, 4).id();
     let mut runner = sc.build();
@@ -593,21 +629,21 @@ fn cant_block_alone_is_not_deferred_when_only_companion_target_is_full() {
 
 /// CR 506.5 + CR 805.10d: the companion a teammate adds may block a
 /// different, still-unblocked attacker — any second declared blocker counts.
-/// The flying Flunkies-shaped blocker defers to the ground companion.
+/// Mogg Flunkies can only meet the ground bear (no flying), so the lone
+/// block defers to the teammate's crow on the Storm Crow attacker.
 #[test]
 fn cant_block_alone_defers_to_companion_against_another_attacker() {
     let mut sc = team_board();
-    let flying_attacker = sc.add_creature(P0, "Flying Bear", 2, 2).flying().id();
     let ground_attacker = sc.add_creature(P0, "Ground Bear", 2, 2).id();
-    let p2_flunkies = sc
-        .add_creature(P2, "P2 Flying Flunkies", 3, 3)
-        .flying()
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+    let crow_attacker = sc
+        .add_creature_from_oracle(P0, "Storm Crow", 1, 2, STORM_CROW)
         .id();
-    let p3_blocker = sc.add_creature(P3, "P3 Ground Wall", 0, 4).id();
+    let p2_flunkies = sc
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
+        .id();
+    let p3_crow = sc
+        .add_creature_from_oracle(P3, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
     let mut runner = sc.build();
 
     drive_to_declare_attackers(&mut runner);
@@ -615,53 +651,46 @@ fn cant_block_alone_defers_to_companion_against_another_attacker() {
         &mut runner,
         P0,
         &[
-            (flying_attacker, AttackTarget::Player(P2)),
             (ground_attacker, AttackTarget::Player(P2)),
+            (crow_attacker, AttackTarget::Player(P2)),
         ],
     );
     drive_to_declare_blockers(&mut runner);
 
-    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, flying_attacker)])
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, ground_attacker)])
         .expect("the declaration defers to a companion against the other attacker");
-    declare_blockers_as(&mut runner, P3, &[(p3_blocker, ground_attacker)])
+    declare_blockers_as(&mut runner, P3, &[(p3_crow, crow_attacker)])
         .expect("the teammate supplies the companion on the other attacker");
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert!(
         combat
             .blocker_assignments
-            .get(&flying_attacker)
+            .get(&ground_attacker)
             .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
-        "the Flunkies-shaped block stands"
+        "the Flunkies block stands"
     );
     assert!(
         combat
             .blocker_assignments
-            .get(&ground_attacker)
-            .is_some_and(|blockers| blockers.contains(&p3_blocker)),
+            .get(&crow_attacker)
+            .is_some_and(|blockers| blockers.contains(&p3_crow)),
         "the companion block is recorded"
     );
 }
 
 /// CR 506.5 + CR 509.1b: no deferral past a combat-wide blocker cap ("no
 /// more than one creature can block each combat" — the block half of Silent
-/// Arbiter). The Flunkies-shaped blocker already fills the cap, so a
+/// Arbiter). The Flunkies blocker already fills the cap, so a
 /// companion would be illegal and the lone block is rejected at once.
 #[test]
 fn cant_block_alone_is_not_deferred_past_a_combat_wide_blocker_cap() {
     let mut sc = team_board();
     let attacker = sc.add_creature(P0, "Host Bear", 2, 2).id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let _p3_capped = sc
-        .add_creature(P3, "P3 Arbiter Wall", 0, 4)
-        .with_static_definition(StaticDefinition::new(StaticMode::MaxBlockersEachCombat {
-            max: 1,
-        }))
+        .add_creature_from_oracle(P3, "Silent Arbiter", 1, 5, SILENT_ARBITER)
         .id();
     let mut runner = sc.build();
 
@@ -681,23 +710,18 @@ fn cant_block_alone_is_not_deferred_past_a_combat_wide_blocker_cap() {
 /// two creatures completing a menace block together. Single-blocker
 /// hypotheticals all fail (one wall alone is a partial menace block; the
 /// tiger attacker is already full), so only the pair keeps the first
-/// defender's Flunkies-shaped declaration alive.
+/// defender's Flunkies declaration alive.
 #[test]
 fn cant_block_alone_defers_to_a_menace_pair_completion() {
     let mut sc = team_board();
     let tiger = sc
-        .add_creature(P0, "Host Tiger", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
-            max: 1,
-        }))
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
         .id();
-    let menace = sc.add_creature(P0, "Menace Bear", 3, 3).menace().id();
+    let menace = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let p3_first = sc.add_creature(P3, "P3 Wall One", 0, 4).id();
     let p3_second = sc.add_creature(P3, "P3 Wall Two", 0, 4).id();
@@ -731,36 +755,25 @@ fn cant_block_alone_defers_to_a_menace_pair_completion() {
             .blocker_assignments
             .get(&tiger)
             .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
-        "the Flunkies-shaped block stands"
+        "the Flunkies block stands"
     );
 }
 
 /// CR 506.5 + CR 509.1b: the companion may need three blockers — a floor-3
-/// attacker ("can't be blocked except by three or more creatures", printed
-/// on Pathrazer of Ulamog) takes three creatures from the teammate while the
-/// tiger attacker is already full, so only that triple keeps the first
-/// defender's Flunkies-shaped declaration alive.
+/// attacker (Rampaging Ceratops) takes three creatures from the teammate
+/// while the tiger attacker is already full, so only that triple keeps the
+/// first defender's Flunkies declaration alive.
 #[test]
 fn cant_block_alone_defers_to_a_floor_three_completion() {
     let mut sc = team_board();
     let tiger = sc
-        .add_creature(P0, "Host Tiger", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
-            max: 1,
-        }))
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
         .id();
     let floor_three = sc
-        .add_creature(P0, "Floor Three Giant", 9, 9)
-        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedExceptBy {
-            kind: BlockExceptionKind::MinBlockers { min: 3 },
-        }))
+        .add_creature_from_oracle(P0, "Rampaging Ceratops", 5, 4, RAMPAGING_CERATOPS)
         .id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     let p3_first = sc.add_creature(P3, "P3 Wall One", 0, 4).id();
     let p3_second = sc.add_creature(P3, "P3 Wall Two", 0, 4).id();
@@ -800,32 +813,26 @@ fn cant_block_alone_defers_to_a_floor_three_completion() {
     );
 }
 
-/// CR 506.5 + CR 702.22h: banding propagation counts in the future combined
-/// state. The Flunkies-shaped creature blocks the ground band member; CR
-/// 702.22h then counts it against the flying menace bandmate (1 < 2), and
-/// the ground-only teammate wall can never complete that floor — its block
-/// of the ground member would only be judged after landing — so the lone
-/// block is rejected at its own declaration.
+/// CR 506.5 + CR 702.22h + CR 805.10d: both deferrals cooperate on one
+/// declaration. Mogg Flunkies blocks the ground band member and
+/// propagation engages the flying menace bandmate's floor (1 < 2); the
+/// ground-only teammate wall completes it through the ground member —
+/// which is simultaneously the companion the alone check needs.
+/// (An earlier revision rejected this line: pairwise-only supply could
+/// not see completions that arrive via propagation.)
 #[test]
-fn cant_block_alone_is_not_deferred_into_a_banded_menace_shortfall() {
+fn cant_block_alone_defers_through_a_banded_menace_shortfall() {
     let mut sc = team_board();
     let ground_bandmate = sc
-        .add_creature(P0, "Ground Bandmate", 2, 2)
-        .with_keyword(Keyword::Banding)
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
         .id();
     let flying_menace = sc
-        .add_creature(P0, "Flying Menace Bandmate", 2, 2)
-        .flying()
-        .menace()
+        .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
         .id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
-    let _p3_wall = sc.add_creature(P3, "P3 Ground Wall", 0, 4).id();
+    let p3_wall = sc.add_creature(P3, "P3 Ground Wall", 0, 4).id();
     let mut runner = sc.build();
 
     drive_to_declare_attackers(&mut runner);
@@ -843,11 +850,17 @@ fn cant_block_alone_is_not_deferred_into_a_banded_menace_shortfall() {
     .expect("the band declaration must be accepted");
     drive_to_declare_blockers(&mut runner);
 
-    let error = declare_blockers_as(&mut runner, P2, &[(p2_flunkies, ground_bandmate)])
-        .expect_err("banding leaves the menace bandmate short with no completion");
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, ground_bandmate)])
+        .expect("menace and alone judgements both defer to the teammate");
+    declare_blockers_as(&mut runner, P3, &[(p3_wall, ground_bandmate)])
+        .expect("one wall completes the floor and companions the Flunkies");
+    let combat = runner.state().combat.as_ref().expect("combat state");
     assert!(
-        format!("{error:?}").contains("can't block alone"),
-        "the rejection names the alone restriction: {error:?}"
+        combat
+            .blocker_assignments
+            .get(&flying_menace)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "propagation counts both walls against the menace bandmate"
     );
 }
 
@@ -858,28 +871,25 @@ fn cant_block_alone_is_not_deferred_into_a_banded_menace_shortfall() {
 /// block the flyer. A budgeted depth-first search burns its whole node
 /// budget inside the walls' illegal subtrees before ever probing that
 /// legal singleton; the exact singleton probe finds it, so P2's lone
-/// Flunkies-shaped block on the tiger defers instead of being rejected.
+/// Flunkies block on the tiger defers instead of being rejected.
 #[test]
 fn cant_block_alone_defers_to_a_late_singleton_on_a_wide_board() {
     let mut sc = team_board();
     let tiger = sc
-        .add_creature(P0, "Host Tiger", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
-            max: 1,
-        }))
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
         .id();
-    let flyer = sc.add_creature(P0, "Flying Bear", 2, 2).flying().id();
+    let flyer = sc
+        .add_creature_from_oracle(P0, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
     let p2_flunkies = sc
-        .add_creature(P2, "P2 Flunkies", 3, 3)
-        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
-            action: CombatAloneAction::Block,
-            requirement: CombatAloneRequirement::NeedsCompanion,
-        }))
+        .add_creature_from_oracle(P2, "Mogg Flunkies", 3, 3, MOGG_FLUNKIES)
         .id();
     for wall in 0..12 {
         sc.add_creature(P3, &format!("P3 Ground Wall {wall}"), 0, 4);
     }
-    let p3_reach = sc.add_creature(P3, "P3 Reach Wall", 0, 4).reach().id();
+    let p3_reach = sc
+        .add_creature_from_oracle(P3, "Giant Spider", 2, 4, GIANT_SPIDER)
+        .id();
     let mut runner = sc.build();
 
     drive_to_declare_attackers(&mut runner);
@@ -903,7 +913,7 @@ fn cant_block_alone_defers_to_a_late_singleton_on_a_wide_board() {
             .blocker_assignments
             .get(&tiger)
             .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
-        "the Flunkies-shaped block stands"
+        "the Flunkies block stands"
     );
     assert!(
         combat
@@ -911,5 +921,483 @@ fn cant_block_alone_defers_to_a_late_singleton_on_a_wide_board() {
             .get(&flyer)
             .is_some_and(|blockers| blockers.contains(&p3_reach)),
         "the companion block is recorded"
+    );
+}
+
+/// CR 805.10d + CR 509.1a: block capacity lets one creature block MORE
+/// attackers, never the same attacker twice. Rampaging Ceratops ("can't
+/// be blocked except by three or more creatures", the same floor-3 shape
+/// as the Pathrazer of Ulamog witness) is blocked once by P2; P3's only
+/// creature is Avatar of Hope ("can block any number of creatures") — it
+/// still adds only one block against the Ceratops, so the 2-shortfall is
+/// incompletable and P2's partial is rejected at once instead of
+/// stranding P3 with no legal declaration.
+#[test]
+fn multi_block_creature_cannot_fill_two_slots_on_one_attacker() {
+    let mut sc = team_board();
+    let pathrazer = sc
+        .add_creature_from_oracle(P0, "Rampaging Ceratops", 5, 4, RAMPAGING_CERATOPS)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let _p3_avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(pathrazer, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_wall, pathrazer)])
+        .expect_err("one Avatar cannot supply two slots against Pathrazer");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 3 or more"),
+        "the rejection names the floor: {error:?}"
+    );
+}
+
+/// CR 702.22h + CR 805.10d: floors are judged on the post-propagation
+/// combined block. P2 blocks the ground bandmate; propagation engages the
+/// flying menace bandmate's floor (1 < 2); P3's ground wall completes it
+/// through the ground member. Pre-fix the completing declaration was
+/// rejected (pre-propagation judging) and P3 had no legal declaration.
+#[test]
+fn banded_menace_shortfall_defers_and_completes_through_a_bandmate() {
+    let mut sc = team_board();
+    let ground_bandmate = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let flying_menace = sc
+        .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let p3_wall = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (ground_bandmate, AttackTarget::Player(P2)),
+                (flying_menace, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![ground_bandmate, flying_menace]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
+        .expect("the propagated shortfall defers to the teammate");
+    declare_blockers_as(&mut runner, P3, &[(p3_wall, ground_bandmate)])
+        .expect("the teammate completes the floor through the bandmate");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&flying_menace)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "propagation counts both walls against the menace bandmate"
+    );
+}
+
+/// CR 702.22h + CR 805.10d: a propagated shortfall no teammate can
+/// complete rejects the first declaration instead of stranding the last
+/// defender. P3 holds no creatures, so P2's wall on the ground bandmate
+/// would leave the flying menace bandmate short with no completion.
+#[test]
+fn banded_menace_shortfall_is_rejected_when_no_teammate_can_complete_it() {
+    let mut sc = team_board();
+    let ground_bandmate = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let flying_menace = sc
+        .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (ground_bandmate, AttackTarget::Player(P2)),
+                (flying_menace, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![ground_bandmate, flying_menace]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
+        .expect_err("nothing can complete the propagated menace floor");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the rejection names the menace floor: {error:?}"
+    );
+}
+
+/// CR 509.1b + CR 805.10d: a floor above its attacker's own maximum can
+/// never be satisfied. Stalking Tiger ("can't be blocked by more than one
+/// creature") plus menace granted by Goblin War Drums ("Creatures you
+/// control have menace"): P2's single block leaves a shortfall whose
+/// completion would break the maximum, so it is rejected at once instead
+/// of stranding P3.
+#[test]
+fn menace_shortfall_above_the_attacker_maximum_is_rejected_at_once() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let _drums = sc
+        .add_enchantment_from_oracle(P0, "Goblin War Drums", GOBLIN_WAR_DRUMS)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let _p3_wall = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tiger, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_wall, tiger)])
+        .expect_err("completing the floor would break the maximum");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the rejection names the menace floor: {error:?}"
+    );
+}
+
+/// CR 509.1b + CR 805.10d: deferral respects the combat-wide blocker cap
+/// ("No more than one creature can block each combat", the block half of
+/// Silent Arbiter). P2's single block on a menace attacker fills the cap,
+/// so no teammate addition is legal and the partial is rejected at once
+/// instead of stranding P3.
+#[test]
+fn menace_shortfall_is_rejected_when_the_combat_wide_cap_is_full() {
+    let mut sc = team_board();
+    let attacker = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let _p3_wall = sc
+        .add_creature_from_oracle(P3, "Silent Arbiter", 1, 5, SILENT_ARBITER)
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(attacker, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_wall, attacker)])
+        .expect_err("the cap leaves no legal completion");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the rejection names the menace floor: {error:?}"
+    );
+}
+
+/// CR 509.1b + CR 805.10d: a teammate can join an already-legal team
+/// block on Tromokratis ("can't be blocked unless all creatures
+/// defending player controls block it"). P2 blocks with every able
+/// creature; P3's addition must not trip the unless-all check over P2's
+/// already-declared blockers.
+#[test]
+fn teammate_can_join_a_completed_unless_all_team_block() {
+    let mut sc = team_board();
+    let tromokratis = sc
+        .add_creature_from_oracle(P0, "Tromokratis", 8, 8, TROMOKRATIS)
+        .id();
+    let p2_first = sc.add_creature(P2, "P2 Wall One", 0, 4).id();
+    let p2_second = sc.add_creature(P2, "P2 Wall Two", 0, 4).id();
+    let p3_wall = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tromokratis, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(
+        &mut runner,
+        P2,
+        &[(p2_first, tromokratis), (p2_second, tromokratis)],
+    )
+    .expect("the attacked seat blocks with everything able");
+    declare_blockers_as(&mut runner, P3, &[(p3_wall, tromokratis)])
+        .expect("the teammate joins the completed unless-all block");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&tromokratis)
+            .is_some_and(|blockers| blockers.len() == 3),
+        "all three blockers are recorded"
+    );
+}
+
+/// CR 509.1b + CR 805.10d: an unmet unless-all scope defers like a menace
+/// shortfall. Tromokratis attacks P3, so unattacked P2 declares first; P2's
+/// wall cannot satisfy P3's scope on its own, but P3 can still complete
+/// it — the partial defers instead of stranding a requirement-bound
+/// teammate with no legal declaration.
+#[test]
+fn unless_all_scope_defers_to_the_attacked_teammate() {
+    let mut sc = team_board();
+    let tromokratis = sc
+        .add_creature_from_oracle(P0, "Tromokratis", 8, 8, TROMOKRATIS)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let p3_wall = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tromokratis, AttackTarget::Player(P3))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let (first, _, _) = blocker_prompt(&runner);
+    assert_eq!(
+        first, P2,
+        "reach: the unattacked teammate declares first in turn order"
+    );
+    declare_blockers_as(&mut runner, P2, &[(p2_wall, tromokratis)])
+        .expect("the unmet scope defers to the attacked seat");
+    declare_blockers_as(&mut runner, P3, &[(p3_wall, tromokratis)])
+        .expect("the attacked seat completes its scope");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&tromokratis)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "both teammates' blockers are recorded"
+    );
+}
+
+/// CR 509.1c + CR 805.10d: attacker-carried requirements are scored over
+/// legal team completions. Either teammate can be the sole blocker of
+/// Canopy Stalker ("This creature must be blocked if able") — P2 may
+/// decline and let P3 satisfy it — but the team cannot finish with zero
+/// blockers on it.
+#[test]
+fn either_teammate_can_be_the_sole_lure_blocker_but_not_neither() {
+    let mut sc = team_board();
+    let stalker = sc
+        .add_creature_from_oracle(P0, "Canopy Stalker", 4, 2, CANOPY_STALKER)
+        .id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(stalker, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    // P2 declines; the requirement defers to P3, who satisfies it alone.
+    declare_blockers_as(&mut runner, P2, &[])
+        .expect("P2 may decline when the teammate can satisfy the lure");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, stalker)])
+        .expect("P3 blocks the lure alone for the team");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&stalker)
+            .is_some_and(|blockers| blockers == &vec![p3_bear]),
+        "P3 is the sole blocker"
+    );
+}
+
+/// CR 509.1c + CR 805.10d: the attacked seat can satisfy the lure alone
+/// and the teammate then declines — an already-satisfied requirement is
+/// not demanded twice.
+#[test]
+fn attacked_seat_can_be_the_sole_lure_blocker() {
+    let mut sc = team_board();
+    let stalker = sc
+        .add_creature_from_oracle(P0, "Canopy Stalker", 4, 2, CANOPY_STALKER)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(stalker, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, stalker)])
+        .expect("P2 satisfies the lure alone");
+    declare_blockers_as(&mut runner, P3, &[]).expect("P3 may decline once the lure is satisfied");
+}
+
+/// CR 509.1c + CR 805.10d: the team cannot finish with zero blockers on a
+/// lure both teammates could block. P2 declines (deferring to P3), then
+/// P3's own decline is rejected with the last defender holding the step.
+#[test]
+fn team_cannot_decline_a_lure_both_teammates_could_block() {
+    let mut sc = team_board();
+    let stalker = sc
+        .add_creature_from_oracle(P0, "Canopy Stalker", 4, 2, CANOPY_STALKER)
+        .id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(stalker, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[])
+        .expect("P2 may decline when the teammate can satisfy the lure");
+    let error = declare_blockers_as(&mut runner, P3, &[])
+        .expect_err("the last defender cannot abandon a satisfiable lure");
+    assert!(
+        format!("{error:?}").contains("block requirement"),
+        "the rejection names the block requirement: {error:?}"
+    );
+}
+
+/// CR 506.5 + CR 805.10d: pair completions are found regardless of pair
+/// order. Craven Hulk ("can't block alone") takes the max-1 Stalking
+/// Tiger; twelve ground walls pair only with the full Tiger; two Storm
+/// Crows complete the Dimir Spybug's menace floor. A budgeted search
+/// burns out inside the walls' illegal subtrees before ever probing the
+/// late crow pair — the exact pairs phase finds it.
+#[test]
+fn cant_block_alone_defers_to_a_late_menace_pair_on_a_wide_board() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let spybug = sc
+        .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
+        .id();
+    let hulk = sc
+        .add_creature_from_oracle(P2, "Craven Hulk", 4, 4, CRAVEN_HULK)
+        .id();
+    for wall in 0..12 {
+        sc.add_creature(P3, &format!("P3 Ground Wall {wall}"), 0, 4);
+    }
+    let crow_one = sc
+        .add_creature_from_oracle(P3, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let crow_two = sc
+        .add_creature_from_oracle(P3, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (spybug, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(hulk, tiger)])
+        .expect("the exact pairs phase finds the late crow pair");
+    declare_blockers_as(&mut runner, P3, &[(crow_one, spybug), (crow_two, spybug)])
+        .expect("the teammate declares the menace pair");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&spybug)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the menace pair is recorded"
+    );
+}
+
+/// CR 509.3c + CR 805.10d: the bare "becomes blocked" form triggers once
+/// per attacker however many teammates blocked it. Deeproot Warrior
+/// ("Whenever this creature becomes blocked, it gets +1/+1 until end of
+/// turn") attacked P2 is blocked by P2's bear and P3's bear: exactly one
+/// trigger fires, not one per declaration.
+#[test]
+fn split_block_triggers_becomes_blocked_once_per_attacker() {
+    let mut sc = team_board();
+    let warrior = sc
+        .add_creature_from_oracle(P0, "Deeproot Warrior", 2, 2, DEEPROOT_WARRIOR)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(warrior, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, warrior)]).expect("P2 blocks the warrior");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, warrior)]).expect("P3 joins the block");
+    let warrior_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == warrior)
+        .count();
+    assert_eq!(
+        warrior_triggers,
+        1,
+        "the bare becomes-blocked form fires once per attacker, got {}",
+        runner.state().stack.len()
+    );
+}
+
+/// CR 509.3d + CR 805.10d: merging trigger inputs preserves per-blocker
+/// cardinality. Battle Strain ("Whenever a creature blocks, this
+/// enchantment deals 1 damage to that creature's controller") sees both
+/// teammates' blocks: two triggers (one per blocking creature), proving
+/// the merged input keeps every pair.
+#[test]
+fn split_block_preserves_per_blocker_trigger_cardinality() {
+    let mut sc = team_board();
+    let bear_attacker = sc.add_creature(P0, "Host Bear", 2, 2).id();
+    let strain = sc
+        .add_enchantment_from_oracle(P0, "Battle Strain", BATTLE_STRAIN)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[(bear_attacker, AttackTarget::Player(P2))],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, bear_attacker)]).expect("P2 blocks");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, bear_attacker)]).expect("P3 joins the block");
+    if let WaitingFor::OrderTriggers {
+        player, triggers, ..
+    } = runner.state().waiting_for.clone()
+    {
+        let order: Vec<usize> = (0..triggers.len()).collect();
+        game_engine::apply(
+            runner.state_mut(),
+            player,
+            GameAction::OrderTriggers { order },
+        )
+        .expect("trigger ordering must be accepted");
+    }
+    let strain_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == strain)
+        .count();
+    assert_eq!(
+        strain_triggers,
+        2,
+        "one trigger per blocking creature, got {:?}",
+        runner.state().stack
     );
 }

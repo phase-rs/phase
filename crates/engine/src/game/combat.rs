@@ -4084,75 +4084,215 @@ pub fn complete_blocker_proposals(
         .collect()
 }
 
+/// CR 702.22h: union `combined` across attacking bands using the production
+/// propagation authority. Validation-only: runs on a scratch clone so the
+/// live combat state is untouched. Members carrying combined blockers count
+/// as blocked — their `blocked` flags are only set at landing.
+fn apply_banding_union_to_combined(
+    state: &GameState,
+    combined: &mut HashMap<ObjectId, HashSet<ObjectId>>,
+) {
+    let Some(combat) = state.combat.as_ref() else {
+        return;
+    };
+    if !combat.attackers.iter().any(|a| a.band_id.is_some()) {
+        return;
+    }
+    let mut scratch = combat.clone();
+    // Union exactly the given map: clear the clone's live assignments and
+    // blocked flags, then seed them from `combined` alone.
+    scratch.blocker_assignments.clear();
+    scratch.blocker_to_attacker.clear();
+    for info in scratch.attackers.iter_mut() {
+        info.blocked = false;
+    }
+    for (attacker_id, blockers) in combined.iter() {
+        if blockers.is_empty() {
+            continue;
+        }
+        scratch
+            .blocker_assignments
+            .insert(*attacker_id, blockers.iter().copied().collect());
+        if let Some(info) = scratch
+            .attackers
+            .iter_mut()
+            .find(|a| a.object_id == *attacker_id)
+        {
+            info.blocked = true;
+        }
+    }
+    propagate_banding_block_state(&mut scratch);
+    for (attacker_id, blockers) in scratch.blocker_assignments {
+        if !blockers.is_empty() {
+            combined.insert(attacker_id, blockers.into_iter().collect());
+        }
+    }
+}
+
 /// CR 805.10d + CR 509.1a: can the remaining defenders' eligible blockers
 /// jointly cover every menace shortfall slot? Each creature can block only
 /// one attacker, so per-attacker supply counts overstate feasibility when
-/// attackers share the pool; this bipartite matching (blockers × needed
-/// slots, Kuhn's augmenting paths) judges the pool as a whole.
+/// attackers share the pool; this bipartite b-matching (slots × blockers,
+/// Kuhn's augmenting paths on the residual graph) judges the pool as a whole.
+///
+/// Capacity is two-sided (CR 509.1a): a blocker serves each pool at most
+/// once — capacity lets it block *more attackers*, never the same attacker
+/// twice — and serves at most `capacities[blocker]` pools in total.
 fn joint_block_supply_feasible(
     pools: &[Vec<ObjectId>],
     needed: &[u32],
     capacities: &HashMap<ObjectId, u32>,
 ) -> bool {
-    fn augment(
-        slot: usize,
-        slots: &[usize],
-        pools: &[Vec<(ObjectId, u32)>],
-        assigned: &mut HashMap<(ObjectId, u32), usize>,
-        seen: &mut HashSet<(ObjectId, u32)>,
+    /// Assign `slot` (a `(pool, index)` pair) to a blocker, displacing
+    /// through the residual graph. `matched` maps each blocker to the slots
+    /// it serves; `seen` bounds each search to the finite edge set.
+    fn assign(
+        slot: (usize, u32),
+        pools: &[Vec<ObjectId>],
+        capacities: &HashMap<ObjectId, u32>,
+        matched: &mut HashMap<ObjectId, Vec<(usize, u32)>>,
+        seen: &mut HashSet<(ObjectId, usize)>,
     ) -> bool {
-        for &token in &pools[slots[slot]] {
-            if !seen.insert(token) {
+        let (pool_index, _) = slot;
+        for &blocker in &pools[pool_index] {
+            if !seen.insert((blocker, pool_index)) {
                 continue;
             }
-            match assigned.get(&token).copied() {
-                None => {
-                    assigned.insert(token, slot);
-                    return true;
-                }
-                Some(other) => {
-                    if augment(other, slots, pools, assigned, seen) {
-                        assigned.insert(token, slot);
-                        return true;
+            // Edge capacity 1: this blocker already serves this pool.
+            if matched
+                .get(&blocker)
+                .is_some_and(|slots| slots.iter().any(|(pool, _)| *pool == pool_index))
+            {
+                continue;
+            }
+            let capacity = capacities.get(&blocker).copied().unwrap_or(1) as usize;
+            let used = matched.get(&blocker).map_or(0, Vec::len);
+            if used < capacity {
+                matched.entry(blocker).or_default().push(slot);
+                return true;
+            }
+            // At capacity: re-home one existing slot (all in other pools,
+            // by the edge check above) and take its place.
+            let existing = matched.get(&blocker).cloned().unwrap_or_default();
+            for other in existing {
+                if assign(other, pools, capacities, matched, seen) {
+                    if let Some(slots) = matched.get_mut(&blocker) {
+                        slots.retain(|kept| *kept != other);
+                        slots.push(slot);
                     }
+                    return true;
                 }
             }
         }
         false
     }
 
-    let mut slots: Vec<usize> = Vec::new();
-    for (attacker_index, count) in needed.iter().enumerate() {
-        slots.extend(std::iter::repeat_n(attacker_index, *count as usize));
+    let mut slots: Vec<(usize, u32)> = Vec::new();
+    for (pool_index, count) in needed.iter().enumerate() {
+        slots.extend((0..*count).map(|index| (pool_index, index)));
     }
-    // CR 509.1a capacity: a creature blocks one attacker unless an
-    // ExtraBlockers effect raises its limit (Avatar of Hope "can block any
-    // number of creatures") — expand each blocker into that many copies,
-    // capped at the total slots anyone could fill.
-    let total_slots = slots.len() as u32;
-    let mut token_pools: Vec<Vec<(ObjectId, u32)>> = Vec::new();
-    for pool in pools {
-        let mut tokens = Vec::new();
-        for blocker in pool {
-            let copies = capacities
-                .get(blocker)
-                .copied()
-                .unwrap_or(1)
-                .min(total_slots);
-            for copy in 0..copies {
-                tokens.push((*blocker, copy));
-            }
-        }
-        token_pools.push(tokens);
-    }
-    let mut assigned: HashMap<(ObjectId, u32), usize> = HashMap::new();
-    for slot in 0..slots.len() {
+    let mut matched: HashMap<ObjectId, Vec<(usize, u32)>> = HashMap::new();
+    for slot in slots {
         let mut seen = HashSet::new();
-        if !augment(slot, &slots, &token_pools, &mut assigned, &mut seen) {
+        if !assign(slot, pools, capacities, &mut matched, &mut seen) {
             return false;
         }
     }
     true
+}
+
+/// CR 805.10d: does `defender` (yet to declare) have any legal declaration
+/// in the future combined state with `player`'s `assignments` landed?
+/// Shared by the menace-floor deferral and the can't-block-alone deferral:
+/// both defer only when a remaining defender can still complete the
+/// combined block through a declaration the production validator accepts —
+/// floors, maxima, caps, requirements, bands and capacities included.
+/// Singletons are probed exactly (linear); anything more goes through the
+/// shared budgeted search, whose exhaustion conservatively rejects.
+fn defender_has_legal_completion(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    defender: PlayerId,
+) -> bool {
+    // Mirror the production landing (declare_blockers_for_player) so the
+    // hypothetical reads what the real future state will carry — declared
+    // counts via blocker_to_attacker, declared-by membership, and CR
+    // 702.22h banding propagation.
+    let mut future = state.clone();
+    if let Some(combat) = &mut future.combat {
+        for &(blocker, attacker) in assignments {
+            let combined = combat.blocker_assignments.entry(attacker).or_default();
+            if !combined.contains(&blocker) {
+                combined.push(blocker);
+            }
+            let blocked_attackers = combat.blocker_to_attacker.entry(blocker).or_default();
+            if !blocked_attackers.contains(&attacker) {
+                blocked_attackers.push(attacker);
+            }
+            if let Some(info) = combat
+                .attackers
+                .iter_mut()
+                .find(|a| a.object_id == attacker)
+            {
+                info.blocked = true;
+            }
+        }
+        if !combat.blockers_declared_by.contains(&player) {
+            combat.blockers_declared_by.push(player);
+        }
+        propagate_banding_block_state(combat);
+    }
+    let constraints = BlockDeclarationConstraints::build(&future, defender);
+    let required = constraints.max_free_score(&future);
+    let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+        !candidate.is_empty()
+            && validate_blockers_core(&future, defender, candidate).is_ok()
+            && constraints.score_with_state(&future, candidate) >= required
+    };
+    let mut pairs: Vec<(ObjectId, ObjectId)> =
+        get_valid_block_targets_for_player(&future, defender)
+            .iter()
+            .flat_map(|(blocker, targets)| {
+                targets.iter().map(move |attacker| (*blocker, *attacker))
+            })
+            .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    if pairs.iter().any(|pair| accepts(&[*pair])) {
+        return true;
+    }
+    // Pairs second, exactly: same-attacker pairs complete menace floors
+    // and cross-attacker pairs complete split shortfalls, deterministically
+    // regardless of pair order — the budgeted search below can burn its
+    // whole budget inside earlier illegal subtrees before ever probing a
+    // legal late pair. Triples and beyond go through the shared search.
+    for i in 0..pairs.len() {
+        for j in (i + 1)..pairs.len() {
+            // A cap-1 blocker can never hold two pairs — skip without
+            // validating (pure optimization; the core would reject).
+            if pairs[i].0 == pairs[j].0
+                && state
+                    .objects
+                    .get(&pairs[i].0)
+                    .is_some_and(|obj| extra_block_limit(state, obj) <= 1)
+            {
+                continue;
+            }
+            if accepts(&[pairs[i], pairs[j]]) {
+                return true;
+            }
+        }
+    }
+    let mut chosen: Vec<(ObjectId, ObjectId)> = Vec::new();
+    let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+    constraints.find_declaration(
+        0,
+        constraints.max_new_blockers,
+        &mut chosen,
+        &mut budget,
+        &mut |candidate| accepts(candidate),
+    )
 }
 
 /// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
@@ -4166,11 +4306,40 @@ pub fn validate_blockers_for_player(
     let required = constraints.max_free_score(state);
     let score = constraints.score_with_state(state, assignments);
     if score < required {
-        return Err(format!(
-            "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
-        ));
+        // CR 805.10d: a requirement shortfall defers like a floor
+        // shortfall — attacker-carried requirements are scored over legal
+        // team completions, so a teammate yet to declare may still satisfy
+        // what this declaration leaves open. The last declaration is
+        // judged strictly on the final combined block.
+        let completable = remaining_defenders_after(state, player)
+            .iter()
+            .any(|defender| defender_has_legal_completion(state, player, assignments, *defender));
+        if !completable {
+            return Err(format!(
+                "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
+            ));
+        }
     }
     Ok(())
+}
+
+/// CR 805.10d: defending players yet to declare after `player`, in turn
+/// order — the teammates a shortfall (floor, companion, scope, or
+/// requirement) may defer to. Empty outside shared team turns and for the
+/// last defender, where every judgement is strict.
+fn remaining_defenders_after(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
+    if !super::topology::side_takes_shared_turn(state, player) {
+        return Vec::new();
+    }
+    let declared_by: HashSet<PlayerId> = state
+        .combat
+        .as_ref()
+        .map(|combat| combat.blockers_declared_by.iter().copied().collect())
+        .unwrap_or_default();
+    defending_players_in_turn_order(state)
+        .into_iter()
+        .filter(|defender| *defender != player && !declared_by.contains(defender))
+        .collect()
 }
 
 /// The hard-restriction half of declaring blockers. Requirements are deliberately
@@ -4526,31 +4695,31 @@ fn validate_blockers_core(
             .or_default()
             .extend(blockers.iter().copied());
     }
-    let declared_by: HashSet<PlayerId> = state
-        .combat
-        .as_ref()
-        .map(|combat| combat.blockers_declared_by.iter().copied().collect())
-        .unwrap_or_default();
-    let remaining_defenders: Vec<PlayerId> = if team_combined_block {
-        defending_players_in_turn_order(state)
-            .into_iter()
-            .filter(|defender| *defender != player && !declared_by.contains(defender))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // The supply a defending teammate yet to declare could still add against
-    // `attacker_id` — untapped creatures they control that could legally block
-    // it and are not already blocking it. Shared by the joint menace
-    // feasibility check and the "can't block alone" deferral below.
-    let remaining_supply = |attacker_id: ObjectId, combined: &HashSet<ObjectId>| -> Vec<ObjectId> {
+    // CR 702.22h + CR 805.10d: on a shared team turn, floors and maxima are
+    // judged on the post-propagation combined block. Blocking any band
+    // member blocks the whole band at landing, so a floor engaged only via
+    // propagation is already live: the team must complete it (or this
+    // declaration is rejected now), rather than the next defender
+    // discovering an incompletable shortfall. Duel keeps pre-propagation
+    // judging: CR 509.1 never re-validates after landing there, while
+    // 805.10d explicitly requires the combined block "legal as a whole".
+    if team_combined_block {
+        apply_banding_union_to_combined(state, &mut combined_per_attacker);
+    }
+    let remaining_defenders: Vec<PlayerId> = remaining_defenders_after(state, player);
+    // The supply a defending teammate yet to declare could still add for
+    // `members` — untapped creatures they control that could legally block
+    // at least one of them and are not already counted in `exclude`.
+    // CR 702.22h: pairing with any band member counts — the block
+    // propagates to the whole band.
+    let supply_pool = |members: &[ObjectId], exclude: &HashSet<ObjectId>| -> Vec<ObjectId> {
         let mut supply = Vec::new();
         for &obj_id in &state.battlefield {
             let Some(obj) = state.objects.get(&obj_id) else {
                 continue;
             };
             if !remaining_defenders.contains(&obj.controller)
-                || combined.contains(&obj_id)
+                || exclude.contains(&obj_id)
                 || !obj.card_types.core_types.contains(&CoreType::Creature)
                 || obj.tapped
                 || !obj.is_phased_in()
@@ -4558,18 +4727,22 @@ fn validate_blockers_core(
             {
                 continue;
             }
-            if can_block_pair_with_precomputed(
-                state,
-                obj_id,
-                attacker_id,
-                &blocker_restriction,
-                &block_restriction,
-                &blocker_allowed,
-                can_block_shadow_exists,
-            ) {
+            if members.iter().any(|attacker_id| {
+                can_block_pair_with_precomputed(
+                    state,
+                    obj_id,
+                    *attacker_id,
+                    &blocker_restriction,
+                    &block_restriction,
+                    &blocker_allowed,
+                    can_block_shadow_exists,
+                )
+            }) {
                 supply.push(obj_id);
             }
         }
+        supply.sort_unstable();
+        supply.dedup();
         supply
     };
     // The menace floor and the blocker maximum, judged on the combined set.
@@ -4600,23 +4773,106 @@ fn validate_blockers_core(
     }
     if !shortfalls.is_empty() {
         shortfalls.sort_unstable();
+        let floor_error = |attacker_id: ObjectId, required: u32| {
+            format!("{attacker_id:?} must be blocked by {required} or more creatures")
+        };
+        // Group shortfalls by attacking band: propagation fills every
+        // member at once (CR 702.22h), so one band needs a single union
+        // deficit, not one slot per member. Unbanded attackers keep their
+        // own pools. A floor above its attacker's own maximum can never
+        // be satisfied — reject now instead of deferring into it.
+        let band_of = |attacker: ObjectId| -> Option<u32> {
+            state.combat.as_ref().and_then(|combat| {
+                combat
+                    .attackers
+                    .iter()
+                    .find(|a| a.object_id == attacker)
+                    .and_then(|a| a.band_id)
+            })
+        };
+        let mut groups: Vec<(Vec<ObjectId>, u32)> = Vec::new();
+        let mut band_members: HashMap<u32, Vec<(ObjectId, u32)>> = HashMap::new();
+        for (attacker_id, required, needed) in &shortfalls {
+            let max =
+                max_blockers_allowed_from_precomputed(state, *attacker_id, &block_restriction)
+                    .unwrap_or(u32::MAX);
+            if *required > max {
+                return Err(floor_error(*attacker_id, *required));
+            }
+            match band_of(*attacker_id) {
+                Some(band) => band_members
+                    .entry(band)
+                    .or_default()
+                    .push((*attacker_id, *required)),
+                None => groups.push((vec![*attacker_id], *needed)),
+            }
+        }
+        let mut band_ids: Vec<u32> = band_members.keys().copied().collect();
+        band_ids.sort_unstable();
+        for band in band_ids {
+            let shortfall_members: Vec<(ObjectId, u32)> = band_members
+                .remove(&band)
+                .expect("band id comes from the map");
+            // Supply spans the whole band: a blocker pairing with any
+            // member propagates onto the shortfall members (CR 702.22h).
+            // The union and its ceiling bind every member, shortfall or not.
+            let mut all_members: Vec<ObjectId> = state
+                .combat
+                .as_ref()
+                .map(|combat| {
+                    combat
+                        .attackers
+                        .iter()
+                        .filter(|a| a.band_id == Some(band))
+                        .map(|a| a.object_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            all_members.sort_unstable();
+            all_members.dedup();
+            let union_size = shortfall_members
+                .iter()
+                .filter_map(|(member, _)| combined_per_attacker.get(member))
+                .map(HashSet::len)
+                .max()
+                .unwrap_or(0) as u32;
+            let max_floor = shortfall_members
+                .iter()
+                .map(|(_, required)| *required)
+                .max()
+                .unwrap_or(0);
+            let min_max = all_members
+                .iter()
+                .map(|member| {
+                    max_blockers_allowed_from_precomputed(state, *member, &block_restriction)
+                        .unwrap_or(u32::MAX)
+                })
+                .min()
+                .unwrap_or(u32::MAX);
+            if max_floor > min_max {
+                return Err(floor_error(shortfall_members[0].0, max_floor));
+            }
+            groups.push((all_members, max_floor.saturating_sub(union_size)));
+        }
         // CR 805.10d joint feasibility: each remaining creature can block only
         // one attacker (CR 509.1a), so attackers sharing the remaining supply
         // pool are judged together. Per-attacker counts would defer two
         // partial blocks that a single remaining blocker can never complete
         // both of, leaving the last defender with no legal declaration.
-        let pools: Vec<Vec<ObjectId>> = shortfalls
-            .iter()
-            .map(|(attacker_id, _, _)| {
-                remaining_supply(
-                    *attacker_id,
-                    combined_per_attacker
-                        .get(attacker_id)
-                        .expect("shortfall attacker comes from the combined map"),
-                )
-            })
-            .collect();
-        let needed: Vec<u32> = shortfalls.iter().map(|(_, _, needed)| *needed).collect();
+        // This matching is the fast reject-filter; maxima, caps and
+        // requirements are enforced exactly by the solver check below it.
+        let mut pools: Vec<Vec<ObjectId>> = Vec::new();
+        let mut needed: Vec<u32> = Vec::new();
+        for (members, need) in &groups {
+            let exclude: HashSet<ObjectId> = members
+                .iter()
+                .filter_map(|member| combined_per_attacker.get(member))
+                .flatten()
+                .copied()
+                .collect();
+            pools.push(supply_pool(members, &exclude));
+            needed.push(*need);
+        }
         let capacities: HashMap<ObjectId, u32> = pools
             .iter()
             .flatten()
@@ -4632,10 +4888,17 @@ fn validate_blockers_core(
             .collect();
         if !joint_block_supply_feasible(&pools, &needed, &capacities) {
             let (attacker_id, required, _) = shortfalls[0];
-            return Err(format!(
-                "{:?} must be blocked by {} or more creatures",
-                attacker_id, required
-            ));
+            return Err(floor_error(attacker_id, required));
+        }
+        // Defer only when a remaining defender has a declaration the
+        // production validator actually accepts in the future combined
+        // state — the shared completion check both deferrals use.
+        let completable = remaining_defenders
+            .iter()
+            .any(|defender| defender_has_legal_completion(state, player, assignments, *defender));
+        if !completable {
+            let (attacker_id, required, _) = shortfalls[0];
+            return Err(floor_error(attacker_id, required));
         }
         // A defending teammate yet to declare can still complete every
         // shortfall; the last declaration is judged on the final count.
@@ -4661,87 +4924,9 @@ fn validate_blockers_core(
         if needs_companion {
             // Defer only when a remaining defender has a companion addition
             // that is itself a legal declaration in the future combined
-            // state (this declaration landed) — tested through the full core
-            // validator, so the per-attacker blocker maximum (a companion
-            // cannot be added to a full attacker) and companions against
-            // still-unblocked attackers both count correctly.
+            // state — the shared completion check both deferrals use.
             let can_still_add = remaining_defenders.iter().any(|defender| {
-                // Mirror the production landing (declare_blockers_for_player)
-                // so counts the core reads — declared_blocker_count via
-                // blocker_to_attacker — match the real future state.
-                let mut future = state.clone();
-                if let Some(combat) = &mut future.combat {
-                    for &(blocker, attacker) in assignments {
-                        let combined = combat.blocker_assignments.entry(attacker).or_default();
-                        if !combined.contains(&blocker) {
-                            combined.push(blocker);
-                        }
-                        let blocked_attackers =
-                            combat.blocker_to_attacker.entry(blocker).or_default();
-                        if !blocked_attackers.contains(&attacker) {
-                            blocked_attackers.push(attacker);
-                        }
-                        if let Some(info) = combat
-                            .attackers
-                            .iter_mut()
-                            .find(|a| a.object_id == attacker)
-                        {
-                            info.blocked = true;
-                        }
-                    }
-                    if !combat.blockers_declared_by.contains(&player) {
-                        combat.blockers_declared_by.push(player);
-                    }
-                    // CR 702.22h: production propagates band block state on
-                    // landing; the future state must carry it too.
-                    propagate_banding_block_state(combat);
-                }
-                // Ask the declaration solver itself whether this defender has
-                // any non-empty declaration the production validator accepts
-                // in the future combined state, so menace pairs, floor-3
-                // triples, banded completions and capacity shapes are all
-                // judged by the one authority instead of a hand enumeration.
-                let constraints = BlockDeclarationConstraints::build(&future, *defender);
-                // Hoisted once per defender: every candidate below is judged
-                // against the same future state, so the requirement threshold
-                // is fixed — rebuilding the constraints (and re-running the
-                // maximum search) per candidate would just burn the budget.
-                let required = constraints.max_free_score(&future);
-                let accepts = |candidate: &[(ObjectId, ObjectId)]| {
-                    !candidate.is_empty()
-                        && validate_blockers_core(&future, *defender, candidate).is_ok()
-                        && constraints.score_with_state(&future, candidate) >= required
-                };
-                // Singletons first, exactly: every pair on its own, unbudgeted.
-                // The budgeted search explores one blocker's whole subtree
-                // before the next blocker's singleton, so on a wide board it
-                // can burn its entire node budget on illegal prefixes and miss
-                // a legal late singleton — and here a miss is a legality
-                // verdict (the lone block is rejected), not an advisory
-                // fallback as in proposal generation.
-                let mut pairs: Vec<(ObjectId, ObjectId)> =
-                    get_valid_block_targets_for_player(&future, *defender)
-                        .iter()
-                        .flat_map(|(blocker, targets)| {
-                            targets.iter().map(move |attacker| (*blocker, *attacker))
-                        })
-                        .collect();
-                pairs.sort_unstable();
-                pairs.dedup();
-                if pairs.iter().any(|pair| accepts(&[*pair])) {
-                    return true;
-                }
-                // Multi-pair completions go through the shared search under
-                // its usual node budget.
-                let mut chosen: Vec<(ObjectId, ObjectId)> = Vec::new();
-                let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
-                constraints.find_declaration(
-                    0,
-                    constraints.max_new_blockers,
-                    &mut chosen,
-                    &mut budget,
-                    &mut |candidate| accepts(candidate),
-                )
+                defender_has_legal_completion(state, player, assignments, *defender)
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));
@@ -4760,7 +4945,24 @@ fn validate_blockers_core(
     // blockers and may be a teammate rather than the attacked player. We look up
     // `defending_player` from `AttackerInfo` to correctly scope the "all creatures"
     // requirement to the player being attacked.
-    for (attacker_id, blockers) in &blockers_per_attacker {
+    //
+    // CR 805.10d: the scope is judged on the combined block (this
+    // declaration plus already-declared teammates' blockers), in sorted
+    // attacker order so multi-attacker errors are deterministic. Judging
+    // only the current declaration would let a later empty declaration
+    // strand an earlier teammate's partial scope with no legal
+    // continuation. Outside shared turns the combined map is exactly
+    // this declaration, so duel behavior is unchanged.
+    let mut combined_attackers: Vec<ObjectId> = combined_per_attacker.keys().copied().collect();
+    combined_attackers.sort_unstable();
+    for attacker_id in &combined_attackers {
+        let combined_blockers = combined_per_attacker
+            .get(attacker_id)
+            .cloned()
+            .unwrap_or_default();
+        if combined_blockers.is_empty() {
+            continue;
+        }
         let has_unless_all = block_restriction_statics_against_from_precomputed(
             state,
             *attacker_id,
@@ -4784,10 +4986,15 @@ fn validate_blockers_core(
                     .map(|a| a.defending_player)
             })
             .unwrap_or(player);
-        // At least one blocker is assigned — verify every able creature also blocks.
+        // At least one blocker is assigned — verify every able creature
+        // also blocks it, whether in this declaration or an already
+        // declared teammate's. Only creatures blocking in neither
+        // violate; otherwise a teammate could never join an
+        // already-legal team block.
+        let mut scope_unmet = false;
         for &obj_id in &state.battlefield {
             // Skip creatures already assigned to this attacker.
-            if blockers.contains(&obj_id) {
+            if combined_blockers.contains(&obj_id) {
                 continue;
             }
             let Some(obj) = state.objects.get(&obj_id) else {
@@ -4825,6 +5032,20 @@ fn validate_blockers_core(
                 &blocker_allowed,
                 can_block_shadow_exists,
             ) {
+                scope_unmet = true;
+                break;
+            }
+        }
+        // CR 805.10d: an unmet scope defers like a menace shortfall — a
+        // teammate-first partial is legal when a remaining defender can
+        // still complete the attacked seat's scope (a lure-bound teammate
+        // would otherwise have no legal declaration at all); the last
+        // declaration is judged strictly on the final combined block.
+        if scope_unmet {
+            let completable = remaining_defenders.iter().any(|defender| {
+                defender_has_legal_completion(state, player, assignments, *defender)
+            });
+            if !completable {
                 return Err(format!(
                     "{:?} can't be blocked unless all creatures defending player controls block it (CR 509.1b)",
                     attacker_id

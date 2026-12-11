@@ -13177,12 +13177,12 @@ pub(crate) fn pass_turn_action() -> GameAction {
 /// to, or `None` when the live prompt does not admit it.
 ///
 /// This is the same owner and authorization composition the `SetAutoPass`
-/// reducer applies: CR 805.5a/CR 805.8 on a shared Priority window, CR 723.5
-/// under turn-decision control, and the `WaitingFor` placeholder of the
-/// declaration boundaries where `SetAutoPass` is legal. Both publishing the
-/// bound submission and materializing its opaque choice ask this one predicate,
-/// so a capability the client could capture is exactly one admission would
-/// accept.
+/// reducer applies: CR 805.5a/CR 805.8 on a shared Priority window, CR
+/// 805.10b on the shared attack declaration, CR 723.5 under turn-decision
+/// control, and the `WaitingFor` placeholder of the declaration boundaries
+/// where `SetAutoPass` is legal. Both publishing the bound submission and
+/// materializing its opaque choice ask this one predicate, so a capability
+/// the client could capture is exactly one admission would accept.
 pub(crate) fn pass_turn_install_seat(state: &GameState, actor: PlayerId) -> Option<PlayerId> {
     // Cheap state dispatch first: most prompts admit no install at all.
     let holder = match &state.waiting_for {
@@ -13201,7 +13201,15 @@ pub(crate) fn pass_turn_install_seat(state: &GameState, actor: PlayerId) -> Opti
             direct_auto_pass_legality(state, *player, owner).ok()?;
             Some(owner)
         }
-        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. } => Some(holder),
+        // CR 805.10b: the attack declaration is team-owned, but the Pass
+        // Turn it carries binds per-seat — resolve the owner from the
+        // authenticated actor exactly as the reducer arm does, so an ally
+        // cannot capture the representative's auto-pass state. Blockers
+        // prompts name one defender at a time, so the holder stands there.
+        WaitingFor::DeclareAttackers { player, .. } => {
+            Some(resolve_team_priority_owner(state, *player, actor, &action))
+        }
+        WaitingFor::DeclareBlockers { .. } => Some(holder),
         _ => None,
     }
 }
@@ -18047,13 +18055,19 @@ fn apply_non_priority_pass_action(
         }
         (
             WaitingFor::DeclareAttackers { player, .. },
-            GameAction::SetAutoPass {
+            action @ GameAction::SetAutoPass {
                 mode: AutoPassRequest::UntilTurnBoundary { until, first_pass },
             },
         ) => {
+            // CR 805.10b: the attack declaration is team-owned, but the
+            // auto-pass preference it carries is still per-seat — resolve
+            // the owner from the authenticated actor (a teammate stores
+            // under itself), mirroring the Priority window, so an ally
+            // cannot rewrite the representative's standing decisions.
+            let owner = resolve_team_priority_owner(state, *player, actor, &action);
             store_direct_auto_pass_request(
                 state,
-                *player,
+                owner,
                 AutoPassRequest::UntilTurnBoundary { until, first_pass },
             );
             state.waiting_for.clone()

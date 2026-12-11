@@ -17,7 +17,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::DecisionBinding;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{AutoPassRequest, FirstPass, TurnBoundary, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -319,6 +319,76 @@ fn enlist_choice_routes_to_the_attackers_controller() {
     );
 }
 
+/// CR 702.154 + CR 805.10b: successive Enlist prompts follow each
+/// attacker's controller across the team. The host's skyknight and the
+/// ally's skyknight attack together; the first prompt addresses the
+/// host, and answering it advances the queue to the ally's prompt
+/// instead of wedging or re-addressing the holder.
+#[test]
+fn mixed_enlist_queue_visits_both_controllers_in_order() {
+    let mut sc = team_board();
+    let host_skyknight = sc
+        .add_creature_from_oracle(P0, "Coalition Skyknight", 2, 2, COALITION_SKYKNIGHT)
+        .id();
+    let host_helper = sc.add_creature(P0, "Host Helper", 2, 2).id();
+    let ally_skyknight = sc
+        .add_creature_from_oracle(P1, "Coalition Skyknight", 2, 2, COALITION_SKYKNIGHT)
+        .id();
+    let ally_helper = sc.add_creature(P1, "Ally Helper", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+
+    declare_as(
+        &mut runner,
+        P1,
+        &[
+            (host_skyknight, AttackTarget::Player(P2)),
+            (ally_skyknight, AttackTarget::Player(P2)),
+        ],
+    )
+    .expect("the ally's combined declaration must be accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::EnlistChoice { player, attacker, .. }
+                if player == P0 && attacker == host_skyknight
+        ),
+        "first prompt addresses the host's attacker, got {:?}",
+        runner.state().waiting_for
+    );
+
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseEnlist {
+            target: Some(host_helper),
+        },
+    )
+    .expect("the host's enlist answer must be accepted");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::EnlistChoice { player, attacker, .. }
+                if player == P1 && attacker == ally_skyknight
+        ),
+        "second prompt addresses the ally's attacker, got {:?}",
+        runner.state().waiting_for
+    );
+
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::ChooseEnlist {
+            target: Some(ally_helper),
+        },
+    )
+    .expect("the ally's enlist answer must be accepted");
+    assert!(
+        runner.state().objects[&host_helper].tapped && runner.state().objects[&ally_helper].tapped,
+        "CR 702.154b: both enlisted helpers tap to pay the attack costs"
+    );
+}
+
 /// A combined attack with one exert creature per teammate walks the prompt
 /// across both controllers in declaration order: the ally answers first,
 /// then the host.
@@ -385,5 +455,62 @@ fn mixed_exert_queue_visits_both_controllers_in_order() {
         !matches!(runner.state().waiting_for, WaitingFor::ExertChoice { .. }),
         "the exert queue drains after both controllers answer, got {:?}",
         runner.state().waiting_for
+    );
+}
+
+/// CR 805.10b: the attack declaration is team-owned, but the auto-pass
+/// preference it carries is per-seat. The ally's Pass Turn during the
+/// shared window stores under the ally — the representative's auto-pass
+/// and pass-turn shortcuts are untouched — and the ally can still submit
+/// the attack afterwards.
+#[test]
+fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
+    let mut sc = team_board();
+    let ally_bear = sc.add_creature(P1, "Ally Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "reach: parked on the shared declaration window"
+    );
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "reach: the host holds no auto-pass yet"
+    );
+
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            },
+        },
+    )
+    .expect("the ally may set their own auto-pass on the shared window");
+    assert!(
+        !runner.state().auto_pass.contains_key(&P0),
+        "the host's auto-pass must be unchanged by the ally's submission"
+    );
+    assert!(
+        !runner.state().pass_turn_shortcuts.contains_key(&P0),
+        "the host's pass-turn shortcuts must be unchanged"
+    );
+    assert!(
+        runner.state().auto_pass.contains_key(&P1),
+        "the preference stores under the acting ally"
+    );
+
+    declare_as(&mut runner, P1, &[(ally_bear, AttackTarget::Player(P2))])
+        .expect("the ally still submits the attack afterwards");
+    assert!(
+        attackers_of(&runner)
+            .iter()
+            .any(|(attacker, _)| *attacker == ally_bear),
+        "the ally's bear attacks"
     );
 }

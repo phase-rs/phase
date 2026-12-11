@@ -145,19 +145,24 @@ impl AiDecisionContract {
     ///
     /// Combat declaration vectors have a combinatorial legal domain, so their
     /// bounds are checked by the engine's single combat validator rather than
-    /// by the heuristic candidate sample.
+    /// by the heuristic candidate sample. CR 805.10b: on a shared team turn
+    /// the attack declaration is team-owned, so every expanded owner — not
+    /// just the holder — gets the validator escape, mirroring `permits`.
+    /// (DeclareBlockers prompts name one defender at a time, so its owner
+    /// set is always the singleton holder and the widened guard is
+    /// equivalent there.)
     pub fn contains_action(&self, state: &GameState, action: &GameAction) -> bool {
         match (&state.waiting_for, action) {
             (
-                WaitingFor::DeclareAttackers { player, .. },
+                WaitingFor::DeclareAttackers { .. },
                 GameAction::DeclareAttackers { attacks, bands },
-            ) if *player == self.semantic_owner => {
+            ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
                 crate::game::combat::validate_attack_declaration(state, attacks, bands).is_ok()
             }
             (
                 WaitingFor::DeclareBlockers { player, .. },
                 GameAction::DeclareBlockers { assignments },
-            ) if *player == self.semantic_owner => {
+            ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
                 crate::game::combat::validate_blockers_for_player(state, *player, assignments)
                     .is_ok()
             }
@@ -439,6 +444,75 @@ mod tests {
         assert!(
             contract.permits(&state, ally, &issued),
             "a teammate owns the shared-turn decision, not just the holder"
+        );
+    }
+
+    /// CR 805.10b: a teammate's contract accepts a legal attack declaration
+    /// through the validator escape even when the heuristic sample never
+    /// enumerated it. The ally's split attack (two attackers, different
+    /// targets) is not among the emitted singles and same-target
+    /// alpha-strikes, but the combat validator accepts it — pre-fix the
+    /// escape required the holder, so the teammate's own attack plan was
+    /// rejected from its contract.
+    #[test]
+    fn teammate_attack_declaration_uses_validator_escape_on_shared_team_turn() {
+        use crate::game::combat::AttackTarget;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = rep;
+        state.phase = crate::types::phase::Phase::DeclareAttackers;
+        let make_attacker = |state: &mut GameState, card: u64| {
+            let id = create_object(
+                state,
+                CardId(card),
+                rep,
+                format!("Attacker {card}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.summoning_sick = false;
+            id
+        };
+        let a1 = make_attacker(&mut state, 1);
+        let a2 = make_attacker(&mut state, 2);
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![a1, a2],
+            valid_attack_targets: vec![
+                AttackTarget::Player(PlayerId(2)),
+                AttackTarget::Player(PlayerId(3)),
+            ],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+
+        let contract = AiDecisionContract::issue(&state, ally);
+        let split = GameAction::DeclareAttackers {
+            attacks: vec![
+                (a1, AttackTarget::Player(PlayerId(2))),
+                (a2, AttackTarget::Player(PlayerId(3))),
+            ],
+            bands: vec![],
+        };
+        assert!(
+            !contract
+                .candidates
+                .iter()
+                .any(|candidate| candidate.action == split),
+            "reach: the split attack must be off-sample for this to prove the escape"
+        );
+        assert!(
+            contract.contains_action(&state, &split),
+            "a legal declaration must pass the teammate's contract via the validator"
+        );
+        assert!(
+            contract.permits(&state, ally, &split),
+            "a teammate owns the shared attack declaration, not just the holder"
         );
     }
 

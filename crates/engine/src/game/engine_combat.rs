@@ -1037,6 +1037,40 @@ pub(super) fn handle_empty_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
+/// Merge per-defender `BlockersDeclared` events into a single trigger input
+/// carrying every pair in declaration order (incarnations aligned). A lone
+/// event passes through untouched, so single-defender games are unaffected.
+fn merge_blocker_declaration_events(events: Vec<GameEvent>) -> Vec<GameEvent> {
+    let declared_count = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::BlockersDeclared { .. }))
+        .count();
+    if declared_count < 2 {
+        return events;
+    }
+    let mut assignments: Vec<(ObjectId, ObjectId)> = Vec::new();
+    let mut blocker_incarnations: Vec<Option<u64>> = Vec::new();
+    let mut others: Vec<GameEvent> = Vec::new();
+    for event in events {
+        match event {
+            GameEvent::BlockersDeclared {
+                assignments: pairs,
+                blocker_incarnations: incarnations,
+            } => {
+                assignments.extend(pairs);
+                blocker_incarnations.extend(incarnations);
+            }
+            other => others.push(other),
+        }
+    }
+    let mut merged = vec![GameEvent::BlockersDeclared {
+        assignments,
+        blocker_incarnations,
+    }];
+    merged.extend(others);
+    merged
+}
+
 pub(super) fn next_blocker_or_finish_declaration(
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
@@ -1055,6 +1089,14 @@ pub(super) fn next_blocker_or_finish_declaration(
         .as_mut()
         .map(|combat| std::mem::take(&mut combat.pending_blocker_declaration_events))
         .unwrap_or_default();
+    // CR 509.3c + CR 805.10d: settle trigger inputs from the complete
+    // declaration. Each defender's declaration is recorded (and logged) as
+    // its own event, but the bare "becomes blocked" form triggers once per
+    // attacker however many teammates blocked it — so the matcher sees one
+    // event carrying every pair, in declaration order, with incarnations
+    // aligned. Per-blocker abilities (CR 509.3d) still fire once per pair
+    // from the same input.
+    let blocker_events = merge_blocker_declaration_events(blocker_events);
     if let Some(prompt) =
         process_declaration_triggers_with_delayed_phase(state, &blocker_events, _events)
     {

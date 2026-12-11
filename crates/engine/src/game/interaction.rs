@@ -715,6 +715,10 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
         // special action when their team has priority. The priority window is
         // parked on the team's representative, but every living member needs
         // their own interaction slot so each teammate can submit.
+        // CR 805.10b: the combined attack declaration is likewise
+        // team-owned — derive its slots from the shared decision-owner
+        // authority so the ally is not published `can_submit: false`
+        // while the reducer accepts their submission.
         _ => {
             if let WaitingFor::Priority { player } = &state.waiting_for {
                 if super::topology::side_takes_shared_turn(state, *player) {
@@ -723,6 +727,12 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
                         .map(|member| (member, slot_kind))
                         .collect();
                 }
+            }
+            if matches!(&state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                return turn_control::decision_owners(state)
+                    .into_iter()
+                    .map(|owner| (owner, slot_kind))
+                    .collect();
             }
             state
                 .waiting_for
@@ -13438,6 +13448,82 @@ mod tests {
     ///
     /// REVERT-PROBE: key ⓒ's arm on `is_bounded()` instead of on the variant ⇒ ⓒ publishes a
     /// finite ceiling and FAILS.
+    /// CR 805.10b: on a shared attack declaration parked on the
+    /// representative, every living teammate gets a typed interaction slot
+    /// with the attack opportunity — while opponents get neither
+    /// `can_submit` nor an opportunity. Pre-fix the slots fell back to the
+    /// holder alone, so the ally was published `can_submit: false` even
+    /// though the reducer accepts their submission.
+    #[test]
+    fn shared_attack_declaration_slots_cover_the_whole_team() {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{GameState, WaitingFor};
+        use crate::types::identifiers::CardId;
+        use crate::types::phase::Phase;
+        use crate::types::player::PlayerId;
+        use crate::types::zones::Zone;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let foe = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::DeclareAttackers;
+        state.active_player = rep;
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            rep,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&bear).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.power = Some(2);
+        obj.toughness = Some(2);
+        obj.summoning_sick = false;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![bear],
+            valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        bind_interaction_authority(&mut state, InteractionSessionId("team-attack".into()))
+            .expect("a valid interaction authority binding");
+
+        for viewer in [rep, ally] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+            let view = derive_viewer_interaction(&state, &filtered, viewer);
+            assert!(
+                view.can_submit,
+                "teammate {viewer:?} must be able to submit the shared declaration"
+            );
+            assert!(
+                view.opportunities.iter().any(|opportunity| matches!(
+                    opportunity.response,
+                    InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::Relations { .. },
+                        ..
+                    }
+                )),
+                "teammate {viewer:?} must receive the attack opportunity"
+            );
+        }
+
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, foe);
+        let view = derive_viewer_interaction(&state, &filtered, foe);
+        assert!(
+            !view.can_submit,
+            "an opponent must not submit the team's declaration"
+        );
+        assert!(
+            view.opportunities.is_empty(),
+            "an opponent must receive no attack opportunity"
+        );
+    }
+
     #[test]
     fn the_picker_publishes_the_deliverable_capacity_and_never_the_measured_threshold() {
         use crate::analysis::decision_template::{RepetitionBound, ShortcutDecisionSchema};
