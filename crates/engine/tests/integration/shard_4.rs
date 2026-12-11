@@ -285,6 +285,7 @@ mod lead_the_stampede_reveal_visibility_2005;
 mod leading_duration_distribution_7923;
 mod leeching_sliver;
 mod legacy_deferred_spell_delivery_restore;
+mod legacy_replacement_shapes;
 mod legend_rule_scope;
 mod level_up_keywords;
 mod leyline_taps_for_mana_repro;

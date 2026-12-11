@@ -561,6 +561,7 @@ fn bruvac_and_water_crystal_order_the_same_mill_event() {
         let bruvac = scenario.add_real_card(P0, "Bruvac the Grandiloquent", Zone::Battlefield, db);
         let crystal = scenario.add_real_card(P0, "The Water Crystal", Zone::Battlefield, db);
         let held_card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        let library_card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
         scenario.with_mana_pool(P0, pool(ManaType::Blue, 6));
         for _ in 0..12 {
             stage_spell(&mut scenario, P1);
@@ -603,6 +604,7 @@ fn bruvac_and_water_crystal_order_the_same_mill_event() {
         assert!(runner.state().stack.is_empty());
         assert_eq!(runner.state().players[1].graveyard.len(), expected);
         assert_eq!(runner.state().players[1].library.len(), 12 - expected);
+        assert!(runner.state().players[0].library.contains(&library_card));
         assert!(runner.state().players[0].graveyard.is_empty());
     }
 }
