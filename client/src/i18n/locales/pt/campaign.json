@@ -439,5 +439,12 @@
   },
   "home": {
     "weeklyAvailable": "O campeonato semanal está aberto nesta semana."
+  },
+  "training": {
+    "open": "Treino",
+    "title": "Treino",
+    "description": "Teste um deck contra um deck selado sorteado. Não paga ouro e não vale para nada.",
+    "worthNothing": "Sem ouro, objetivos, espólios, missões nem histórico. Sair da partida não custa nada.",
+    "back": "Voltar ao treino"
   }
 }

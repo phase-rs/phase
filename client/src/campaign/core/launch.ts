@@ -18,6 +18,8 @@ export interface CampaignLaunch {
   opponentMain: string[];
   /** A tournament match: its result goes back to the tournament screen. */
   tournament?: true;
+  /** A training match: it is never written to the save, so it pays nothing and counts for nothing. */
+  training?: true;
 }
 
 /** One name per copy for a `key → copies` map; keys missing from the catalog are skipped. */

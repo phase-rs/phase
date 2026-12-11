@@ -14,7 +14,7 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 - **Fase 5 (Partida rápida): feita.** 5a inimigo selado (`core/enemyDeck.ts`), 5b ouro/histórico/partida em andamento (`core/quickMatch.ts`, save v6), 5c tela `/campaign/:id/quick` e integração com o jogo (`source=campaign` no `GameProvider`, `CampaignMatchTracker`).
 - **Fase 6 (Objetivos e espólios): feita.** Save v7. Sorteio de 2 objetivos por partida (`core/objectives.ts`, tabela `OBJECTIVES` na config), progresso ao vivo durante o jogo, prêmios (ouro com multiplicador, Wildcard 70% comum / 30% incomum) e espólios (`core/spoils.ts`, `pendingSpoils` no save, painel `CampaignSpoilsPanel`).
 - **Fase 7 (Campeonatos): feita.** Save v8. Faixas Bronze/Prata/Ouro (1x por dia local) e Semanal (1x por semana, segunda a domingo), chave de 8 jogadores (`core/tournament.ts`), inscrição/rodada/fechar (`core/tournamentPlay.ts`), partida de campeonato dentro de `finishQuickMatch`, tela `/campaign/:id/tournament`.
-- **Fase 8: em andamento.** 8a (núcleo de missões e estatísticas, save v9) e 8b (telas `/campaign/:id/missions` e `/campaign/:id/stats`, botões e aviso do campeonato semanal na tela da campanha) feitas. Faltam: treino, Limitado Expandido e polimento (animação de abertura, lista de desejos, imagens).
+- **Fase 8: em andamento.** 8a (núcleo de missões e estatísticas, save v9) e 8b (telas `/campaign/:id/missions` e `/campaign/:id/stats`, botões e aviso do campeonato semanal na tela da campanha) feitas. 8c (Treino) feita. Faltam: Limitado Expandido e polimento (animação de abertura, lista de desejos, imagens).
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -138,3 +138,11 @@ Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` 
 - `CampaignStatsPage`: só exibe o que `computeStats` devolve; nenhum cálculo no componente além de arredondar a taxa de vitória para porcentagem.
 - Aviso "campeonato semanal aberto" na tela da campanha usa `tierAvailable` (semanal ainda não disputado nesta semana).
 - Texto do prêmio de booster não diz a edição (ela é sorteada ao coletar); depois de coletar, o jogador vê os boosters na prateleira.
+
+## Fase 8c: Treino
+
+- Rota `/campaign/:id/training`. Mesmo fluxo da partida rápida (deck, dificuldade, inimigo sorteado), mas **sem bônus de ouro** e sem nada gravado.
+- `CampaignLaunch.training = true`; `startTraining` na store **não escreve no save** (sem `activeMatch`, ouro, histórico, objetivos, espólios nem missões). O `CampaignMatchTracker` não liquida a partida e só mostra "Voltar ao treino" ao fim; "Revanche" na tela de fim de jogo também volta ao treino.
+- Sortear o inimigo ainda avança o contador de inimigos do save (é o que faz "sortear outro" dar outro deck); fora isso o save fica igual.
+- Suposição: o Treino aceita as 5 dificuldades (a referência diz "em qualquer dificuldade"); não há bloqueio durante uma partida rápida em andamento, pois as duas não se tocam.
+- Teste instável observado: `CampaignDetailPage.test.tsx` ("8 cards in your collection") falhou 1 de 4 vezes isolado; não investigado.

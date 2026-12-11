@@ -70,6 +70,12 @@ export interface CampaignStoreState {
    * cannot be played with this collection.
    */
   startMatch: (id: string, input: { deckId: string; difficulty: SelectableAiDifficulty; enemy: EnemyDeck }) => Promise<CampaignLaunch | null>;
+  /**
+   * Starts a training match: same decks and difficulties as a quick match, but nothing is written to
+   * the save (no match in progress, gold, history, objectives, spoils or missions). `null` for an
+   * unknown campaign or a deck that cannot be played with this collection.
+   */
+  startTraining: (id: string, input: { deckId: string; difficulty: SelectableAiDifficulty; enemy: EnemyDeck }) => Promise<CampaignLaunch | null>;
   /** Settles the match in progress (pays gold, writes history). `null` when nothing was settled. */
   settleMatch: (id: string, input: { matchId: string; result: MatchResult; abandoned: boolean; stats: MatchStats | null }) => Promise<MatchRecord | null>;
   /** Takes one card of a pending spoil offer; reports the editions it completed (their reward is paid). */
@@ -301,6 +307,15 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const next = startQuickMatch(save, { id: matchId, startedAt: now, difficulty, deckId, deckName: deck.name, deckColors, enemy });
     await commitSave(save, { ...next, updatedAt: now });
     return buildCampaignLaunch({ saveId: id, matchId, difficulty, deck, enemy, catalog });
+  },
+
+  async startTraining(id, { deckId, difficulty, enemy }) {
+    const save = get().saves.find((s) => s.id === id);
+    const deck = save?.decks.find((d) => d.id === deckId);
+    if (!save || !deck) return null;
+    const catalog = catalogFor(await loadLimitedPools());
+    if (deckIssues(deck, save.inventory, catalog).length > 0) return null;
+    return { ...buildCampaignLaunch({ saveId: id, matchId: crypto.randomUUID(), difficulty, deck, enemy, catalog }), training: true };
   },
 
   async settleMatch(id, { matchId, result, abandoned, stats }) {
