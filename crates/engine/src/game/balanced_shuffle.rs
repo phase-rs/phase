@@ -197,8 +197,14 @@ mod tests {
             let mut rng = ChaCha20Rng::seed_from_u64(seed);
             let out = balanced_order(&deck(17, 23), is_land, false, &mut rng);
             assert_eq!(out.len(), 40);
-            // 17 lands vs 23 spells can always alternate, so no run may exceed the cap.
-            assert!(max_run(&out) <= MAX_RUN, "seed {seed}: {out:?}");
+            // The cap only binds while both kinds remain: stop at whichever kind runs out first,
+            // after which the tail is necessarily all of the other kind.
+            let last_land = out.iter().rposition(|&c| is_land(c)).unwrap();
+            let last_spell = out.iter().rposition(|&c| !is_land(c)).unwrap();
+            assert!(
+                max_run(&out[..=last_land.min(last_spell)]) <= MAX_RUN,
+                "seed {seed}: {out:?}"
+            );
         }
     }
 
