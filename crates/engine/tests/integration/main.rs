@@ -79,6 +79,7 @@ mod combo_table_on_resolve;
 mod concede_resumed_family_sba;
 mod corpse_appraiser;
 mod cost_mod_cast_origin_not_hand;
+mod counter_placement_replacements;
 mod counter_removed_last_counter_threshold;
 mod cr732_shortcut_journal_retention;
 mod create_card_copy_with_chosen_name;

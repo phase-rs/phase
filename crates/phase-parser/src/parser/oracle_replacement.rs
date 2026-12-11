@@ -62,12 +62,12 @@ use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CastVariantPaid, ChoiceType, ChooseOneOfKind,
     CoinFlipRun, CombatDamageScope, Comparator, ContinuousModification, ControllerRef,
-    CopyManaValueLimit, CountScope, CounterReplacementSubject, DamageModification,
-    DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, DieRollIgnoreRule,
-    DrawReplacementScope, Duration, Effect, EffectScope, FilterProp, LibraryInstructionActor,
-    LibraryPosition, ManaModification, ManaReplacementScope, ManaSpendPermission,
-    PermissionGrantee, PlayerFilter, PreventionAmount, PreventionFormula, PreventionScope,
-    QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
+    CopyManaValueLimit, CountScope, CounterRecipient, CounterReplacementSubject,
+    DamageModification, DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope,
+    DieRollIgnoreRule, DrawReplacementScope, Duration, Effect, EffectScope, FilterProp,
+    LibraryInstructionActor, LibraryPosition, ManaModification, ManaReplacementScope,
+    ManaSpendPermission, PermissionGrantee, PlayerFilter, PreventionAmount, PreventionFormula,
+    PreventionScope, QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
     ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
     ReplacementPlayerScope, RoundingMode, SourceExclusion, StaticCondition, StaticDefinition,
     SubAbilityLink, TapStateChange, TargetFilter, TokenAttackDestination, TriggerConstraint,
@@ -787,11 +787,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- Token creation replacement: "if one or more tokens would be created..." ---
-    if nom_primitives::scan_contains(&lower, "tokens would be created")
-        || nom_primitives::scan_contains(&lower, "token would be created")
-        || nom_primitives::scan_contains(&lower, "would create one or more tokens")
-        || nom_primitives::scan_contains(&lower, "would create a token")
-    {
+    if is_token_creation_replacement_antecedent(&lower) {
         // CR 614.1a + CR 614.4: Moonlit Meditation's "the first time … each turn"
         // copy-of-host substitution must be tried first — its specific antecedent
         // tag cannot steal Jinnie ("if you would create…") or Doubling Season
@@ -866,11 +862,11 @@ fn parse_replacement_line_inner(
         return Some(def);
     }
 
-    if nom_primitives::scan_contains(&lower, "counters would be put on")
-        || nom_primitives::scan_contains(&lower, "counter would be put on")
-        || nom_primitives::scan_contains(&lower, "would put one or more counters")
-        || nom_primitives::scan_contains(&lower, "would put a counter")
-    {
+    if let Some(def) = parse_player_get_counters_replacement(&lower, &text) {
+        return Some(def);
+    }
+
+    if is_counter_placement_replacement_antecedent(&lower) {
         if let Some(def) = parse_counter_replacement(&lower, &text) {
             return Some(def);
         }
@@ -14819,9 +14815,140 @@ fn parse_energy_get_replacement(lower: &str, original_text: &str) -> Option<Repl
         .quantity_modification(QuantityModification::Plus { value: 1 })
         .description(original_text.to_string());
     def.valid_player = Some(ReplacementPlayerScope::You);
+    // CR 107.14: {E} is an energy counter a player gets — never an object counter.
+    def.counter_recipient = CounterRecipient::Player;
     Some(def)
 }
-fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<ReplacementDefinition> {
+/// CR 614.1a + CR 111.1: structural antecedent of a token-creation replacement
+/// ("… tokens would be created …", "… would create one or more tokens …").
+/// Shared by the printed-static dispatcher and the resolution-install effect
+/// parser so a line can only lower to a `CreateToken` replacement when it is
+/// actually about creating tokens.
+pub(crate) fn is_token_creation_replacement_antecedent(lower: &str) -> bool {
+    nom_primitives::scan_contains(lower, "tokens would be created")
+        || nom_primitives::scan_contains(lower, "token would be created")
+        || nom_primitives::scan_contains(lower, "would create one or more tokens")
+        || nom_primitives::scan_contains(lower, "would create a token")
+}
+
+/// CR 614.1a + CR 122.6: structural antecedent of a counter-placement
+/// replacement — the passive "[counters] would be put on …" or the active
+/// "[subject] would put one or more [<type>] counters on …". Shared by the
+/// printed-static dispatcher and the resolution-install effect parser.
+pub(crate) fn is_counter_placement_replacement_antecedent(lower: &str) -> bool {
+    nom_primitives::scan_contains(lower, "counters would be put on")
+        || nom_primitives::scan_contains(lower, "counter would be put on")
+        || nom_primitives::scan_at_word_boundaries(lower, parse_would_put_counters_on).is_some()
+}
+
+/// CR 122.6: the active counter-placement clause "<actor> would put one or more
+/// [<type>] counters on " / "<actor> would put a[n] [<type>] counter on ". The
+/// actor is one the replacement can scope by — a player ("you", "an opponent",
+/// "a player", read through `valid_player` + `CounterReplacementSubject`) or
+/// "an effect" (any source). A narrower actor ("a modular triggered ability" —
+/// Zabaz, the Glimmerwasp) has no typed scope, so the clause is not claimed
+/// rather than silently widened. The optional counter type ("+1/+1", "charge",
+/// …) is delegated to the shared `parse_counter_type_typed` building block; the
+/// untyped noun is tried first so the open-ended type arm never swallows the
+/// word "counters".
+///
+/// The counter type is returned with the actor so recognition and extraction
+/// share one grammar: every count form this accepts ("one or more", "a", "an")
+/// carries its named type into `counter_match`, never widening a singular typed
+/// clause to every counter kind (CR 122.1: counters with different names are
+/// different kinds).
+fn parse_would_put_counters_on(input: &str) -> OracleResult<'_, ActiveCounterAntecedent> {
+    let counter_noun = || alt((tag("counters on "), tag("counter on ")));
+    (
+        alt((
+            // CR 614.16: "an effect would put …" applies only to effect-caused
+            // placements; a player actor stays cause-blind and is scoped
+            // through `valid_player` instead.
+            value(CounterScopeAnchor::EffectWorded, tag("an effect ")),
+            value(
+                CounterScopeAnchor::Bare,
+                alt((tag("you "), tag("an opponent "), tag("a player "))),
+            ),
+        )),
+        tag("would put "),
+        alt((tag("one or more "), tag("a "), tag("an "))),
+        alt((
+            value(None, counter_noun()),
+            terminated(
+                terminated(nom_primitives::parse_counter_type_typed, char(' ')),
+                counter_noun(),
+            )
+            .map(Some),
+        )),
+    )
+        .map(|(anchor, _, _, counter_type)| ActiveCounterAntecedent {
+            anchor,
+            counter_type,
+        })
+        .parse(input)
+}
+
+/// CR 122.6: the typed parts of an active counter-placement antecedent — which
+/// scope wording its actor selects and the counter type it names, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActiveCounterAntecedent {
+    anchor: CounterScopeAnchor,
+    counter_type: Option<CounterType>,
+}
+
+/// CR 122.1 + CR 614.1a: "If you would get one or more counters, you get that
+/// many plus one of each of those kinds of counters instead." (Winding
+/// Constrictor's player clause). A player-recipient `AddCounter` replacement
+/// scoped to "you" as the recipient, covering every counter kind a player can
+/// get (poison, experience, energy, …). Only the counter-agnostic form is
+/// claimed: the runtime counter-type gate reads object placements only, so a
+/// typed player-counter clause would over-apply and stays unclaimed.
+fn parse_player_get_counters_replacement(
+    lower: &str,
+    original_text: &str,
+) -> Option<ReplacementDefinition> {
+    let (_, modification) = all_consuming(delimited(
+        tag::<_, _, OracleError<'_>>("if you would get one or more counters, you get "),
+        parse_counter_count_modification,
+        (
+            opt(alt((
+                tag(" of each of those kinds of counters"),
+                tag(" of those counters"),
+                tag(" counters"),
+            ))),
+            tag(" instead"),
+            opt(char('.')),
+        ),
+    ))
+    .parse(lower.trim())
+    .ok()?;
+
+    let mut def = ReplacementDefinition::new(ReplacementEvent::AddCounter)
+        .quantity_modification(modification)
+        .description(original_text.to_string());
+    def.valid_player = Some(ReplacementPlayerScope::You);
+    def.counter_recipient = CounterRecipient::Player;
+    Some(def)
+}
+
+/// CR 614.1a: the count-modifying head of a counter replacement's consequent —
+/// "that many plus N", "that many minus N", "twice that many", "half that many".
+fn parse_counter_count_modification(input: &str) -> OracleResult<'_, QuantityModification> {
+    alt((
+        preceded(tag("that many plus "), nom_primitives::parse_number)
+            .map(|value| QuantityModification::Plus { value }),
+        preceded(tag("that many minus "), nom_primitives::parse_number)
+            .map(|value| QuantityModification::Minus { value }),
+        value(QuantityModification::DOUBLE, tag("twice that many")),
+        value(QuantityModification::Half, tag("half that many")),
+    ))
+    .parse(input)
+}
+
+pub(crate) fn parse_counter_replacement(
+    lower: &str,
+    original_text: &str,
+) -> Option<ReplacementDefinition> {
     use crate::types::ability::QuantityModification;
 
     let modification = if nom_primitives::scan_contains(lower, "half that many") {
@@ -14884,7 +15011,16 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
     // counter additions and Vizier of Remedies doesn't fire on +1/+1 counter
     // additions. Counter-agnostic wordings ("those counters" — Doubling Season)
     // leave `counter_match = None`, preserving the legacy any-counter behavior.
-    if let Some(ct) = extract_replacement_counter_type(lower) {
+    // An active antecedent ("you would put a[n] / one or more <type> counter[s]
+    // on …") supplies its own parsed type, so the type the clause was claimed
+    // under is the type it is restricted to; the passive wording falls back to
+    // the "one or more <type> counters" extractor.
+    let counter_type =
+        match nom_primitives::scan_at_word_boundaries(lower, parse_would_put_counters_on) {
+            Some(antecedent) => antecedent.counter_type,
+            None => extract_replacement_counter_type(lower),
+        };
+    if let Some(ct) = counter_type {
         def = def.counter_match(CounterMatch::OfType(ct));
     }
 
@@ -14894,7 +15030,8 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
 /// CR 614.16: which counter-replacement scope wording the anchor matched —
 /// the effect-worded branch ("an effect would put ...", Doubling Season)
 /// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the bare
-/// branch ("counters would be put on ...", Constrictor) leaves it untagged.
+/// branch ("counters would be put on ...", Constrictor; a player actor's
+/// "you would put ...", Geordi) leaves it untagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CounterScopeAnchor {
     EffectWorded,
@@ -14931,14 +15068,7 @@ fn parse_counter_replacement_scope_anchor(input: &str) -> OracleResult<'_, Count
             tag::<_, _, OracleError<'_>>("counters would be put on "),
         ),
         value(CounterScopeAnchor::Bare, tag("counter would be put on ")),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put one or more counters on "),
-        ),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put a counter on "),
-        ),
+        parse_would_put_counters_on.map(|antecedent| antecedent.anchor),
     ))
     .parse(input)
 }
@@ -14952,6 +15082,7 @@ fn parse_counter_replacement_scope_tail(input: &str) -> OracleResult<'_, ()> {
                 tag::<_, _, OracleError<'_>>(", that many"),
                 tag(", twice that many"),
                 tag(", it puts"),
+                tag(", put "),
             )),
         ),
     )
@@ -34299,6 +34430,150 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             "\"an opponent would put\" scopes by the counter actor"
         );
         assert_eq!(def.quantity_modification, Some(QuantityModification::Half));
+    }
+
+    #[test]
+    fn typed_actor_counter_doubler_scopes_type_recipient_and_actor() {
+        // CR 614.1a + CR 122.6: the active "If you would put one or more <type>
+        // counters on <filter>, put twice that many …" form (Lt. Cmdr. Geordi La
+        // Forge) is a printed static AddCounter replacement — never a token
+        // doubler — scoped by actor (you), recipient filter, and counter type.
+        let def = parse_replacement_line(
+            "If you would put one or more charge counters on an artifact you control, put twice that many charge counters on that artifact instead.",
+            "Lt. Cmdr. Geordi La Forge",
+        )
+        .expect("Geordi's counter doubler must parse as a replacement");
+        assert_eq!(def.event, ReplacementEvent::AddCounter);
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::DOUBLE)
+        );
+        assert_eq!(def.valid_player, Some(ReplacementPlayerScope::You));
+        assert_eq!(
+            def.counter_replacement_subject,
+            CounterReplacementSubject::Actor
+        );
+        assert_eq!(
+            def.counter_match,
+            Some(CounterMatch::OfType(CounterType::Generic(
+                "charge".to_string()
+            )))
+        );
+        assert!(matches!(
+            def.valid_card,
+            Some(TargetFilter::Typed(ref tf))
+                if tf.type_filters == vec![TypeFilter::Artifact]
+                    && tf.controller == Some(ControllerRef::You)
+        ));
+        assert_eq!(
+            def.expiry, None,
+            "a printed static replacement has no window"
+        );
+    }
+
+    #[test]
+    fn typed_actor_counter_plus_one_scopes_creature_recipient() {
+        // CR 614.1a: the same active form with a "that many plus one" consequent
+        // (Prairie Dog's clause body).
+        let def = parse_replacement_line(
+            "If you would put one or more +1/+1 counters on a creature you control, put that many plus one +1/+1 counters on it instead.",
+            "Prairie Dog",
+        )
+        .expect("active +1/+1 plus-one clause must parse");
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::Plus { value: 1 })
+        );
+        assert_eq!(
+            def.counter_match,
+            Some(CounterMatch::OfType(CounterType::Plus1Plus1))
+        );
+        assert_eq!(
+            def.counter_replacement_subject,
+            CounterReplacementSubject::Actor
+        );
+        assert!(matches!(
+            def.valid_card,
+            Some(TargetFilter::Typed(ref tf))
+                if tf.type_filters == vec![TypeFilter::Creature]
+                    && tf.controller == Some(ControllerRef::You)
+        ));
+    }
+
+    #[test]
+    fn singular_typed_actor_antecedent_keeps_its_counter_type() {
+        // CR 122.1: counters with different names are different kinds, so the
+        // type an active antecedent is recognized under must reach
+        // `counter_match` for every count form `parse_would_put_counters_on`
+        // accepts. Grammar-contract test: no printed card uses the singular
+        // typed count-modifying form ("would put a <type> counter on …, put
+        // twice that many …"); the plural Geordi form above is its printed
+        // consumer. Before recognition and extraction shared one grammar, this
+        // singular clause parsed with `counter_match = None` — every kind.
+        let def = parse_replacement_line(
+            "If you would put a charge counter on an artifact you control, put twice that many charge counters on that artifact instead.",
+            "Test Card",
+        )
+        .expect("the singular typed active antecedent is claimed");
+        assert_eq!(
+            def.counter_match,
+            Some(CounterMatch::OfType(CounterType::Generic(
+                "charge".to_string()
+            )))
+        );
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::DOUBLE)
+        );
+        assert_eq!(def.valid_player, Some(ReplacementPlayerScope::You));
+        // The untyped singular form stays counter-agnostic.
+        let untyped = parse_replacement_line(
+            "If you would put a counter on an artifact you control, put twice that many counters on that artifact instead.",
+            "Test Card",
+        )
+        .expect("the untyped singular active antecedent is claimed");
+        assert_eq!(untyped.counter_match, None);
+    }
+
+    #[test]
+    fn source_restricted_counter_replacement_is_not_widened() {
+        // CR 614.1a: "a modular triggered ability would put …" (Zabaz, the
+        // Glimmerwasp) names a counter source with no typed scope; claiming it
+        // would apply the bonus to every +1/+1 counter, so it stays unclaimed.
+        // Reach guard: the same consequent with a "you" actor does parse.
+        assert!(parse_replacement_line(
+            "If a modular triggered ability would put one or more +1/+1 counters on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+            "Zabaz, the Glimmerwasp",
+        )
+        .is_none());
+        assert!(parse_replacement_line(
+            "If you would put one or more +1/+1 counters on a creature you control, put that many plus one +1/+1 counters on it instead.",
+            "Prairie Dog",
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn player_get_counters_plus_one_is_recipient_scoped_to_you() {
+        // CR 122.1 + CR 614.1a: Winding Constrictor's player clause.
+        let def = parse_replacement_line(
+            "If you would get one or more counters, you get that many plus one of each of those kinds of counters instead.",
+            "Winding Constrictor",
+        )
+        .expect("player counter clause must parse");
+        assert_eq!(def.event, ReplacementEvent::AddCounter);
+        assert_eq!(
+            def.quantity_modification,
+            Some(QuantityModification::Plus { value: 1 })
+        );
+        assert_eq!(def.valid_player, Some(ReplacementPlayerScope::You));
+        assert_eq!(
+            def.counter_replacement_subject,
+            CounterReplacementSubject::Recipient
+        );
+        assert_eq!(def.valid_card, None);
+        assert_eq!(def.counter_match, None);
+        assert_eq!(def.counter_recipient, CounterRecipient::Player);
     }
 
     /// CR 614.1a: Negative sibling — Doubling Season's "an effect would put …

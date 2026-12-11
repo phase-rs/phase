@@ -9591,6 +9591,7 @@ fn replacement_definition_axes<'a>(
         source_object: _,
         origin: _,
         counter_replacement_subject: _,
+        counter_recipient: _,
         granting_object: _,
         entry_payment_max,
         additional_token_spec,

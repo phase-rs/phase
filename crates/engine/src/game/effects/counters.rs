@@ -1939,7 +1939,13 @@ pub(crate) fn apply_counter_move_commit(
     counter_move: PendingCounterMove,
     events: &mut Vec<GameEvent>,
 ) {
-    if !counter_move_commit_is_valid(state, &counter_move) {
+    // CR 122.5 + CR 614.6: the move was possible when proposed (its entry and
+    // remove stage required a nonzero placement), so a replacement that modified
+    // the add stage's count to zero (Vorinclex / Halving Season, "half that many,
+    // rounded down") leaves a modified event that still removes the counters and
+    // puts none — it does not undo the removal. Only the structural half is
+    // rechecked here.
+    if !counter_move_is_possible(state, &counter_move) {
         return;
     }
     apply_counter_removal(
@@ -1959,9 +1965,17 @@ pub(crate) fn apply_counter_move_commit(
     );
 }
 
+/// CR 122.5: a proposed move is possible only when it would both remove and put
+/// at least one counter — the entry and remove-stage gate.
 fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounterMove) -> bool {
+    counter_move.add_count > 0 && counter_move_is_possible(state, counter_move)
+}
+
+/// CR 122.5: the structural half of a move — two distinct live objects, and the
+/// source holds the counters to remove. Independent of the add stage's count,
+/// which a replacement may have modified after the move was proposed.
+fn counter_move_is_possible(state: &GameState, counter_move: &PendingCounterMove) -> bool {
     counter_move.remove_count > 0
-        && counter_move.add_count > 0
         && counter_move.source_id != counter_move.destination_id
         && state.objects.contains_key(&counter_move.source_id)
         && state.objects.contains_key(&counter_move.destination_id)
