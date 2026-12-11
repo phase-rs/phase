@@ -14753,20 +14753,13 @@ fn apply_single_replacement(
                         //      is not entailed by premise 1 alone.
                         //
                         // WHERE A MILL DEFINITION CAN ORIGINATE. `ReplacementEvent
-                        // ::Mill` definitions come from exactly one production
-                        // producer today, `parse_mill_count_replacement`. (This is a
-                        // claim about MILL definitions only — `ReplacementDefinition`
-                        // itself has many production producers, e.g.
-                        // `database/synthesis.rs`, `effects/create_damage_replacement
-                        // .rs`, and `Deserialize`.) The other door one could appear
-                        // through is the Forge translator: add a `"Mill"` arm to
-                        // `database/forge/replacement.rs::translate_replacement_event`
-                        // (16 arms today, no `Mill`) and its caller
-                        // `translate_replacement` would build the definition,
-                        // resolving the execute from `ReplaceWith$` via
-                        // `resolver.resolve_ability`. That door is the wider one: an
-                        // SVar-resolved execute can carry both an unresolvable count
-                        // and a `sub_ability` rider.
+                        // ::Mill` definitions come from a single production
+                        // producer today, `parse_mill_count_replacement`.
+                        // (This is a claim about MILL definitions only —
+                        // `ReplacementDefinition` itself has other production
+                        // producers, e.g. `database/synthesis.rs`,
+                        // `effects/create_damage_replacement.rs`, and
+                        // `Deserialize`.)
                         | (ProposedEvent::Mill { .. }, Effect::Mill { .. })
                         // CR 614.1a: these specialized appliers already perform
                         // their exact, unchained execute body inline. Parking it

@@ -97,7 +97,7 @@ SCOPES = tuple(sorted(str(p.relative_to(REPO_ROOT)) for p in (REPO_ROOT / "crate
 #   => ReplacementEvent::Draw                              -> family `event-decode`
 #       types/replacements.rs::from_str
 #   => Ok(ReplacementEvent::Draw)                          -> family `event-decode`
-#       database/forge/replacement.rs  (Result-returning, hence the Ok wrap)
+#       Result-returning decoders (e.g. `parse` / `try_from` arms)
 #
 # The `ReplacementDefinition { .. }` struct-literal family is a live idiom inside
 # the engine:
@@ -190,7 +190,7 @@ PRODUCERS_HEADER = """\
 #
 # family=constructor     `ReplacementDefinition::new(ReplacementEvent::Draw)`
 # family=event-decode    `=> ReplacementEvent::Draw` / `=> Ok(ReplacementEvent::Draw)`
-#                        (from_str; the Forge importer). Mints a definition
+#                        (from_str / Result-returning decoders). Mints a definition
 #                        without calling the constructor.
 # family=struct-literal  `ReplacementDefinition { .. event: ReplacementEvent::Draw .. }`
 #
