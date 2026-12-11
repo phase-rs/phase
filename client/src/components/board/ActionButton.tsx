@@ -157,13 +157,11 @@ export function ActionButton() {
 
   // A new declaration prompt invalidates a partially selected blocker from the
   // prior prompt, even though both prompts share the same combat mode.
+  const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
   usePrepareBlockOffer(canActForWaitingState);
-  // Keyed on the offer, not the prompt object: every commit installs an equal
-  // copy of the prompt and must not drop the blocker the player just picked.
-  const offerKey = offer?.key ?? null;
   useEffect(() => {
     setPendingBlocker(null);
-  }, [offerKey, setPendingBlocker]);
+  }, [blockerPrompt, setPendingBlocker]);
 
   // Blocker click handler
   const handleBlockerClick = useCallback(

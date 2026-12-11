@@ -350,7 +350,11 @@ fn rooms_agree_with_the_declaration_validator() {
 
     let capacities = block_capacities(&runner);
     let targets = valid_block_targets(&runner);
-    for (blocker, expected) in [(bear, vec![1]), (brigade, vec![2, 1]), (guard, vec![3, 2, 1])] {
+    for (blocker, expected) in [
+        (bear, vec![1]),
+        (brigade, vec![2, 1]),
+        (guard, vec![3, 2, 1]),
+    ] {
         let offered = u32::try_from(targets[&blocker].len()).unwrap();
         let rooms = block_draft_rooms(capacities[&blocker], offered);
         assert_eq!(rooms, expected, "rooms for {blocker:?}");
@@ -395,7 +399,10 @@ fn each_defender_seat_is_offered_its_own_rooms() {
         .chain(at_p2.iter().map(|id| (*id, AttackTarget::Player(P2))))
         .collect();
     runner
-        .act(GameAction::DeclareAttackers { attacks, bands: vec![] })
+        .act(GameAction::DeclareAttackers {
+            attacks,
+            bands: vec![],
+        })
         .expect("declaring attackers should succeed");
 
     let mut seen: HashMap<PlayerId, (HashMap<ObjectId, Option<u32>>, Vec<(ObjectId, Vec<u32>)>)> =
@@ -412,12 +419,17 @@ fn each_defender_seat_is_offered_its_own_rooms() {
                     .iter()
                     .map(|(blocker, offered)| {
                         let offered = u32::try_from(offered.len()).unwrap();
-                        (*blocker, block_draft_rooms(block_capacities[blocker], offered))
+                        (
+                            *blocker,
+                            block_draft_rooms(block_capacities[blocker], offered),
+                        )
                     })
                     .collect();
                 seen.insert(player, (block_capacities, rooms));
                 runner
-                    .act(GameAction::DeclareBlockers { assignments: vec![] })
+                    .act(GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    })
                     .expect("declaring no blockers must succeed");
             }
             WaitingFor::Priority { .. } => {

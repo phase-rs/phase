@@ -331,7 +331,7 @@ describe("usePrepareBlockOffer", () => {
 
     const bound = useUiStore.getState().blockOffer;
     expect(bound?.rooms).toEqual({ 100: Uint32Array.of(1) });
-    expect(bound?.key).toBe(blockOfferKey(useGameStore.getState().waitingFor as BlockPrompt, 0, null));
+    expect(bound?.key).toBe(blockOfferKey(useGameStore.getState().waitingFor as BlockPrompt, useGameStore.getState().gameSessionGeneration, null));
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
   });
 
