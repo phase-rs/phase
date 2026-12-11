@@ -82,6 +82,12 @@
     "logDockSideOptions": {
       "left": "Izquierda",
       "right": "Derecha"
+    },
+    "shuffleMode": "Shuffle (house rule)",
+    "shuffleModeDescription": "Random is the normal shuffle. Balanced gives an opening hand of 5 spells + 2 lands and never 3 lands or 3 non-lands in a row while the other kind is left in the library. Not part of the official rules; applies to every player in games you start.",
+    "shuffleModeOptions": {
+      "Random": "Random",
+      "Balanced": "Balanced"
     }
   },
   "visual": {

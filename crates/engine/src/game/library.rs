@@ -58,6 +58,20 @@ pub(crate) fn resolve_and_apply_library_shuffle_excluding(
     let pre_word_pos = state.rng_word_pos;
     let mut receipt_rng = state.rng.clone();
     crate::util::im_ext::shuffle_vector(&mut shuffled, receipt_rng.draw(RandomDraw::Placement));
+    // House rule (`ShuffleMode::Balanced`, not a CR mechanic): never three lands or three
+    // non-lands in a row. Only for a full-library shuffle; the receipt records the final
+    // permutation, so replay applies it exactly as it does a random one.
+    if excluded.is_empty() && crate::game::balanced_shuffle::is_balanced(state) {
+        let order: Vec<ObjectId> = shuffled.iter().copied().collect();
+        shuffled = crate::game::balanced_shuffle::balanced_order(
+            &order,
+            |id| crate::game::balanced_shuffle::counts_as_land(state, id),
+            false,
+            receipt_rng.draw(RandomDraw::Placement),
+        )
+        .into_iter()
+        .collect();
+    }
     let mut shuffled = shuffled.into_iter();
     let resulting_order = precondition_order
         .iter()

@@ -388,14 +388,17 @@ export function GamePage() {
   }, [formatParam, rawMode, savedFormatConfig, setupFormatConfig, hordeDeckParam]);
   // CR 103.1: 0 = play first, 1 = draw first, undefined = random
   const firstPlayer = firstParam === "play" ? 0 : firstParam === "draw" ? 1 : undefined;
+  const shuffleMode = usePreferencesStore((s) => s.shuffleMode);
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
       // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
+      // House-rule balanced shuffle, chosen in Settings > Gameplay (engine default Random).
+      shuffle_mode: shuffleMode,
     }),
-    [matchParam, loopParam],
+    [matchParam, loopParam, shuffleMode],
   );
 
   // Map URL modes to GameProvider modes

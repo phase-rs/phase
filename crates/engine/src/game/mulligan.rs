@@ -92,6 +92,11 @@ pub fn start_mulligan(state: &mut GameState, events: &mut Vec<GameEvent>) -> Wai
     for player in players.iter_mut() {
         crate::util::im_ext::shuffle_vector(&mut player.library, rng.draw(RandomDraw::Placement));
     }
+    // House rule (`ShuffleMode::Balanced`, not a CR mechanic): re-sequence into a 5+2 hand.
+    let holders: Vec<PlayerId> = state.players.iter().map(|p| p.id).collect();
+    for holder in holders {
+        crate::game::balanced_shuffle::rebalance_library(state, holder);
+    }
 
     // Draw the opening hand for each player in seat order. The Horde seat is
     // skipped: it has no hand and plays off the top of its library, so an
@@ -1048,6 +1053,8 @@ fn shuffle_library_of(state: &mut GameState, player: PlayerId) {
         .find(|p| p.id == holder)
         .expect("player exists");
     crate::util::im_ext::shuffle_vector(&mut player_data.library, rng.draw(RandomDraw::Placement));
+    // House rule (`ShuffleMode::Balanced`, not a CR mechanic): re-sequence into a 5+2 hand.
+    crate::game::balanced_shuffle::rebalance_library(state, holder);
 }
 
 /// The living seats in `seat_order`, starting at the active player, so every
@@ -1303,6 +1310,65 @@ mod tests {
                 }),
             _ => None,
         }
+    }
+
+    /// House rule (`ShuffleMode::Balanced`): marks every third library card a land.
+    fn balanced_state_with_lands() -> GameState {
+        let mut state = setup_with_libraries(20);
+        state.match_config.shuffle_mode = crate::types::match_config::ShuffleMode::Balanced;
+        let ids: Vec<ObjectId> = state
+            .players
+            .iter()
+            .flat_map(|p| p.library.iter().copied())
+            .collect();
+        for (i, id) in ids.into_iter().enumerate() {
+            if i % 3 == 0 {
+                state
+                    .objects
+                    .get_mut(&id)
+                    .expect("library object")
+                    .card_types
+                    .core_types = vec![CoreType::Land];
+            }
+        }
+        state
+    }
+
+    fn lands_in_hand(state: &GameState, player: usize) -> usize {
+        state.players[player]
+            .hand
+            .iter()
+            .filter(|id| {
+                state.objects[*id]
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Land)
+            })
+            .count()
+    }
+
+    #[test]
+    fn balanced_shuffle_deals_five_spells_and_two_lands_including_after_a_mulligan() {
+        let mut state = balanced_state_with_lands();
+        let mut events = Vec::new();
+        let wf = start_mulligan(&mut state, &mut events);
+        state.waiting_for = wf;
+        assert_eq!(lands_in_hand(&state, 0), 2);
+        assert_eq!(lands_in_hand(&state, 1), 2);
+
+        // A mulligan reshuffles and redraws: the new seven are balanced too.
+        let wf = decide(&mut state, PlayerId(0), false, &mut events);
+        assert_eq!(state.players[0].hand.len(), 7, "{wf:?}");
+        assert_eq!(lands_in_hand(&state, 0), 2);
+    }
+
+    #[test]
+    fn random_shuffle_mode_is_the_default() {
+        let state = setup_with_libraries(20);
+        assert_eq!(
+            state.match_config.shuffle_mode,
+            crate::types::match_config::ShuffleMode::Random
+        );
     }
 
     #[test]

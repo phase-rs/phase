@@ -73,7 +73,7 @@ pub use mana::{
 };
 pub use match_config::{
     BetweenGamesPrompt, DeckCardCount, MatchConfig, MatchForfeitCause, MatchForfeitResult,
-    MatchPhase, MatchScore, MatchType,
+    MatchPhase, MatchScore, MatchType, ShuffleMode,
 };
 pub use phase::Phase;
 pub use player::{Player, PlayerId};

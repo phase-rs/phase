@@ -18,9 +18,33 @@ pub enum MatchPhase {
     Completed,
 }
 
+/// How a library is ordered when it is shuffled. House-rule setting chosen at match creation.
+///
+/// CR 701.24a: shuffling randomizes a library. `Random` is exactly that and the default.
+/// `Balanced` is an opt-in variant that is NOT in the Comprehensive Rules: it still produces a
+/// random-looking order but constrains it so lands and non-lands never clump (see
+/// `game::balanced_shuffle`). It exists for casual play, never for rules-fidelity formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ShuffleMode {
+    #[default]
+    Random,
+    Balanced,
+}
+
+impl ShuffleMode {
+    /// Takes `&self` so it can serve as a serde `skip_serializing_if` predicate.
+    pub fn is_random(&self) -> bool {
+        matches!(self, ShuffleMode::Random)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct MatchConfig {
     pub match_type: MatchType,
+    /// How libraries are ordered by a shuffle. Default `Random` = exact pre-existing behavior;
+    /// elided from serialized bytes when `Random` so existing configs are unchanged.
+    #[serde(default, skip_serializing_if = "ShuffleMode::is_random")]
+    pub shuffle_mode: ShuffleMode,
     /// CR 732.2a: combo (infinite-loop) detector opt-in for this match. Chosen at
     /// match creation, immutable during play, whole-table by construction. Projected
     /// onto `GameState::loop_detection` by [`GameState::set_match_config`]. Default
@@ -107,6 +131,7 @@ mod tests {
         let on = MatchConfig {
             match_type: MatchType::Bo1,
             loop_detection: LoopDetectionMode::Interactive,
+            ..Default::default()
         };
         let on_json = serde_json::to_value(on).expect("serialize Interactive");
         assert!(
