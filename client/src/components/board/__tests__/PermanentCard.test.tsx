@@ -155,6 +155,7 @@ function renderPermanent(
   undoableTapObjectIds = new Set<number>(),
   manaTappableObjectIds = new Set<number>(),
   combat: { committedAttackerIds?: Set<number>; incomingAttackerCounts?: Map<number, number> } = {},
+  showActivationRings = true,
 ) {
   return render(
     <BoardInteractionContext.Provider
@@ -167,6 +168,7 @@ function renderPermanent(
         manaTappableObjectIds,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings,
         undoableTapObjectIds,
         validAttackerIds: new Set(),
         validTargetObjectIds,
@@ -1029,7 +1031,7 @@ describe("PermanentCard", () => {
 
     it("never touches the host through its keyword badges, on either pointer route", async () => {
       // Vile Bile (1) is touchable and has keyword badges (e.g. Trample from Rancor).
-      // When tapped, the card rotates by 17° (default MTGA tap rotation) around its center.
+      // When tapped, the card rotates by 8° (default MTGA tap rotation) around its center.
       // The badge straddles the card's top-left edge; after rotation, the overhanging
       // portion lies outside the transformed card face even while remaining inside the
       // axis-aligned bounding box. It must not register as a touch on the host.
@@ -1047,14 +1049,14 @@ describe("PermanentCard", () => {
       const badge = container.querySelector('[data-keyword-badge]') as HTMLElement;
       expect(badge).toBeInTheDocument();
       expect(host.contains(badge)).toBe(true);
-      expect(host.getAttribute("data-tap-angle")).toBe("17");
+      expect(host.getAttribute("data-tap-angle")).toBe("8");
 
       // Drive the real measureSurface with fractional computed dimensions, integer offsetWidth/Height,
-      // and the rendered 17° rotation. This ensures the hit test uses the actual measured geometry.
+      // and the rendered 8° rotation. This ensures the hit test uses the actual measured geometry.
       const { measureSurface } = await import("../../../components/animation/cardVfx/cardAnchors.ts");
       const cardW = 120 * (5 / 7); // 85.71428571428571
       const cardH = 120;
-      const angleDeg = 17;
+      const angleDeg = 8;
       const rad = (angleDeg * Math.PI) / 180;
       const cos = Math.cos(rad);
       const sin = Math.sin(rad);
@@ -1077,7 +1079,7 @@ describe("PermanentCard", () => {
       host.style.width = `${cardW}px`;
       host.style.height = `${cardH}px`;
       host.style.boxSizing = "border-box";
-      // Apply the 17° rotation via CSS transform (jsdom getComputedStyle reads transform, not rotate).
+      // Apply the 8° rotation via CSS transform (jsdom getComputedStyle reads transform, not rotate).
       host.style.transform = `rotate(${angleDeg}deg)`;
 
       // Mock integer-rounded offsetWidth/offsetHeight (fallback in measureSurface).
@@ -2680,6 +2682,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([39]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2790,6 +2793,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([40]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2852,6 +2856,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set([41]),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2904,6 +2909,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -2991,6 +2997,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3053,6 +3060,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3117,6 +3125,7 @@ describe("PermanentCard", () => {
           manaTappableObjectIds: new Set(),
           selectableSacrificeObjectIds: new Set(),
           selectableManaCostCreatureIds: new Set(),
+          showActivationRings: true,
           undoableTapObjectIds: new Set(),
           validAttackerIds: new Set(),
           validTargetObjectIds: new Set(),
@@ -3376,13 +3385,12 @@ describe("PermanentCard", () => {
       const ringOf = (container: HTMLElement) =>
         container.querySelector<HTMLElement>('[data-ability-choice-ring="true"]');
 
-      it("draws the approved ring on Prodigal Pyromancer exactly while its chooser is open", () => {
+      it.each([false, true])("draws the approved chooser ring with passive activation rings %s", (showActivationRings) => {
         seedPrintedActivation();
         usePreferencesStore.setState({ confirmActivations: true });
-        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]));
+        const { container } = renderPermanent(new Set(), new Set(), new Set(), new Set([1]), new Set(), new Set(), {}, showActivationRings);
         expect(ringOf(container)).toBeNull();
-        // The "you can act on this" glow is the same cyan; it gives way to the ring.
-        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+        expect(affordanceHighlightClass(container)?.includes("ring-cyan-400") ?? false).toBe(showActivationRings);
 
         fireEvent.click(screen.getByLabelText("Prodigal Pyromancer"));
         expect(affordanceHighlightClass(container)).toBeUndefined();
@@ -3394,7 +3402,7 @@ describe("PermanentCard", () => {
 
         act(() => useUiStore.getState().setPendingAbilityChoice(null));
         expect(ringOf(container)).toBeNull();
-        expect(affordanceHighlightClass(container)).toContain("ring-cyan-400");
+        expect(affordanceHighlightClass(container)?.includes("ring-cyan-400") ?? false).toBe(showActivationRings);
       });
 
       it("keeps the ring while the chooser is peeked away and follows a replaced prompt", () => {

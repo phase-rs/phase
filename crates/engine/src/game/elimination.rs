@@ -3938,6 +3938,7 @@ fn do_eliminate(
     }
 
     state.auto_pass.remove(&player);
+    state.pass_turn_shortcuts.remove(&player);
     state.priority_passing_interrupted.remove(&player);
     // CR 805.4a + CR 805.9: the active team's turn keeps an active player while one of its
     // players remains.
@@ -4218,7 +4219,7 @@ fn abandon_source_bound_resolution_prompt(
     let abandon = selecting_resolution_sacrifice
         || parked_resolution_sacrifice
         || match &state.waiting_for {
-            // CR 514.1 + CR 805.6 + CR 800.4a: cleanup's team-order prompt
+            // CR 514.1 + CR 805.6 + CR 800.4a: a discard team-order prompt
             // belongs to its collection or staged batch, not to an ability of
             // the departing chooser. Those owners prune and reoffer surviving
             // choices after the departure sweep; terminal retirement owns a
@@ -4230,10 +4231,8 @@ fn abandon_source_bound_resolution_prompt(
             } if state
                 .pending_cleanup_discards
                 .as_ref()
-                .is_some_and(|batch| {
-                    !batch.choices.is_empty()
-                        || super::zone_pipeline::cleanup_replacement_order_pending(state)
-                }) =>
+                .is_some_and(|batch| !batch.choices.is_empty())
+                || super::zone_pipeline::staged_discard_replacement_order_pending(state) =>
             {
                 false
             }
@@ -4245,6 +4244,13 @@ fn abandon_source_bound_resolution_prompt(
                 ..
             } if source.binding
                 == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry =>
+            {
+                false
+            }
+            // CR 800.4f: keep the recipient prompt so the post-sweep payment
+            // handler can restore and decline the departed payer's offer.
+            WaitingFor::NamedChoice { .. }
+                if super::engine_payment_choices::optional_offer_owns_live_mana_prompt(state) =>
             {
                 false
             }
@@ -7186,6 +7192,7 @@ mod tests {
                     player_id: PlayerId(2),
                     object_id: discarded,
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),

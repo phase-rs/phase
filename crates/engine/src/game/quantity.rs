@@ -491,7 +491,7 @@ fn characteristic_view_for_object(
 /// latest older departure by storage id.
 enum TrackedMemberRead<'s> {
     /// Stamped producing transition with a recorded departure snapshot.
-    Snapshot(&'s crate::types::game_state::LKISnapshot),
+    Snapshot(&'s crate::types::game_state::LKISnapshot, u64),
     /// Stamped producing transition from a zone that records no LKI
     /// (hand/library/graveyard): the live object is authoritative — the
     /// legacy cache slot necessarily describes an EARLIER, unrelated
@@ -527,7 +527,7 @@ fn tracked_member_read_authority(
             .get(&object_id)
             .and_then(|history| history.get(&origin.departure_incarnation))
         {
-            Some(lki) => TrackedMemberRead::Snapshot(lki),
+            Some(lki) => TrackedMemberRead::Snapshot(lki, origin.departure_incarnation),
             // A recording origin with no record is a data gap (legacy save,
             // pruned history): best-effort legacy behavior. A non-recording
             // origin has no snapshot BY CONSTRUCTION, so live is
@@ -553,7 +553,7 @@ fn tracked_member_characteristic_view<'s>(
     object_id: ObjectId,
 ) -> Option<CharacteristicView<'s>> {
     match tracked_member_read_authority(state, set_id, object_id) {
-        TrackedMemberRead::Snapshot(lki) => Some(CharacteristicView::Lki(lki)),
+        TrackedMemberRead::Snapshot(lki, _) => Some(CharacteristicView::Lki(lki)),
         TrackedMemberRead::Live => state
             .objects
             .get(&object_id)
@@ -809,9 +809,9 @@ fn visit_characteristic_leaf<'s>(
                 let filter_ok = match filter {
                     None => true,
                     Some(filter) => match tracked_member_read_authority(state, set_id, oid) {
-                        TrackedMemberRead::Snapshot(lki) => {
-                            crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                state, oid, lki, filter, filter_ctx,
+                        TrackedMemberRead::Snapshot(lki, incarnation) => {
+                            crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                                state, oid, lki, filter, filter_ctx, incarnation,
                             )
                         }
                         TrackedMemberRead::Live => crate::game::filter::matches_target_filter(
@@ -1202,12 +1202,14 @@ pub fn quantity_ref_is_cast_stable_for_pre_cast(qty: &QuantityRef) -> bool {
 pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefinition) -> bool {
     let AbilityDefinition {
         kind: _,
+        pawprint_row: _,
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
         linked_exile_role,
         declares_return_result,
         reads_return_result,
+        reads_instruction_card_type,
         cost,
         sub_ability,
         else_ability,
@@ -1269,6 +1271,7 @@ pub fn ability_definition_is_cast_stable_for_pre_cast(definition: &AbilityDefini
     linked_exile_role.is_none()
         && declares_return_result.is_none()
         && reads_return_result.is_none()
+        && reads_instruction_card_type.is_none()
         && activation_mana_payment_restriction.is_none()
         && activator_filter.is_none()
         && activation_zone.is_none()
@@ -1345,11 +1348,13 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
     // payment choice, so the X chooser has no second partial quantity walk.
     let AbilityDefinition {
         kind: _,
+        pawprint_row: _,
         effect,
         declares_chosen_group: _,
         reads_chosen_group: _,
         linked_exile_role: None,
         declares_return_result: None,
+        reads_instruction_card_type: None,
         reads_return_result: None,
         cost,
         sub_ability: None,
@@ -1588,7 +1593,7 @@ fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionCon
             quantity_is_cast_stable_for_pre_cast(value)
         }
         TargetSelectionConstraint::DifferentTargetPlayers
-        | TargetSelectionConstraint::DifferentObjectControllers
+        | TargetSelectionConstraint::ObjectControllers { relation: _ }
         | TargetSelectionConstraint::SameZoneOwner { .. } => true,
     }
 }
@@ -2363,6 +2368,16 @@ fn materialized_linked_exile_candidates(
         .collect()
 }
 
+fn other_revealed_card(
+    ability: &ResolvedAbility,
+) -> Option<&crate::types::ability::CostPaidObjectSnapshot> {
+    ability
+        .context
+        .revealed_cards_by_player
+        .as_deref()?
+        .other_card(ability.scoped_player?)
+}
+
 /// CR 701.57c: True when `scope` is a resolution-only object scope whose referent
 /// is genuinely absent — no snapshot, event-source, or target object is bound to
 /// it. Mirrors the referent-lookup priority in `resolve_object_mana_value` /
@@ -2402,12 +2417,8 @@ fn resolution_only_scope_referent_present(
                 || event_source_referent_present(state, Some(ability))
                 || ability.cost_paid_object.is_some()
         }
-        // CR 608.2c: the "other" revealed card exists only when a `last_revealed_ids`
-        // entry differs from this iteration's own revealed card.
-        ObjectScope::OtherRevealedCard => {
-            let own = ability.effect_context_object.as_ref().map(|s| s.object_id);
-            state.last_revealed_ids.iter().any(|id| Some(*id) != own)
-        }
+        // CR 608.2c: presence and mana value read the same reveal result.
+        ObjectScope::OtherRevealedCard => other_revealed_card(ability).is_some(),
         // CR 607.2a + CR 608.2c: A materialized current-resolution candidate set
         // is authoritative, including when none of its cards has the required
         // owner. Persistent linked-exile history is only a fallback when no
@@ -4025,22 +4036,18 @@ fn enclosing_trigger_event_amount_suppressed() -> bool {
 /// CR 614.6 + CR 615.5: the amount the replacement action now running owns, if any.
 /// `None` outside a replacement's action, and inside a reflexive ability created within one.
 fn replacement_action_amount() -> Option<i32> {
-    current_replacement_action().map(|action| action.amount)
+    current_replacement_action().and_then(|action| action.amount)
 }
 
-/// CR 614.6 + CR 615.5: the replacement action whose work is running now, if it owns an amount —
-/// what work it leaves for a later `apply()` carries (`PendingContinuation::replacement_action`).
-/// `None` outside a replacement's action, inside one that owns no amount, and inside a reflexive
-/// ability created within one.
+/// CR 614.6 + CR 615.5: Work left for a later `apply()` retains the replacement
+/// action that owns it, including actions with no contextual amount.
 pub(crate) fn current_replacement_action(
 ) -> Option<crate::types::game_state::ReplacementActionScope> {
     NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
-        NestedAmountScope::ReplacementAction {
-            amount: Some(amount),
-        } => Some(crate::types::game_state::ReplacementActionScope { amount }),
-        NestedAmountScope::ReplacementAction { amount: None }
-        | NestedAmountScope::Enclosing
-        | NestedAmountScope::Reflexive => None,
+        NestedAmountScope::ReplacementAction { amount } => {
+            Some(crate::types::game_state::ReplacementActionScope { amount })
+        }
+        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive => None,
     })
 }
 
@@ -4069,7 +4076,7 @@ pub(crate) fn resume_replacement_action(
         previous: action.map(|action| {
             NESTED_AMOUNT_SCOPE.with(|c| {
                 c.replace(NestedAmountScope::ReplacementAction {
-                    amount: Some(action.amount),
+                    amount: action.amount,
                 })
             })
         }),
@@ -5448,9 +5455,35 @@ fn filtered_tracked_set_size(
     if crate::types::ability::member_filter_has_unsupported_selected_ref(filter) {
         return 0;
     }
+    let counts_cards = filter_names_cards(filter);
     let count = ids
         .iter()
         .filter(|&&oid| {
+            // CR 730.2 + CR 730.3: a merged permanent is one permanent, so
+            // permanent/object-noun counts collapse its absorbed components
+            // (they carry `split_from_merge_survivor`) and count the survivor
+            // once. Card-noun counts ("for each card exiled this way") can
+            // include each component that is a card and matches the count's
+            // filter (CR 108.2b: a token component is not a card).
+            if !counts_cards
+                && state
+                    .objects
+                    .get(&oid)
+                    .and_then(|obj| obj.split_from_merge_survivor)
+                    .is_some_and(|pin| {
+                        state
+                            .tracked_object_sets
+                            .get(&set_id)
+                            .is_some_and(|members| members.contains(&pin.object_id))
+                            && crate::game::merge::member_departure_successor(
+                                state,
+                                set_id,
+                                pin.object_id,
+                            ) == Some(pin)
+                    })
+            {
+                return false;
+            }
             // CR 608.2c + CR 614.6: an action-bound count ("the number of
             // creatures sacrificed this way") tallies only members whose
             // recorded producer action equals the bound cause —
@@ -5473,13 +5506,20 @@ fn filtered_tracked_set_size(
             // unrelated departure.
             let read_live =
                 |oid| crate::game::filter::matches_target_filter(state, oid, filter, filter_ctx);
-            let read_snapshot = |oid, lki| {
-                crate::game::filter::matches_target_filter_on_lki_snapshot(
-                    state, oid, lki, filter, filter_ctx,
+            let read_snapshot = |oid, lki, incarnation| {
+                crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
+                    state,
+                    oid,
+                    lki,
+                    filter,
+                    filter_ctx,
+                    incarnation,
                 )
             };
             let matches_filter = match tracked_member_read_authority(state, Some(set_id), oid) {
-                TrackedMemberRead::Snapshot(lki) => read_snapshot(oid, lki),
+                TrackedMemberRead::Snapshot(lki, incarnation) => {
+                    read_snapshot(oid, lki, incarnation)
+                }
                 TrackedMemberRead::Live => read_live(oid),
                 TrackedMemberRead::Legacy
                     if state.battlefield.contains(&oid)
@@ -5492,10 +5532,14 @@ fn filtered_tracked_set_size(
                 }
                 // CR 608.2h: an unstamped member that left the
                 // battlefield is filtered by last-known information.
-                TrackedMemberRead::Legacy => state
-                    .lki_cache
-                    .get(&oid)
-                    .map_or_else(|| read_live(oid), |lki| read_snapshot(oid, lki)),
+                TrackedMemberRead::Legacy => state.lki_cache.get(&oid).map_or_else(
+                    || read_live(oid),
+                    |lki| {
+                        crate::game::filter::matches_target_filter_on_lki_snapshot(
+                            state, oid, lki, filter, filter_ctx,
+                        )
+                    },
+                ),
             };
             // CR 614.6 + CR 701.17c: a destination-named count ("put into
             // a graveyard this way") counts only members that actually
@@ -6791,6 +6835,28 @@ fn resolve_ref(
             caused_by,
             destination,
         } => {
+            if let Some(results) = state.settled_discards_this_way.as_ref().filter(|_| {
+                *caused_by == Some(crate::types::ability::ThisWayCause::Discarded)
+                    && destination.is_none()
+            }) {
+                if **filter == TargetFilter::Typed(TypedFilter::card()) {
+                    return usize_to_i32_saturating(results.len());
+                }
+                return usize_to_i32_saturating(
+                    results
+                        .iter()
+                        .filter_map(|result| result.public_departure.as_deref())
+                        .filter(|record| {
+                            crate::game::filter::matches_target_filter_on_zone_change_record(
+                                state,
+                                record,
+                                filter,
+                                &filter_ctx,
+                            )
+                        })
+                        .count(),
+                );
+            }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
                     state
@@ -9837,7 +9903,36 @@ where
         // sacrifice-cost and trigger-event power refs depend on this).
         ObjectScope::CostPaidObject => ability
             .and_then(|a| a.cost_paid_object.as_ref())
-            .and_then(|snapshot| lki_extract(&snapshot.lki))
+            .and_then(|snapshot| {
+                // CR 608.2h + CR 400.7: A chosen permanent supplies its live
+                // characteristics or the departure LKI of that incarnation.
+                // CR 208.3 + CR 107.2: a located noncreature has no P/T, so it
+                // reads 0. Only a missing incarnation falls back to the
+                // payment-time snapshot.
+                if snapshot.resolution_read_zone == Some(Zone::Battlefield) {
+                    crate::game::filter::read_pinned_permanent(
+                        state,
+                        ObjectIncarnationRef::of(snapshot.object_id, snapshot.incarnation),
+                        |obj| {
+                            Some(if obj.card_types.core_types.contains(&CoreType::Creature) {
+                                obj_extract(obj).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
+                        |lki| {
+                            Some(if lki.card_types.contains(&CoreType::Creature) {
+                                lki_extract(lki).unwrap_or(0)
+                            } else {
+                                0
+                            })
+                        },
+                    )
+                    .or_else(|| lki_extract(&snapshot.lki))
+                } else {
+                    lki_extract(&snapshot.lki)
+                }
+            })
             .or_else(|| {
                 ability
                     .and_then(|a| a.effect_context_object.as_ref())
@@ -9847,7 +9942,7 @@ where
                 // CR 400.7 + CR 608.2h: trigger-event source fallback. An ETB
                 // record's incarnation prevents a blinked object from reading
                 // the re-entered permanent's live P/T instead of original LKI.
-                // Slots 1 and 2 (snapshot-only) are unchanged.
+                // The earlier slots take precedence.
                 read_trigger_event_source_pt(
                     state,
                     ability,
@@ -10341,31 +10436,10 @@ fn resolve_object_mana_value(
                     .map(|s| u32_to_i32_saturating(s.lki.mana_value))
             })
             .unwrap_or(0),
-        // CR 608.2c + CR 701.20b + CR 108.3 + CR 202.3: "the mana value of the
-        // card revealed by the OTHER player" in an exactly-two-target symmetric
-        // reveal. This fan-out iteration's OWN revealed card is bound as
-        // `effect_context_object` (owner-keyed). The other
-        // revealer's card is the single `last_revealed_ids` entry that is NOT the
-        // own card (by-exclusion). MV is printed/zone-independent (CR 202.3), so
-        // the read is stable whether or not the other card has already been put
-        // to hand. Fail-closed to 0 when no "other" entry exists — empty library
-        // or a target that became illegal on resolution (CR 608.2b).
-        ObjectScope::OtherRevealedCard => {
-            let own = ability
-                .and_then(|a| a.effect_context_object.as_ref())
-                .map(|s| s.object_id);
-            state
-                .last_revealed_ids
-                .iter()
-                .find(|id| Some(**id) != own)
-                .and_then(|id| state.objects.get(id))
-                .map(|obj| {
-                    u32_to_i32_saturating(
-                        obj.mana_cost.mana_value_with_x(obj.zone, obj.cost_x_paid),
-                    )
-                })
-                .unwrap_or(0)
-        }
+        // CR 608.2c + CR 701.20b: read the other participant's captured card.
+        ObjectScope::OtherRevealedCard => ability
+            .and_then(other_revealed_card)
+            .map_or(0, |card| u32_to_i32_saturating(card.lki.mana_value)),
         // CR 607.2a + CR 108.3: mana value of the source-linked exiled card the
         // ability's controller owns ("... than it" in "the card you own exiled
         // this way and each other card exiled this way with lesser mana value
@@ -26507,7 +26581,7 @@ mod tests {
         let (resumed, after_resumed) = with_replacement_action_scope(Some(2), || {
             let guard =
                 resume_replacement_action(Some(crate::types::game_state::ReplacementActionScope {
-                    amount: 7,
+                    amount: Some(7),
                 }));
             let resumed = read(&state);
             drop(guard);
@@ -26667,6 +26741,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Regal Force".to_string(),
@@ -26827,6 +26903,8 @@ mod tests {
         );
         // Cost-paid snapshot with a DIFFERENT power, so we can detect which path won.
         ability.set_cost_paid_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Sacrificed Hulk".to_string(),
@@ -26915,6 +26993,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Effect-Sacrificed Creature".to_string(),
@@ -27034,6 +27114,8 @@ mod tests {
         // The sacrificed creature (MV 3) is recorded as the effect-context
         // object — no cost-paid object exists for a resolution-effect sacrifice.
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: "Sacrificed Creature".to_string(),
@@ -27104,6 +27186,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, mana_value: u32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -27171,6 +27255,8 @@ mod tests {
             PlayerId(0),
         );
         ability.set_effect_context_object_recursive(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: "Revealed Card".to_string(),
@@ -27231,6 +27317,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, mana_value: u32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -27314,6 +27402,8 @@ mod tests {
             PlayerId(0),
         );
         let snapshot = |name: &str, power: i32, toughness: i32| CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(50),
             lki: LKISnapshot {
                 name: name.to_string(),
@@ -31429,6 +31519,8 @@ mod intensity_tests {
             PlayerId(0),
         );
         ability.set_cost_paid_object_recursive(crate::types::ability::CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: id,
             lki,
             incarnation: 0,

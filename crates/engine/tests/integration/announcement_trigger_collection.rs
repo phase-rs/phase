@@ -19,9 +19,10 @@ use engine::game::engine::EngineError;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, Effect,
-    QuantityExpr, ReplacementDefinition, ResolvedAbility, SacrificeCost, TargetFilter, TargetRef,
-    TriggerDefinition, TypeFilter, TypedFilter, WheneverEventExpiry,
+    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+    DelayedTriggerLifetime, Effect, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    SacrificeCost, TargetFilter, TargetRef, TriggerDefinition, TypeFilter, TypedFilter,
+    WheneverEventExpiry,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -190,10 +191,11 @@ struct CostBoard {
     grimoire: Option<ObjectId>,
 }
 
-/// P0: the activating creature, a spare creature, Grizzly Bears in hand, Drake
-/// Haven (cycle or discard), Crackdown Construct (activation) and Zulaport
-/// Cutthroat (a creature of yours dies). With `players > 2`, P1 has Geth's
-/// Grimoire (an opponent discards).
+/// P0: the activating creature, a spare creature, two Grizzly Bears in hand (a
+/// second card keeps the discard a real choice that prompts, CR 701.9b),
+/// Drake Haven (cycle or discard), Crackdown Construct (activation) and
+/// Zulaport Cutthroat (a creature of yours dies). With `players > 2`, P1 has
+/// Geth's Grimoire (an opponent discards).
 fn cost_board(text: &str, players: u8) -> CostBoard {
     let db = shared_card_db().expect("card db");
     let mut scenario = board(players);
@@ -203,6 +205,7 @@ fn cost_board(text: &str, players: u8) -> CostBoard {
         .id();
     let fodder = scenario.add_creature(P0, "Fodder", 1, 1).id();
     let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let zulaport = scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
     let construct = scenario.add_real_card(P0, "Crackdown Construct", Zone::Battlefield, db);
     let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
@@ -683,6 +686,9 @@ fn v21b_case(targeted: bool) {
         .id();
     let (first, second, observer) = sacrifice_pair(&mut scenario, true);
     let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    // A second hand card keeps the discard a real choice (CR 701.9b), so it is
+    // paid at its own prompt before the sacrifice.
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let marker = scenario
         .add_creature(P0, "Marker", 0, 0)
         .as_enchantment()
@@ -692,6 +698,7 @@ fn v21b_case(targeted: bool) {
     r.state_mut().delayed_triggers.push(DelayedTrigger::new(
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: first },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         Box::new(ResolvedAbility::new(
             Effect::GainLife {
@@ -867,8 +874,10 @@ fn api_sacrifice_board_with(
     let (first, second, observer) = sacrifice_pair(&mut scenario, redirects);
     let (later_first, later_second, _) = sacrifice_pair(&mut scenario, redirects);
     let target = scenario.add_creature(P1, "API target", 4, 4).id();
+    // One card per group plus a spare, so the second group's discard is still a
+    // real choice (CR 701.9b) and is paid at its own prompt.
     let discards = if discard {
-        (0..2)
+        (0..3)
             .map(|_| scenario.add_spell_to_hand(P0, "Discard payment", true).id())
             .collect()
     } else {
@@ -1150,6 +1159,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                             scenario,
                             DelayedTriggerCondition::WhenDiesOrExiled {
                                 filter: TargetFilter::SpecificObject { id },
+                                lifetime: DelayedTriggerLifetime::Persistent,
                             },
                             0,
                         )
@@ -1159,6 +1169,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                     scenario,
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: controlled_creatures(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                     0,
                 ));
@@ -1449,6 +1460,9 @@ fn thrill_board(swiftspear: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, 
     let mut scenario = board(2);
     let thrill = scenario.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
     let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    // A second card keeps Thrill's discard a real choice (CR 701.9b), so it is
+    // paid at its own prompt.
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
     let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
@@ -1931,8 +1945,9 @@ fn m_s2_manual_cancel_at_the_window_is_accepted() {
 }
 
 /// Mindless Automaton ("This creature enters with two +1/+1 counters on it.
-/// {1}, Discard a card: Put a +1/+1 counter on this creature."), Grizzly Bears
-/// in hand, two Islands, Drake Haven, Crackdown Construct and Zulaport
+/// {1}, Discard a card: Put a +1/+1 counter on this creature."), two Grizzly
+/// Bears in hand (a second card keeps the discard a real choice that prompts,
+/// CR 701.9b), two Islands, Drake Haven, Crackdown Construct and Zulaport
 /// Cutthroat.
 struct AutomatonBoard {
     r: GameRunner,
@@ -1948,6 +1963,7 @@ fn automaton_board() -> AutomatonBoard {
     let mut scenario = board(2);
     let automaton = add_card(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
     let bears = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let islands = [
         add_card(&mut scenario, P0, "Island", Zone::Battlefield),
         add_card(&mut scenario, P0, "Island", Zone::Battlefield),
@@ -2076,8 +2092,9 @@ fn m_d1_manual_cancel_at_the_window_is_accepted_and_triggers_nothing() {
 }
 
 /// Deepwood Drummer ("{G}, {T}, Discard a card: Target creature gets +2/+2
-/// until end of turn."), Grizzly Bears in hand, a Forest, Heartfire Hero as the
-/// target, Drake Haven, Crackdown Construct and Zulaport Cutthroat.
+/// until end of turn."), two Grizzly Bears in hand (a second card keeps the
+/// discard a real choice that prompts, CR 701.9b), a Forest, Heartfire Hero as
+/// the target, Drake Haven, Crackdown Construct and Zulaport Cutthroat.
 struct DrummerBoard {
     r: GameRunner,
     drummer: ObjectId,
@@ -2093,6 +2110,7 @@ fn drummer_board() -> DrummerBoard {
     let mut scenario = board(2);
     let drummer = add_card(&mut scenario, P0, "Deepwood Drummer", Zone::Battlefield);
     let bears = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let hero = add_card(&mut scenario, P0, "Heartfire Hero", Zone::Battlefield);
     let forest = add_card(&mut scenario, P0, "Forest", Zone::Battlefield);
     let haven = add_card(&mut scenario, P0, "Drake Haven", Zone::Battlefield);
@@ -2237,6 +2255,9 @@ fn m_d3_manual_window_funded_by_a_costed_mana_ability_triggers_each_observer_onc
     let mut scenario = board(2);
     let automaton = add_card(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
     let card = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    // A second hand card keeps the parent's discard a real choice (CR 701.9b),
+    // so it still prompts after the window.
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let fodder = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
     let altar = add_card(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
     let wastes = add_card(&mut scenario, P0, "Wastes", Zone::Battlefield);

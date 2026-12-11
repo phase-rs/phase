@@ -1077,6 +1077,11 @@ impl ProtectionSourceRef<'_> {
 
     pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
+            // CR 601.2a + CR 709.3a: An announced spell presents its stack
+            // characteristics while the engine retains the stored zone for payment.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                object.with_effective_colors_in_zone(Zone::Stack, read)
+            }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
             Self::Lki(lki) => read(&lki.colors),
@@ -1107,6 +1112,11 @@ impl ProtectionSourceRef<'_> {
     /// captured value of a departed one. `None` when neither is known.
     pub(crate) fn mana_value(&self) -> Option<u32> {
         match self {
+            // CR 601.2a + CR 709.3a: Match the spell before and after payment
+            // using the same characteristic rules.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                Some(object.spell_mana_value())
+            }
             Self::Live(object) => Some(object.effective_mana_value()),
             Self::Lki(lki) => Some(lki.mana_value),
             Self::NameOnly => None,
@@ -2082,6 +2092,18 @@ pub fn activate_ninjutsu(
                 .to_string(),
         );
     }
+    // CR 702.49a + CR 602.5: Ninjutsu (and every ninjutsu-family variant) is a
+    // non-mana activated ability; honor time-scoped `CantActivateDuring` statics.
+    if super::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+        state,
+        player,
+        ninjutsu_obj_id,
+    ) {
+        return Err(
+            "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                .to_string(),
+        );
+    }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
     if !p.hand.contains(&ninjutsu_obj_id) && !state.command_zone.contains(&ninjutsu_obj_id) {
@@ -2491,7 +2513,14 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
     ninjutsu_family_activatable_sources(state, player)
         .into_iter()
         .filter_map(|(ninjutsu_object_id, _, variant, cost)| {
+            // CR 702.49a + CR 602.5: Omit announcements when a `CantActivateDuring`
+            // static blocks this non-mana activation so preflight agrees with `activate_ninjutsu`.
             (ninjutsu_timing_ok(&state.phase, &variant)
+                && !crate::game::casting::is_non_mana_activation_blocked_by_cant_activate_during(
+                    state,
+                    player,
+                    ninjutsu_object_id,
+                )
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
                     state,
                     player,

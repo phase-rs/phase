@@ -16,9 +16,10 @@ use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CollectEvidenceResume, CostResume, DeferredLifeCostResume, GameState, ManaAbilityCostCursor,
-    ManaAbilityResume, ManaChoiceContext, PendingCast, PendingCastOwner, PendingCostMoveCompletion,
-    PendingCostMoveResume, PendingManaAbility, StackEntryKind, WaitingFor,
+    CastOfferKind, CollectEvidenceResume, CostResume, DeferredLifeCostResume, GameState,
+    ManaAbilityCostCursor, ManaAbilityResume, ManaChoiceContext, NamedChoiceSource, PendingCast,
+    PendingCastOwner, PendingCostMoveCompletion, PendingCostMoveResume, PendingManaAbility,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -185,7 +186,17 @@ pub fn classify_payment_continuation(state: &GameState) -> PaymentContinuationSt
             ),
             Err(reason) => PaymentContinuationState::UnsupportedAffiliated(reason),
         },
-        WaitingFor::PayCost {
+        // CR 605.3b + CR 608.2d: the mana recipient decision still belongs
+        // to the inline activation and retains its enclosing payment root.
+        WaitingFor::NamedChoice {
+            source:
+                Some(NamedChoiceSource {
+                    pending_mana_ability: Some(mana_ability),
+                    ..
+                }),
+            ..
+        }
+        | WaitingFor::PayCost {
             resume: CostResume::ManaAbility { mana_ability },
             ..
         }
@@ -376,12 +387,14 @@ pub struct TargetedCastWitness {
     pub reducer_attempts: usize,
 }
 
-/// CR 601.2a-i: certify that announcing the targeted Auto cast `action` can be
-/// carried to completion, by driving the real reducer on scratch copies of
-/// `state`: announce it as `actor` for `semantic_owner` (the decision slot the
-/// offer names), choose targets with the engine's own target candidates, then
-/// search the payment step with the bounded payment-continuation witness. Only
-/// a real finalization of the same announced spell is `Completed`.
+/// CR 601.2a-i: certify that the targeted Auto cast `action` announces (a
+/// `CastSpell`, or a face or casting-variant election re-entering its
+/// announcement) can be carried to completion, by driving the real reducer on
+/// scratch copies of `state`: announce it as `actor` for `semantic_owner` (the
+/// decision slot the offer names), choose targets with the engine's own target
+/// candidates, then search the payment step with the bounded
+/// payment-continuation witness. Only a real finalization of the same announced
+/// spell is `Completed`.
 pub fn witness_targeted_cast_offer(
     state: &GameState,
     actor: PlayerId,
@@ -404,6 +417,179 @@ pub fn witness_targeted_cast_offer(
     }
 }
 
+/// CR 601.2a + CR 709.3 + CR 712.11b + CR 715.3 + CR 720.3: the spell whose
+/// announcement a `CastSpell`, or a face or casting-variant election, starts or
+/// resumes. A `CastSpell` names it; an election names the object of the prompt
+/// it answers and re-enters that object's announcement. A keyword
+/// alternative-cost election (`ChooseAlternativeCast`) is not read: its prompt
+/// opens only when the printed cost passes the Auto payer's preview, and every
+/// keyword but Surge checks its alternative with that preview (each printed
+/// surge cost is within its card's printed cost), so the witness is never
+/// consulted for it.
+fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId> {
+    match action {
+        GameAction::CastSpell { object_id, .. } => Some(*object_id),
+        GameAction::ChooseModalFace { .. } => match &state.waiting_for {
+            WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+            _ => None,
+        },
+        GameAction::ChooseAdventureFace { .. } => match &state.waiting_for {
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::Adventure { object_id, .. },
+                ..
+            } => Some(*object_id),
+            _ => None,
+        },
+        GameAction::ChooseCastingVariant { .. } => match &state.waiting_for {
+            WaitingFor::CastingVariantChoice { object_id, .. } => Some(*object_id),
+            _ => None,
+        },
+        // Every other action is not read, including some that announce a
+        // spell (`ChooseAlternativeCast`, `CastSpellForFree`, ...); the doc
+        // comment above sets this reader's scope.
+        GameAction::PassPriority
+        | GameAction::ChooseMeldPair { .. }
+        | GameAction::ChooseEntryAttackTarget { .. }
+        | GameAction::PlayLand { .. }
+        | GameAction::Foretell { .. }
+        | GameAction::ActivateAbility { .. }
+        | GameAction::DeclareAttackers { .. }
+        | GameAction::DeclareBlockers { .. }
+        | GameAction::ChooseUntap { .. }
+        | GameAction::ChooseExert { .. }
+        | GameAction::ChooseEnlist { .. }
+        | GameAction::ChooseClashOpponent { .. }
+        | GameAction::ChooseZoneOpponentChooser { .. }
+        | GameAction::ChoosePileOpponent { .. }
+        | GameAction::ChooseAnnouncingOpponent { .. }
+        | GameAction::ChooseGiftRecipient { .. }
+        | GameAction::ChooseAssistPlayer { .. }
+        | GameAction::CommitAssistPayment { .. }
+        | GameAction::MulliganDecision { .. }
+        | GameAction::ReorderHand { .. }
+        | GameAction::TapLandForMana { .. }
+        | GameAction::ActivateManaSource { .. }
+        | GameAction::BackToManaPayment
+        | GameAction::UntapLandForMana { .. }
+        | GameAction::SpendPoolMana { .. }
+        | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
+        | GameAction::SelectCards { .. }
+        | GameAction::ChooseRemoveCounterCostDistribution { .. }
+        | GameAction::SelectCoinFlips { .. }
+        | GameAction::SelectDieRolls { .. }
+        | GameAction::ChooseOutsideGameCards { .. }
+        | GameAction::SelectTargets { .. }
+        | GameAction::ChooseTarget { .. }
+        | GameAction::ChooseReplacement { .. }
+        | GameAction::ChooseReplacementAndRemember { .. }
+        | GameAction::SetReplacementAutoChoice { .. }
+        | GameAction::ChooseEntryController { .. }
+        | GameAction::OrderTriggers { .. }
+        | GameAction::OrderCostReductions { .. }
+        | GameAction::CancelCast
+        | GameAction::Equip { .. }
+        | GameAction::CrewVehicle { .. }
+        | GameAction::ActivateStation { .. }
+        | GameAction::SaddleMount { .. }
+        | GameAction::Transform { .. }
+        | GameAction::PlayFaceDown { .. }
+        | GameAction::TurnFaceUp { .. }
+        | GameAction::SubmitSideboard { .. }
+        | GameAction::ChoosePlayDraw { .. }
+        | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
+        | GameAction::ChooseOption { .. }
+        | GameAction::SubmitVoteCandidate { .. }
+        | GameAction::SubmitSpellbookDraft { .. }
+        | GameAction::SubmitPilePartition { .. }
+        | GameAction::ChoosePile { .. }
+        | GameAction::ChooseBranch { .. }
+        | GameAction::SubmitLifeRedistribution { .. }
+        | GameAction::ChooseDamageSource { .. }
+        | GameAction::SelectModes { .. }
+        | GameAction::DecideOptionalCost { .. }
+        | GameAction::ChooseAlternativeCast { .. }
+        | GameAction::KeepAllCopyTargets
+        | GameAction::ChoosePermanentTypeSlot { .. }
+        | GameAction::ActivateNinjutsu { .. }
+        | GameAction::CastSpellAsSneak { .. }
+        | GameAction::CastSpellAsWebSlinging { .. }
+        | GameAction::CastSpellForFree { .. }
+        | GameAction::CastSpellAsMiracle { .. }
+        | GameAction::CastSpellAsMadness { .. }
+        | GameAction::DecideOptionalEffect { .. }
+        | GameAction::ChooseResolutionOptionalPaymentBranch { .. }
+        | GameAction::RespondToSpliceOffer { .. }
+        | GameAction::DecideOptionalEffectAndRemember { .. }
+        | GameAction::PayUnlessCost { .. }
+        | GameAction::ChooseUnlessCostBranch { .. }
+        | GameAction::ChooseActivationCostBranch { .. }
+        | GameAction::PayCombatTax { .. }
+        | GameAction::ChooseRingBearer { .. }
+        | GameAction::ChoosePair { .. }
+        | GameAction::ChooseDungeon { .. }
+        | GameAction::ChooseDungeonRoom { .. }
+        | GameAction::UnlockRoomDoor { .. }
+        | GameAction::RollPlanarDie
+        | GameAction::ChooseRoomDoor { .. }
+        | GameAction::TapForConvoke { .. }
+        | GameAction::HarmonizeTap { .. }
+        | GameAction::ChooseSecretAgendaNames { .. }
+        | GameAction::DeclareCompanion { .. }
+        | GameAction::CompanionToHand
+        | GameAction::DiscoverChoice { .. }
+        | GameAction::GraveyardPaidCastChoice { .. }
+        | GameAction::CascadeChoice { .. }
+        | GameAction::RippleChoice { .. }
+        | GameAction::FreeCastWindowChoice { .. }
+        | GameAction::ChooseTopOrBottom { .. }
+        | GameAction::ChooseMutateMergeSide { .. }
+        | GameAction::CipherEncode { .. }
+        | GameAction::ChooseLegend { .. }
+        | GameAction::ChooseBattleProtector { .. }
+        | GameAction::SetAutoPass { .. }
+        | GameAction::CancelAutoPass
+        | GameAction::SetPhaseStops { .. }
+        | GameAction::SetPriorityPassingMode { .. }
+        | GameAction::SetPriorityYield { .. }
+        | GameAction::SetMayTriggerAutoChoice { .. }
+        | GameAction::UnAction { .. }
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::AssignCombatDamage { .. }
+        | GameAction::AssignBlockerDamage { .. }
+        | GameAction::DistributeAmong { .. }
+        | GameAction::ChooseCounterMoveDistribution { .. }
+        | GameAction::ChooseCountersToRemove { .. }
+        | GameAction::SubmitPayAmount { .. }
+        | GameAction::RetargetSpell { .. }
+        | GameAction::LearnDecision { .. }
+        | GameAction::SelectCategoryPermanents { .. }
+        | GameAction::ChooseKeptCreatures { .. }
+        | GameAction::ChooseKeptPermanents { .. }
+        | GameAction::ChooseX { .. }
+        | GameAction::SubmitPhyrexianChoices { .. }
+        | GameAction::ChooseManaColor { .. }
+        | GameAction::PayManaAbilityMana { .. }
+        | GameAction::CastPreparedCopy { .. }
+        | GameAction::ChooseSpecializeColor { .. }
+        | GameAction::CastParadigmCopy { .. }
+        | GameAction::PassParadigmOffer
+        | GameAction::Debug(..)
+        | GameAction::GrantDebugPermission { .. }
+        | GameAction::RevokeDebugPermission { .. }
+        | GameAction::Concede { .. }
+        | GameAction::DeclareShortcut { .. }
+        | GameAction::RespondToShortcut { .. }
+        | GameAction::DeclineShortcut
+        | GameAction::PrecastCopyShortcut { .. }
+        | GameAction::EndContinuousEffect { .. }
+        | GameAction::BeginResolveAll { .. }
+        | GameAction::RespondResolveAllConsent { .. }
+        | GameAction::RevokeResolveAllConsent { .. } => None,
+    }
+}
+
 fn targeted_cast_verdict(
     state: &GameState,
     actor: PlayerId,
@@ -412,7 +598,7 @@ fn targeted_cast_verdict(
     max_attempts: usize,
     attempts: &mut usize,
 ) -> TargetedCastVerdict {
-    let GameAction::CastSpell { object_id, .. } = action else {
+    let Some(object_id) = announced_spell_id(state, action) else {
         return TargetedCastVerdict::Indeterminate;
     };
     if max_attempts == 0 {
@@ -429,7 +615,7 @@ fn targeted_cast_verdict(
     let WaitingFor::TargetSelection { pending_cast, .. } = &current.waiting_for else {
         return TargetedCastVerdict::Indeterminate;
     };
-    if pending_cast.activation_ability_index.is_some() || pending_cast.object_id != *object_id {
+    if pending_cast.activation_ability_index.is_some() || pending_cast.object_id != object_id {
         return TargetedCastVerdict::Indeterminate;
     }
     let root = root_from_pending_cast(pending_cast, pending_cast.ability.controller);
@@ -1401,7 +1587,15 @@ fn root_present(state: &GameState, root: &PaymentContinuationRoot) -> bool {
 
 fn waiting_for_contains_root(waiting_for: &WaitingFor, root: &PaymentContinuationRoot) -> bool {
     match waiting_for {
-        WaitingFor::PayCost {
+        WaitingFor::NamedChoice {
+            source:
+                Some(NamedChoiceSource {
+                    pending_mana_ability: Some(mana_ability),
+                    ..
+                }),
+            ..
+        }
+        | WaitingFor::PayCost {
             resume: CostResume::ManaAbility { mana_ability },
             ..
         }

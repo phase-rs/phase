@@ -589,6 +589,29 @@ pub(super) fn feed_paused_token_clause_after_action(
     }
 }
 
+/// CR 616.1 + CR 616.1f + CR 605.4a: answer an open replacement choice. When the
+/// choice belongs to a paused accepted triggered mana ability, the answer runs in
+/// that occurrence's scope and the occurrence then finishes (its tail runs and the
+/// interrupted tap or payment resumes once). With no live carrier both hooks are no-ops.
+pub(super) fn answer_replacement_choice(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    answer: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> Result<WaitingFor, EngineError>,
+) -> Result<WaitingFor, EngineError> {
+    let event_start = events.len();
+    let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
+        answer(state, events)
+    })?;
+    if let super::triggers::TriggeredManaReadiness::Resumed { wait, .. } =
+        super::triggers::finish_accepted_triggered_mana_action(state, events, event_start)?
+    {
+        let wait = *wait;
+        state.waiting_for = wait.clone();
+        return Ok(wait);
+    }
+    Ok(produced)
+}
+
 /// CR 616.1 + CR 510.2 + CR 702.15b: the CR 616.1 round trip, plus the one turn-based
 /// action that can be parked waiting on it.
 ///
@@ -1874,9 +1897,11 @@ fn finish_replacement_execute_epilogue(
     // activation cost payment paused during discard or sacrifice. Never
     // under a counter-cost root whose replacement subtree is still live:
     // the common boundary below finishes that subtree and the root first.
+    // CR 605.4a: a live triggered-mana carrier owns the interrupted payment and resumes it itself.
     if matches!(waiting_for, WaitingFor::Priority { .. })
         && (state.pending_cast.is_some() || state.pending_discard_for_cost.is_some())
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
+        && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
         // CR 800.4a + CR 701.68a + CR 733.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
@@ -3994,8 +4019,10 @@ fn handle_replacement_choice_inner(
             // cast or activation cost payment resumes through the same authority
             // the delivered arm uses; a prevented event still leaves the cost
             // paid.
+            // CR 605.4a: a live triggered-mana carrier owns the interrupted payment and resumes it itself.
             if (state.pending_cast.is_some() || state.pending_discard_for_cost.is_some())
                 && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
+                && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
             {
                 // CR 614.11a: finish the whole draw instruction (its remaining
                 // units and their substitutes) before the interrupted payer
@@ -8461,6 +8488,7 @@ fn ability_definition_uses_post_replacement_event_target(ability: &AbilityDefini
             | TargetFilter::SelfRef
             | TargetFilter::GrantingObject { .. }
             | TargetFilter::SourceOrPaired
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::Typed(..)
             | TargetFilter::StackAbility { .. }
@@ -8554,7 +8582,12 @@ pub(super) fn resolve_post_replacement_chain(
             player: state.priority_player,
         },
     );
+    // CR 608.2c + CR 614.6: a substitute resolves as its own chain. An
+    // enclosing instruction's settled discard is still the antecedent of
+    // that instruction's later clauses, including after a child prompt.
+    let settled_discard = state.settled_discards_this_way.take();
     let _ = effects::resolve_ability_chain(state, resolved, events, 0);
+    state.settled_discards_this_way = settled_discard;
 
     match &state.waiting_for {
         WaitingFor::Priority { .. } => {
@@ -8719,6 +8752,9 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // scope on its `PendingContinuation` and re-enters it when it resumes
     // (`effects::drain_pending_continuation`).
     let owned_amount = captured_amount.map(crate::game::arithmetic::u32_to_i32_saturating);
+    // CR 608.2c + CR 614.6: the replacement resolves independently. Park
+    // the enclosing receipt with the child if it needs another action.
+    let enclosing_discard = state.settled_discards_this_way.take();
     let waiting_for = {
         // CR 615.5: an independent replacement action can deal its own damage,
         // even with the same source as the delivery it modified.
@@ -8795,6 +8831,18 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
                 .map(|drain| drain.parked_entrants)
                 .unwrap_or_default()
         };
+    if let Some(receipt) = enclosing_discard {
+        if let Some(paused) = state
+            .resolution_stack
+            .post_replacement_frame_mut(dispatch.frame())
+            .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
+            .filter(|drain| matches!(drain.status, DrainStatus::Paused))
+        {
+            paused.enclosing_discard_receipt = Some(receipt);
+        } else {
+            state.settled_discards_this_way = Some(receipt);
+        }
+    }
     // CR 614.12a + CR 707.9: When the post-effect pauses on `CopyTargetChoice`,
     // the entering object's battlefield-entry `ZoneChanged` event is already
     // in `events` (emitted by the prior `move_to_zone`). `BecomeCopy` and its
@@ -16282,6 +16330,7 @@ mod entry_continuation_release_tests {
             PostReplacementDrain {
                 status: DrainStatus::Paused,
                 source: Some(host),
+                enclosing_discard_receipt: None,
                 parked_entrants: vec![bound],
                 ..PostReplacementDrain::ready(inert_continuation())
             },

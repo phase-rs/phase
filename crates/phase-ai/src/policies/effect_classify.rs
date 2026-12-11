@@ -1210,6 +1210,7 @@ pub(crate) fn filter_domain(filter: &TargetFilter) -> FilterDomain {
         // A tracked set narrowed by an inner filter — the narrowing decides.
         TargetFilter::TrackedSetFiltered { filter, .. } => filter_domain(filter),
 
+        TargetFilter::ChoiceResult => FilterDomain::SOME_OBJECT,
         TargetFilter::ChoiceAssignment { side } => match side {
             ChoiceAssignmentSide::Objects => FilterDomain::SOME_OBJECT,
             ChoiceAssignmentSide::PlayerForObject => FilterDomain::SOME_PLAYER,
@@ -5658,7 +5659,7 @@ mod live_quantity_targeting_tests {
         assert_ineligible_on_root_and_fixed_child!(
             "starting_with",
             |node: &mut ResolvedAbility| {
-                node.starting_with = Some(ControllerRef::You);
+                node.starting_with = Some(ControllerRef::You.into());
             }
         );
         assert_ineligible_on_root_and_fixed_child!("chosen_x", |node: &mut ResolvedAbility| {

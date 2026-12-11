@@ -1,0 +1,152 @@
+{
+  "autoPass": null,
+  "autoPassRefusal": "ShortenedShortcut",
+  "passDestination": null,
+  "scenario": "shortened shortcut, obliged seat",
+  "viewer": 1,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      1
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "witness": {
+          "interactionId": "pass-turn-envelopes.0.1",
+          "response": {
+            "data": {
+              "choiceId": "pass-turn-envelopes.0.1.c0"
+            },
+            "type": "choose"
+          }
+        }
+      },
+      "type": "progressAvailable"
+    },
+    "canSubmit": true,
+    "opportunities": [
+      {
+        "interactionId": "pass-turn-envelopes.0.1",
+        "progress": {
+          "aggregate": null,
+          "confirmable": false,
+          "maximum": null,
+          "minimum": 0,
+          "selected": 0
+        },
+        "response": {
+          "data": {
+            "choices": [
+              {
+                "id": "pass-turn-envelopes.0.1.c0",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "a4db8b91fb5d279227d61b442396f45861f9c9675ab2c282d10a6be3c0094b657",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 1,
+                      "index": null,
+                      "name": "Lightning Bolt",
+                      "power": null,
+                      "reference": "4",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "auto"
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c1",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "a9619faf35459263389426c3c3a2e1c795c817dceb9df2451d74525f8e6a5c6ea",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 1,
+                      "index": null,
+                      "name": "Lightning Bolt",
+                      "power": null,
+                      "reference": "4",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "manual"
+                    },
+                    "type": "value"
+                  }
+                ]
+              }
+            ]
+          },
+          "type": "exactChoices"
+        },
+        "surfaces": [
+          {
+            "data": {
+              "code": "decision"
+            },
+            "type": "summary"
+          }
+        ]
+      }
+    ],
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  },
+  "waitingFor": {
+    "data": {
+      "player": 1
+    },
+    "type": "Priority"
+  }
+}

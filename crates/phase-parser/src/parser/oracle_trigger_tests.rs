@@ -17,14 +17,14 @@ use crate::types::ability::{
     CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
     CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
-    DelayedTriggerCondition, DiscardSelfScope, Duration, Effect, EffectScope, FilterProp,
-    ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice, ObjectProperty,
-    ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope, QuantityExpr,
-    QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality, SiblingCondition,
-    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
-    TurnJournalKind, TypeFilter, TypedFilter, XModification, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
+    EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
+    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
+    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
+    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
+    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry,
+    XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -1750,7 +1750,8 @@ fn becomes_target_delayed_payload_fails_honestly() {
     assert!(matches!(
         condition,
         DelayedTriggerCondition::WhenDies {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            ..
         }
     ));
     assert!(matches!(
@@ -1825,7 +1826,8 @@ fn becomes_target_delayed_condition_fails_honestly() {
     assert!(matches!(
         condition,
         DelayedTriggerCondition::WhenDies {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            ..
         }
     ));
     assert!(matches!(
@@ -6612,6 +6614,112 @@ fn hunters_insight_class_builds_whenever_event_delayed_trigger() {
         }
     );
     assert_eq!(*target, TargetFilter::Controller);
+}
+
+/// SHAPE — Mage Hunters' Onslaught (verbatim Oracle text). CR 603.2c +
+/// CR 603.7b + CR 509.3a: the spell's second sentence is a multi-fire delayed
+/// watcher for each creature that blocks this turn, not an ordinary printed
+/// trigger. CR 608.2c keeps the first destroy clause and the later watcher in
+/// written order, while the life-loss subject resolves through the blocking
+/// creature's controller.
+#[test]
+fn mage_hunters_onslaught_builds_end_of_turn_block_delayed_trigger() {
+    let parsed = parse_oracle_text(
+        "Destroy target creature or planeswalker.\nWhenever a creature blocks this turn, its controller loses 1 life.",
+        "Mage Hunters' Onslaught",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "verbatim card must parse without warnings: {:?}",
+        parsed.parse_warnings
+    );
+    assert!(
+        parsed.triggers.is_empty(),
+        "the delayed watcher must not become an ordinary printed trigger: {:?}",
+        parsed.triggers
+    );
+    assert_eq!(
+        parsed.abilities.len(),
+        2,
+        "the printed sentences remain two top-level spell abilities: {:?}",
+        parsed.abilities
+    );
+
+    let ability = &parsed.abilities[0];
+    assert!(
+        matches!(ability.effect.as_ref(), Effect::Destroy { .. }),
+        "the first clause must remain the destroy head: {:?}",
+        ability.effect
+    );
+    assert_no_unimplemented(ability);
+
+    let delayed = &parsed.abilities[1];
+    let Effect::CreateDelayedTrigger {
+        condition, effect, ..
+    } = delayed.effect.as_ref()
+    else {
+        panic!("expected CreateDelayedTrigger, got {:?}", delayed.effect);
+    };
+    let DelayedTriggerCondition::WheneverEvent { trigger, expiry } = condition else {
+        panic!("expected WheneverEvent, got {condition:?}");
+    };
+    assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+    assert_eq!(trigger.mode, TriggerMode::Blocks);
+    assert_eq!(
+        trigger.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature()))
+    );
+
+    let Effect::LoseLife { amount, target } = effect.effect.as_ref() else {
+        panic!("expected LoseLife delayed payload, got {:?}", effect.effect);
+    };
+    assert_eq!(*amount, QuantityExpr::Fixed { value: 1 });
+    assert_eq!(target, &Some(TargetFilter::TriggeringSourceController));
+    assert_no_unimplemented(delayed);
+}
+
+/// SHAPE — Noxious Assault (verbatim Oracle text). The same delayed `Blocks`
+/// antecedent also binds a poison-counter recipient through the shared mutable
+/// effect accessor, not a card-specific `LoseLife` case. CR 122.1 + CR 603.7b.
+#[test]
+fn noxious_assault_binds_delayed_block_controller() {
+    let parsed = parse_oracle_text(
+        "Creatures you control get +2/+2 until end of turn. Whenever a creature blocks this turn, its controller gets a poison counter.",
+        "Noxious Assault",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "verbatim card must parse without warnings: {:?}",
+        parsed.parse_warnings
+    );
+    assert_eq!(parsed.abilities.len(), 1);
+    assert!(matches!(
+        parsed.abilities[0].effect.as_ref(),
+        Effect::PumpAll { .. }
+    ));
+    let delayed = parsed.abilities[0]
+        .sub_ability
+        .as_deref()
+        .expect("PumpAll root must chain into the delayed Blocks payload");
+    let Effect::CreateDelayedTrigger { effect, .. } = delayed.effect.as_ref() else {
+        panic!("expected CreateDelayedTrigger, got {:?}", delayed.effect);
+    };
+    let Effect::GivePlayerCounter { target, .. } = effect.effect.as_ref() else {
+        panic!(
+            "expected GivePlayerCounter delayed payload, got {:?}",
+            effect.effect
+        );
+    };
+    assert_eq!(target, &TargetFilter::TriggeringSourceController);
+    assert_no_unimplemented(delayed);
 }
 
 // Thrummingbird: pins the trigger event shape AND the parsed execute body
@@ -12378,6 +12486,7 @@ fn self_return_origin_does_not_stamp_a_delayed_triggers_future_event() {
         Effect::CreateDelayedTrigger {
             condition: DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             effect: Box::new(return_ability),
             uses_tracked_set: false,
@@ -24718,6 +24827,107 @@ fn opponent_draws_trigger_deals_damage_to_them_binds_triggering_player() {
     }
 }
 
+/// CR 608.2c: inside a triggered ability, a clause-final "the player" damage
+/// recipient names the player the trigger names, exactly as "that player"
+/// would (Overabundance). It must not fall back to the object anaphor
+/// `ParentTarget`: the parent `Mana` link declares no target, so that
+/// recipient resolves to no one (issue #11653).
+#[test]
+fn the_player_damage_recipient_binds_triggering_player_in_trigger() {
+    let def = parse_trigger_line(
+        "Whenever a player taps a land for mana, that player adds one mana of any type that land produced, and this enchantment deals 1 damage to the player.",
+        "Overabundance",
+    );
+    let execute = def.execute.as_deref().expect("Overabundance has an effect");
+    assert_no_unimplemented(execute);
+    match &*execute.effect {
+        Effect::Mana {
+            target: Some(recipient),
+            ..
+        } => assert_eq!(
+            *recipient,
+            crate::types::ability::ManaTargetRole::Recipient {
+                recipient: TargetFilter::TriggeringPlayer
+            }
+        ),
+        other => panic!("expected Mana with an explicit recipient, got {other:?}"),
+    }
+    match execute.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::DealDamage { target, amount, .. }) => {
+            assert_eq!(target, &TargetFilter::TriggeringPlayer);
+            assert_eq!(amount, &QuantityExpr::Fixed { value: 1 });
+        }
+        other => panic!("expected DealDamage to TriggeringPlayer, got {other:?}"),
+    }
+}
+
+/// CR 603.2b + CR 608.2c: Monsoon's "the player" in an "each player's end
+/// step" trigger takes the same scoped-player remap as "that player" / "them"
+/// (Roiling Vortex), naming the active player of that end step.
+#[test]
+fn the_player_damage_recipient_takes_each_player_phase_scope() {
+    let def = parse_trigger_line(
+        "At the beginning of each player's end step, tap all untapped Islands that player controls and this enchantment deals X damage to the player, where X is the number of Islands tapped this way.",
+        "Monsoon",
+    );
+    let execute = def.execute.as_ref().expect("Monsoon has an effect");
+    match execute.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::DealDamage { target, .. }) => {
+            assert_eq!(target, &TargetFilter::ScopedPlayer);
+        }
+        other => panic!("expected DealDamage to ScopedPlayer, got {other:?}"),
+    }
+}
+
+/// CR 508.1b: "the player or planeswalker it's attacking" is a longer noun
+/// phrase than the clause-final "the player" recipient, so the attacked
+/// player-or-planeswalker parse is kept (Hellrider, Raid Bombardment).
+#[test]
+fn the_player_damage_recipient_leaves_attacked_player_or_planeswalker() {
+    for (line, name) in [
+        (
+            "Whenever a creature you control attacks, this creature deals 1 damage to the player or planeswalker it's attacking.",
+            "Hellrider",
+        ),
+        (
+            "Whenever a creature you control with power 2 or less attacks, this enchantment deals 1 damage to the player or planeswalker that creature is attacking.",
+            "Raid Bombardment",
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        match def.execute.as_ref().map(|ability| &*ability.effect) {
+            Some(Effect::DealDamage { target, .. }) => {
+                assert_eq!(target, &TargetFilter::AttackedPlayerOrPlaneswalker, "{name}");
+            }
+            other => panic!("{name}: expected DealDamage, got {other:?}"),
+        }
+    }
+}
+
+/// CR 608.2c: the "the player" recipient reading is gated on a triggered
+/// ability. Delirium is an instant, so its "the player" is not rebound to
+/// `TriggeringPlayer`, which has no binding in a spell.
+#[test]
+fn the_player_damage_recipient_is_not_rebound_outside_a_trigger() {
+    let parsed = parse_oracle_text(
+        "Cast this spell only during an opponent's turn.\nTap target creature that player controls. That creature deals damage equal to its power to the player. Prevent all combat damage that would be dealt to and dealt by the creature this turn.",
+        "Delirium",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let target = parsed
+        .abilities
+        .iter()
+        .flat_map(collect_definitions)
+        .find_map(|def| match &*def.effect {
+            Effect::DealDamage { target, .. } => Some(target),
+            _ => None,
+        })
+        .expect("Delirium must parse a DealDamage link");
+    assert_ne!(target, &TargetFilter::TriggeringPlayer);
+}
+
 /// CR 608.2c: God-Pharaoh's Gift — "create a token that's a copy
 /// of that card … It gains haste." The "It gains haste" grant, nested as the
 /// token creator's own sub-ability, must apply to the newly created token
@@ -26987,6 +27197,14 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
     );
 
     let execute = def.execute.as_deref().expect("execute ability");
+    // CR 102.3: "each other player" means all players except the controller (teammates included)
+    assert_eq!(
+        execute.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*execute.effect {
         Effect::Sacrifice {
             target,
@@ -26994,10 +27212,10 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
             ..
         } => {
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            assert_eq!(
-                *target,
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-            );
+            // CR 701.21a: the filter carries no controller because the actor
+            // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+            // sacrifice resolver still limits each player to permanents they control.
+            assert_eq!(*target, TargetFilter::Typed(TypedFilter::creature()));
         }
         other => panic!("expected Sacrifice, got {other:?}"),
     }
@@ -39093,6 +39311,7 @@ fn assert_reanimator_chain(oracle: &str, card_name: &str, expect_tapped: bool) {
         *condition,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SelfRef,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         "{card_name}: delayed leaves-battlefield condition on the Aura (SelfRef)",
     );
@@ -39307,6 +39526,7 @@ fn reanimator_aura_grant_etb_lowers_to_grant_chain() {
         *condition,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SelfRef,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         "delayed leaves-battlefield condition on the enchantment (SelfRef)"
     );
@@ -49109,7 +49329,10 @@ fn where_x_pump_clamp_wraps_every_signed_x() {
 #[test]
 fn you_attack_head_tail_grammar() {
     use YouAttackTail::{AttackedPlayer, Bare, EnchantedPlayer, Unrecognized};
-    let player = Some(AttackedPlayer(AttackTargetFilter::Player));
+    let player = Some(AttackedPlayer {
+        target: AttackTargetFilter::Player,
+        attacker_filter: None,
+    });
     let rows: &[(&str, Option<YouAttackTail>)] = &[
         ("whenever you attack", Some(Bare)),
         ("when you attack", Some(Bare)),
@@ -49120,15 +49343,14 @@ fn you_attack_head_tail_grammar() {
         ("whenever you attack a player,", player),
         (
             "whenever you attack the monarch",
-            Some(AttackedPlayer(AttackTargetFilter::Monarch)),
+            Some(AttackedPlayer {
+                target: AttackTargetFilter::Monarch,
+                attacker_filter: None,
+            }),
         ),
         (
             "whenever you attack enchanted player",
             Some(EnchantedPlayer),
-        ),
-        (
-            "whenever you attack a player with one or more equipped creatures",
-            Some(Unrecognized),
         ),
         ("whenever you attack a player.", Some(Unrecognized)),
         ("whenever you attack enchanted opponent", Some(Unrecognized)),
@@ -49143,6 +49365,90 @@ fn you_attack_head_tail_grammar() {
     for (head, expected) in rows {
         assert_eq!(&parse_you_attack_head(head), expected, "{head:?}");
     }
+
+    // CR 508.3e + CR 603.2c: a quantified attacker rider keeps the
+    // attacked-player object and carries the per-attacker filter on the same
+    // tail. Both cards with this exact head are checked, because the shape —
+    // not the card — is what the tail model owns. Rigo, Streetwise Mentor's
+    // "a player or planeswalker" object is a sibling this tail does not admit
+    // (see `parse_you_attack_attacker_quantifier`).
+    fn quantified_props(head: &str) -> Vec<FilterProp> {
+        match parse_you_attack_head(head) {
+            Some(AttackedPlayer {
+                target: AttackTargetFilter::Player,
+                attacker_filter: Some(TargetFilter::Typed(typed)),
+            }) => typed.properties,
+            other => {
+                panic!("{head}: expected a quantified attacked-player tail, got {other:?}")
+            }
+        }
+    }
+
+    // CR 301.5a: the rider is an EVENT filter over the attackers, so "equipped"
+    // means the attacker has an Equipment attached — not that it is equipped by
+    // this ability's own source. The generic adjective parser's source-relative
+    // `EquippedBy` is rewritten to the attachment-presence predicate.
+    assert!(
+        quantified_props("whenever you attack a player with one or more equipped creatures")
+            .iter()
+            .any(|prop| matches!(
+                prop,
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Equipment,
+                    ..
+                }
+            )),
+        "Akiri's equipped-creature rider must survive as a source-independent \
+         attachment-presence filter"
+    );
+    // CR 303.4b + CR 301.5a: "enchanted" (an Aura is attached) is the sibling of
+    // "equipped" (an Equipment is attached) on the same rider, so it takes the
+    // same event-filter reading — the attacker
+    // has an Aura attached, whichever player controls that Aura and whatever the
+    // trigger's own source is.
+    assert!(
+        quantified_props("whenever you attack a player with one or more enchanted creatures")
+            .iter()
+            .any(|prop| matches!(
+                prop,
+                FilterProp::HasAttachment {
+                    kind: AttachmentKind::Aura,
+                    ..
+                }
+            )),
+        "the enchanted-creature rider must survive as a source-independent \
+         attachment-presence filter"
+    );
+    assert!(
+        quantified_props(
+            "whenever you attack a player with one or more creatures with power 4 or greater"
+        )
+        .iter()
+        .any(|prop| matches!(
+            prop,
+            FilterProp::PtComparison {
+                stat: PtStat::Power,
+                comparator: Comparator::GE,
+                value: QuantityExpr::Fixed { value: 4 },
+                ..
+            }
+        )),
+        "Bitter Work's power-4 rider must survive as the per-attacker filter"
+    );
+    // CR 603.2: a threshold this tail does not model fails closed rather than
+    // guessing. That is a grammar gap, not an engine limit — the matcher can
+    // enforce a count (`TriggerCondition::AttackersDeclaredCount`, which
+    // `try_parse_attack_with_n_creatures` already sets). No card prints
+    // "two or more" in this position (corpus census 2026-12-05), so extending
+    // that player-led parser to take the attacked-player object is the tracked
+    // follow-up, not a prerequisite here.
+    assert_eq!(
+        parse_you_attack_head(
+            "whenever you attack a player with two or more creatures with power 4 or greater"
+        ),
+        Some(Unrecognized),
+        "an unmodelled attacker threshold must fail closed"
+    );
 }
 
 /// CR 603.2: a printed "you attack" head with an unmodelled tail fails closed as

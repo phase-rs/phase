@@ -256,6 +256,28 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     expect(result.current).toBe(true);
   });
 
+  it("reads the still copy of a seat being measured again, not the hidden seat", () => {
+    rows.removeAttribute("data-opponent-rows");
+    const held = element({ "data-seat-held": "" }, rows);
+    const live = element({ "data-opponent-cards": "" }, held);
+    const card = element({ "data-permanent-card": "7" }, live);
+    const copy = element({ "data-opponent-cards": "" }, rows);
+    const still = element({ "data-board-surface": "" }, copy);
+    const underHint = { left: 1400, right: 1460, top: 126, bottom: 210 };
+    const clear = { left: 100, right: 160, top: 60, bottom: 144 };
+    // Only the hidden seat's card is under the hint: nothing painted is.
+    rects.set(card, underHint);
+    rects.set(still, clear);
+    const first = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(first.result.current).toBe(false);
+    first.unmount();
+    // The copy's card under the hint: that is on screen.
+    rects.set(card, clear);
+    rects.set(still, underHint);
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(true);
+  });
+
   it("remeasures when a scroller on the rows' path scrolls", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "focused"));
     expect(result.current).toBe(false);
@@ -473,6 +495,39 @@ describe("useNudgeYieldsToOpponentRows subscriptions", () => {
     const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
     expect(result.current).toBe(false);
     card.style.visibility = "";
+    await flushMutations();
+    expect(result.current).toBe(true);
+  });
+
+  it("does not count a staggered group's layout spacer while its cards are veiled, and yields once one is revealed", async () => {
+    // A staggered group as GroupedPermanent draws it (GroupedPermanent.tsx:355):
+    // a surface padded for the stagger, its two faces positioned (absolute) 12 px
+    // apart, an `invisible` spacer sized to one card as its only child in the
+    // flow, and its ×N button positioned at the top left, clear of the band.
+    rows.removeAttribute("data-opponent-rows");
+    rows.setAttribute("data-opponent-cards", "");
+    const group = element({ "data-board-surface": "" }, rows);
+    const faces = [0, 1].map((i) => {
+      const face = element({}, group);
+      face.style.position = "absolute";
+      const card = element({ "data-permanent-card": String(7 + i) }, face);
+      for (const box of [face, card]) rects.set(box, { left: 1400 + 12 * i, right: 1460 + 12 * i, top: 126, bottom: 210 });
+      card.style.visibility = "hidden";
+      return card;
+    });
+    const spacer = element({ "aria-hidden": "true" }, group);
+    spacer.style.visibility = "hidden";
+    const expand = document.createElement("button");
+    expand.textContent = "2";
+    expand.style.position = "absolute";
+    group.appendChild(expand);
+    rects.set(group, { left: 1400, right: 1472, top: 126, bottom: 210 });
+    rects.set(spacer, { left: 1400, right: 1460, top: 126, bottom: 210 });
+    rects.set(expand, { left: 1404, right: 1424, top: 130, bottom: 150 });
+    const { result } = renderHook(() => useNudgeYieldsToOpponentRows("flow", "split"));
+    expect(result.current).toBe(false);
+    // The top face is revealed where it was: the hint yields.
+    faces[1].style.visibility = "";
     await flushMutations();
     expect(result.current).toBe(true);
   });

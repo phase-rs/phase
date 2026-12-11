@@ -243,6 +243,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
+    resolved.instruction_card_type = def.reads_instruction_card_type.map(|_| Default::default());
     resolved.context.face_down_in_exile = def.face_down_in_exile;
     resolved.context.ability_tag = def.ability_tag;
     resolved.context.granting_object = def.granting_object;
@@ -4777,6 +4778,15 @@ impl DistributionCoverage {
     }
 }
 
+/// The total of a submitted division's portions, or `None` if it exceeds
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
+/// a crafted portion cannot wrap the total onto the required amount in a
+/// build without overflow checks.
+pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    amounts.into_iter().try_fold(0u32, u32::checked_add)
+}
+
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
 /// division, shared by both `DistributionScope`s. Each entry names a distinct
 /// legal recipient and receives at least one, the portions sum to the whole
@@ -4789,9 +4799,7 @@ pub(crate) fn validate_distribution(
     legal: &[TargetRef],
     coverage: DistributionCoverage,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let actual_total = distribution
-        .iter()
-        .try_fold(0u32, |sum, (_, amount)| sum.checked_add(*amount))
+    let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
     if actual_total != total {
         return Err(EffectError::InvalidParam(format!(
@@ -5978,6 +5986,7 @@ fn validate_targets_in_chain_inner(
     let verdicts = match node_validation {
         NodeValidation::Verdicts(mut verdicts) => {
             drop_targets_of_unsatisfied_shared_quality(state, &validated, &mut verdicts);
+            drop_targets_of_unsatisfied_target_constraints(state, &validated, &mut verdicts);
             let stored_by_declared = validated.retain_target_occurrences(&verdicts);
             // The storage projection crosses domains only through the mapping
             // `retain_target_occurrences` returns: each stored occurrence is its
@@ -8577,6 +8586,7 @@ pub(crate) fn filter_selects_players(filter: &TargetFilter) -> bool {
         // objects a choice was recorded for (or, per object, the player it was
         // recorded with); the handler that acts on those objects reads it. It
         // is a context reference, not a declared player role.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12376,6 +12386,35 @@ fn drop_targets_of_unsatisfied_shared_quality(
     }
 }
 
+/// CR 608.2b + CR 601.2c: the declaration's announced group restrictions
+/// (`target_constraints`, e.g. "controlled by the same player") are part of its
+/// targets' legality on resolution, just like the per-slot filter. They are
+/// re-checked over EVERY announced occurrence, each read as the incarnation it
+/// names: a target that has left is compared as it last existed (CR 608.2h), so
+/// a pair split by a control change stays split after one of them leaves. If
+/// the group no longer satisfies them, none of the declaration's targets is
+/// legal — the same rule [`drop_targets_of_unsatisfied_shared_quality`] applies
+/// to a shared quality.
+fn drop_targets_of_unsatisfied_target_constraints(
+    state: &GameState,
+    node: &ResolvedAbility,
+    verdicts: &mut [OccurrenceVerdict],
+) {
+    let occurrences = node
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(position, target)| (target, node.target_pin_at(position)));
+    if pinned_occurrences_satisfy_constraints(state, occurrences, &node.target_constraints, node) {
+        return;
+    }
+    for verdict in verdicts.iter_mut() {
+        if *verdict == OccurrenceVerdict::Legal {
+            *verdict = OccurrenceVerdict::Dropped;
+        }
+    }
+}
+
 pub(super) fn per_object_target_filter<'a>(
     ability: &ResolvedAbility,
     filter: &'a TargetFilter,
@@ -13413,6 +13452,128 @@ fn assign_selected_slots_after_deferred_effect(
     assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
+/// CR 115.7a + CR 115.7d + CR 115.7e + CR 601.2c: re-validate the
+/// declaration's group restrictions (`target_constraints`, e.g. "controlled by
+/// the same player") over the FINAL target set of a retarget. The per-slot
+/// pools only know each slot's own filter, so a change that is legal
+/// slot-by-slot can still break the group restriction announced with the
+/// spell.
+///
+/// Each position is read as the incarnation it names after the write: a changed
+/// position as the live object just chosen, a kept one as its announced
+/// occurrence. CR 115.7d lets a player keep a target "even if those targets
+/// would be illegal", so a kept occurrence that has left is not required to be
+/// where it was announced, but it still takes part in the group as it last
+/// existed (CR 608.2h) — the same reading resolution uses — so a new target
+/// must be legal alongside it (CR 115.7e).
+pub(crate) fn retarget_final_targets_satisfy_constraints(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    written: &[RetargetSlotAddress],
+) -> bool {
+    let occurrences = written.iter().filter_map(|address| {
+        let node = node_at(ability, &address.path)?;
+        let target = node.targets.get(address.slot)?;
+        Some((target, node.target_pin_at(address.slot)))
+    });
+    pinned_occurrences_satisfy_constraints(state, occurrences, &ability.target_constraints, ability)
+}
+
+/// One target occurrence as a group restriction reads it: the target and, once
+/// the targets are announced, the incarnation announced for it (CR 400.7).
+/// `None` reads the live object — the announcement itself, where every
+/// candidate is the object the player is choosing now.
+type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
+
+/// The characteristics of one object target occurrence that the announced
+/// group restrictions (`TargetSelectionConstraint`) compare.
+struct ConstraintMember {
+    controller: PlayerId,
+    owner: PlayerId,
+    /// The zone the occurrence is in now; `None` once it has left. A departed
+    /// occurrence satisfied the zone requirement when it was announced
+    /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
+    /// last known characteristics take part in the group comparison.
+    zone: Option<Zone>,
+    mana_value: i32,
+}
+
+/// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
+/// group-restriction characteristics. The live object answers only while it is
+/// the announced incarnation; a departed occurrence answers with that exact
+/// incarnation's exit last known information, never with a later object that
+/// reuses its id (a blinked creature returned under another controller). An
+/// occurrence that left a zone which keeps no exit record (a graveyard, a
+/// library, a hand) was neither a permanent nor a spell there, so its
+/// controller is its owner (CR 108.4a), and its owner is a property of the card
+/// that the move does not change (CR 108.3).
+fn constraint_member(
+    state: &GameState,
+    id: ObjectId,
+    pin: Option<ObjectIncarnationRef>,
+) -> Option<ConstraintMember> {
+    let live = state.objects.get(&id);
+    if let Some(object) =
+        live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
+    {
+        return Some(ConstraintMember {
+            controller: object.controller,
+            owner: object.owner,
+            zone: Some(object.zone),
+            mana_value: object.effective_mana_value() as i32,
+        });
+    }
+    let pin = pin?;
+    if let Some(lki) = super::filter::exit_lki_for_incarnation(state, id, pin.incarnation) {
+        return Some(ConstraintMember {
+            controller: lki.controller,
+            owner: lki.owner,
+            zone: None,
+            mana_value: lki.mana_value as i32,
+        });
+    }
+    live.map(|card| ConstraintMember {
+        controller: card.owner,
+        owner: card.owner,
+        zone: None,
+        mana_value: card.effective_mana_value() as i32,
+    })
+}
+
+/// The group-restriction reads of every object occurrence, in order.
+fn constraint_members(
+    state: &GameState,
+    occurrences: &[ConstraintOccurrence<'_>],
+) -> Result<Vec<ConstraintMember>, EngineError> {
+    occurrences
+        .iter()
+        .filter_map(|(target, pin)| match target {
+            TargetRef::Object(id) => Some(constraint_member(state, *id, *pin).ok_or_else(|| {
+                EngineError::InvalidAction("Selected object target is missing".into())
+            })),
+            TargetRef::Player(_) => None,
+        })
+        .collect()
+}
+
+/// CR 608.2b + CR 115.7e: the announced group restrictions hold over every
+/// announced occurrence of a declaration, each read as the incarnation it
+/// names (`target_pin_at`). Shared by resolution and by a retarget's final
+/// target set, so both compare a departed occurrence by its last known
+/// information.
+fn pinned_occurrences_satisfy_constraints<'a>(
+    state: &GameState,
+    occurrences: impl IntoIterator<Item = ConstraintOccurrence<'a>>,
+    constraints: &[TargetSelectionConstraint],
+    ability: &ResolvedAbility,
+) -> bool {
+    if constraints.is_empty() {
+        return true;
+    }
+    let occurrences: Vec<_> = occurrences.into_iter().collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability)).is_ok()
+}
+
 /// CR 115.3: Validate targeting constraints — e.g., different target players must be distinct.
 ///
 /// `ability` is `Some` only on the `_for_ability` validation family (resolution-time
@@ -13426,18 +13587,30 @@ fn validate_target_constraints(
     constraints: &[TargetSelectionConstraint],
     ability: Option<&ResolvedAbility>,
 ) -> Result<(), EngineError> {
+    let occurrences: Vec<ConstraintOccurrence<'_>> =
+        targets.iter().map(|target| (target, None)).collect();
+    validate_occurrence_constraints(state, &occurrences, constraints, ability)
+}
+
+/// CR 115.3 + CR 601.2c: the group restrictions over a list of target
+/// occurrences. Every object read goes through [`constraint_member`].
+fn validate_occurrence_constraints(
+    state: Option<&GameState>,
+    occurrences: &[ConstraintOccurrence<'_>],
+    constraints: &[TargetSelectionConstraint],
+    ability: Option<&ResolvedAbility>,
+) -> Result<(), EngineError> {
+    let targets = || occurrences.iter().map(|(target, _)| *target);
     for constraint in constraints {
         match constraint {
             TargetSelectionConstraint::DifferentTargetPlayers => {
-                let players = targets
-                    .iter()
+                let players = targets()
                     .filter_map(|target| match target {
                         TargetRef::Player(player) => Some(*player),
                         TargetRef::Object(_) => None,
                     })
                     .collect::<std::collections::HashSet<_>>();
-                let player_target_count = targets
-                    .iter()
+                let player_target_count = targets()
                     .filter(|target| matches!(target, TargetRef::Player(_)))
                     .count();
                 if players.len() != player_target_count {
@@ -13446,57 +13619,48 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::DifferentObjectControllers => {
+            TargetSelectionConstraint::ObjectControllers { relation } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut controllers = std::collections::HashSet::new();
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let controller = state
-                        .objects
-                        .get(object_id)
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction("Selected object target is missing".into())
-                        })?
-                        .controller;
-                    if !controllers.insert(controller) {
+                let members = constraint_members(state, occurrences)?;
+                let controllers: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.controller).collect();
+                match relation {
+                    SharedQualityRelation::DoesNotShare if controllers.len() != members.len() => {
                         return Err(EngineError::InvalidAction(
                             "Selected object targets must be controlled by different players"
                                 .to_string(),
                         ));
                     }
+                    SharedQualityRelation::Shares if controllers.len() > 1 => {
+                        return Err(EngineError::InvalidAction(
+                            "Selected object targets must be controlled by the same player"
+                                .to_string(),
+                        ));
+                    }
+                    SharedQualityRelation::DoesNotShare | SharedQualityRelation::Shares => {}
                 }
             }
             TargetSelectionConstraint::SameZoneOwner { zone } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut zone_owner = None;
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let object = state.objects.get(object_id).ok_or_else(|| {
-                        EngineError::InvalidAction("Selected object target is missing".into())
-                    })?;
-                    if object.zone != *zone {
-                        return Err(EngineError::InvalidAction(format!(
-                            "Selected object targets must be in {zone:?}"
-                        )));
-                    }
-                    match zone_owner {
-                        Some(owner) if owner != object.owner => {
-                            return Err(EngineError::InvalidAction(
-                                "Selected object targets must come from the same zone owner"
-                                    .to_string(),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => zone_owner = Some(object.owner),
-                    }
+                let members = constraint_members(state, occurrences)?;
+                if members
+                    .iter()
+                    .any(|member| member.zone.is_some_and(|current| current != *zone))
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected object targets must be in {zone:?}"
+                    )));
+                }
+                let owners: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.owner).collect();
+                if owners.len() > 1 {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object targets must come from the same zone owner".to_string(),
+                    ));
                 }
             }
             TargetSelectionConstraint::TotalManaValue { comparator, value } => {
@@ -13517,18 +13681,12 @@ fn validate_target_constraints(
                 };
                 // CR 202.3 + CR 202.3e: combined mana value of the chosen object
                 // targets; on-stack spells include the announced X value.
-                let sum: i32 = targets
+                // CR 202.3d + CR 709.4b: object targets may be off the stack
+                // (cards in a graveyard), where a split card's mana value is
+                // its combined halves (`effective_mana_value`).
+                let sum: i32 = constraint_members(state, occurrences)?
                     .iter()
-                    .filter_map(|t| match t {
-                        // CR 202.3d + CR 709.4b: object targets may be off the
-                        // stack (cards in a graveyard), where a split card's mana
-                        // value is its combined halves; chosen X on the stack.
-                        TargetRef::Object(id) => state
-                            .objects
-                            .get(id)
-                            .map(|o| o.effective_mana_value() as i32),
-                        TargetRef::Player(_) => None,
-                    })
+                    .map(|member| member.mana_value)
                     .sum();
                 // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
                 // chosen set.
@@ -18549,7 +18707,9 @@ mod tests {
         assert_eq!(slots.len(), 2, "root and child each declare a slot");
         assert!(slots[0].optional);
         assert!(!slots[1].optional);
-        let constraints = [TargetSelectionConstraint::DifferentObjectControllers];
+        let constraints = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let child_only = vec![None, Some(TargetRef::Object(opponent_creature))];
         validate_selected_slots_with_specs(
             &state,
@@ -18730,6 +18890,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         }
     }
@@ -22654,6 +22815,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -22670,6 +22832,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -22780,6 +22943,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_block: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -22883,6 +23047,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -22926,6 +23091,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..choose_two.clone()
         };
         assert!(!predicate(
@@ -23205,7 +23371,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
         )
         .expect("selection starts");
 
@@ -23213,7 +23381,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &progress,
             Some(TargetRef::Object(p0_a)),
         )
@@ -24195,7 +24365,9 @@ mod tests {
         let p1_creature = create_creature(&mut state, PlayerId(1), CardId(3), "Opp");
 
         let mut ability = up_to_n_target_creatures(source, PlayerId(0), 3);
-        ability.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let target_slots = build_target_slots(&state, &ability).expect("target slots");
         let constraints = ability.target_constraints.clone();
 
@@ -29651,6 +29823,8 @@ mod tests {
         let gone_id = ObjectId(77);
         let mut ability = make_simple_ability(vec![], ObjectId(0));
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),
@@ -30764,7 +30938,9 @@ mod tests {
                 &specs,
                 &target_slots,
                 &same_controller,
-                &[TargetSelectionConstraint::DifferentObjectControllers],
+                &[TargetSelectionConstraint::ObjectControllers {
+                    relation: SharedQualityRelation::DoesNotShare
+                }],
             )
             .is_err(),
             "DifferentObjectControllers must still reject two P0-controlled objects"
@@ -33601,12 +33777,43 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare
+            }],
         ));
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked
+    /// against the announced group restriction, for both relations.
+    #[test]
+    fn retarget_final_targets_honor_object_controller_constraints() {
+        let (state, creatures) = completion_walk_board(3, 2);
+        let (p0_a, p0_b, p1_a) = (creatures[0], creatures[1], creatures[3]);
+        let written = [
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 0,
+            },
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 1,
+            },
+        ];
+        let check = |relation, first, second| {
+            let mut ability = completion_walk_ability(2, 2);
+            ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
+            ability.target_constraints =
+                vec![TargetSelectionConstraint::ObjectControllers { relation }];
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
+        };
+        assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
+        assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
+        assert!(check(SharedQualityRelation::DoesNotShare, p0_a, p1_a));
+        assert!(!check(SharedQualityRelation::DoesNotShare, p0_a, p0_b));
     }
 
     /// Known answers on small boards, then every visitor against the
@@ -33615,7 +33822,9 @@ mod tests {
     fn completion_walk_agrees_with_brute_force_on_small_boards() {
         let (state, creatures) = completion_walk_board(3, 2);
         let (p0_a, p1_a) = (creatures[0], creatures[3]);
-        let differ = [TargetSelectionConstraint::DifferentObjectControllers];
+        let differ = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
 
         // Known Accepted: two targets with different controllers, one of them
         // player 0's first creature.
@@ -33734,7 +33943,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &mut visitor,
             u32::MAX,
         );

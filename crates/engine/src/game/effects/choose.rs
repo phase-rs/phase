@@ -278,6 +278,7 @@ pub(crate) fn resolve_random_in_chain(
         &chosen,
         source.as_mut(),
         persist_player,
+        Some(ability),
     ) {
         if matches!(choice_type, ChoiceType::CardName { .. }) {
             ability.update_trigger_source_context_through_chain(context);
@@ -346,7 +347,28 @@ pub(crate) fn bind_named_choice(
     choice: &str,
     mut source: Option<&mut NamedChoiceSource>,
     persist_player: Option<PlayerId>,
+    inline_chooser: Option<&mut ResolvedAbility>,
 ) -> Option<TriggerSourceContext> {
+    let answer = ChoiceValue::from_choice(choice_type, choice);
+    // CR 608.2c + CR 608.2d: Apply the answer to the marked next instruction
+    // whether that instruction is still inline or parked for a player answer.
+    let instruction_card_type = match &answer {
+        Some(ChoiceValue::CardType(card_type)) => Some(*card_type),
+        _ => None,
+    };
+    if let Some(card_type) = instruction_card_type {
+        let consumer = match inline_chooser {
+            Some(chooser) => chooser.sub_ability.as_deref_mut(),
+            None => state
+                .active_ability_continuation_frame_mut()
+                .map(|frame| frame.pending.chain.as_mut())
+                .filter(|holder| named_choice_answer_owned_by(source.as_deref(), holder)),
+        };
+        if let Some(binding) = consumer.and_then(|consumer| consumer.instruction_card_type.as_mut())
+        {
+            binding.answer = Some(card_type);
+        }
+    }
     // CR 608.2c + CR 122.1: `PutChosenCounter` consumes this explicit
     // resolution-local result, rather than re-reading an object or LKI source.
     // The counter-kind resolver clears it before every instruction, including
@@ -362,8 +384,8 @@ pub(crate) fn bind_named_choice(
     // CR 105.4 + CR 608.2c: "that color" later in this resolution names this
     // answer, whether or not the chooser persists it and whatever other kind
     // of choice comes between (`named_color_this_resolution`).
-    if let Some(ChoiceValue::Color(color)) = ChoiceValue::from_choice(choice_type, choice) {
-        state.named_color_this_resolution = Some(color);
+    if let Some(ChoiceValue::Color(color)) = &answer {
+        state.named_color_this_resolution = Some(*color);
     }
     // CR 607.2d + CR 608.2c: "that label" later in this resolution names this
     // answer, whether or not the chooser persists it (self-or-others scheme
@@ -421,7 +443,7 @@ pub(crate) fn bind_named_choice(
             // CR 613.1: per-player labels feed statics/filters — re-run layers.
             crate::game::layers::mark_layers_full(state);
         }
-        state.last_named_choice = ChoiceValue::from_choice(choice_type, choice);
+        state.last_named_choice = answer;
         return updated_context;
     }
     if let Some(source) = exact_object_source {
@@ -498,7 +520,7 @@ pub(crate) fn bind_named_choice(
             });
     }
 
-    state.last_named_choice = ChoiceValue::from_choice(choice_type, choice);
+    state.last_named_choice = answer;
     updated_context
 }
 
@@ -989,7 +1011,7 @@ pub(crate) fn as_enters_choice_options(
 /// the chooser-relative arms (`Opponent`, restricted `Player`) read it; every
 /// other arm is perspective-free. Callers with a controller-only choice pass
 /// `ability.controller` unchanged.
-fn compute_options(
+pub(crate) fn compute_options(
     state: &GameState,
     choice_type: &ChoiceType,
     choosing_player: PlayerId,
@@ -1518,6 +1540,7 @@ mod tests {
             "Green anchor",
             Some(&mut player_source),
             Some(PlayerId(0)),
+            None,
         );
         assert!(crate::game::players::player_last_chose_label(
             &state,
@@ -1541,6 +1564,7 @@ mod tests {
             "Red waterfall",
             Some(&mut player_source),
             Some(PlayerId(0)),
+            None,
         );
         assert!(crate::game::players::player_last_chose_label(
             &state,
@@ -1560,6 +1584,7 @@ mod tests {
             &labeled,
             "Green anchor",
             Some(&mut object_source),
+            None,
             None,
         );
         assert!(state
@@ -1595,6 +1620,7 @@ mod tests {
             },
             "One",
             Some(&mut source),
+            None,
             None,
         );
 
@@ -2551,6 +2577,7 @@ mod tests {
             staged_copies: None,
             spell_copy_sources: Default::default(),
             spell_copy_base_counts: None,
+            created_tokens: None,
         };
         let held = |holder: Option<PlayerChoiceHolder<'_>>| match holder {
             Some(PlayerChoiceHolder::Continuation(chain)) => {
@@ -2676,6 +2703,41 @@ mod tests {
         assert_eq!(
             state.objects[&source_id].chosen_card_type(),
             Some(CoreType::Artifact)
+        );
+    }
+
+    #[test]
+    fn random_card_type_answer_binds_the_marked_instruction() {
+        let mut state = GameState::new_two_player(42);
+        // Season of Gathering is the nearest printed card. This synthetic random
+        // answer exercises only the binder.
+        let mut chooser = make_choose_ability(ChoiceType::card_type_from(vec![CoreType::Artifact]));
+        let Effect::Choose {
+            selection, persist, ..
+        } = &mut chooser.effect
+        else {
+            panic!("expected the named chooser");
+        };
+        *selection = TargetSelectionMode::Random;
+        *persist = false;
+        let mut consumer =
+            ResolvedAbility::new(Effect::NoOp, vec![], chooser.source_id, chooser.controller);
+        consumer.instruction_card_type = Some(Default::default());
+        chooser.sub_ability = Some(Box::new(consumer));
+
+        assert!(resolve_random_in_chain(
+            &mut state,
+            &mut chooser,
+            &mut Vec::new()
+        ));
+        assert_eq!(
+            chooser
+                .sub_ability
+                .unwrap()
+                .instruction_card_type
+                .unwrap()
+                .answer,
+            Some(CoreType::Artifact),
         );
     }
 
@@ -2846,7 +2908,14 @@ mod tests {
             options: vec!["Left".into(), "Center".into(), "Right".into()],
         };
         let mut source = exact_choice_source(&state, src);
-        bind_named_choice(&mut state, &choice_type, "Left", Some(&mut source), None);
+        bind_named_choice(
+            &mut state,
+            &choice_type,
+            "Left",
+            Some(&mut source),
+            None,
+            None,
+        );
 
         let obj = &state.objects[&src];
         assert_eq!(
@@ -2880,7 +2949,14 @@ mod tests {
         };
         // Lowercase answer proves case-insensitive typing via from_choice_label.
         let mut source = exact_choice_source(&state, src);
-        bind_named_choice(&mut state, &choice_type, "left", Some(&mut source), None);
+        bind_named_choice(
+            &mut state,
+            &choice_type,
+            "left",
+            Some(&mut source),
+            None,
+            None,
+        );
 
         let obj = &state.objects[&src];
         assert_eq!(obj.chosen_direction(), Some(SeatDirection::Left));
@@ -2904,8 +2980,22 @@ mod tests {
             options: vec!["Left".into(), "Right".into()],
         };
         let mut source = exact_choice_source(&state, src);
-        bind_named_choice(&mut state, &choice_type, "Left", Some(&mut source), None);
-        bind_named_choice(&mut state, &choice_type, "Right", Some(&mut source), None);
+        bind_named_choice(
+            &mut state,
+            &choice_type,
+            "Left",
+            Some(&mut source),
+            None,
+            None,
+        );
+        bind_named_choice(
+            &mut state,
+            &choice_type,
+            "Right",
+            Some(&mut source),
+            None,
+            None,
+        );
 
         let obj = &state.objects[&src];
         let directions: Vec<_> = obj

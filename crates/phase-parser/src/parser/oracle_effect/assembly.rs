@@ -21,6 +21,9 @@ use crate::parser::oracle_ir::effect_chain::{
     AbsorbKind, ClauseDisposition, ClauseId, ClauseIr, ClausePlacement, EffectChainIr,
     OtherwiseKind, PlayerScopeRewrite, PriorModifier, ReplaceMeaningKind, ReplicateKind,
 };
+use crate::parser::oracle_ir::effect_chain::{
+    TokenCreationResultRead, UNPROVED_TOKEN_CREATION_RESULT,
+};
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
@@ -37,12 +40,13 @@ use crate::types::ability::{
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
 
-use super::conditions::ability_condition_to_static_condition;
+use super::conditions::{ability_condition_to_static_condition, no_token_created_this_way};
 use super::lower::{
     append_remember_card_to_standalone_exiled_choice, apply_where_x_ability_expression,
     apply_where_x_to_latest_def, attach_alt_ability_cost_to_previous_play_from_exile,
     attach_cast_cost_modifier_to_previous_play_from_exile,
     attach_cast_cost_modifier_to_prior_cast_from_zone,
+    attach_graveyard_redirect_rider_to_previous_play_from_exile,
     attach_graveyard_redirect_rider_to_prior_cast_from_zone,
     attach_graveyard_redirect_rider_to_prior_free_cast_from_zones,
     attach_graveyard_redirect_rider_to_prior_graveyard_cast_grant,
@@ -63,9 +67,10 @@ use super::lower::{
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
-    parse_same_zone_owner_target_constraint, parse_total_mana_value_target_constraint,
-    patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
-    patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
+    parse_controlled_by_same_player_target_constraint, parse_same_zone_owner_target_constraint,
+    parse_total_mana_value_target_constraint, patch_choose_from_zone_counter_continuation_target,
+    patch_population_head_tap_anaphor, patch_self_ref_head_tap_anaphor,
+    rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
     relink_gated_tracked_set_consumers, resolve_populated_token_anaphors,
     resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
@@ -1887,6 +1892,7 @@ fn subject_anchored_optional_actor(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -2034,6 +2040,7 @@ fn subject_anchored_optional_actor(
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -2705,6 +2712,114 @@ fn optional_decline_exile_origin(
         | Effect::ReselectAttackTarget { .. }
         | Effect::Unimplemented { .. } => None,
     }
+}
+
+fn is_single_token_result_node(def: &AbilityDefinition) -> bool {
+    def.sub_ability.is_none()
+        && def.else_ability.is_none()
+        && def.cost.is_none()
+        && def.unless_pay.is_none()
+        && def.optional_for.is_none()
+        && def.optional_player.is_none()
+        && def.player_scope.is_none()
+        && def.repeat_for.is_none()
+        && def.repeat_until.is_none()
+        && def.modal.is_none()
+        && def.instruction_join == InstructionJoin::Own
+        && def.unlowered_guard.is_none()
+}
+
+/// CR 608.2c + CR 614.6: Read the declared creation's settled result, including
+/// zero tokens when a replacement leaves none. CR 118.12: If the player does not
+/// choose to pay the optional cost, the gated creation is skipped. Check that the
+/// lowered clauses are still adjacent before relinking.
+fn bind_token_creation_result(
+    defs: &[AbilityDefinition],
+    env: &AssemblyEnv,
+    ir: &EffectChainIr,
+    reader_clause: &ClauseIr,
+    read: TokenCreationResultRead,
+) -> Option<(usize, AbilityCondition)> {
+    let TokenCreationResultRead::Bound { producer, payment } = read else {
+        return None;
+    };
+    if ir.repeat_until.is_some() {
+        return None;
+    }
+
+    let resolve_flat = |id| {
+        let clause = ir.clauses.iter().find(|clause| clause.id == id)?;
+        let index = env.resolve(defs, AntecedentSelector::Clause(id), None, OnMiss::Ignore)?;
+        let primary = env.arena.prov_at(index)?;
+        let emission_count = env
+            .arena
+            .order
+            .iter()
+            .filter(|&&node| env.arena.node(node).prov.origin == Some(id))
+            .take(2)
+            .count();
+        (clause.is_flat_token_result_clause()
+            && primary.role == NodeRole::Primary
+            && emission_count == 1
+            && is_single_token_result_node(&defs[index]))
+        .then_some(index)
+    };
+    let reader = resolve_flat(reader_clause.id)?;
+    let reader_def = &defs[reader];
+    if reader_def.sub_link != SubAbilityLink::SequentialSibling
+        || reader_def.optional
+        || reader_def.condition.is_some()
+    {
+        return None;
+    }
+
+    let producer_index = resolve_flat(producer)?;
+    let producer = &defs[producer_index];
+    if producer_index + 1 != reader
+        || producer.optional
+        || !matches!(
+            &*producer.effect,
+            Effect::Token { .. } | Effect::CopyTokenOf { .. }
+        )
+        || (producer_index != 0 && producer.sub_link != SubAbilityLink::SequentialSibling)
+    {
+        return None;
+    }
+
+    let condition = match (payment, producer.condition.as_ref()) {
+        (None, None) => no_token_created_this_way(),
+        (Some(payment), Some(gate)) if gate.is_optional_effect_performed() => {
+            let payment_index = resolve_flat(payment)?;
+            let payment = &defs[payment_index];
+            if payment_index + 1 != producer_index
+                || !payment.optional
+                || !matches!(
+                    &*payment.effect,
+                    Effect::PayCost {
+                        payer: TargetFilter::Controller,
+                        ..
+                    }
+                )
+                || (payment_index != 0 && payment.sub_link != SubAbilityLink::SequentialSibling)
+                || payment
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::has_when_you_do_marker)
+            {
+                return None;
+            }
+            AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed()),
+                    },
+                    no_token_created_this_way(),
+                ],
+            }
+        }
+        _ => return None,
+    };
+    Some((reader, condition))
 }
 
 pub(crate) fn assemble_effect_chain_with_provenance(
@@ -3507,14 +3622,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
-        // CR 614.1a + CR 608.2n: a "if that spell would be put into a graveyard,
-        // [put on library / return to hand] instead" rider that trails an
-        // optional `CastFromZone` (Kylox's Voltstrider) is a CR 608.2n
-        // destination-replacement on the cast spell. Fold the canonical rider
-        // onto the prior cast so the runtime stamps the redirect, intercepting it
-        // before the generic chain assembly mistakes a `PutAtLibraryPosition{
-        // Bottom}` for the Sanwell free-cast bottom-cleanup. Every destination,
-        // including exile, becomes the same ParentTarget rider shape.
+        // CR 614.1a + CR 608.2n: Bind "if that spell would be put into a
+        // graveyard ... instead" to the preceding cast instruction. A timed
+        // play grant carries the destination until elected. The CastFromZone
+        // fallback keeps the ParentTarget form and intercepts library-bottom
+        // redirects before generic assembly can mistake them for cleanup.
         if let Some(dest) = parse_spell_graveyard_replacement_rider(
             &clause_ir
                 .source
@@ -3522,6 +3634,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 .unwrap_or_default()
                 .to_lowercase(),
         ) {
+            if attach_graveyard_redirect_rider_to_previous_play_from_exile(&mut defs, dest.clone())
+            {
+                prev_boundary = clause_ir.boundary;
+                continue;
+            }
             if attach_graveyard_redirect_rider_to_prior_cast_from_zone(&mut defs, dest) {
                 prev_boundary = clause_ir.boundary;
                 continue;
@@ -3596,14 +3713,21 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         def.declares_chosen_group = clause_ir.declared_group();
         def.reads_chosen_group = clause_ir.reads_chosen_clause.map(|id| ChosenGroupId(id.0));
         def.target_reads = clause_ir.target_reads;
-        if ir.clauses.iter().any(|reader| {
-            reader
-                .reads_return_result
-                .as_ref()
-                .is_some_and(|(id, _)| *id == clause_ir.id)
-        }) {
-            def.declares_return_result = Some(ReturnResultId(clause_ir.id.0));
-        }
+        use crate::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+        def.declares_return_result = ir.clauses.iter().find_map(|reader| {
+            let (id, spec) = reader.reads_return_result.as_ref()?;
+            (*id == clause_ir.id).then(|| {
+                let id = ReturnResultId(id.0);
+                match spec {
+                    InstructionResultRead::ZoneChanges(_) => {
+                        InstructionResultDeclaration::ZoneChanges(id)
+                    }
+                    InstructionResultRead::Choice { .. } => {
+                        InstructionResultDeclaration::Choice { id }
+                    }
+                }
+            })
+        });
         def.reads_return_result = clause_ir
             .reads_return_result
             .as_ref()
@@ -3845,7 +3969,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // mill/draw body.
         let is_join_forces_pay_any_amount_mana_cost = clause_ir.player_scope
             == Some(PlayerFilter::All)
-            && clause_ir.starting_with == Some(ControllerRef::You)
+            && clause_ir.starting_with == Some(ControllerRef::You.into())
             && matches!(
                 &clause_ir.parsed.effect,
                 Effect::PayCost {
@@ -4253,7 +4377,16 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if parse_controlled_by_different_players_target_constraint(
             clause_ir.source.fragment().unwrap_or_default(),
         ) {
-            def = def.target_constraint(TargetSelectionConstraint::DifferentObjectControllers);
+            def = def.target_constraint(TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            });
+        }
+        if parse_controlled_by_same_player_target_constraint(
+            clause_ir.source.fragment().unwrap_or_default(),
+        ) {
+            def = def.target_constraint(TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::Shares,
+            });
         }
         if let Some(constraint) =
             parse_same_zone_owner_target_constraint(clause_ir.source.fragment().unwrap_or_default())
@@ -5012,6 +5145,25 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // `resolve_those_tokens_anaphors`, `resolve_populated_unsuspect_anaphors`,
     // `fold_cast_copy_of_card_defs`, `merge_search_tail_into_additional_cost_else`,
     // `normalize_linked_exile_cast_pair`, and `rebind_condition_instead_damage_anaphor`.
+    // Bind before relocation and relinking, while the written instructions and
+    // their flat definition slots are both addressable.
+    for clause in &ir.clauses {
+        let Some(read) = clause.token_creation_result else {
+            continue;
+        };
+        let bound = bind_token_creation_result(&defs, &env, ir, clause, read);
+        let Some((reader, condition)) = bound else {
+            return history_transport.finish(AbilityDefinition::new(
+                kind,
+                Effect::unimplemented(
+                    UNPROVED_TOKEN_CREATION_RESULT,
+                    clause.source.fragment().unwrap_or_default(),
+                ),
+            ));
+        };
+        defs[reader].condition = Some(condition);
+    }
+
     let mut shift = 0usize;
     for pending in &pending_relocations {
         let base = pending.base - shift;
@@ -5486,13 +5638,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         result.optional_for = None;
     }
 
-    // CR 608.2c PRECONDITION (not a card-name suppression): "the card revealed by
-    // the OTHER player" DENOTES a card only when the same assembled chain carries a
-    // multi-player reveal fan-out. `ObjectScope::OtherRevealedCard` is well-formed
-    // only when a sibling `RevealTop` distributes to >=2 players (`multi_target`
-    // present). Applied on the FINAL tree (this chokepoint sees the complete
-    // structure regardless of when `multi_target` was attached), so the presence
-    // check is robustly correct.
+    // CR 608.2c: the final tree must prove a multiplayer reveal for the
+    // "card revealed by the other player" reader.
     gate_other_revealed_card_on_multiplayer_reveal(&mut result);
 
     // CR 608.2c + CR 611.2f: a lingering cast grant's "If you do" rider is
@@ -5830,20 +5977,29 @@ fn reconcile_object_choice_durability(result: &mut AbilityDefinition, ir: &Effec
 
 /// R2 — CR 608.2c + CR 401.4: linked-exile-cast bottom cleanup.
 ///
-/// After an optional `CastFromZone` from a linked exile, the trailing "put it on the
-/// bottom" cleanup is normalized in place AND stashed as `prev.else_ability`.
+/// After a linked-exile `CastFromZone` whose choice is made during this
+/// resolution — an optional cast or a resolution-scoped free-cast window — the
+/// trailing "put the rest on the bottom" cleanup is normalized in place: to the
+/// current-batch random-bottom move for a current-resolution window, otherwise to
+/// the `ExiledBySource` ledger form (`normalize_linked_exile_cast_bottom_cleanup`).
+/// An optional cast also stashes the cleanup as `prev.else_ability`.
 ///
-/// DELIBERATE, DO NOT "FIX": `chain` is cloned into `else_ability` here and is ALSO
-/// linked as `prev`'s sub by the caller below, so the node is reachable via two paths.
-/// That duplication is the existing behavior; preserving it is the point of C4.
+/// DELIBERATE, DO NOT "FIX" (optional path): `chain` is cloned into `else_ability`
+/// here and is ALSO linked as `prev`'s sub by the caller below, so the node is
+/// reachable via two paths. That duplication is the existing behavior; preserving
+/// it is the point of C4.
 /// Returns whether the repair fired.
 fn normalize_linked_exile_cast_pair(
     prev: &mut AbilityDefinition,
     chain: &mut AbilityDefinition,
 ) -> bool {
-    if prev.optional && is_linked_exile_cast_bottom_cleanup(&prev.effect, &chain.effect) {
-        normalize_linked_exile_cast_bottom_cleanup(&mut chain.effect);
-        prev.else_ability = Some(Box::new(chain.clone()));
+    if is_linked_exile_cast_bottom_cleanup(prev, &chain.effect) {
+        normalize_linked_exile_cast_bottom_cleanup(prev, &mut chain.effect);
+        // CR 608.2d: only an `OptionalEffectChoice` has a decline branch; the
+        // resolution window's continuation runs the cleanup on every path.
+        if prev.optional {
+            prev.else_ability = Some(Box::new(chain.clone()));
+        }
         return true;
     }
     // CR 608.2c + CR 701.13a: Jodah, the Unifier / The Borg Queen — the
@@ -7665,6 +7821,609 @@ mod arena_tests {
                 .then_some((node, sub))
             })
             .expect("the chain carries an instead override")
+    }
+
+    #[test]
+    fn token_creation_result_binds_only_an_adjacent_guaranteed_publication() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // SHAPE controls. Springheart Nantuko supplies the printed result clause;
+        // no printed card combines it with these candidate antecedents.
+        let parse = |text: &str| {
+            let parsed = parse_oracle_text(text, "Token result", &[], &["Sorcery".into()], &[]);
+            parsed
+                .abilities
+                .into_iter()
+                .next()
+                .expect("the sorcery has an effect")
+        };
+        const TOKEN: &str = "Create a 1/1 green Insect creature token.";
+        const COPY: &str = "Create a token that's a copy of target creature.";
+        const RESULT: &str = "If you didn't create a token this way, draw a card.";
+
+        for producer in [
+            TOKEN,
+            COPY,
+            "You gain 1 life. Create a 1/1 green Insect creature token.",
+        ] {
+            let def = parse(&format!("{producer} {RESULT}"));
+            let nodes = chain_nodes(&def);
+            assert!(
+                matches!(
+                    nodes[nodes.len() - 2].effect.as_ref(),
+                    Effect::Token { .. } | Effect::CopyTokenOf { .. }
+                ),
+                "{def:?}"
+            );
+            let reader = nodes.last().unwrap();
+            assert_eq!(reader.condition, Some(no_token_created_this_way()));
+            assert_eq!(reader.sub_link, SubAbilityLink::SequentialSibling);
+        }
+
+        let gated = parse(&format!(
+            "You may pay {{1}}. If you do, create a 1/1 green Insect creature token. {RESULT}"
+        ));
+        let nodes = chain_nodes(&gated);
+        assert!(
+            gated.optional && matches!(gated.effect.as_ref(), Effect::PayCost { .. }),
+            "{gated:?}"
+        );
+        assert_eq!(
+            nodes[1].condition,
+            Some(AbilityCondition::effect_performed())
+        );
+        assert!(matches!(nodes[1].effect.as_ref(), Effect::Token { .. }));
+        let Some(AbilityCondition::Or { conditions }) = nodes[2].condition.as_ref() else {
+            panic!("expected a payment skip or creation result: {gated:?}");
+        };
+        assert_eq!(conditions.len(), 2);
+        assert!(conditions[0].is_not_optional_effect_performed());
+        assert_eq!(conditions[1], no_token_created_this_way());
+        assert_eq!(nodes[2].sub_link, SubAbilityLink::SequentialSibling);
+
+        for prefix in [
+            "",
+            "Populate.",
+            "You may create a 1/1 green Insect creature token.",
+            "You may create a token that's a copy of target creature.",
+            "Create a 1/1 green Insect creature token. You gain 1 life.",
+            "You may pay {1}. You gain 1 life. If you do, create a 1/1 green Insect creature token.",
+            "You may discard a card. If you do, create a 1/1 green Insect creature token.",
+            "You may pay {1}. If you discard a card this way, create a 1/1 green Insect creature token.",
+            "If you control an Island, create a 1/1 green Insect creature token.",
+            "You may pay {1}. If you do or if you control an Island, create a 1/1 green Insect creature token.",
+            "You may pay {1}. When you do, create a 1/1 green Insect creature token.",
+            "You may pay {1}. If you do, draw a card. Otherwise, create a 1/1 green Insect creature token.",
+        ] {
+            let text = format!("{prefix} {RESULT}");
+            let def = parse(text.trim());
+            assert!(matches!(def.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT), "{text}: {def:?}");
+        }
+
+        let composite = parse("Create a 1/1 green Insect creature token. If you didn't create a token this way or if you control an Island, draw a card.");
+        assert!(
+            matches!(composite.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT),
+            "{composite:?}"
+        );
+    }
+
+    fn token_result_ir(text: &str) -> EffectChainIr {
+        super::super::parse_effect_chain_ir(text, AbilityKind::Spell, &mut Default::default())
+    }
+
+    fn has_unproved_token_result(def: &AbilityDefinition) -> bool {
+        matches!(&*def.effect, Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT)
+    }
+
+    fn assert_payment_or_creation_result(reader: &AbilityDefinition) {
+        assert_eq!(
+            reader.condition,
+            Some(AbilityCondition::Or {
+                conditions: vec![
+                    AbilityCondition::Not {
+                        condition: Box::new(AbilityCondition::effect_performed())
+                    },
+                    no_token_created_this_way(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn token_creation_result_requires_the_bare_controller_connector() {
+        use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector::{
+            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+        };
+
+        // Springheart Nantuko supplies the payment, creation and result pattern.
+        // Switch only the connector. Chains of Mephistopheles supplies the
+        // echoed-discard form that shares the same general outcome condition.
+        let parse = |connector| {
+            token_result_ir(&format!(
+            "You may pay {{1}}. {connector}, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card."
+        ))
+        };
+        let control = parse("If you do");
+        let [payment, producer, reader] = control.clauses.as_slice() else {
+            panic!("expected a payment, creation and result reader: {control:#?}");
+        };
+        assert!(payment.is_flat_token_result_clause() && producer.is_flat_token_result_clause());
+        assert!(payment.is_optional || payment.parsed.optional);
+        assert!(matches!(
+            payment.parsed.effect,
+            Effect::PayCost {
+                payer: TargetFilter::Controller,
+                ..
+            }
+        ));
+        assert!(!producer.is_optional && !producer.parsed.optional);
+        assert!(matches!(producer.parsed.effect, Effect::Token { .. }));
+        assert_eq!(
+            producer
+                .condition
+                .as_ref()
+                .or(producer.parsed.condition.as_ref()),
+            Some(&AbilityCondition::effect_performed())
+        );
+        assert_eq!(producer.affirmative_connector, Some(BareControllerIf));
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Bound {
+                producer: producer.id,
+                payment: Some(payment.id)
+            })
+        );
+        let assembled = assemble_effect_chain_with_provenance(&control).value;
+        assert_payment_or_creation_result(chain_nodes(&assembled).last().unwrap());
+
+        for (connector, form) in [
+            ("If a player does", OtherSubjectIf),
+            ("If they do", OtherSubjectIf),
+            ("If that player does", OtherSubjectIf),
+            ("If the player does", OtherSubjectIf),
+            ("If you discard a card this way", EchoedDiscardIf),
+            ("If the player discards a card this way", EchoedDiscardIf),
+        ] {
+            let ir = parse(connector);
+            let [same_payment, other_producer, other_reader] = ir.clauses.as_slice() else {
+                panic!("expected the three clauses for {connector:?}: {ir:#?}");
+            };
+            assert_eq!(same_payment, payment);
+            assert_eq!(
+                other_producer.affirmative_connector,
+                Some(form),
+                "{connector}"
+            );
+            // The subject can seed a where-X player antecedent, but neither
+            // instruction reads one. Compare the same flat mandatory producer,
+            // generic performed gate and standalone reader after removing only
+            // that unused context and the expected source/declaration differences.
+            assert!(producer.where_x_expression.is_none());
+            assert!(reader.where_x_expression.is_none());
+            assert!(other_producer.where_x_expression.is_none());
+            assert!(other_reader.where_x_expression.is_none());
+            let mut same_shape = other_producer.clone();
+            same_shape.source = producer.source.clone();
+            same_shape.affirmative_connector = producer.affirmative_connector;
+            same_shape.where_x_player_antecedents = producer.where_x_player_antecedents.clone();
+            assert_eq!(&same_shape, producer, "{connector}");
+            assert_eq!(
+                other_reader.token_creation_result,
+                Some(TokenCreationResultRead::Unproved),
+                "{connector}"
+            );
+            let mut same_reader = other_reader.clone();
+            same_reader.source = reader.source.clone();
+            same_reader.token_creation_result = reader.token_creation_result;
+            same_reader.where_x_player_antecedents = reader.where_x_player_antecedents.clone();
+            assert_eq!(&same_reader, reader, "{connector}");
+            assert!(
+                has_unproved_token_result(&assemble_effect_chain_with_provenance(&ir).value),
+                "{connector}"
+            );
+        }
+
+        let ir = parse("When you do");
+        let [same_payment, reflexive, reader] = ir.clauses.as_slice() else {
+            panic!("expected a payment, reflexive creation and result reader: {ir:#?}");
+        };
+        assert_eq!(same_payment, payment);
+        assert_eq!(reflexive.parsed.effect, producer.parsed.effect);
+        assert_eq!(reflexive.affirmative_connector, Some(ControllerWhen));
+        assert_eq!(
+            reflexive
+                .condition
+                .as_ref()
+                .or(reflexive.parsed.condition.as_ref()),
+            Some(&AbilityCondition::WhenYouDo)
+        );
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Unproved)
+        );
+        assert!(has_unproved_token_result(
+            &assemble_effect_chain_with_provenance(&ir).value
+        ));
+    }
+
+    #[test]
+    fn token_creation_result_assembly_uses_the_declared_ids() {
+        // Two pairs with identical lowered shapes. Only their ClauseIds differ.
+        let ir = token_result_ir("You may pay {1}. If you do, create a 1/1 green Insect creature token. You may pay {1}. If you do, create a 1/1 green Insect creature token. If you didn't create a token this way, draw a card.");
+        let [first_payment, first_producer, payment, producer, reader] = ir.clauses.as_slice()
+        else {
+            panic!("expected two payment/creation pairs and one reader: {ir:#?}");
+        };
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Bound {
+                producer: producer.id,
+                payment: Some(payment.id),
+            })
+        );
+        assert!(reader.condition.is_none() && reader.parsed.condition.is_none());
+        let def = assemble_effect_chain_with_provenance(&ir).value;
+        assert_payment_or_creation_result(chain_nodes(&def).last().unwrap());
+
+        assert_eq!(
+            [
+                TokenCreationResultRead::Bound {
+                    producer: first_producer.id,
+                    payment: Some(payment.id)
+                },
+                TokenCreationResultRead::Bound {
+                    producer: producer.id,
+                    payment: Some(first_payment.id)
+                },
+            ]
+            .map(|read| {
+                let mut mutated = ir.clone();
+                mutated.clauses[4].token_creation_result = Some(read);
+                has_unproved_token_result(&assemble_effect_chain_with_provenance(&mutated).value)
+            }),
+            [true, true],
+            "each earlier ID must be rejected independently"
+        );
+
+        let unconditional = token_result_ir(
+            "Create a Treasure token. If you didn't create a token this way, draw a card.",
+        );
+        let [producer, reader] = unconditional.clauses.as_slice() else {
+            panic!("expected a creation and reader: {unconditional:#?}");
+        };
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Bound {
+                producer: producer.id,
+                payment: None,
+            })
+        );
+        let def = assemble_effect_chain_with_provenance(&unconditional).value;
+        assert_eq!(
+            def.sub_ability.as_deref().unwrap().condition,
+            Some(no_token_created_this_way())
+        );
+    }
+
+    #[test]
+    fn token_creation_result_cannot_cross_a_consumed_bare_repeat() {
+        let payment = "You may pay {1}.";
+        let creation = "If you do, create a 1/1 green Insect creature token.";
+        let reader = "If you didn't create a token this way, draw a card.";
+        let control = token_result_ir(&format!("{payment} {creation} {reader}"));
+        let [pay, producer, result] = control.clauses.as_slice() else {
+            panic!("expected payment, creation, and reader: {control:#?}");
+        };
+        assert_eq!(
+            result.token_creation_result,
+            Some(TokenCreationResultRead::Bound {
+                producer: producer.id,
+                payment: Some(pay.id),
+            })
+        );
+        let def = assemble_effect_chain_with_provenance(&control).value;
+        assert_payment_or_creation_result(chain_nodes(&def).last().unwrap());
+
+        for text in [
+            format!("{payment} {creation} Repeat this process. {reader}"),
+            format!("{payment} Repeat this process. {creation} {reader}"),
+        ] {
+            let repeated = token_result_ir(&text);
+            assert!(repeated.repeat_until.is_none(), "{repeated:#?}");
+            assert_eq!(
+                repeated.clauses.len(),
+                control.clauses.len(),
+                "{repeated:#?}"
+            );
+            for (actual, expected) in repeated.clauses.iter().zip(&control.clauses) {
+                assert_eq!(actual.parsed.effect, expected.parsed.effect, "{text}");
+                assert_eq!(actual.condition, expected.condition, "{text}");
+                assert_eq!(actual.boundary, expected.boundary, "{text}");
+            }
+            assert_eq!(
+                repeated.clauses[2].token_creation_result,
+                Some(TokenCreationResultRead::Unproved),
+                "{text}"
+            );
+            let def = assemble_effect_chain_with_provenance(&repeated).value;
+            assert!(has_unproved_token_result(&def), "{text}: {def:#?}");
+        }
+    }
+
+    #[test]
+    fn token_creation_result_survives_a_competing_threshold_route() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        const RECRUITER: &str = "Trample\nWhen this creature enters, choose target creature. If that creature's power is 2 or less or if you control another Lizard, gain control of that creature until end of turn, untap it, and it gains haste until end of turn.";
+        let parse = |text| {
+            parse_oracle_text(
+                text,
+                "Reptilian Recruiter",
+                &[],
+                &["Creature".into()],
+                &["Lizard".into()],
+            )
+            .triggers
+            .into_iter()
+            .next()
+            .and_then(|trigger| trigger.execute)
+            .expect("the trigger has an effect")
+        };
+        let control = parse(RECRUITER);
+        let nodes = chain_nodes(&control);
+        let gain = nodes
+            .iter()
+            .find(|node| matches!(&*node.effect, Effect::GainControl { .. }))
+            .expect("the printed guard reaches the gain-control body");
+        assert!(
+            matches!(gain.condition.as_ref(), Some(AbilityCondition::Or { conditions })
+            if matches!(conditions.as_slice(), [AbilityCondition::TargetMatchesFilter { .. }, AbilityCondition::QuantityCheck { .. }])),
+            "{gain:#?}"
+        );
+
+        let changed = RECRUITER.replace(
+            "you control another Lizard",
+            "you didn't create a token this way",
+        );
+        let unproved = parse(&changed);
+        let nodes = chain_nodes(&unproved);
+        assert!(
+            nodes.iter().any(|node| has_unproved_token_result(node)),
+            "{unproved:#?}"
+        );
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| matches!(&*node.effect, Effect::GainControl { .. })),
+            "{unproved:#?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_refuses_the_early_entry_modifier() {
+        let text = "Create a 1/1 green Insect creature token. If you control an Island, they enter tapped and attacking.";
+        let control = token_result_ir(text);
+        assert!(
+            matches!(control.clauses.as_slice(), [_, modifier] if matches!(modifier.disposition,
+            ClauseDisposition::ModifyPrior { modifier: PriorModifier::EntersTappedAttacking }))
+        );
+        let text = text.replace(
+            "you control an Island",
+            "you didn't create a token this way",
+        );
+        let unproved = token_result_ir(&text);
+        let [_, reader] = unproved.clauses.as_slice() else {
+            panic!("expected the creation and a refused modifier: {unproved:#?}");
+        };
+        assert_eq!(
+            reader.token_creation_result,
+            Some(TokenCreationResultRead::Unproved)
+        );
+        assert!(!matches!(
+            reader.disposition,
+            ClauseDisposition::ModifyPrior { .. }
+        ));
+        let def = assemble_effect_chain_with_provenance(&unproved).value;
+        assert!(has_unproved_token_result(&def), "{def:#?}");
+    }
+
+    #[test]
+    fn token_creation_result_rejects_an_optional_reader_after_gated_copy() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // Springheart Nantuko supplies the adjacent payment and copy clauses.
+        // These synthetic readers vary only whether drawing is optional.
+        let parse = |reader: &str| {
+            let text = format!(
+                "Bestow {{1}}{{G}}\n\
+                 Enchanted creature gets +1/+1.\n\
+                 Landfall — Whenever a land you control enters, you may pay {{1}}{{G}} if this \
+                 permanent is attached to a creature you control. If you do, create a token \
+                 that's a copy of that creature. If you didn't create a token this way, {reader}."
+            );
+            parse_oracle_text(
+                &text,
+                "Token result",
+                &["Bestow".into()],
+                &["Enchantment".into(), "Creature".into()],
+                &["Insect".into(), "Monk".into()],
+            )
+            .triggers
+            .into_iter()
+            .next()
+            .expect("the landfall trigger parses")
+            .execute
+            .expect("the landfall trigger has an effect")
+        };
+
+        let mandatory = parse("draw a card");
+        assert!(mandatory.optional && matches!(mandatory.effect.as_ref(), Effect::PayCost { .. }));
+        assert_eq!(
+            mandatory.condition,
+            Some(AbilityCondition::SourceAttachedToCreature)
+        );
+        let copy = mandatory.sub_ability.as_deref().expect("copy instruction");
+        assert!(matches!(
+            copy.effect.as_ref(),
+            Effect::CopyTokenOf {
+                target: TargetFilter::AttachedTo,
+                ..
+            }
+        ));
+        assert_eq!(copy.condition, Some(AbilityCondition::effect_performed()));
+        let reader = copy.sub_ability.as_deref().expect("draw instruction");
+        assert!(!reader.optional && matches!(reader.effect.as_ref(), Effect::Draw { .. }));
+        let Some(AbilityCondition::Or { conditions }) = reader.condition.as_ref() else {
+            panic!("expected a payment skip or creation result: {reader:?}");
+        };
+        assert_eq!(conditions.len(), 2);
+        assert!(conditions[0].is_not_optional_effect_performed());
+        assert_eq!(conditions[1], no_token_created_this_way());
+
+        let optional = parse("you may draw a card");
+        assert!(
+            matches!(optional.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNPROVED_TOKEN_CREATION_RESULT),
+            "{optional:?}"
+        );
+    }
+
+    fn assert_no_token_creation_reader(def: &AbilityDefinition) {
+        use crate::types::ability::RepeatContinuation;
+        use crate::types::ability_visit::{nodes, DefinitionNode};
+        use std::ops::ControlFlow;
+
+        let AbilityCondition::QuantityCheck { lhs, .. } = no_token_created_this_way() else {
+            unreachable!("token creation result must be a quantity check");
+        };
+        let reads_creation_result = |condition: &AbilityCondition| {
+            condition.any_quantity_expr(&|quantity| quantity == &lhs)
+        };
+        assert_eq!(
+            nodes::visit_ability_def(def, &mut |node| {
+                let DefinitionNode::Ability(node) = node else {
+                    return ControlFlow::Continue(());
+                };
+                if node.condition.as_ref().is_some_and(reads_creation_result)
+                    || matches!(
+                        &node.repeat_until,
+                        Some(RepeatContinuation::WhileCondition { condition, .. })
+                            if reads_creation_result(condition)
+                    )
+                {
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }),
+            ControlFlow::Continue(()),
+            "{def:?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_repeat_directive() {
+        use crate::parser::oracle::{has_unimplemented, parse_oracle_text};
+        use crate::types::ability::RepeatContinuation;
+
+        // Claim Jumper supplies the printed repeat condition. These synthetic
+        // sorceries differ only in which condition guards that directive.
+        let parse = |condition| {
+            let text = format!("You gain 1 life. Then if {condition}, repeat this process once.");
+            parse_oracle_text(&text, "Repeat probe", &[], &["Sorcery".into()], &[])
+                .abilities
+                .into_iter()
+                .next()
+                .expect("the spell has an effect")
+        };
+        let control = parse("an opponent controls more lands than you");
+        assert!(matches!(control.effect.as_ref(), Effect::GainLife { .. }));
+        assert!(matches!(
+            control.repeat_until,
+            Some(RepeatContinuation::WhileCondition {
+                max_iterations: Some(1),
+                ..
+            })
+        ));
+        assert!(!has_unimplemented(&control));
+
+        let unbound = parse("you didn't create a token this way");
+        assert_no_token_creation_reader(&unbound);
+        assert!(unbound.repeat_until.is_none(), "{unbound:?}");
+        assert!(has_unimplemented(&unbound), "{unbound:?}");
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_reflexive_modal_guard() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // The Cobra King supplies the printed text and the control guard.
+        let parse = |condition| {
+            let text = format!(
+                "At the beginning of each player's upkeep, create a 1/1 blue Serpent creature token named Cobra Coil. When you do, if {condition}, choose one —\n\
+                 • Strike first — Target Snake or Serpent you control fights target creature an opponent controls.\n\
+                 • Strike hard — Put a +1/+1 counter on each Snake and Serpent you control."
+            );
+            parse_oracle_text(
+                &text,
+                "The Cobra King",
+                &[],
+                &["Legendary".into(), "Creature".into()],
+                &["Snake".into()],
+            )
+            .triggers
+            .into_iter()
+            .next()
+            .and_then(|trigger| trigger.execute)
+            .expect("the trigger has an effect")
+        };
+        let control = parse("you control five or more Snakes and/or Serpents");
+        assert!(matches!(control.effect.as_ref(), Effect::Token { .. }));
+        let modal = control.sub_ability.as_deref().expect("the reflexive modal");
+        assert!(modal
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::has_when_you_do_marker));
+        assert_eq!(modal.mode_abilities.len(), 2);
+
+        let unbound = parse("you didn't create a token this way");
+        assert_no_token_creation_reader(&unbound);
+        const UNMODELED_GUARD: &str = "modal_reflexive_condition";
+        assert!(
+            matches!(unbound.effect.as_ref(), Effect::Unimplemented { name, .. } if name == UNMODELED_GUARD),
+            "{unbound:?}"
+        );
+    }
+
+    #[test]
+    fn token_creation_result_does_not_escape_into_a_cross_line_instead_selector() {
+        use crate::parser::oracle::parse_oracle_text;
+
+        // The control is Bring the Ending's printed cross-line override. The
+        // synthetic override changes only the condition after "instead if".
+        let parse = |condition| {
+            let text = format!(
+                "Counter target spell unless its controller pays {{2}}.\n\
+                 Corrupted — Counter that spell instead if {condition}."
+            );
+            parse_oracle_text(
+                &text,
+                "Instead selector probe",
+                &[],
+                &["Instant".into()],
+                &[],
+            )
+            .abilities
+        };
+        let control = parse("its controller has three or more poison counters");
+        let (base, _) = instead_antecedent(control.first().expect("the counterspell"));
+        assert!(matches!(base.effect.as_ref(), Effect::Counter { .. }));
+
+        let unbound = parse("you didn't create a token this way");
+        let base = unbound.first().expect("the base counterspell");
+        assert!(matches!(base.effect.as_ref(), Effect::Counter { .. }));
+        for def in &unbound {
+            assert_no_token_creation_reader(def);
+        }
+        instead_antecedent(base);
     }
 
     /// CR 111.1 + CR 608.2c: Conquest Mission, verbatim. "Create two of those

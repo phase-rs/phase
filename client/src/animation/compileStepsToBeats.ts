@@ -37,11 +37,8 @@ export interface Beat {
 /**
  * Compile one normalized step into one beat.
  *
- * Phase 0 is deliberately 1:1 so presentation looks the same as today: the
- * beat lasts exactly the step's duration and has no settle cues, so the next
- * beat starts when this one ends (today's overlay timer). Impact and settle
- * are recorded for the beat's `impactAtMs` consumers and for Phase 1, but the
- * overlay keeps computing its own cause-aware impact until then.
+ * The duration and predicted contact describe the sound timeline. Visual
+ * presentation and step completion use actual StepLandings reports instead.
  */
 export function compileBeat(step: AnimationStep, index = 0): Beat {
   const impactAtMs = beatImpactMs(step);

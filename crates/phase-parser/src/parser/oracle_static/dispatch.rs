@@ -1251,6 +1251,18 @@ pub(crate) fn parse_static_line_inner(
             if let Some(def) = try_parse_persistent_exile_play_permission(&text, &lower) {
                 return Some(def);
             }
+            // CR 508.1c + CR 611.3a: Read the combat cap and its gate separately.
+            if let Some(mode) = parse_max_combat_creatures_static(&split.effect_text.to_lowercase())
+            {
+                let condition = parse_static_condition(&split.condition_text).unwrap_or(
+                    StaticCondition::Unrecognized {
+                        text: split.condition_text,
+                    },
+                );
+                let mut def = StaticDefinition::new(mode).description(text.to_string());
+                attach_leading_condition(&mut def, condition);
+                return Some(def);
+            }
             // CR 400.2 + CR 701.20a: "As long as <condition>, all players
             // play with their hands revealed." The generic continuous fallback
             // can otherwise accept the canonical rewrite before this data-
@@ -3356,10 +3368,11 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- CR 101.2: Temporal-prefix casting prohibitions ---
-    // e.g., "During your turn, your opponents can't cast spells or activate abilities..."
-    // e.g., "During combat, players can't cast instant spells or activate abilities..."
-    // Handles "During [time], [subject] can't cast [type] spells" with leading temporal clause.
-    if let Some(def) = parse_temporal_prefix_cant_cast(tp.lower, &text) {
+    // Cast-only fallback ("During [time], [subject] can't cast [type] spells.").
+    // Compound cast+activate lines are handled by `parse_static_line_multi_dispatch`
+    // and declined here so single-return `parse_static_line` never drops the
+    // activation half.
+    if let Some(def) = parse_temporal_prefix_cant_cast(&tp, &text) {
         return Some(def);
     }
 

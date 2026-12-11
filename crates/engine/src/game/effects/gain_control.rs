@@ -1348,6 +1348,7 @@ mod tests {
         );
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(source, event_context_target)],
+            blocker_incarnations: Vec::new(),
         });
         let ability = ResolvedAbility::new(
             Effect::GiveControl {

@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AttachCardinality, AttachSelection,
     AttachmentReferent, AttackSubject, AttackersDeclaredCountSubject, CardTypeSetSource,
@@ -120,6 +121,7 @@ use crate::types::keywords::{
     EternalizeCost, EvokeCost, FlashbackCost, Keyword, ProtectionColorSet, ProtectionTarget,
     WardCost,
 };
+use crate::types::mana::CouldProduceMeasure;
 use crate::types::statics::{CastFrequency, StaticMode};
 use crate::types::triggers::AttackTargetFilter;
 
@@ -404,6 +406,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         reads_chosen_group: _,     // bound targets above carry the concrete values
         linked_exile_role: _,      // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
+        instruction_card_type: _,  // local answer carried into the filter
         reads_return_result,       // instruction-local result is a dynamic read
         source_id: _,              // object id
         cast_occurrence: _,        // finalized-cast provenance, no dynamic read
@@ -502,7 +505,10 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
     if let Some(player_scope) = player_scope {
         acc = acc.or(scan_player_filter(player_scope, mode));
     }
-    if let Some(starting_with) = starting_with {
+    if let Some(starting_with) = starting_with
+        .as_ref()
+        .and_then(TurnOrderAnchor::player_reference)
+    {
         acc = acc.or(scan_controller_ref(starting_with));
     }
     if let Some(repeat_for) = repeat_for {
@@ -603,6 +609,7 @@ fn scan_modal_choice(m: &ModalChoice, mode: ScanMode) -> Axes<'_> {
         constraints,
         mode_costs: _,
         mode_pawprints: _,
+        pawprint_block: _,
         entwine_cost: _,
         selection: _,
     } = m;
@@ -650,7 +657,7 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
 fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMode) -> Axes<'_> {
     match c {
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
-        TargetSelectionConstraint::DifferentObjectControllers => Axes::NONE,
+        TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
         TargetSelectionConstraint::TotalManaValue {
             value,
@@ -736,6 +743,7 @@ fn scan_game_restriction(r: &GameRestriction, mode: ScanMode) -> Axes<'_> {
                 ProhibitedActivity::CastOnlyFromZones { .. }
                 | ProhibitedActivity::ActivateAbilities { .. }
                 | ProhibitedActivity::Attack { .. }
+                | ProhibitedActivity::BlockWithMoreThan { .. }
                 | ProhibitedActivity::ProhibitPlayFromZone { .. } => None,
             };
             if let Some(f) = filter {
@@ -3087,11 +3095,13 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             mode: _,
             frequency,
             source_id: _,
+            source_name: _,
             exiled_by_ability_controller: _,
             mana_spend_permission: _,
             card_filter,
             single_use_group: _,
             single_use: _,
+            graveyard_replacement,
             cast_cost_modifier: _,
             alt_ability_cost,
             without_paying_mana_cost: _,
@@ -3118,6 +3128,9 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(cost) = alt_ability_cost {
                 acc = acc.or(scan_ability_cost(cost, mode));
+            }
+            if let Some(zone) = graveyard_replacement {
+                acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
             }
             acc
         }
@@ -5120,6 +5133,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             that_player: false,
         },
         TargetFilter::ChosenCard => Axes::NONE,
+        TargetFilter::ChoiceResult => Axes::CONSERVATIVE,
         TargetFilter::TrackedSet { id: _ } | TargetFilter::ChoiceAssignment { side: _ } => {
             Axes::NONE
         }
@@ -6244,10 +6258,23 @@ fn scan_delayed_trigger_condition(c: &DelayedTriggerCondition, mode: ScanMode) -
         DelayedTriggerCondition::WhenLeavesPlay { object_id: _ } => Axes::NONE,
         // CR 603.7c: under the loop firewall a matcher naming one particular object reads no
         // population; every other matcher, and every matcher under `Conservative`, is a census.
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => {
             let ctx = match mode {
                 ScanMode::Conservative => FilterReadContext::LiveBoardCensus,
                 ScanMode::LoopFirewall => particular_object_ctx(filter),
@@ -7803,11 +7830,13 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         cost: _,
         description: _,
         target_prompt: _,
-        declares_chosen_group: _,  // definition-local target identity
-        reads_chosen_group: _,     // effect and target metadata are scanned above
-        linked_exile_role: _,      // narrows the exile operand already classified by the effect
+        declares_chosen_group: _,       // definition-local target identity
+        reads_chosen_group: _,          // effect and target metadata are scanned above
+        linked_exile_role: _, // narrows the exile operand already classified by the effect
         declares_return_result: _, // producer effect carries its own writes
-        reads_return_result,       // instruction-local result is a dynamic read
+        pawprint_row: _,      // coverage provenance
+        reads_instruction_card_type: _, // the filter expresses the read
+        reads_return_result,  // instruction-local result is a dynamic read
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
@@ -7889,7 +7918,10 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     if let Some(ps) = player_scope {
         acc = acc.or(scan_player_filter(ps, mode));
     }
-    if let Some(sw) = starting_with {
+    if let Some(sw) = starting_with
+        .as_ref()
+        .and_then(TurnOrderAnchor::player_reference)
+    {
         acc = acc.or(scan_controller_ref(sw));
     }
     if let Some(chooser) = target_chooser {
@@ -8745,10 +8777,23 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         | ManaProduction::AnyOneColor { count, .. }
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
-        | ManaProduction::OpponentLandColors { count }
-        | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
-            scan_quantity_expr(count, mode)
-        }
+        | ManaProduction::AnyInCommandersColorIdentity { count, .. }
+        // KNOWN GAP (#11973) — NOT rules-correct. A Colors-measure could-produce
+        // clause (Exotic Orchard, Fellwar Stone, Sylvok Explorer, Quirion Explorer,
+        // Gond Gate, Harvester Druid, Star Compass) reads the mana abilities of
+        // every permanent its `land_filter` surveys (CR 106.7), so by this
+        // function's invariant it should self-assert a filtered ABILITIES sibling
+        // read like the Types arm below. It stays COUNT-DRIVEN on purpose: that is
+        // the classification these cards had before #11883 (`OpponentLandColors` /
+        // count-only `AnyOneColor`), and reporting the read makes the CR 732.2a
+        // counter firewall (`analysis::resource::counter_growth_is_observed`)
+        // decline counter collapses the clause cannot observe. This under-reports
+        // the clause's read to both consumers until #11973 is fixed.
+        | ManaProduction::AnyProduceableBy {
+            count,
+            measure: CouldProduceMeasure::Colors,
+            land_filter: _,
+        } => scan_quantity_expr(count, mode),
         // `NotedManaSpent` is mutable per-object state written by a companion
         // `Effect::NoteManaSpent`, so sibling activations can affect its value.
         ManaProduction::NotedType { count } => Axes {
@@ -8796,7 +8841,15 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             FilterReadContext::LiveBoardCensus,
             mode,
         )),
-        ManaProduction::AnyTypeProduceableBy { count, land_filter } => Axes {
+        // CR 106.7: a Types-measure could-produce clause (Reflecting Pool class,
+        // Plaza of Harmony; Squandered Resources via `CostPaidObject`) reads the
+        // mana abilities of the permanents its filter surveys. The Colors measure
+        // reads the same and is under-reported in the COUNT-DRIVEN group (#11973).
+        ManaProduction::AnyProduceableBy {
+            count,
+            measure: CouldProduceMeasure::Types,
+            land_filter,
+        } => Axes {
             event: false,
             sibling: SiblingReads::filtered(land_filter, CharacteristicKinds::ABILITIES, mode),
             projected: false,
@@ -9512,6 +9565,7 @@ fn replacement_definition_axes<'a>(
         choice_authority: _,
         // Fixed recipient identity, not a dynamic quantity or history read.
         triggering_spell: _,
+        purpose: _,
         description: _,
         destination_zone: _,
         active_zones: _,
@@ -9603,14 +9657,18 @@ fn replacement_definition_axes<'a>(
 /// The prior object's predicate and its recipient are the read; the read itself
 /// stays fail-closed on every other axis.
 fn return_result_read_axes(
-    spec: &crate::types::ability::ReturnResultReadSpec,
+    spec: &crate::types::ability::InstructionResultRead,
     mode: ScanMode,
 ) -> Axes<'_> {
-    let crate::types::ability::ReturnResultReadSpec {
+    use crate::types::ability::{InstructionResultRead, ReturnResultReadSpec};
+    let ReturnResultReadSpec {
         noun,
         destination: _,
         recipient,
-    } = spec;
+    } = match spec {
+        InstructionResultRead::ZoneChanges(spec) => spec,
+        InstructionResultRead::Choice { side: _ } => return Axes::CONSERVATIVE,
+    };
     Axes::CONSERVATIVE
         .or(scan_target_filter(
             noun,
@@ -10559,7 +10617,7 @@ mod tests {
     use crate::types::events::ActivatedAbilityKind;
     use crate::types::identifiers::{ExtraPhaseId, ObjectId};
     use crate::types::keywords::CostBearingKeywordKind;
-    use crate::types::mana::{ManaColor, ManaCost};
+    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost};
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -12678,6 +12736,67 @@ mod tests {
         assert!(scan_mana_production(&p, ScanMode::LoopFirewall)
             .sibling
             .is_read());
+    }
+
+    /// A could-produce clause keeps BASE's classification per measure, in both
+    /// scan modes (the CR 603.3b ordering gate and the CR 732.2a firewall):
+    /// (a) `Types` (Reflecting Pool, Plaza of Harmony) is BOARD-AGGREGATE, a
+    /// filtered ABILITIES sibling read over its filter, as BASE
+    /// `AnyTypeProduceableBy` was (CR 106.7).
+    /// (b) `Colors` (Exotic Orchard, Gond Gate) is COUNT-DRIVEN, as BASE
+    /// `OpponentLandColors` / count-only `AnyOneColor` were, so a fixed count
+    /// reads nothing. (b) pins a KNOWN-INCORRECT reading: CR 106.7 makes the
+    /// Colors clause read its surveyed permanents' abilities too (#11973); it is
+    /// pinned to keep the BASE firewall inputs stable until that issue lands.
+    /// (b)'s paired positive is (a) on the same Gate filter, so (b)'s `None`
+    /// cannot come from the filter shape.
+    /// Revert-probes: every measure BOARD-AGGREGATE (the pre-split arm) ⇒ (b)
+    /// flips; every measure COUNT-DRIVEN ⇒ (a) flips; swapping the arms ⇒ both
+    /// flip.
+    #[test]
+    fn could_produce_clause_keeps_base_classification_per_measure() {
+        let gates_you_control = || {
+            TargetFilter::Typed(
+                TypedFilter::new(crate::types::ability::TypeFilter::Subtype(
+                    "Gate".to_string(),
+                ))
+                .controller(ControllerRef::You),
+            )
+        };
+        let clause = |measure, land_filter| ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure,
+            land_filter,
+        };
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            // (a) Types: Reflecting Pool, Plaza of Harmony.
+            for p in [
+                clause(
+                    CouldProduceMeasure::Types,
+                    TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+                ),
+                clause(CouldProduceMeasure::Types, gates_you_control()),
+            ] {
+                assert!(
+                    scan_mana_production(&p, mode).sibling.is_read(),
+                    "{mode:?} {p:?}"
+                );
+            }
+            // (b) Colors: Exotic Orchard, Gond Gate (known-incorrect, #11973).
+            for p in [
+                clause(
+                    CouldProduceMeasure::Colors,
+                    TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
+                ),
+                clause(CouldProduceMeasure::Colors, gates_you_control()),
+            ] {
+                assert_eq!(
+                    scan_mana_production(&p, mode).sibling,
+                    SiblingReads::None,
+                    "{mode:?} {p:?}"
+                );
+            }
+        }
     }
 
     /// `TriggerEventManaType` reads the triggering event (event axis).
@@ -15060,24 +15179,28 @@ mod tests {
                 "WhenDies",
                 DelayedTriggerCondition::WhenDies {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenLeavesPlayFiltered",
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenEntersBattlefield",
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenDiesOrExiled",
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
@@ -15212,24 +15335,28 @@ mod tests {
                     "WhenDies",
                     DelayedTriggerCondition::WhenDies {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenLeavesPlayFiltered",
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenEntersBattlefield",
                     DelayedTriggerCondition::WhenEntersBattlefield {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenDiesOrExiled",
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
             ];
@@ -15314,6 +15441,7 @@ mod tests {
         let filter_bearing = delayed_node(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             inert_delayed_body(),
         );
@@ -15909,6 +16037,34 @@ mod tests {
                 .or(HistoryReads::of(HistoryMember::ExileCastPermissionsUsed))
         );
         assert_eq!(history("Aang, Swift Savior", 0), HistoryReads::ALL);
+    }
+
+    #[test]
+    fn play_from_exile_redirect_scans_the_library_depth() {
+        let mut permission: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("normal play grant");
+        assert!(!casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            ..
+        } = &mut permission
+        else {
+            unreachable!("deserialized a play grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Library {
+            position: LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                },
+            },
+        });
+        assert!(casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
     }
 
     /// The phase trigger of a printed card with a player scope, and its built ability.

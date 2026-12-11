@@ -6,6 +6,7 @@ import {
   GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS,
   type AnimationStep,
 } from "../../../animation/types.ts";
+import { stepLandings } from "../../../animation/stepLandings.ts";
 import { type QueuedStep, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -27,7 +28,7 @@ function combatDamageStep(playerId: number, amount: number): QueuedStep {
     snapshotSeq: 1,
     effects: [
       {
-        event: { type: "LifeChanged", data: { player_id: playerId, amount } },
+        event: { type: "LifeChanged", data: { player_id: playerId, amount, damage_source: 1 } },
         duration: 300,
       } as AnimationStep["effects"][number],
       {
@@ -90,6 +91,29 @@ describe("LifeTotal", () => {
     expect(screen.getByText("20")).toBeInTheDocument();
   });
 
+  it("keeps one HUD total when the seventh life change leaves a player at 7", () => {
+    setLife(0, 14);
+    render(<LifeTotal playerId={0} hideLabel pop />);
+
+    for (let life = 13; life >= 7; life -= 1) {
+      const effect: AnimationStep["effects"][number] = {
+        event: { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: { total: life } } },
+        duration: 300,
+      };
+      const effects = [effect];
+      act(() => {
+        useAnimationStore.setState({ activeStep: { effects, duration: 300, snapshotSeq: 1 } });
+        stepLandings(effects).presentLife(effect, () => setLife(0, life));
+      });
+    }
+
+    act(() => {
+      useAnimationStore.setState({ activeStep: null });
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getAllByText("7")).toHaveLength(1);
+  });
+
   it("always renders the snapshot life while a stale damage animation is active", () => {
     render(<LifeTotal playerId={0} />);
     act(() => {
@@ -146,7 +170,9 @@ describe("LifeTotal", () => {
 
   it("renders the engine's unbounded life as ∞ and still flashes a life change", () => {
     useGameStore.setState({
-      gameState: buildGameState({ derived: { life_magnitude: { 1: "Unbounded" } } }),
+      gameState: buildGameState({
+        derived: { life_magnitude: { 1: "Unbounded" }, life_projections: { "1": { tier: "High" } } },
+      }),
     });
     render(
       <>
@@ -169,6 +195,8 @@ describe("LifeTotal", () => {
           effects: [{ event: { type: "LifeChanged", data: { player_id: 1, amount: 3 } }, duration: 300 }],
         },
       });
+      const step = useAnimationStore.getState().activeStep!;
+      stepLandings(step.effects).presentLife(step.effects[0], () => {});
     });
     expect(screen.getByText("∞")).toHaveClass("bg-green-500/30");
   });

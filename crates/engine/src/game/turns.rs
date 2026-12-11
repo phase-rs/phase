@@ -6,7 +6,8 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     ControlWindow, DelayedTriggerCondition, Duration, EffectKind, GameRestriction,
-    ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate, WheneverEventExpiry,
+    NextTurnExpiryBoundary, ReplacementDefinition, RestrictionExpiry, TargetFilter, TurnGate,
+    WheneverEventExpiry,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -1024,7 +1025,9 @@ fn enter_phase(
                 // active player.
                 Some(anchor) => super::players::apnap_order_from(
                     state,
-                    Some(crate::types::ability::ControllerRef::SpecificPlayer { id: anchor }),
+                    Some(
+                        crate::types::ability::ControllerRef::SpecificPlayer { id: anchor }.into(),
+                    ),
                     anchor,
                 ),
                 None => super::players::apnap_order(state),
@@ -2612,6 +2615,11 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 .is_none_or(|&rep| rep != active_rep),
         },
     });
+    // No record survives the turn: a live one lost its request above, and a
+    // kept window has none.
+    state
+        .pass_turn_shortcuts
+        .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));
 
     events.push(GameEvent::TurnStarted {
         player_id: state.active_player,
@@ -3026,6 +3034,18 @@ fn untap_permanents(
     hold_turn_based_action_triggers(state, events, untap_start);
 }
 
+/// CR 805.4 + CR 805.4a: A teammate's next turn is the team's next shared turn.
+fn delayed_trigger_controller_turn(
+    state: &GameState,
+    controller: PlayerId,
+    active: PlayerId,
+) -> bool {
+    use super::topology::normalize_shared_turn_recipient;
+
+    normalize_shared_turn_recipient(state, controller)
+        == normalize_shared_turn_recipient(state, active)
+}
+
 /// CR 611.2a: end the durations whose deadline is the start of `active`'s
 /// turn, as that turn's untap step begins (with the untap-step
 /// casting-permission deadline, CR 500.4, which that seam also runs).
@@ -3054,9 +3074,11 @@ fn expire_next_turn_durations(state: &mut GameState, active: PlayerId) {
                 DelayedTriggerCondition::WheneverEvent {
                     expiry: WheneverEventExpiry::UntilControllersNextTurn {
                         after: TurnGate::After(floor),
+                        ends: NextTurnExpiryBoundary::Start,
                     },
                     ..
-                } if trigger.controller == active && turn_number > *floor
+                } if turn_number > *floor
+                    && delayed_trigger_controller_turn(state, trigger.controller, active)
             ) {
                 expired.push(trigger);
             } else {
@@ -3901,8 +3923,10 @@ fn staged_cleanup_delivery(state: &GameState) -> bool {
     state.resolution_stack.staged_batch_owners().any(|owner| {
         owner.staged.as_ref().is_some_and(|batch| {
             batch.members.iter().any(|member| {
-                member.request.cause
-                    == crate::types::game_state::PendingBatchZoneChangeCause::CleanupDiscard
+                matches!(
+                    member.request.cause,
+                    PendingBatchZoneChangeCause::Discard { source: None, .. }
+                )
             })
         })
     })
@@ -3986,8 +4010,10 @@ pub(super) fn validate_cleanup_selection(
                     // those too, without requiring the old object to remain present.
                     !staged.members.is_empty()
                         && staged.members.iter().all(|member| {
-                            member.request.cause == PendingBatchZoneChangeCause::CleanupDiscard
-                                && member.operation == StagedMemberOperation::ZoneMove
+                            matches!(
+                                member.request.cause,
+                                PendingBatchZoneChangeCause::Discard { source: None, .. }
+                            ) && member.operation == StagedMemberOperation::ZoneMove
                                 && member.expected_origin == Some(crate::types::zones::Zone::Hand)
                                 && member.request.destination
                                     == crate::types::zones::Zone::Graveyard
@@ -4107,6 +4133,24 @@ pub(super) fn next_cleanup_prompt(
     } else {
         team_order_prompt(state, player, choices.iter().map(|(seat, _)| *seat))
     }
+}
+
+/// CR 805.6: the first unfinished APNAP group orders its eligible members.
+pub(super) fn apnap_team_order_prompt(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = eligible.first()?;
+    if !super::topology::side_takes_shared_turn(state, first) {
+        return None;
+    }
+    let members = super::topology::team_members(state, first);
+    let candidates: Vec<_> = eligible
+        .iter()
+        .copied()
+        .filter(|seat| members.contains(seat))
+        .collect();
+    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
 }
 
 pub(super) fn team_order_prompt(
@@ -4431,12 +4475,16 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
 
     // CR 603.7b + CR 513.2: Remove "this turn" delayed triggers at cleanup.
     // WheneverEvent (multi-fire, one_shot=false) triggers persist until cleanup.
-    // A `WhenNextEvent` one-shot that didn't fire expires ONLY when its lifetime
-    // is `ThisTurn` (CR 603.7b "stated duration, such as 'this turn'") — its
-    // "this turn" duration means it must not carry over. A `Persistent`
-    // `WhenNextEvent` (CR 603.7b, no stated duration — open-ended re-entry, The
-    // Pandorica's "when ~ becomes untapped or leaves the battlefield") has NO
-    // "this turn" limit and must survive.
+    // An event-anchored one-shot that didn't fire expires ONLY when it states a
+    // "this turn" duration (CR 603.7b "stated duration, such as 'this turn'"),
+    // whether it is a `WhenNextEvent` or a filter-based dies / leaves / enters
+    // condition ("When that creature dies this turn, …") — that duration ends at
+    // this cleanup (CR 514.2) and must not carry over. A `Persistent` one (CR
+    // 603.7b, no stated duration — The Pandorica's "when ~ becomes untapped or
+    // leaves the battlefield", Ugin's "when that token leaves the battlefield",
+    // Animate Dead's "when this Aura leaves the battlefield") has NO "this turn"
+    // limit and must survive. The duration is read through
+    // `DelayedTriggerCondition::one_shot_lifetime`.
     // Per CR 513.2 an unfired `AtNextPhase{End}` delayed trigger is likewise NOT
     // a "this turn" trigger: the end step "doesn't back up", so it legitimately
     // persists to the next turn's end step — it must survive this retain.
@@ -4448,30 +4496,33 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
         };
         // CR 514.2: a default (`EndOfTurn`) `WheneverEvent` and a lingering
         // one-shot end at this cleanup — caught below by the `one_shot == false`
-        // leg (a `WheneverEvent` has `one_shot == false`) and the `WhenNextEvent`
+        // leg (a `WheneverEvent` has `one_shot == false`) and the stated-lifetime
         // `matches!` respectively.
         let retain = trigger.one_shot
+            // CR 603.7b + CR 603.12: both a stated-"this turn" one-shot and any
+            // reflexive that (defensively) escaped its creation-batch discard are
+            // bounded to the creating turn — prune at cleanup.
             && !matches!(
-                &trigger.condition,
-                Cond::WhenNextEvent {
-                    // CR 603.7b + CR 603.12: both a stated-"this turn" one-shot and
-                    // any reflexive that (defensively) escaped its creation-batch
-                    // discard are bounded to the creating turn — prune at cleanup.
-                    lifetime: Life::ThisTurn | Life::Reflexive,
-                    ..
-                }
+                trigger.condition.one_shot_lifetime(),
+                Some(Life::ThisTurn | Life::Reflexive)
             )
-            // CR 603.7b: a `WheneverEvent` with a stated "until your next turn"
-            // duration must survive the CREATING turn's cleanup — it fires on the
-            // intervening (opponents') turns and is instead purged at the
-            // controller's next turn start (see `execute_untap_with_choices`).
-            || matches!(
-                &trigger.condition,
+            // CR 603.7b + CR 514.2: Next-turn triggers survive cleanup until
+            // their controller reaches the stated boundary.
+            || match &trigger.condition {
                 Cond::WheneverEvent {
-                    expiry: WheneverEventExpiry::UntilControllersNextTurn { .. },
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn { after, ends },
                     ..
+                } => {
+                    *ends == NextTurnExpiryBoundary::Start
+                        || !matches!(after, TurnGate::After(floor) if state.turn_number > *floor)
+                        || !delayed_trigger_controller_turn(
+                            state,
+                            trigger.controller,
+                            state.active_player,
+                        )
                 }
-            );
+                _ => false,
+            };
         if retain {
             survivors.push(trigger);
         } else {
@@ -4966,7 +5017,7 @@ pub(super) fn deliver_cleanup_discards_before_sba(
         .selected
         .into_iter()
         .filter(|(seat, card)| super::players::is_alive(state, *seat) && card.is_current(state))
-        .map(|(_, card)| ZoneMoveRequest::cleanup_discard(card.object_id))
+        .map(|(_, card)| ZoneMoveRequest::discard(card.object_id, None))
         .collect();
     if !requests.is_empty() {
         state.waiting_for = active_player_priority(state);
@@ -5160,6 +5211,12 @@ pub(super) fn record_step_begin(state: &mut GameState, step: Phase) {
     }
     if step_skip(state, step).is_none() {
         state.steps_started_this_turn.record(step);
+    }
+    // A stop that held in the previous step is a new stop in this one, and the
+    // engine takes a trigger seen in an earlier step as a new one.
+    for record in state.pass_turn_shortcuts.values_mut() {
+        record.consumed_step = None;
+        record.passed_triggers.clear();
     }
 }
 
@@ -6577,6 +6634,7 @@ mod tests {
             GameAction::SetAutoPass {
                 mode: crate::types::game_state::AutoPassRequest::UntilTurnBoundary {
                     until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
                 },
             },
         )
@@ -12752,6 +12810,7 @@ card into your hand at the beginning of your next end step.";
 
     fn impulse_permission(duration: Duration, granted_to: PlayerId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             mode: CardPlayMode::Play,
             duration,
@@ -12759,6 +12818,7 @@ card into your hand at the beginning of your next end step.";
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -12783,6 +12843,74 @@ card into your hand at the beginning of your next end step.";
             .casting_permissions
             .push(impulse_permission(duration, grantee));
         exiled
+    }
+
+    #[test]
+    fn delayed_trigger_next_turn_expiry_respects_its_boundary() {
+        let mut state = setup();
+        let controller = state.active_player;
+        assert_delayed_trigger_next_turn_boundaries(&mut state, controller);
+    }
+
+    #[test]
+    fn delayed_trigger_next_turn_expiry_uses_the_controllers_shared_turn() {
+        let mut state = GameState::new(crate::types::FormatConfig::two_headed_giant(), 4, 42);
+        // CR 805.4a: P1 is on P0's active team and shares its turn.
+        assert_eq!(state.active_player, PlayerId(0));
+        assert_delayed_trigger_next_turn_boundaries(&mut state, PlayerId(1));
+    }
+
+    fn assert_delayed_trigger_next_turn_boundaries(state: &mut GameState, controller: PlayerId) {
+        let active = state.active_player;
+        let source = create_object(
+            state,
+            CardId(1),
+            controller,
+            "Source".to_owned(),
+            Zone::Battlefield,
+        );
+        for ends in [NextTurnExpiryBoundary::Start, NextTurnExpiryBoundary::End] {
+            state.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WheneverEvent {
+                    trigger: Box::new(TriggerDefinition::new(TriggerMode::SpellCast)),
+                    expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                        after: TurnGate::After(state.turn_number),
+                        ends,
+                    },
+                },
+                Box::new(ResolvedAbility::new(
+                    Effect::NoOp,
+                    vec![],
+                    source,
+                    controller,
+                )),
+                controller,
+                source,
+                false,
+            ));
+        }
+        let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        execute_cleanup(state, &mut events);
+        assert_eq!(state.delayed_triggers.len(), 2);
+
+        state.turn_number += 2;
+        state.phase = Phase::Untap;
+        expire_next_turn_durations(state, active);
+        assert_eq!(state.delayed_triggers.len(), 1);
+        assert!(matches!(
+            state.delayed_triggers[0].condition,
+            DelayedTriggerCondition::WheneverEvent {
+                expiry: WheneverEventExpiry::UntilControllersNextTurn {
+                    ends: NextTurnExpiryBoundary::End,
+                    ..
+                },
+                ..
+            }
+        ));
+        state.phase = Phase::Cleanup;
+        execute_cleanup(state, &mut events);
+        assert!(state.delayed_triggers.is_empty());
     }
 
     /// P0's untap step on turn 3, with one of each duration whose deadline is
@@ -12833,6 +12961,7 @@ card into your hand at the beginning of your next end step.";
                 trigger: Box::new(TriggerDefinition::new(TriggerMode::DamageDone)),
                 expiry: WheneverEventExpiry::UntilControllersNextTurn {
                     after: TurnGate::After(1),
+                    ends: NextTurnExpiryBoundary::Start,
                 },
             },
             Box::new(ResolvedAbility::new(Effect::NoOp, vec![], foe, PlayerId(0))),

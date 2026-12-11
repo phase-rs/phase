@@ -8,6 +8,7 @@ use crate::game::layers::{
     subtype_matches_core_types,
 };
 use crate::game::quantity::resolve_quantity;
+use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
 use crate::types::ability::{
     ChosenAttribute, ContinuousModification, CopiableValues, Duration, Effect, EffectError,
@@ -20,19 +21,22 @@ use crate::types::card_type::CardType;
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CopyTokenEntryTail, GameState, LiminalEntry, OfferedBatchCustody, PendingCopyTokenBatch,
-    PendingCopyTokenResolution, PendingCounterPostAction, PendingLiminalEntryResume, WaitingFor,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
+    CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
+    PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
+    PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
-    CopiedDoubleFaces, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent, TokenAttackRequest,
-    TokenCharacteristics, TokenSpec,
+    CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
+    TokenAttackRequest, TokenCharacteristics, TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
-    ResolvedCopyBodyModifications, ResolvedTokenBody, ResolvedTokenCreationCommand,
+    ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
+    ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
 use std::collections::{HashSet, VecDeque};
@@ -178,10 +182,30 @@ pub(crate) fn resolve_copy_token_specs(
     let reads_own_source = copies_own_source(&ability.effect)
         || (source_filter.is_none()
             && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let attached_sources = if copies_attachment_host(&ability.effect) {
+        // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
+        match targeting::source_attachment_host_provenance(state, ability) {
+            HostProvenance::Live(host) => Some(
+                CopySource::live(state, host.object_id)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Departed { host, record } => Some(
+                CopySource::departed_attachment_host(state, host, record)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Unknown => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
     let copy_sources: Vec<CopySource> = if reads_own_source {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .into_iter()
             .collect()
+    } else if let Some(sources) = attached_sources {
+        sources
     } else {
         let copy_source_ids: Vec<ObjectId> = if let Some(source_filter) = source_filter {
             let zones = {
@@ -448,6 +472,212 @@ pub(crate) enum CopySourceReferent {
     Object(ObjectId),
 }
 
+fn copies_attachment_host(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::AttachedTo,
+            source_filter: None,
+            ..
+        }
+    )
+}
+
+fn departed_attachment_host_record(
+    state: &GameState,
+    host: ObjectId,
+    index: usize,
+) -> Option<(&ZoneChangeRecord, &TriggerSourceContext)> {
+    let record = state
+        .zone_changes_this_turn
+        .get(index)
+        .filter(|record| record.object_id == host)?;
+    let BattlefieldDepartureSourceContext::Present(context) =
+        battlefield_departure_source_context_from_record(record)
+    else {
+        return None;
+    };
+    Some((record, context))
+}
+
+/// CR 400.7: relate the exact departure to the physical card's immediate arrival.
+/// Its new incarnation cannot supply the departing permanent's copiable values.
+fn immediate_printed_arrival<'a>(
+    state: &'a GameState,
+    record: &ZoneChangeRecord,
+    context: &TriggerSourceContext,
+    index: usize,
+) -> Option<&'a GameObject> {
+    let departed = context.identity.reference;
+    let printing = context
+        .printed_ref
+        .as_ref()
+        .filter(|printing| !printing.oracle_id.is_empty() && !printing.face_name.is_empty())?;
+    if record.recorded_turn_number != state.turn_number
+        || !record.departure.is_moved()
+        || context.is_token
+        || state
+            .zone_changes_this_turn
+            .iter()
+            .skip(index + 1)
+            .any(|row| row.object_id == departed.object_id)
+    {
+        return None;
+    }
+
+    state.objects.get(&departed.object_id).filter(|card| {
+        card.id == departed.object_id
+            && card.zone == record.to_zone
+            && departed.incarnation.checked_add(1) == Some(card.incarnation)
+            && card.owner == record.arrival.owner
+            && card.card_id == context.card_id
+            && card.printed_ref.as_ref() == Some(printing)
+            && !card.is_token
+    })
+}
+
+fn last_known_copiable_values(
+    state: &GameState,
+    incarnation: ObjectIncarnationRef,
+) -> Option<&CopiableValues> {
+    state
+        .lki_copiable_values_by_incarnation
+        .get(&incarnation.object_id)?
+        .get(&incarnation.incarnation)
+}
+
+/// CR 400.7 + CR 608.2h: prove the journal covers the departing incarnation's
+/// battlefield lifetime. CR 707.8a + CR 613.2: an install for that lifetime
+/// can change the other face even when the retained front matches print.
+fn has_copy_free_graveyard_history(
+    state: &GameState,
+    departure: &ZoneChangeRecord,
+    index: usize,
+    donor: ObjectIncarnationRef,
+    arrival: &GameObject,
+) -> bool {
+    let journal = &state.resolved_rules_journal;
+    if departure.turn_zone_change_index != index
+        || !state.incarnation_entry_record(donor).is_some_and(|entry| {
+            entry.recorded_turn_number == state.turn_number && entry.turn_zone_change_index < index
+        })
+        || journal.entries().len() as u64 != journal.next_command_ordinal().0
+    {
+        return false;
+    }
+
+    // A default empty journal has no missing ordinals. Require the exact
+    // ordinary move as positive evidence that the departure was recorded.
+    let recorded_departure = journal.entries().iter().any(|entry| {
+        matches!(entry.command.as_ref(), Some(ResolvedRulesCommand::ZoneChange(command))
+            if command.object == donor
+                && command.from == Zone::Battlefield
+                && command.to == Zone::Graveyard
+                && command.turn_zone_change_index == index
+                && command.zone_change_record.recorded_turn_number == departure.recorded_turn_number
+                && command.zone_change_record.turn_zone_change_index == index
+                && command.resulting_incarnation == arrival.incarnation
+                && command.owner == arrival.owner)
+    });
+    recorded_departure
+        && !journal.entries().iter().any(|entry| {
+            let Some(ResolvedRulesCommand::ContinuousEffect(edit)) = entry.command.as_ref() else {
+                return false;
+            };
+            let ResolvedContinuousEffectEdit::Install(install) = edit.as_ref() else {
+                return false;
+            };
+            let effect = &install.effect;
+            let can_affect_donor = match effect.affected_recipient {
+                Some(recipient) => recipient == donor,
+                None => match &effect.affected {
+                    TargetFilter::SpecificObject { id } => *id == donor.object_id,
+                    _ => true,
+                },
+            };
+            can_affect_donor
+                && effect.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+        })
+}
+
+/// The verified printed arrival can supply the display identity. An other
+/// face also needs evidence that the donor's copy layer left it as printed.
+fn can_supplement_graveyard_front(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+    card: &GameObject,
+    values: &CopiableValues,
+) -> bool {
+    !context.face_down
+        && !context.transformed
+        && !context.transformed_permanent
+        && state.graveyard_of(card.owner).contains(&card.id)
+        && card.name == context.lki.name
+        && card.layer1_copy_effect.is_none()
+        && crate::game::transform::face_up(card) == CopiedFaceUp::Front
+        && &crate::game::printed_cards::intrinsic_copiable_values(card) == values
+        && (stored_copyable_other_face(card).is_none()
+            || has_copy_free_graveyard_history(
+                state,
+                record,
+                index,
+                context.identity.reference,
+                card,
+            ))
+}
+
+/// CR 608.2h + CR 707.8a: a pending copy needs both faces of its exact donor.
+/// An older save can lack that observation in either orientation.
+pub(crate) fn lacks_departed_attachment_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    if !copies_attachment_host(&ability.effect) {
+        return false;
+    }
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    if record.departure_copy.is_some() || context.face_down {
+        return false;
+    }
+    if context.transformed_permanent {
+        return true;
+    }
+
+    // Outside the public graveyard the arrival proves shape only. A stash
+    // or an overridden body cannot distinguish a single face from missing data.
+    let Some(card) = immediate_printed_arrival(state, record, context, index).filter(|card| {
+        crate::game::transform::face_up(card) == CopiedFaceUp::Front
+            && !card.is_face_down_component()
+            && !card.flipped
+            && card.specialized_color.is_none()
+            && card.merge_kind.is_none()
+            && card.merged_components.is_empty()
+            && card.layer1_copy_effect.is_none()
+    }) else {
+        return true;
+    };
+    if stored_copyable_other_face(card).is_none() {
+        return false;
+    }
+    record.to_zone != Zone::Graveyard
+        || !last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+            can_supplement_graveyard_front(state, record, index, context, card, values)
+        })
+}
+
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
 /// was read from, its copiable values, and the display identity the copy
 /// records with them (not copiable).
@@ -455,6 +685,7 @@ pub(crate) struct CopySource {
     pub(crate) incarnation: ObjectIncarnationRef,
     pub(crate) values: CopiableValues,
     pub(crate) display: DisplayIdentity,
+    departure_faces: Option<CopiedDoubleFaces>,
 }
 
 impl CopySource {
@@ -467,6 +698,7 @@ impl CopySource {
             incarnation: ObjectIncarnationRef::from_object(source),
             values,
             display: source.display_identity(),
+            departure_faces: None,
         })
     }
 
@@ -475,11 +707,7 @@ impl CopySource {
     /// display routing is derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
-        let values = state
-            .lki_copiable_values_by_incarnation
-            .get(&incarnation.object_id)?
-            .get(&incarnation.incarnation)?
-            .clone();
+        let values = last_known_copiable_values(state, incarnation)?.clone();
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -488,6 +716,7 @@ impl CopySource {
         Some(Self {
             incarnation,
             values,
+            departure_faces: None,
             display: DisplayIdentity {
                 display_source: if token_image_ref.is_some() {
                     DisplaySource::Token
@@ -500,6 +729,57 @@ impl CopySource {
             },
         })
     }
+
+    fn departed_attachment_host(state: &GameState, host: ObjectId, index: usize) -> Option<Self> {
+        let (record, context) = departed_attachment_host_record(state, host, index)?;
+        let incarnation = context.identity.reference;
+        if let Some(observation) = &record.departure_copy {
+            let donor = observation.source.as_deref()?;
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
+
+        let mut donor = Self::last_known(state, incarnation)?;
+        // Old saves only captured copiable values of the face that was up.
+        // A verified, immediate public graveyard arrival can supplement a
+        // front-up donor whose historical other face is established.
+        if record.to_zone == Zone::Graveyard {
+            if let Some(card) =
+                immediate_printed_arrival(state, record, context, index).filter(|card| {
+                    can_supplement_graveyard_front(
+                        state,
+                        record,
+                        index,
+                        context,
+                        card,
+                        &donor.values,
+                    )
+                })
+            {
+                donor.departure_faces = double_faces_of(card, &donor.values);
+                donor.display = card.display_identity();
+            }
+        }
+        Some(donor)
+    }
+}
+
+/// CR 608.2h + CR 707.8a: observe both faces before moving the copy donor.
+pub(crate) fn capture_departed_copy_source(
+    state: &GameState,
+    object: &GameObject,
+) -> Option<DepartedCopySource> {
+    let source = CopySource::live(state, object.id)?;
+    let double_faces = double_faces_of(object, &source.values);
+    Some(DepartedCopySource {
+        values: source.values,
+        display: source.display,
+        double_faces,
+    })
 }
 
 /// CR 608.2h + CR 707.2 + CR 400.7: the single authority for what a copy
@@ -531,8 +811,8 @@ pub(crate) fn copy_source(
 /// CR 707.8a: the faces a token copy of `source` gets. `None` unless the copy
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
-/// the face that's up (CR 707.8). A departed donor read through last-known
-/// information also gives `None`, a known gap rather than the CR 707.8a answer.
+/// the face that's up (CR 707.8). A departed attachment donor carries the faces
+/// from its exact departure observation.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
 /// answers whether the donor is double-faced. The checks here are the copy's own:
@@ -543,17 +823,19 @@ pub(crate) fn copied_double_faces(
     state: &GameState,
     source: &CopySource,
 ) -> Option<CopiedDoubleFaces> {
-    // CR 400.7: the faces are read only from the object the copy read its values
-    // from, never from a later object under the same id. A departed donor read
-    // through last-known information therefore gives none, and its token is
-    // single-faced. That is a known gap, not the CR 707.8a answer, which would
-    // make that token double-faced too. Examples: Blade of Selves ("Equipped
-    // creature has myriad.") after the attacker has left; Saw in Half.
-    // Last-known information records no other face. The gap predates this change.
+    // CR 400.7: read the live faces only from the bound incarnation. An
+    // own-source copy without departure face data still has only its LKI values.
+    if let Some(faces) = &source.departure_faces {
+        return Some(faces.clone());
+    }
     let obj = state
         .objects
         .get(&source.incarnation.object_id)
         .filter(|obj| ObjectIncarnationRef::from_object(obj) == source.incarnation)?;
+    double_faces_of(obj, &source.values)
+}
+
+fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // CR 712.1 + CR 111.10i: only a double-faced card or double-faced token has an
     // other face. `stored_double_face` refuses a face-down stash (CR 708.2), a
     // merged permanent (CR 730.2i), a Room and every single-faced alternative.
@@ -565,9 +847,11 @@ pub(crate) fn copied_double_faces(
         Some(MergeKind::Meld) => return None,
         Some(MergeKind::Mutate | MergeKind::Augment) | None => {}
     }
-    if stored.layout_kind == Some(LayoutKind::Meld) {
-        return None;
-    }
+    (stored.layout_kind != Some(LayoutKind::Meld)).then_some(stored)
+}
+
+fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
+    let stored = stored_copyable_other_face(obj)?;
     // CR 712.8d/e/f: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
     let hidden = if obj.layer1_copy_effect.is_some() {
@@ -575,7 +859,7 @@ pub(crate) fn copied_double_faces(
         // by any other copy effects that apply to that object", so under a Layer-1
         // copy effect the other face takes the copied values, as the face up does.
         let mut scratch = scratch_face_object();
-        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, &source.values);
+        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, values);
         let mut face = crate::game::printed_cards::snapshot_object_base_face(&scratch);
         face.layout_kind = stored.layout_kind;
         face.is_swap_snapshot = stored.is_swap_snapshot;
@@ -5205,6 +5489,8 @@ mod tests {
         let snapshot = {
             let artifact = state.objects.get(&artifact_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: artifact_id,
                 lki: artifact.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -7682,6 +7968,7 @@ mod tests {
     fn live_source(state: &GameState, id: ObjectId) -> CopySource {
         let obj = &state.objects[&id];
         CopySource {
+            departure_faces: None,
             incarnation: ObjectIncarnationRef::from_object(obj),
             values: crate::game::printed_cards::intrinsic_copiable_values(obj),
             display: obj.display_identity(),

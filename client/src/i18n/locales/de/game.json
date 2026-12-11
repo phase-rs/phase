@@ -237,7 +237,8 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Abgeben",
+    "pass": "Zug abgeben",
+    "stopPassing": "Abgeben stoppen",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -465,7 +466,8 @@
     "creaturesLeft_one": "{{count}} Kreatur übrig",
     "creaturesLeft_few": "{{count}} Kreaturen übrig",
     "creaturesLeft_many": "{{count}} Kreaturen übrig",
-    "creaturesLeft_other": "{{count}} Kreaturen übrig"
+    "creaturesLeft_other": "{{count}} Kreaturen übrig",
+    "surplus": "{{life}} Lebenspunkte, {{surplus}} über dem Startwert"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -880,6 +882,8 @@
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
+    "hideAbilityText": "Fähigkeitstext ausblenden",
+    "showAbilityText": "Fähigkeitstext anzeigen",
     "selectedModes": "Ausgewählte Modi",
     "next": "Weiter",
     "activated": "Aktiviert",
@@ -960,8 +964,9 @@
       "orPlayer": "{{noun}} oder einen Spieler"
     },
     "confirmTap": "Tappen bestätigen ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Aktuelle Ziele behalten",
+    "keepRemainingCopyTargets": "Alle verbleibenden Ziele behalten",
     "keepCurrentTarget": "Dieses Ziel behalten",
+    "keepCurrentTargetAndContinue": "Dieses Ziel behalten und weiter",
     "skip": "Überspringen",
     "opponentChoice": "(nach Wahl des Gegners)",
     "chooseNewTarget": "Wähle das neue Ziel des Zauberspruchs",
@@ -2766,8 +2771,7 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toPhase": "Zu {{phase}}",
-    "toNextTurn": "Zum nächsten Zug"
+    "toNextTurn": "Nächster Zug"
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",
@@ -3182,7 +3186,6 @@
     "more": "+{{n}} weitere"
   },
   "priorityControl": {
-    "info": "Was die Prioritätsmodi tun",
     "label": "Prioritätssteuerung",
     "FullControl": "Volle Kontrolle",
     "Standard": "Normal",
@@ -3191,8 +3194,26 @@
     "description": {
       "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
       "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
-      "SkipLowUseWindows": "Passt bei leerem Stapel auch in deinem Versorgungs-, Zieh- und Endsegment. Deine Stopps gelten weiterhin.",
-      "AutoPass": "Passt, bis ein Gegner einen Spruch oder eine Fähigkeit auf den Stapel legt, du eine Entscheidung treffen musst oder du den Modus ausschaltest."
+      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
+      "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Details zur Leiste",
+    "moreAria": "Weitere Details zur Leiste anzeigen"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Vor Zug 1",
+      "named": "{{player}} ist am Zug",
+      "noOwner": "Zug läuft weiter (kein aktiver Spieler)",
+      "teamNamed": "Zug von {{team}}",
+      "theirs": "Gegner ist am Zug",
+      "yourTeam": "Zug deines Teams",
+      "yours": "Du bist am Zug"
+    },
+    "status": {
+      "openingHands": "Starthände"
     }
   }
 }

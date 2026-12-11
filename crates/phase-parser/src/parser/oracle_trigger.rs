@@ -882,7 +882,7 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
             // Carry no `QuantityExpr`. Exhaustive on purpose: a future constraint that carries
             // one must be handled here or the build breaks — it cannot silently fabricate.
             TargetSelectionConstraint::DifferentTargetPlayers
-            | TargetSelectionConstraint::DifferentObjectControllers
+            | TargetSelectionConstraint::ObjectControllers { relation: _ }
             | TargetSelectionConstraint::SameZoneOwner { .. } => {}
         }
     }
@@ -1418,8 +1418,15 @@ fn try_parse_attached_player_attack(lower: &str) -> Option<(TriggerMode, Trigger
 enum YouAttackTail {
     /// CR 508.3d: no attacked object; fires once per declaration.
     Bare,
-    /// CR 508.3e: "a player" / "the monarch".
-    AttackedPlayer(AttackTargetFilter),
+    /// CR 508.3e: "a player" / "the monarch", optionally narrowed by an
+    /// attacker rider — "with one or more <filtered creatures>" — carried as
+    /// the per-attacker gate (Bitter Work, Akiri, Fearless Voyager). A declared
+    /// attacker must satisfy the Oracle rider to qualify its defender.
+    /// CR 603.2c: each qualifying attacked-player occurrence fires once.
+    AttackedPlayer {
+        target: AttackTargetFilter,
+        attacker_filter: Option<TargetFilter>,
+    },
     /// CR 303.4b: "enchanted player", owned by subject+event decomposition.
     EnchantedPlayer,
     /// CR 603.2: any other tail narrows the event (Merry, Esquire of Rohan's
@@ -1440,8 +1447,20 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     alt((
         value(YouAttackTail::Bare, parse_you_attack_tail_end),
         map(
-            terminated(parse_you_attack_player_object, parse_you_attack_tail_end),
-            YouAttackTail::AttackedPlayer,
+            terminated(
+                pair(
+                    parse_you_attack_player_object,
+                    opt(preceded(
+                        tag(" with "),
+                        parse_you_attack_attacker_quantifier,
+                    )),
+                ),
+                parse_you_attack_tail_end,
+            ),
+            |(target, attacker_filter)| YouAttackTail::AttackedPlayer {
+                target,
+                attacker_filter,
+            },
         ),
         value(
             YouAttackTail::EnchantedPlayer,
@@ -1450,6 +1469,169 @@ fn parse_you_attack_tail(rest: &str) -> YouAttackTail {
     ))
     .parse(rest)
     .map_or(YouAttackTail::Unrecognized, |(_, tail)| tail)
+}
+
+/// CR 508.3e: whether an attacker rider actually narrows which declared
+/// attackers count. A filter that constrains nothing would bind the trigger to
+/// every declaration, so only shapes naming a real restriction are admitted: a
+/// `Typed` filter with a meaningful type constraint, or a non-empty `Or` whose
+/// every arm constrains (one unconstrained arm makes the disjunction match
+/// everything).
+///
+/// This match is the gate that decides which filter FORMS may enter the
+/// grammar, so every rejected variant is named explicitly: a new
+/// `TargetFilter` variant must make an admission decision here rather than
+/// inheriting a wildcard `false`.
+fn attacker_filter_constrains(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => typed.has_meaningful_type_constraint(),
+        TargetFilter::Or { filters } => {
+            !filters.is_empty() && filters.iter().all(attacker_filter_constrains)
+        }
+        // Inverting or unsetting shapes: `Not` negates a constraint, `And` is
+        // not printed in this position, and the compound/quantity shapes carry
+        // no attacker-readable restriction.
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Not { .. }
+        | TargetFilter::And { .. }
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::ChosenDamageSource { .. }
+        | TargetFilter::Named { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::StackAbility { .. }
+        // Player and event-context references: the rider slot is an object
+        // filter, so a referent with no object population cannot constrain it.
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackSpell
+        | TargetFilter::CastingSpell
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::ExiledBySource
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTarget
+        | TargetFilter::EventTargetController
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::HasChosenName
+        | TargetFilter::Owner
+        | TargetFilter::AllPlayers
+        | TargetFilter::AttachedTo => false,
+    }
+}
+
+/// CR 301.5a + CR 303.4b: the attacker rider is an EVENT filter, so its
+/// attachment adjectives name attachment PRESENCE on the attacker, not a
+/// relation to this ability's own source. `parse_type_phrase_folding` emits the
+/// source-relative `EquippedBy` / `EnchantedBy` (correct for a static "equipped
+/// creature gets +1/+1", CR 301.5f), and the engine reads those against the
+/// ability's source — so an unattached Equipment carrying this trigger (Akiri,
+/// Fearless Voyager copied by Machine God's Effigy under Bludgeon Brawl) would
+/// reject every attacker. Rewrite each attachment adjective to the
+/// source-independent `HasAttachment` builder over the same kinds, via the
+/// shared attachment-presence building block.
+fn attack_rider_source_independent(filter: TargetFilter) -> TargetFilter {
+    match filter {
+        TargetFilter::Typed(mut typed) => {
+            typed.properties = typed
+                .properties
+                .into_iter()
+                .map(|prop| match prop {
+                    FilterProp::EquippedBy => {
+                        attachment_kinds_filter_prop(vec![AttachmentKind::Equipment], None)
+                    }
+                    FilterProp::EnchantedBy => {
+                        attachment_kinds_filter_prop(vec![AttachmentKind::Aura], None)
+                    }
+                    // Every other property is already source-independent.
+                    other => other,
+                })
+                .collect();
+            TargetFilter::Typed(typed)
+        }
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .into_iter()
+                .map(attack_rider_source_independent)
+                .collect(),
+        },
+        // Other shapes do not reach this rider (see
+        // `attacker_filter_constrains`), so they pass through unchanged.
+        other => other,
+    }
+}
+
+/// CR 508.3e + CR 603.2c: the attacker rider on an attacked-player tail —
+/// "with one or more <type phrase>". The type phrase is the per-attacker gate
+/// carried by `valid_card`. No count is parsed and no `batched` flag is set: a
+/// "you attack a player" trigger is CR 508.3e, whose event occurs once per
+/// attacked player however many creatures attacked them, so the per-player
+/// fan-out in `matching_you_attack_events_by_attacked_player` already is the
+/// "one or more" ceiling. The corpus census 2026-12-05 finds 2 cards with this
+/// exact head — Bitter Work ("creatures with power 4 or greater") and Akiri,
+/// Fearless Voyager ("equipped creatures") — both printing "one or more". The
+/// open sibling is Rigo, Streetwise Mentor ("you attack a player or
+/// planeswalker with one or more creatures with power 1 or less"): this tail
+/// does not admit it, because its attacked object is `PlayerOrPlaneswalker`
+/// and `you_attack_binds_attacked_player` deliberately keeps that out of the
+/// per-object fan-out, so covering it is a follow-up, not a one-liner.
+///
+/// A different threshold ("two or more ...") is not modelled HERE yet, and the
+/// head fails closed as `Unknown` rather than guessing; the matcher can
+/// enforce a count (`TriggerCondition::AttackersDeclaredCount`), so the
+/// follow-up is to extend the player-led `try_parse_attack_with_n_creatures` —
+/// which already parameterizes actor × count × comparator × head noun — to
+/// accept the attacked-player object before " with ", then delete this tail.
+/// That builder sets `def.batched = true` unconditionally, which is right for
+/// its whole-declaration heads but would collapse this head's
+/// per-attacked-player firings (CR 508.3e), so the extension must
+/// parameterize batching too. The subject-led `try_parse_n_or_more_attacks` is
+/// the sibling shape.
+fn parse_you_attack_attacker_quantifier(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, _) = tag("one or more ").parse(input)?;
+    let (filter, rest) = parse_type_phrase_folding(rest);
+    let filter = attack_rider_source_independent(filter);
+    if !attacker_filter_constrains(&filter) {
+        return Err(oracle_err(input));
+    }
+    Ok((rest, filter))
 }
 
 /// CR 508.1 + CR 603.2: "[whenever|when] you attack<tail>" with its tail
@@ -1490,9 +1672,10 @@ fn parse_you_attack_head(lower: &str) -> Option<YouAttackTail> {
 ///    property of the trigger CONDITION, not of the ability's body.
 ///
 /// The bare "you attack" tail keeps CR 508.3d: fires once per declaration,
-/// any defender. This combinator only recognizes the object; the caller
-/// requires the head to end right after it, so a trailing qualifier ("a player
-/// WITH one or more equipped creatures", Akiri) is an unrecognized tail.
+/// any defender. This combinator recognizes only the object; a quantified
+/// attacker rider ("a player WITH one or more equipped creatures", Akiri) is
+/// appended by [`parse_you_attack_attacker_quantifier`], and any other trailing
+/// text still leaves the head unrecognized.
 fn parse_you_attack_player_object(rest: &str) -> OracleResult<'_, AttackTargetFilter> {
     alt((
         value(
@@ -3090,7 +3273,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     let modifiers = &ir.modifiers;
 
     // Lower the body
-    let execute = match &ir.body {
+    let mut execute = match &ir.body {
         Some(TriggerBody::EffectChain(chain_ir)) => {
             let lowered =
                 lower_trigger_effect_chain_with_provenance(chain_ir, modifiers, &ir.die_results);
@@ -3250,6 +3433,20 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         None => None,
     };
 
+    // CR 608.2c: On "whenever a player casts..." triggers (Zenith Chronicler:
+    // "Whenever a player casts their first multicolored spell each turn, each
+    // other player draws a card."), the English antecedent of "each other
+    // player" is the caster (the triggering player), not the source's
+    // controller. The lowered body reaches this point with the controller-
+    // excluding scope already chosen, so rebind its excluded player here.
+    if let Some(ability) = execute.as_deref_mut() {
+        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
+            &def,
+            ability,
+            &modifiers.effect_lower,
+        );
+    }
+
     // CR 120.3 + CR 506.2: For triggers that introduce an
     // event-bound player ("deals combat damage to a player, they lose half
     // their life"), rebind the body's `PlayerScope::Target` possessive
@@ -3257,10 +3454,10 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // damaged/attacked player rather than an absent chosen target.
     let transport = execute.as_deref().map(|execute| {
         crate::parser::oracle_ir::history_provenance::HistoryTransport::from_lowered(
-            execute, history,
+            execute,
+            history.clone(),
         )
     });
-    let mut execute = execute;
     // CR 608.2c + CR 608.2d — PRECEDENCE between the two `optional_player`
     // producers. This detector reads the TRIGGER BODY's head (`tag("they may ")`,
     // `optional_player_from_effect_body`) and can only ever say `TriggeringPlayer`.
@@ -3404,14 +3601,6 @@ pub(crate) fn lower_trigger_ir_with_provenance(
             crate::parser::oracle_effect::rewrite_event_anchored_zone_counts_to_scoped(ability);
         }
     }
-    if let Some(ability) = execute.as_deref_mut() {
-        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
-            &def,
-            ability,
-            &modifiers.effect_lower,
-        );
-    }
-
     // CR 603.2c: `try_parse_counter_trigger` marks the kind-agnostic "one or
     // more counters" phrasing as batched-by-phrasing (`def.batched = true`) but
     // cannot see the lowered effect. Re-gate `CounterAdded` here now that
@@ -4656,6 +4845,29 @@ fn rebind_dealer_anaphor_to_triggering_source(ability: &mut AbilityDefinition) {
     }
 }
 
+/// CR 509.3a + CR 603.7b + CR 608.2c: In a delayed "whenever a creature
+/// blocks this turn" payload, the possessive "its controller" names the
+/// creature that caused the firing, not the spell's destroyed target. The
+/// ordinary delayed-body anaphor lowering has no announced parent target for
+/// this spell clause, so it conservatively emits `ParentTargetController`.
+/// Rebind that player reference to the per-firing blocker before the delayed
+/// trigger is installed. `TriggeringSourceController` is resolved from each
+/// `BlockersDeclared` event and therefore remains correct even when the first
+/// clause destroyed a different creature.
+pub(crate) fn rebind_delayed_block_controller(ability: &mut AbilityDefinition) {
+    let _ = crate::types::ability_visit::effects_mut::visit_ability_def(ability, &mut |effect| {
+        if let Some(target) = effect.target_filter_mut() {
+            if matches!(
+                target,
+                TargetFilter::ParentTargetController | TargetFilter::TriggeringSpellController
+            ) {
+                *target = TargetFilter::TriggeringSourceController;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+}
+
 fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
     crate::parser::oracle_effect::each_target_filter_mut(effect, &mut |filter| {
         rebind_parent_target_controller_in_filter(filter);
@@ -4898,10 +5110,10 @@ fn trigger_definition_contains_event_target(trigger: &TriggerDefinition) -> bool
 
 fn delayed_condition_contains_event_target(condition: &DelayedTriggerCondition) -> bool {
     match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => {
             target_filter_contains_event_target(filter)
         }
         DelayedTriggerCondition::WheneverEvent { trigger, .. } => {
@@ -5040,9 +5252,8 @@ fn lift_mana_production_quantities_to_triggering_source(produced: &mut ManaProdu
         | ManaProduction::AnyCombination { count, .. }
         | ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count }
-        | ManaProduction::OpponentLandColors { count }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. } => {
             lift_quantity_expr_shared_quality_parent_target_to_triggering_source(count);
@@ -21466,7 +21677,7 @@ fn subject_attack_scope(subject_scope: Option<&ControllerRef>) -> Option<Subject
         // on the active team is an attacking player and the team makes one
         // combined attack (CR 805.10a + CR 805.10b), so one declaration can
         // hold several players' attackers.
-        // CR 303.4e: this arm also covers attachment-relation subjects
+        // CR 303.4e + CR 301.5d: this arm also covers attachment-relation subjects
         // ("enchanted by an Aura / equipped by an Equipment you control"):
         // "you control" binds to the attachment (carried as a `HasAttachment`
         // property on `valid_card`), not the attacker — the enchanted/equipped
@@ -23995,7 +24206,38 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         // `attack_target_filter`; `None` keeps the CR 508.3d any-defender
         // semantics.
         Some(YouAttackTail::Bare) => return Some(you_attack(None)),
-        Some(YouAttackTail::AttackedPlayer(filter)) => return Some(you_attack(Some(filter))),
+        // CR 508.3e + CR 603.2c: the attacked-player object keeps its
+        // restriction and per-firing binding, while an optional "one or more
+        // <filter>" rider becomes the per-attacker gate (`valid_card`).
+        //
+        // `valid_target` stays `None`, so the matcher requires the attacker to be
+        // controlled by the source's controller. That is CR 508.3e's own wording:
+        // "triggers if one or more creatures THE FIRST PLAYER CONTROLS are
+        // declared as attackers attacking the second player", with "you" being
+        // the source's controller (CR 109.5). Under shared team turns it stays
+        // per-player: CR 805.10a makes each active-team player an attacking
+        // player and CR 805.10b lets one declaration hold both teammates'
+        // creatures, but this condition names the creatures ONE player controls,
+        // so a teammate's creature does not satisfy this controller's "you
+        // attack". That is the opposite of an UNSUBJECTED head ("whenever one or
+        // more creatures attack"): with no player subject the event is the team's
+        // one combined attack (CR 805.10a + CR 805.10b), and
+        // `subject_attack_scope(None)` passes every attacking player through
+        // (`valid_target = Player`).
+        //
+        // `batched` stays false on purpose — the CR 508.3e fan-out already splits
+        // one declaration into one occurrence per attacked player, which IS the
+        // "one or more" ceiling. Setting it would route the trigger through the
+        // whole-declaration batch (`contextual_batched_trigger_event`) and
+        // collapse every attacked player into a single firing.
+        Some(YouAttackTail::AttackedPlayer {
+            target,
+            attacker_filter,
+        }) => {
+            let (mode, mut def) = you_attack(Some(target));
+            def.valid_card = attacker_filter;
+            return Some((mode, def));
+        }
         // CR 603.2: fail closed. `parse_trigger_condition` claims this case first
         // with the original-case text; this return covers the lowercase-only
         // callers.
@@ -24963,23 +25205,51 @@ fn type_only_filter(qualifier: &str) -> Option<TargetFilter> {
     }
 }
 
-/// CR 102.1 + CR 603.2c: On "whenever a player casts..." triggers, "each other
-/// player" excludes the caster (the triggering player), not the source's
-/// controller. The effect-chain stripper maps bare "each other player" to
-/// `Opponent` (controller-relative); rewrite here once the trigger subject is
-/// known to be any player.
+/// CR 608.2c: On "whenever a player casts..." triggers, the antecedent of "each
+/// other player" is the caster (the triggering player), not the source's
+/// controller. The effect-chain lowering excludes the controller; rewrite here
+/// once the trigger subject is known to be the casting player. The same holds
+/// when `valid_target` restricts the caster to one named player (Curse of
+/// Echoes: "Whenever enchanted player casts…", CR 303.4m): the restricted
+/// caster is still the `SpellCast` event's player, so "each other player"
+/// excludes that player — not the Aura's controller.
 fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     trigger_def: &TriggerDefinition,
     ability: &mut AbilityDefinition,
     effect_lower: &str,
 ) {
-    if trigger_def.mode != TriggerMode::SpellCast || trigger_def.valid_target.is_some() {
+    if trigger_def.mode != TriggerMode::SpellCast {
         return;
+    }
+    // CR 303.4m + CR 608.2c: a `valid_target` that names the casting player
+    // (`AttachedTo` = the enchanted player, `SourceChosenPlayer` = the chosen
+    // player, `TriggeringPlayer`) restricts WHOSE cast fires the trigger but
+    // not the identity of the caster the event carries, so the rewrite still
+    // applies. Any other restriction (e.g. a controller-relative `Typed`
+    // filter) leaves the antecedent ambiguous and declines.
+    match &trigger_def.valid_target {
+        None
+        | Some(TargetFilter::AttachedTo)
+        | Some(TargetFilter::SourceChosenPlayer)
+        | Some(TargetFilter::TriggeringPlayer) => {}
+        Some(_) => return,
     }
     if !scan_contains(effect_lower, "each other player") {
         return;
     }
-    if ability.player_scope != Some(PlayerFilter::Opponent) {
+    // The body may carry either `Opponent` or `AllExcept { Controller }`. They
+    // differ in team games (CR 102.3: `Opponent` leaves out teammates), but on
+    // a SpellCast trigger both exclude the wrong antecedent, so each is
+    // rewritten to "all players except the triggering player".
+    let is_each_other_player_scope = match &ability.player_scope {
+        Some(PlayerFilter::Opponent) => true,
+        Some(PlayerFilter::AllExcept {
+            exclude,
+            relation: PlayerRelation::All,
+        }) if matches!(**exclude, PlayerFilter::Controller) => true,
+        _ => false,
+    };
+    if !is_each_other_player_scope {
         return;
     }
     ability.player_scope = Some(PlayerFilter::AllExcept {

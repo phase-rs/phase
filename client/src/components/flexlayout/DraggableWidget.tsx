@@ -21,6 +21,8 @@ interface DraggableWidgetProps {
   /** If set, the widget shows a corner resize grip in edit mode that scales
    *  `scales[scaleKey]`. */
   scaleKey?: FlexScaleKey;
+  /** The largest the box may be drawn, whatever the saved scale says. */
+  maxScale?: number;
   /** Corner the resize grip sits at (default bottom-right). */
   resizeCorner?: "br" | "bl";
   /** A temporary home position, without overwriting the saved expanded offset. */
@@ -43,6 +45,7 @@ export function DraggableWidget({
   className,
   style,
   scaleKey,
+  maxScale,
   resizeCorner,
   offsetMode = "saved",
   offsetBounds,
@@ -62,7 +65,7 @@ export function DraggableWidget({
     x,
     y,
     scale,
-  } = useDraggableWidget(target, offsetBounds);
+  } = useDraggableWidget(target, offsetBounds, maxScale);
   // A temporary home request takes effect only after the pointer releases.
   const useHomeOffset = offsetMode === "home" && !dragging;
   const dragEnabled = !useHomeOffset && drag;

@@ -26503,18 +26503,57 @@ fn static_assign_damage_as_though_unblocked_enchanted_controller() {
 
 #[test]
 fn cant_cast_during_your_turn_opponents() {
-    // CR 101.2: Temporal-prefix pattern — "During your turn, your opponents can't cast spells"
-    let def = parse_static_line(
-            "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.",
-        )
-        .unwrap();
+    // CR 101.2 + CR 109.2 + CR 602.5: Temporal-prefix compound pattern —
+    // Grand Abolisher / Myrel emits BOTH CantCastDuring and CantActivateDuring
+    // (battlefield artifacts, creatures, or enchantments, no mana exemption).
+    let defs = parse_static_line_multi(
+        "During your turn, your opponents can't cast spells or activate abilities of artifacts, creatures, or enchantments.",
+    );
     assert_eq!(
-        def.mode,
+        defs.len(),
+        2,
+        "must emit both cast and activate halves: {defs:?}"
+    );
+    assert_eq!(
+        defs[0].mode,
         StaticMode::CantCastDuring {
             who: ProhibitionScope::Opponents,
             when: CastingProhibitionCondition::DuringYourTurn,
         }
     );
+    assert_eq!(defs[0].affected, None);
+    assert_eq!(
+        defs[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+            exemption: ActivationExemption::None,
+        }
+    );
+    match &defs[1].affected {
+        Some(TargetFilter::Or { filters }) => {
+            assert_eq!(filters.len(), 3);
+            for (leg, expected_ty) in filters.iter().zip([
+                TypeFilter::Artifact,
+                TypeFilter::Creature,
+                TypeFilter::Enchantment,
+            ]) {
+                match leg {
+                    TargetFilter::Typed(tf) => {
+                        assert_eq!(tf.type_filters, vec![expected_ty]);
+                        assert!(
+                            tf.properties.contains(&FilterProp::InZone {
+                                zone: Zone::Battlefield
+                            }),
+                            "CR 109.2 battlefield zone must be stamped on {tf:?}"
+                        );
+                    }
+                    other => panic!("expected Typed leg, got {other:?}"),
+                }
+            }
+        }
+        other => panic!("expected Or([Artifact, Creature, Enchantment]), got {other:?}"),
+    }
 }
 
 #[test]
@@ -26577,25 +26616,186 @@ fn cant_cast_enchanted_player_per_turn_limit() {
 
 #[test]
 fn cant_cast_during_combat_instants() {
-    // CR 101.2: Temporal-prefix — "During combat, players can't cast instant spells..."
-    let def = parse_static_line(
-            "During combat, players can't cast instant spells or activate abilities that aren't mana abilities.",
-        )
-        .unwrap();
+    // CR 101.2 + CR 602.5 + CR 605.1a: Temporal-prefix — Hand to Hand emits
+    // both CantCastDuring (Instant filter) and CantActivateDuring (ManaAbilities exemption).
+    let defs = parse_static_line_multi(
+        "During combat, players can't cast instant spells or activate abilities that aren't mana abilities.",
+    );
     assert_eq!(
-        def.mode,
+        defs.len(),
+        2,
+        "must emit both cast and activate halves: {defs:?}"
+    );
+    assert_eq!(
+        defs[0].mode,
         StaticMode::CantCastDuring {
             who: ProhibitionScope::AllPlayers,
             when: CastingProhibitionCondition::DuringCombat,
         }
     );
-    // Should have instant spell filter
-    match &def.affected {
+    match &defs[0].affected {
         Some(TargetFilter::Typed(tf)) => {
             assert!(tf.type_filters.contains(&TypeFilter::Instant));
         }
         other => panic!("Expected Typed filter with Instant, got {other:?}"),
     }
+    assert_eq!(
+        defs[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+            exemption: ActivationExemption::ManaAbilities,
+        }
+    );
+    assert_eq!(defs[1].affected, None);
+}
+
+#[test]
+fn temporal_prefix_helper_declines_unmodeled_clauses_and_apostrophe_variants() {
+    // CR 605.1a: U+2019 apostrophe in "that aren’t mana abilities" still parses.
+    let curly = parse_static_line_multi(
+        "During combat, players can\u{2019}t cast spells or activate abilities that aren\u{2019}t mana abilities.",
+    );
+    assert_eq!(curly.len(), 2);
+    assert_eq!(
+        curly[1].mode,
+        StaticMode::CantActivateDuring {
+            who: ProhibitionScope::AllPlayers,
+            when: CastingProhibitionCondition::DuringCombat,
+            exemption: ActivationExemption::ManaAbilities,
+        }
+    );
+
+    // The temporal-prefix helper declines unmodeled trailing clauses and empty or
+    // unrecognized "of ..." clauses. This checks the helper's ownership only, not
+    // rejection by the public static dispatcher. The graveyard line is a synthetic
+    // boundary case; the nearest printed card is Grafdigger's Cage.
+    for hostile in [
+        "During combat, players can't cast spells or activate abilities unless they're loyalty abilities.",
+        "During combat, players can't cast spells from graveyards.",
+        "During combat, players can't cast spells or activate abilities of .",
+        "During combat, players can't cast spells or activate abilities of that aren't mana abilities.",
+        "During combat, players can't cast spells or activate abilities of foo.",
+        "During combat, players can're cast spells.",
+        "During combat, players can\u{2019}re cast spells.",
+        "During combat, players can't cast spells or activate abilities unless they't mana abilities.",
+        "During combat, players can't cast spells or activate abilities that aren're mana abilities.",
+    ] {
+        let tp_lower = hostile.to_lowercase();
+        let tp = TextPair::new(hostile, &tp_lower);
+        assert!(
+            super::restriction::parse_temporal_prefix_cant_cast_or_activate(&tp, hostile).is_none(),
+            "temporal-prefix helper must decline: {hostile:?}"
+        );
+    }
+
+    // Single-return `parse_static_line` must decline compound cast+activate lines
+    // (never silently drop the activation half) while accepting cast-only lines.
+    let compound =
+        "During combat, players can't cast spells or activate abilities that aren't mana abilities.";
+    let compound_lower = compound.to_lowercase();
+    assert!(
+        super::restriction::parse_temporal_prefix_cant_cast(
+            &TextPair::new(compound, &compound_lower),
+            compound,
+        )
+        .is_none(),
+        "single-return helper must decline compound cast+activate lines"
+    );
+
+    let cast_only = "During your turn, your opponents can't cast spells.";
+    let def = parse_static_line(cast_only).expect("cast-only temporal-prefix line must parse");
+    assert_eq!(
+        def.mode,
+        StaticMode::CantCastDuring {
+            who: ProhibitionScope::Opponents,
+            when: CastingProhibitionCondition::DuringYourTurn,
+        }
+    );
+}
+
+#[test]
+fn temporal_prefix_activate_filter_honors_cr_109_2_card_and_zone_rules() {
+    // Synthetic inputs: no printed card pairs Yuriko's "During combat" prefix with
+    // an activation-source filter. They combine two printed grammars to check the
+    // shared filter's CR 109.2 boundaries: Grand Abolisher's temporal prefix with
+    // "activate abilities of artifacts, creatures, or enchantments", and Ashes of
+    // the Abhorrent's "activate abilities of cards in graveyards".
+    // CR 109.2: "cards" names `TypeFilter::Card`, which suppresses the battlefield default.
+    let cards_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of cards.",
+    );
+    assert_eq!(cards_defs.len(), 2);
+    assert_eq!(
+        cards_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::card())),
+        "CR 109.2: 'of cards' must not stamp InZone(Battlefield)"
+    );
+
+    // CR 109.2: explicit non-battlefield zone preserves Zone::Graveyard and does not push
+    // InZone(Battlefield).
+    let gy_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of creature cards in graveyards.",
+    );
+    assert_eq!(gy_defs.len(), 2);
+    assert_eq!(
+        gy_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::InZone {
+                zone: Zone::Graveyard
+            }]
+        ))),
+        "CR 109.2: explicit graveyard zone must be preserved without InZone(Battlefield)"
+    );
+
+    // CR 109.2: explicit "on the battlefield" must not push a duplicate InZone(Battlefield).
+    let bf_defs = parse_static_line_multi(
+        "During combat, players can't cast spells or activate abilities of creatures on the battlefield.",
+    );
+    assert_eq!(bf_defs.len(), 2);
+    assert_eq!(
+        bf_defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![FilterProp::InZone {
+                zone: Zone::Battlefield
+            }]
+        ))),
+        "CR 109.2: explicit battlefield zone must not duplicate InZone(Battlefield)"
+    );
+
+    // CR 109.2 + CR 205: shared `oracle_target::type_filter_includes_card` recursion handles
+    // `AnyOf` and `Non` wrappers containing `TypeFilter::Card` without stamping battlefield,
+    // while non-card `AnyOf` receives the battlefield default.
+    let any_of_card =
+        constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Artifact,
+            TypeFilter::Card,
+        ])));
+    assert!(
+        any_of_card.properties.is_empty(),
+        "AnyOf containing Card must not receive InZone(Battlefield): {any_of_card:?}"
+    );
+
+    let non_card = constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::Non(
+        Box::new(TypeFilter::Card),
+    )));
+    assert!(
+        non_card.properties.is_empty(),
+        "Non(Card) must not receive InZone(Battlefield): {non_card:?}"
+    );
+
+    let any_of_permanents =
+        constrain_typed_to_battlefield_if_unzoned(TypedFilter::new(TypeFilter::AnyOf(vec![
+            TypeFilter::Artifact,
+            TypeFilter::Creature,
+        ])));
+    assert_eq!(
+        any_of_permanents.properties,
+        vec![FilterProp::InZone {
+            zone: Zone::Battlefield
+        }],
+        "AnyOf([Artifact, Creature]) must receive InZone(Battlefield): {any_of_permanents:?}"
+    );
 }
 
 #[test]
@@ -31865,17 +32065,27 @@ fn mana_ability_exemption_suffix_accepts_both_apostrophes() {
     for input in [
         " unless they're mana abilities",
         " unless they\u{2019}re mana abilities",
+        " that aren't mana abilities",
+        " that aren\u{2019}t mana abilities",
     ] {
         let (rest, ()) = super::shared::parse_mana_ability_exemption_suffix(input)
             .unwrap_or_else(|_| panic!("{input:?} should match the mana-ability exemption"));
         assert!(rest.is_empty(), "{input:?} should fully consume");
     }
-    // A non-mana exemption must not match (no false positive).
-    assert!(
-        super::shared::parse_mana_ability_exemption_suffix(" unless they're loyalty abilities")
-            .is_err(),
-        "only the mana-ability carve-out should match"
-    );
+    // A non-mana exemption or mismatched contraction must not match (no false positive).
+    for rejected in [
+        " unless they're loyalty abilities",
+        " that aren't loyalty abilities",
+        " unless they't mana abilities",
+        " unless they\u{2019}t mana abilities",
+        " that aren're mana abilities",
+        " that aren\u{2019}re mana abilities",
+    ] {
+        assert!(
+            super::shared::parse_mana_ability_exemption_suffix(rejected).is_err(),
+            "only the mana-ability carve-out should match: {rejected:?}"
+        );
+    }
 }
 
 #[test]
@@ -40630,6 +40840,14 @@ fn conditional_cant_win_lose_compound_attaches_condition_to_each_static() {
 /// proves the same sentence shape parses when the gate is parseable.
 #[test]
 fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for the printed Gideon of the Trials
+    // emblem/Platinum Angel outcome-lock shape. Verify the recognized suffix
+    // independently so this rejection test cannot pass merely because the
+    // compound outcome parser declined the whole sentence.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
     let defs = parse_static_line_multi(
         "As long as the froopiness is maximal, you can't lose the game and your opponents can't win the game",
     );
@@ -40646,6 +40864,98 @@ fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
                 )
         ),
         "no outcome lock may ride on an Unrecognized (always-true) condition: {defs:?}"
+    );
+}
+
+/// CR 104.2b + CR 104.3e + CR 611.3a: a conditional static's leading condition may use
+/// an Oxford-comma list of control predicates (Platinum Angel Avatar). The
+/// compound outcome lock must retain that gate on both emitted statics.
+#[test]
+fn leading_if_cant_win_lose_compound_attaches_control_list_condition() {
+    let defs = parse_static_line_multi(
+        "If you control an artifact, a creature, an enchantment, and a land, you can't lose the game and your opponents can't win the game.",
+    );
+    assert_eq!(defs.len(), 2, "one static per outcome lock: {defs:?}");
+    assert_eq!(defs[0].mode, StaticMode::CantLoseTheGame);
+    assert_eq!(defs[1].mode, StaticMode::CantWinTheGame);
+    assert!(matches!(
+        defs[0].affected,
+        Some(TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::You),
+            ..
+        }))
+    ));
+    assert!(matches!(
+        defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::Opponent),
+            ..
+        }))
+    ));
+    for def in &defs {
+        let Some(StaticCondition::And { conditions }) = &def.condition else {
+            panic!("each outcome lock must retain the leading control-list gate: {def:?}");
+        };
+        assert_eq!(
+            conditions.len(),
+            4,
+            "all four permanents must gate the lock: {conditions:?}"
+        );
+        for (condition, expected_type) in conditions.iter().zip([
+            TypeFilter::Artifact,
+            TypeFilter::Creature,
+            TypeFilter::Enchantment,
+            TypeFilter::Land,
+        ]) {
+            let StaticCondition::IsPresent {
+                filter: Some(TargetFilter::Typed(filter)),
+            } = condition
+            else {
+                panic!("control-list member must be a typed presence condition: {condition:?}");
+            };
+            assert_eq!(filter.controller, Some(ControllerRef::You));
+            assert_eq!(filter.type_filters, vec![expected_type]);
+            assert!(filter.properties.iter().any(|property| matches!(
+                property,
+                FilterProp::InZone {
+                    zone: Zone::Battlefield
+                }
+            )));
+        }
+    }
+}
+
+/// CR 611.3a: an unrecognized leading-if condition must fail closed rather
+/// than turn the outcome locks into unconditional game rules.
+#[test]
+fn leading_if_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for Platinum Angel Avatar's printed
+    // conditional outcome-lock shape. The suffix is a real, independently
+    // recognized compound before the invalid gate is tested.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
+    let defs = parse_static_line_multi(
+        "If the froopiness is maximal, you can't lose the game and your opponents can't win the game.",
+    );
+    assert!(
+        defs.iter().all(|def| !matches!(
+            def.mode,
+            StaticMode::CantLoseTheGame | StaticMode::CantWinTheGame
+        )),
+        "an unrecognized leading gate must not emit an unconditional outcome lock: {defs:?}"
+    );
+
+    let malformed = parse_static_line_multi(
+        "If you control a creature, and, a land, you can't lose the game and your opponents can't win the game.",
+    );
+    assert!(
+        malformed.iter().all(|def| !matches!(
+            def.mode,
+            StaticMode::CantLoseTheGame | StaticMode::CantWinTheGame
+        )),
+        "a malformed control-list separator must not export an outcome lock: {malformed:?}"
     );
 }
 

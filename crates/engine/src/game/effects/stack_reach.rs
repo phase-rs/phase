@@ -967,6 +967,7 @@ fn proposed_events(
                 player_id: object.owner,
                 object_id: object.id,
                 source_id: source,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: Default::default(),
@@ -978,6 +979,7 @@ fn proposed_events(
                 player_id,
                 amount: 1,
                 applied: Default::default(),
+                damage_source: Default::default(),
             })
             .collect(),
         // CR 701.17a: only a top-edge move into a graveyard is a mill, so only it

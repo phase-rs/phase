@@ -15,6 +15,10 @@ import {
 } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
+import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
+import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
 import type { PlayerBattlefieldView } from "../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
@@ -27,6 +31,7 @@ import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -38,6 +43,11 @@ const OTHER_BASE_SCALE = 0.92;
 const OTHER_BASE_SCALE_COMPACT = 0.42;
 /** Minimum scale floor */
 const MIN_ZONE_SCALE = 0.35;
+/** Smallest zoom an opponent row shrinks to when its cards wrap taller than the
+ *  band; past it the band scrolls vertically rather than going illegible. */
+const MIN_WRAPPED_ROW_ZOOM = 0.5;
+/** Longer than the cards' layout and tap springs take to settle. */
+const ROW_SETTLE_MS = 900;
 
 /** Compute dynamic scale that shrinks as group count increases */
 function zoneScale(baseScale: number, groupCount: number): number {
@@ -145,10 +155,15 @@ function MiddleRowCell({
 
 /** Clearance and fitting belong to inline cards, never the zone's summary or
  * portaled drawer. Mount this only after the zone decides to render its row. */
-function OpponentPaintRow({ row, style, heightFraction, children }: {
+function OpponentPaintRow({ row, style, heightFraction, fitActual = false, children }: {
   row: Exclude<MiddleCell, "command"> | "other";
   style: CSSProperties;
   heightFraction: number;
+  /** Also shrink a row whose real painted extent exceeds the band (cards wrapped
+   * past the one-line footprint, a plain row in a short band, or a row pushed
+   * down by a taller neighbour in the middle row). Lands and support: the
+   * Battle row keeps Card Size and scrolls instead. */
+  fitActual?: boolean;
   children: ReactNode;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -159,7 +174,6 @@ function OpponentPaintRow({ row, style, heightFraction, children }: {
     const viewport = fittedRow?.closest("[data-opponent-rows-scroller]");
     const area = viewport?.parentElement?.parentElement;
     if (!fittedRow || !probe || !area) return;
-    let appliedZoom: number | null = null;
     const measure = () => {
       const css = getComputedStyle(area);
       const height = area.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
@@ -167,29 +181,87 @@ function OpponentPaintRow({ row, style, heightFraction, children }: {
       // Probe outside the zoomed row: used-height rounding must not feed back
       // into the denominator. Fit the whole swept group, including fixed peeks.
       const reservedHeight = parseFloat(getComputedStyle(probe).height);
-      const zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
-      if (appliedZoom !== zoom) {
-        fittedRow.style.zoom = zoom === null ? "" : String(zoom);
-        appliedZoom = zoom;
+      let zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
+      const probeZoom = zoom ?? 1;
+      const apply = (value: number | null) => {
+        fittedRow.style.zoom = value === null ? "" : String(value);
+        // Only what this row shrinks past the probe's own zoom is undone on its controls (KEEP_TAP_SIZE).
+        fittedRow.style.setProperty("--row-zoom", String(value === null ? 1 : Math.min(1, value / probeZoom)));
+      };
+      // The probe is the one-line footprint of an attachment group. A row taller
+      // than the band for any other reason (cards wrapped onto a second line in
+      // a narrow lands column, a plain row in a short band) would still be cut
+      // at the band's bottom edge. Zoom also
+      // widens the room the cards wrap in, so the painted height shrinks
+      // monotonically: take the largest zoom whose real height fits. Below the
+      // floor the band scrolls vertically instead of shrinking illegibly.
+      apply(zoom);
+      // Bottom edge measured from the middle row's top: a taller neighbour
+      // (support) centres this row lower, and that offset is part of the cut.
+      const middleRow = fittedRow.closest('[data-debug-label="Middle Row"]') ?? fittedRow;
+      // What must stay inside the band is the cards as painted (a tapped card's tilted box included). The row's clearance
+      // padding is empty space: shrinking for it would shrink cards that already fit.
+      const extent = () => {
+        const bottoms = Array.from(fittedRow.querySelectorAll("[data-permanent-card]"), (card) => card.getBoundingClientRect().bottom);
+        const bottom = bottoms.length > 0 ? Math.max(...bottoms) : fittedRow.getBoundingClientRect().bottom;
+        return bottom - middleRow.getBoundingClientRect().top;
+      };
+      if (fitActual && extent() > cap + 0.5) {
+        let high = zoom ?? 1;
+        let low = Math.min(high, MIN_WRAPPED_ROW_ZOOM);
+        apply(low);
+        if (extent() <= cap + 0.5) {
+          for (let step = 0; step < 7; step++) {
+            const mid = (low + high) / 2;
+            apply(mid);
+            if (extent() <= cap + 0.5) low = mid;
+            else high = mid;
+          }
+        }
+        zoom = low;
+        apply(zoom);
       }
     };
     measure();
     let frame = 0;
-    const observer = new ResizeObserver(() => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        measure();
-      });
-    });
+    let settled = 0;
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(); });
+      // Cards slide to their new places after a change (a wrap, a neighbour shrinking), and a measure taken mid-slide reads the old
+      // places: look once more when they have settled.
+      if (!fitActual) return;
+      window.clearTimeout(settled);
+      settled = window.setTimeout(measure, ROW_SETTLE_MS);
+    };
+    const observer = new ResizeObserver(schedule);
     observer.observe(area);
     observer.observe(probe);
+    // Cards loading, wrapping or an added land change the row's own height.
+    observer.observe(fittedRow);
+    // The fit also depends on the neighbour: a taller support row centres this one lower, and this row's box can stay stretched to the
+    // neighbour's height while its cards wrap inside it. So watch the shared middle row and the content, including what mounts later.
+    const watchContent = () => {
+      for (const content of fittedRow.querySelectorAll(":scope > *, [data-battlefield-row]")) observer.observe(content);
+    };
+    const mounted = new MutationObserver(() => {
+      watchContent();
+      schedule();
+    });
+    if (fitActual) {
+      const sharedRow = fittedRow.closest('[data-debug-label="Middle Row"]');
+      if (sharedRow) observer.observe(sharedRow);
+      watchContent();
+      mounted.observe(fittedRow, { childList: true, subtree: true });
+      schedule();
+    }
     return () => {
       observer.disconnect();
+      mounted.disconnect();
       cancelAnimationFrame(frame);
+      window.clearTimeout(settled);
       fittedRow.style.zoom = "";
     };
-  }, [style, heightFraction]);
+  }, [style, heightFraction, fitActual]);
   const variables = Object.fromEntries(Object.entries(style).filter(([key]) => key.startsWith("--"))) as CSSProperties;
   return (
     <>
@@ -269,6 +341,8 @@ interface PlayerAreaProps {
   hud?: React.ReactNode;
   /** Split multiplayer overview uses the focused layout, but top-anchors it. */
   splitOverview?: boolean;
+  /** Zoom this area to fit when a many-seat split board leaves it too little room. */
+  fitSeat?: boolean;
 }
 
 export function PlayerArea({
@@ -280,10 +354,12 @@ export function PlayerArea({
   battlefieldView,
   hud,
   splitOverview = false,
+  fitSeat = false,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const isCompactHeight = useIsCompactHeight();
+  const isPhone = useIsPhoneScreen();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip) ?? true;
@@ -306,6 +382,14 @@ export function PlayerArea({
   // User-chosen per-cell content alignment (read here, above any early return,
   // to satisfy rules-of-hooks; the derived justify classes live further down).
   const cellAlign = usePreferencesStore((s) => s.flexLayout.cellAlign);
+  // Turn mark: the engine's turn seats (CR 805.4a), never raw `active_player`,
+  // so a shared team turn marks every teammate's area.
+  const stateDisplay = useStateDisplay();
+  const seatColor = useSeatColor(playerId);
+  const turnActive = seatTurnTone(stateDisplay, playerId) !== null;
+  // A live turn always has at least one seat. Before the first turn (or on a
+  // live no-owner turn, CR 800.4j) nothing is dimmed.
+  const turnInProgress = stateDisplay.turn !== "beforeGame" && stateDisplay.turnSeats.length > 0;
   // Combined support cluster: artifacts/enchantments then planeswalkers, in ONE
   // wrapping row (like the lands column) so it stays a single line until crowded.
   // Keeping it one row keeps the middle-row band ~one card tall so the flex-1
@@ -315,6 +399,30 @@ export function PlayerArea({
     () => [...(battlefieldView?.support ?? []), ...(battlefieldView?.planeswalkers ?? [])],
     [battlefieldView?.support, battlefieldView?.planeswalkers],
   );
+
+  // A split pane's lands and support cells never go narrower than one of their cards, so neither paints into the other, and they stay
+  // side by side: stacking them would take the creatures' height. A cell showing its summary button shares the width as when focused, and never gets less than that button
+  // takes (which a zoomed seat does not shrink), up to half the row: the other cell's cards would lie over it.
+  // A phone's pane has no width for both, so there they keep their content width and support wraps below the lands.
+  const stacksMiddleRow = splitOverview && isPhone;
+  const middleCellWidth = stacksMiddleRow
+    ? "min-w-fit basis-auto"
+    : splitOverview
+      ? "min-w-0 basis-0 has-[[data-battlefield-row]]:min-w-min has-[[data-battlefield-row]]:basis-auto has-[[data-zone-summary]]:min-w-[min(calc(7rem/var(--seat-zoom,1)),50%)]"
+      : "min-w-0 basis-0";
+
+  // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
+  const seatContentRef = useRef<HTMLDivElement>(null);
+  // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
+  // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
+  // permanent leaving and another arriving.
+  const seatIds = gameState?.battlefield.filter((id) => gameState.objects[id]?.controller === playerId)
+    .map((id) => {
+      const { card_types, attached_to } = gameState.objects[id];
+      return `${id}:${card_types.core_types.join("+")}:${attached_to ? `${attached_to.type}${attached_to.data}` : ""}`;
+    }).join(",") ?? "";
+  // The seat's element exists only once there is a game and the area is not the compact strip.
+  useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
 
   if (!gameState) return null;
 
@@ -435,7 +543,7 @@ export function PlayerArea({
     lands: {
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
-      className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 pl-2 ${landAlignClass}`,
+      className: `z-10 flex gap-2 pl-2 ${middleCellWidth} flex-1 ${landAlignClass}`,
       style: { ...landStyle, flexGrow: landSupportRatio },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
@@ -451,7 +559,7 @@ export function PlayerArea({
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
-            <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction}>
+            <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction} fitActual>
               {row}
             </OpponentPaintRow>
           ) : undefined}
@@ -462,7 +570,7 @@ export function PlayerArea({
     // (mirrors the lands column). A thin divider (`supportDividerIndex`) separates
     // the two sub-clusters without stacking them onto a second row.
     support: {
-      className: `z-10 flex min-w-0 basis-0 flex-1 gap-2 ${supportAlignClass}`,
+      className: `z-10 flex gap-2 ${middleCellWidth} flex-1 ${supportAlignClass}`,
       style: { ...supportStyle, flexGrow: 1 - landSupportRatio },
       debugLabel: "Support",
       flexZone: isOwnArea ? "support-col" : undefined,
@@ -479,7 +587,7 @@ export function PlayerArea({
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
-            <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction}>
+            <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction} fitActual>
               {row}
             </OpponentPaintRow>
           ) : undefined}
@@ -520,7 +628,7 @@ export function PlayerArea({
   const middleRowGap = "gap-2";
   // Focused opponents keep preference-sized cards in one bounded viewport for
   // every row above creatures. The HUD remains outside the scroller.
-  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${middleRowGap}`;
+  const middleRowClass = `flex min-h-0 min-w-0 items-stretch justify-between ${stacksMiddleRow ? "flex-wrap " : ""}${middleRowGap}`;
   // Drag-to-reorder is enabled only in the viewer's own area while editing; the
   // resulting order persists globally and applies to every area (incl. plain
   // render below). Framer's Reorder distinguishes a drag from a tap, so cards
@@ -555,6 +663,7 @@ export function PlayerArea({
       <div
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
         data-opponent-cards={isMirrored && !constrainOpponentRows ? "" : undefined}
@@ -568,6 +677,7 @@ export function PlayerArea({
               style={cell.style}
               data-debug-label={cell.debugLabel}
               data-flex-zone={cell.flexZone}
+              data-tap-through={mode === "full" ? "" : undefined}
             >
               {cell.content}
             </div>
@@ -598,6 +708,14 @@ export function PlayerArea({
       className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "bottom-[130%] translate-y-full" : "top-[165%] -translate-y-full"}`}
       data-debug-label="HUD"
       {...(mode === "full" ? { "data-player-hud-anchor": "" } : {})}
+      // The local plate is centred on the hand, which reserves the corner
+      // column on its right and the pile cluster on its left, so the plate
+      // moves by half the difference. On a narrow board (the docked game log)
+      // it stops short of half, so the phase row stays inside the left edge.
+      // Opponent HUDs keep the board centre.
+      style={mode === "full"
+        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))))" }
+        : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
           centering transform is never clobbered. */}
@@ -620,13 +738,34 @@ export function PlayerArea({
 
   return (
     <div
-      className={`relative flex min-h-0 min-w-0 flex-1 overflow-visible ${
-        isEliminated ? "opacity-40 grayscale" : isPhasedOut ? "opacity-70" : ""
+      className={`relative flex min-h-0 min-w-0 flex-1 overflow-visible transition-[box-shadow,opacity] duration-300 motion-reduce:transition-none ${
+        isEliminated
+          ? "opacity-40 grayscale"
+          : isPhasedOut
+            ? "opacity-70"
+            : turnInProgress && !turnActive
+              ? "opacity-[0.82]"
+              : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      // The viewer's board box reaches over the top of the hand: its empty
+      // layout boxes let taps through to the cards.
+      data-tap-through={mode === "full" ? "" : undefined}
+      data-turn-active={turnActive ? "true" : undefined}
       data-phased-out={isPhasedOut ? "true" : undefined}
+      // Turn mark: a soft glow in the seat's own colour, with no hard line, as an
+      // inset shadow. Shadow-only, so the frame never eats a card click. In split
+      // view the enclosing `OpponentSeatPane` draws the frame around the whole
+      // seat (header included). The viewer's own area carries none: the hand
+      // reaches up over its bottom edge, and the plate and table wash say whose
+      // turn it is.
+      style={turnActive && !splitOverview && mode !== "full"
+        ? { boxShadow: `inset 0 0 34px 6px ${seatColor}40`, borderRadius: "10px" }
+        : undefined}
     >
       <div
+        ref={seatContentRef}
+        data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (
@@ -640,7 +779,7 @@ export function PlayerArea({
                 <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
+                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
                     </OpponentPaintRow>
                   )}
                   {middleRow}
@@ -664,14 +803,14 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2" data-debug-label="Creatures">
+            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
                 side="left"
               />
             </div>
-            <div className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>

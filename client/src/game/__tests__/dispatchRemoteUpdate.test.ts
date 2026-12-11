@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { EngineSnapshot, GameLogEntry, GameState, LegalActionsResult } from "../../adapter/types";
+import type { EngineSnapshot, GameEvent, GameLogEntry, GameState, LegalActionsResult } from "../../adapter/types";
 import { nextSnapshotSeq } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
+import { useUiStore } from "../../stores/uiStore";
 import { logPresentation } from "../../viewmodel/logFormatting";
 import { processRemoteUpdate } from "../dispatch";
 
@@ -142,5 +143,31 @@ describe("processRemoteUpdate", () => {
     // from `GameProvider`. A `reset()`-based version of this test passes
     // vacuously — `reset()` neither bumps the generation nor leaves the store
     // untouched — so it is deliberately absent rather than green.
+  });
+});
+
+describe("processRemoteUpdate presents a batch's rolls and scry", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useUiStore.getState().resetDiceRoll();
+  });
+
+  it("flashes the batch's dice and its completed scry once each", async () => {
+    useGameStore.getState().reset();
+    const flashDiceRoll = vi.spyOn(useUiStore.getState(), "flashDiceRoll");
+    const flashScryOutcome = vi.spyOn(useUiStore.getState(), "flashScryOutcome");
+    const events: GameEvent[] = [
+      { type: "DieRollIgnored", data: { player_id: 1, sides: 20, result: 4 } },
+      { type: "DieRolled", data: { player_id: 1, sides: 20, result: 15 } },
+      { type: "PlayerPerformedAction", data: { player_id: 1, action: "Scry", scry_top_count: 1, scry_bottom_count: 1 } },
+    ];
+
+    await processRemoteUpdate(prioritySnapshot(), events, []);
+
+    expect(flashDiceRoll).toHaveBeenCalledExactlyOnceWith({
+      kind: "die", sides: 20, context: "ability",
+      rolls: [{ playerId: 1, value: 4, sides: 20, ignored: true }, { playerId: 1, value: 15, sides: 20 }],
+    });
+    expect(flashScryOutcome).toHaveBeenCalledExactlyOnceWith({ playerId: 1, topCount: 1, bottomCount: 1 });
   });
 });

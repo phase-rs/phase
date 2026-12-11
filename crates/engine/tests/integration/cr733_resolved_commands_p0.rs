@@ -32,9 +32,10 @@ fn authority_matrix() -> Value {
             "reason": "Bound by GameState::new and cleared only by historical replay reconstruction; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     // The compressed P0 snapshot also predates the AutoPass interruption latch.
-    // A stack push journals the actors it latches (`interrupted_actors`) and replay
-    // only extends the set; the other writers are a player's own action, a mode
-    // change and elimination, none of which is a rules-resolution effect.
+    // A record written under the previous reading journals the actors it latched
+    // (`interrupted_actors`; new pushes journal none) and replay only extends the
+    // set; the other writers are a player's own action, a mode change and
+    // elimination, none of which is a rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -60,6 +61,57 @@ fn authority_matrix() -> Value {
             "field": "priority_windows_opened",
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "settled_discards_this_way",
+            "classification": "proposed_authority",
+            "reason": "Later clauses read the settled discard receipt across continuations. Settlement, chain reset, and replacement dispatch and retirement all write authoritative resolution state.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/ledger.rs",
+            "final_authority": "crate::game::ledger::apply_resolved_ledger_edit",
+            "command_family": "Ledgers and once-per-* facts",
+            "command_scopes": [{
+                "family": "Ledgers and once-per-* facts",
+                "scope": "exact settled discard receipt for the current instruction, scoped to the owning resolution chain."
+            }],
+            "composition_policy": "Apply settlement and reset in resolution order, preserving the distinction between an empty receipt and an unset one. A paused post-replacement drain owns the receipt to restore when the child retires.",
+            "census_site_count": 11,
+            "reachable_site_count": 9,
+            "reroute_site_ids": [
+                "crates/engine/src/game/effects/mod.rs:25633:settle_discard_result:assign",
+                "crates/engine/src/game/effects/mod.rs:29459:reset_top_level_resolution_state:assign",
+                "crates/engine/src/game/effects/scoped_discard.rs:203:deliver_scoped_discards:assign",
+                "crates/engine/src/game/engine_replacement.rs:8555:resolve_post_replacement_chain:mut_method:take",
+                "crates/engine/src/game/engine_replacement.rs:8557:resolve_post_replacement_chain:assign",
+                "crates/engine/src/game/engine_replacement.rs:8724:dispatch_pending_post_replacement_effect:mut_method:take",
+                "crates/engine/src/game/engine_replacement.rs:8810:dispatch_pending_post_replacement_effect:assign",
+                "crates/engine/src/types/game_state.rs:43046:finish_active_paused_post_replacement_dispatch:assign"
+            ],
+            "excluded_clone_site_ids": [
+                "crates/engine/src/game/visibility.rs:1770:filter_state_for_scope:assign"
+            ],
+            "excluded_non_gamestate_site_ids": [
+                "crates/engine/src/types/game_state.rs:49942:_loop_incarnation_carriers_are_classified:destructure",
+                "crates/engine/src/types/game_state.rs:51621:_gamestate_partition_is_total:destructure"
+            ]
+        }));
+    // The compressed P0 snapshot also predates the reaction-aware Pass turn
+    // record. Its writers are the direct auto-pass install (a player's own
+    // action) and the scrubs that end the request with it (cancel, finish, turn
+    // start, elimination, a deliberate action, a probe clear); the step and stop
+    // edits clear a consumed-stop marker. A player's pass, a new step and a
+    // land play maintain the kept window and the passed triggers. None is a
+    // rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "pass_turn_shortcuts",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written by a player's own SetAutoPass install or CancelAutoPass (which keeps the record for a held window, surviving deliberate actions) and otherwise cleared with the request it rides on (cancel, finish, turn start, elimination, a deliberate action, probe clear) or by a step or stop-list change, and the action boundary marks the held entry when the seat starts a mana ability, which the seat's pass clears; a pass records the opposing trigger it passed, which a deliberate action from a priority window, a pass over a spell or ability, a land play or a new step forgets, and a cancel at a held window keeps the record for that window; no writer inside ability-cost, mana-ability or replacement resolution."
         }));
     matrix
 }

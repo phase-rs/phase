@@ -1027,7 +1027,7 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     assert_eq!(pt(&runner, forest), (Some(1), Some(1)));
 
     // Cast Flickerwisp targeting Life and Limb
-    let mut commit = runner.cast(flickerwisp).target_object(life_and_limb).commit();
+    let commit = runner.cast(flickerwisp).target_object(life_and_limb).commit();
     // Resolve Flickerwisp spell: it enters battlefield, ETB trigger goes on stack
     commit.resolve();
     // Drive until the ETB trigger is on the stack at a priority window
@@ -1066,7 +1066,7 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         .iter()
         .filter(|s| {
             // Filter to creature types (simplified check)
-            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk" | "Advisor" | "Noble" | "Peasant" | "Citizen" | "Rogue" | "Assassin" | "Pirate" | "Mercenary" | "Soldier" | "Warrior" | "Knight" | "Samurai" | "Barbarian" | "Berserker" | "Archer" | "Scout" | "Wizard" | "Warlock" | "Shaman" | "Druid" | "Cleric" | "Monk")
+            db().creature_type_vocabulary().contains(&s.to_string())
         })
         .cloned()
         .collect();
@@ -1113,7 +1113,7 @@ fn volatile_claws_does_not_affect_later_entrants() {
         .subtypes
         .iter()
         .filter(|s| {
-            matches!(s.as_str(), "Saproling" | "Merfolk" | "Goblin" | "Elf" | "Human" | "Zombie" | "Spirit" | "Wizard" | "Soldier" | "Knight" | "Rogue" | "Cleric" | "Shaman" | "Warrior" | "Berserker" | "Assassin" | "Advisor" | "Archer" | "Barbarian" | "Citizen" | "Druid" | "Monk" | "Ninja" | "Pirate" | "Samurai" | "Scout" | "Warlock" | "Werewolf" | "Vampire" | "Dragon" | "Angel" | "Demon" | "Hydra" | "Sphinx" | "Beast" | "Horror" | "Construct" | "Plant" | "Fungus" | "Insect" | "Spider" | "Snake" | "Lizard" | "Dinosaur" | "Cat" | "Dog" | "Wolf" | "Bear" | "Boar" | "Ox" | "Elephant" | "Rhino" | "Hippo" | "Whale" | "Fish" | "Crab" | "Jellyfish" | "Leviathan" | "Octopus" | "Serpent" | "Kraken" | "Eldrazi" | "Mutant" | "Ooze" | "Sliver" | "Thopter" | "Myr" | "Golem" | "Scarecrow" | "Squirrel" | "Rat" | "Mouse" | "Bat" | "Bird" | "Eagle" | "Hawk" | "Owl" | "Raven" | "Phoenix" | "Djinn" | "Efreet" | "Elemental" | "Weird" | "Avatar" | "God" | "Demigod" | "Champion" | "Hero" | "Villain" | "Minion" | "Peasant" | "Noble" | "King" | "Queen" | "Prince" | "Princess")
+            db().creature_type_vocabulary().contains(&s.to_string())
         })
         .count();
     assert_eq!(creature_subtype_count, 1, "Grizzly Bears should only have Bear subtype, got: {:?}", bears_obj.card_types.subtypes);

@@ -5988,6 +5988,7 @@ fn floating_replacement_can_name_object(
         mode,
         valid_card,
         triggering_spell,
+        purpose: _,
         condition,
         damage_modification,
         damage_source_filter,
@@ -11039,6 +11040,8 @@ mod tests {
             PinCarrier::PaidRecord => {
                 ability.cost_paid_objects =
                     vec![CostPaidObjectRecord::Captured(CostPaidObjectSnapshot {
+                        resolution_read_zone: None,
+                        cost_origin: Default::default(),
                         object_id: recipient,
                         lki: state.objects[&recipient].snapshot_public_characteristics(),
                         incarnation: pin,
@@ -15128,7 +15131,8 @@ mod tests {
     }
 
     /// CR 119.1 + CR 732.2a: two drain-cycle points whose stacks hold the same life-gain
-    /// trigger, differing only in the life TOTAL that trigger's firing event reports
+    /// trigger, differing only in the life TOTAL (and its projection) that trigger's firing
+    /// event reports
     /// (CR 603.7c), must compare modulo-EQUAL. The reported total is the projected
     /// resource itself, so leaving it in compared content makes every drain cycle look
     /// distinct and the loop is never certified. The control pair — a different life-change
@@ -15150,7 +15154,16 @@ mod tests {
                 *trigger_event = Some(GameEvent::LifeChanged {
                     player_id: PlayerId(1),
                     amount,
-                    new_total: crate::types::events::LifeTotalReading(Some(reported_total)),
+                    new_total: crate::types::events::LifeTotalReading(Some(
+                        crate::types::events::ReportedLife {
+                            total: reported_total,
+                            projection: crate::types::events::LifeProjection::of(
+                                reported_total,
+                                200,
+                            ),
+                        },
+                    )),
+                    damage_source: Default::default(),
                 });
             }
             state.stack.push_back(entry);
@@ -18987,6 +19000,60 @@ mod tests {
         let projected = project_out_resources(&state);
 
         assert!(projected.instruction_boundary_marks.is_empty());
+    }
+
+    /// CR 104.4b + CR 603.3b: the projection renames stack ids to positions, so
+    /// a Pass turn record's eligibility must already be captured from the raw
+    /// ids. Two cutoffs leaving the same stacked Warden triggers eligible compare
+    /// equal modulo resources; moving the cutoff across one of them does not,
+    /// and the projected stacks are identical, so only the eligibility differs.
+    #[test]
+    fn projected_pass_turn_cutoffs_compare_by_eligible_entries() {
+        use crate::types::game_state::pass_turn_recurrence_loop_tests::{
+            passed, two_warden_triggers, with_spent_record,
+        };
+        let (base, bottom, top) = two_warden_triggers();
+        let both = with_spent_record(&base, bottom.0);
+        let both_again = with_spent_record(&base, bottom.0 - 1);
+        let top_only = with_spent_record(&base, top.0);
+        assert_ne!(both, both_again, "REACH: the raw cutoffs differ");
+
+        assert!(loop_states_equal_modulo_resources(&both, &both_again));
+
+        let (projected_both, projected_top_only) = (
+            project_out_resources(&both),
+            project_out_resources(&top_only),
+        );
+        assert_eq!(
+            projected_both.stack, projected_top_only.stack,
+            "REACH: the renamed stacks are identical"
+        );
+        assert_eq!(passed(&projected_both).loop_eligible_entries, Some(2));
+        assert_eq!(passed(&projected_top_only).loop_eligible_entries, Some(1));
+        assert!(!loop_states_equal_modulo_resources(&both, &top_only));
+    }
+
+    /// The projection reads a raw record and an already-normalized one alike.
+    #[test]
+    fn project_out_resources_accepts_a_normalized_pass_turn_record() {
+        use crate::types::game_state::pass_turn_recurrence_loop_tests::{
+            passed, two_warden_triggers, with_spent_record,
+        };
+        let (base, _bottom, top) = two_warden_triggers();
+        let raw = with_spent_record(&base, top.0);
+        let normalized = raw.normalize_for_loop_sample();
+        assert_eq!(passed(&raw).loop_eligible_entries, None, "REACH: raw input");
+        assert_eq!(passed(&normalized).loop_eligible_entries, Some(1));
+
+        let (from_raw, from_normalized) = (
+            project_out_resources(&raw),
+            project_out_resources(&normalized),
+        );
+        assert_eq!(passed(&from_raw), passed(&from_normalized));
+        assert!(crate::types::game_state::projected_states_equal(
+            &from_raw,
+            &from_normalized
+        ));
     }
 
     /// The cover admits growth beside a non-grown permanent with a spell-kind class-reading pump;
@@ -23369,6 +23436,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 1,
             applied: Default::default(),
+            damage_source: Default::default(),
         }];
         assert!(
             crate::game::replacement::proposed_event_prompt_cause(
@@ -29133,10 +29201,14 @@ mod tests {
         filter: crate::types::ability::TargetFilter,
     ) -> crate::types::game_state::DelayedTrigger {
         use crate::types::ability::{
-            DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+            DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+            TargetFilter,
         };
         crate::types::game_state::DelayedTrigger::new(
-            DelayedTriggerCondition::WhenDies { filter },
+            DelayedTriggerCondition::WhenDies {
+                filter,
+                lifetime: DelayedTriggerLifetime::Persistent,
+            },
             Box::new(ResolvedAbility::new(
                 Effect::GainLife {
                     amount: QuantityExpr::Fixed { value: 1 },

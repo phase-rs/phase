@@ -338,6 +338,11 @@ pub struct PriorZoneChoicePartition {
     /// partitioned pile came from (`CostPaidObjects` for Coin of Fate's
     /// cost-exiled pair, `Legacy` for Wake to Slaughter's, …).
     pub candidate_source: ZoneChoiceCandidateSource,
+    /// The zone the partitioned pile sits in. A bare "the other" binds to the
+    /// unchosen half only for the (zone, source) pairs a consumer names
+    /// explicitly: exile + `CostPaidObjects` (Coin of Fate) and
+    /// battlefield + `ParentTargets` (Cannibalize).
+    pub zone: Zone,
 }
 
 /// Parser-only provenance: the enclosing trigger body is resolving a PROVEN
@@ -742,6 +747,8 @@ pub struct ParseContext {
     /// dominate; only a context hand-off that also carries `in_trigger` (the
     /// effect-chain chunk context) copies the raw field.
     pub spell_anaphor_binding: SpellAnaphorBinding,
+    /// Quality of the spell face's optional choose-or-reveal cost.
+    pub printed_optional_behold_filter: Option<TargetFilter>,
     /// Contextual source for the exact bare aggregate surface "those cards".
     /// Set per effect-chain chunk from the nearest typed producer, or from a
     /// proven trigger subject batch when no compatible chain producer wins.

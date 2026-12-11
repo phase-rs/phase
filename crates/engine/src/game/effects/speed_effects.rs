@@ -535,7 +535,8 @@ pub fn resolve_change_speed(
 mod tests {
     use super::*;
     use crate::types::ability::{
-        Comparator, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, RoundingMode, TargetRef,
+        Comparator, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef, RoundingMode,
+        TargetRef, TurnWindow,
     };
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
@@ -647,6 +648,56 @@ mod tests {
             value: Box::new(QuantityExpr::Fixed { value: 12 }),
         };
         assert!(players_for_filter(&state, &filter_high, &ability).is_empty());
+    }
+
+    /// CR 102.3: `players_for_filter` with the composed "each other player
+    /// who lost 3 or more life" chooser (`AllExcept` over `AnyOf[Controller,
+    /// PlayerAttribute(LifeLost LT 3)]`) names every non-eliminated player
+    /// except the controller whose per-candidate life-lost this turn meets
+    /// the threshold — teammates included, controller excluded. In a 2HG
+    /// game with controller P0, P0 and teammate P1 both lost 3 life; P2 lost
+    /// none. The result is {P1}: P0 (controller) is absent even though P0 met
+    /// the threshold, and P1 (teammate) is present.
+    #[test]
+    fn player_attribute_life_lost_all_except_anyof_excludes_controller_includes_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
+        state.players[0].life_lost_this_turn = 3; // controller — must be excluded
+        state.players[1].life_lost_this_turn = 3; // teammate — must be included
+        state.players[2].life_lost_this_turn = 0; // opponent, below threshold
+
+        let filter = PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::AnyOf {
+                filters: vec![
+                    PlayerFilter::Controller,
+                    PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::All,
+                        attr: Box::new(QuantityRef::LifeLost {
+                            player: PlayerScope::ScopedPlayer,
+                            window: TurnWindow::ThisTurn,
+                        }),
+                        comparator: Comparator::LT,
+                        value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                    },
+                ],
+            }),
+            relation: PlayerRelation::All,
+        };
+        let ability = ResolvedAbility::new(
+            Effect::StartYourEngines {
+                player_scope: PlayerFilter::Controller,
+            },
+            Vec::<TargetRef>::new(),
+            ObjectId(0),
+            PlayerId(0),
+        );
+
+        let mut selected = players_for_filter(&state, &filter, &ability);
+        selected.sort_by_key(|p| p.0);
+        assert_eq!(
+            selected,
+            vec![PlayerId(1)],
+            "teammate P1 included, controller P0 excluded despite meeting the threshold"
+        );
     }
 
     /// CR 608.2c + CR 109.4 + CR 608.2h: `players_for_filter` with
