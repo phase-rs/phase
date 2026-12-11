@@ -787,11 +787,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- Token creation replacement: "if one or more tokens would be created..." ---
-    if nom_primitives::scan_contains(&lower, "tokens would be created")
-        || nom_primitives::scan_contains(&lower, "token would be created")
-        || nom_primitives::scan_contains(&lower, "would create one or more tokens")
-        || nom_primitives::scan_contains(&lower, "would create a token")
-    {
+    if names_token_creation_event(&lower) {
         // CR 614.1a + CR 614.4: Moonlit Meditation's "the first time … each turn"
         // copy-of-host substitution must be tried first — its specific antecedent
         // tag cannot steal Jinnie ("if you would create…") or Doubling Season
@@ -14211,6 +14207,40 @@ fn parse_first_time_token_copy_of_host_replacement(
     )
 }
 
+/// CR 614.1a + CR 111.1: does this clause name a token-creation event as the event
+/// it replaces ("if one or more tokens would be created", "if an effect would
+/// create one or more tokens")? The single gate for both token-replacement routes:
+/// a printed static (`parse_replacement_line`) and a resolution-installed
+/// replacement (`oracle_effect::parse_token_creation_replacement_effect`, Kaya,
+/// Geist Hunter −2). The shape builder `parse_token_replacement` scans for
+/// multiplier/halving phrases anywhere, so it must never run on a clause this
+/// rejects.
+pub(crate) fn names_token_creation_event(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |i| {
+        alt((
+            value(
+                (),
+                (
+                    alt((
+                        tag::<_, _, OracleError<'_>>("tokens"),
+                        tag::<_, _, OracleError<'_>>("token"),
+                    )),
+                    tag(" would be created"),
+                ),
+            ),
+            value(
+                (),
+                (
+                    tag::<_, _, OracleError<'_>>("would create "),
+                    alt((tag("one or more tokens"), tag("a token"))),
+                ),
+            ),
+        ))
+        .parse(i)
+    })
+    .is_some()
+}
+
 /// CR 614.1a: Parse token creation replacement effects.
 /// Handles the multiplicative family "twice that many tokens" (×2 — Primal Vigor,
 /// Doubling Season, Parallel Lives) and "<N> times that many" (×N — Ojer Taq,
@@ -25401,30 +25431,36 @@ mod tests {
         const QT: &str = "\"If one or more tokens would be created under your control, twice that many of those tokens are created instead.\"";
         const DOUBLER: &str = "If one or more counters would be put on this creature, twice that many of those counters are put on it instead.";
         let lines = [
-            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on target creature and with {Q2}"),
-            format!("This creature enters with a +1/+1 counter on it and a number of charge counters on it equal to the number of creatures you control and with {Q2}"),
-            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on it and with {Q2}"),
+            format!("This creature enters with a +1/+1 counter on it and a lifelink counter on target creature and with {QT}"),
+            format!("This creature enters with a +1/+1 counter on it and a number of charge counters on it equal to the number of creatures you control and with {QT}"),
             format!("This creature enters with a +1/+1 counter on it and a lifelink counter on it and with {QT}"),
             format!("{DOUBLER} This creature enters with a +1/+1 counter on it and a lifelink counter on it."),
             format!("{DOUBLER} This creature enters with a +1/+1 counter on it and a lifelink counter on target creature."),
-            format!("This creature enters with a +1/+1 counter and a lifelink counter on him and with {Q2}"),
-            format!("This creature enters with two +1/+1 counters and a lifelink counter on it and a trample counter on it and with {Q2}"),
-            format!("This creature enters with half X +1/+1 counters and a lifelink counter on it, rounded up, and with {Q2}"),
+            format!("This creature enters with a +1/+1 counter and a lifelink counter on him and with {QT}"),
+            format!("This creature enters with two +1/+1 counters and a lifelink counter on it and a trample counter on it and with {QT}"),
+            format!("This creature enters with half X +1/+1 counters and a lifelink counter on it, rounded up, and with {QT}"),
         ];
+        let mut unexpected = Vec::new();
         for line in &lines {
-            assert_eq!(
-                enters_with_fails_closed(line, "Test Creature"),
-                Some(EntersWithGap::Clause),
-                "{line:?}"
-            );
-            assert!(
-                parse_replacement_line(line, "Test Creature").is_none(),
-                "{line:?}: the general replacement boundary preserves the Clause decline"
-            );
+            let gap = enters_with_fails_closed(line, "Test Creature");
+            let claimed = parse_replacement_line(line, "Test Creature").is_some();
+            if gap != Some(EntersWithGap::Clause) || claimed {
+                unexpected.push((line, gap, claimed));
+            }
         }
+        assert!(
+            unexpected.is_empty(),
+            "unread placements must fail closed and the general replacement boundary \
+             must preserve the Clause decline (line, gap, claimed): {unexpected:#?}"
+        );
         // Reach guards: the rider's and sentence's own replacement parsers fire
-        // on those fragments alone, and a fully read clause with the same rider
-        // keeps its enters-with reading.
+        // on those fragments alone, and a fully read clause with the same
+        // token-creation rider keeps its enters-with reading, so each
+        // quoted-rider decline above is the unread placement's. The two
+        // sibling-sentence lines decline here as multi-sentence lines
+        // (`multi_sentence_enters_with_decline`) whatever their placement;
+        // `issue_9662_enters_with_second_placement.rs` pins their placement
+        // declines through the whole parse.
         for fragment in [
             DOUBLER,
             "If one or more tokens would be created under your control, twice that many of those tokens are created instead.",
@@ -25433,11 +25469,25 @@ mod tests {
             assert_eq!(enters_with_fails_closed(fragment, "Test Creature"), None);
         }
         let read = parse_replacement_line(
-            &format!("This creature enters with a +1/+1 counter on it and with {Q2}"),
+            &format!("This creature enters with a +1/+1 counter on it and with {QT}"),
             "Test Creature",
         )
         .expect("reach guard: a single placement with a rider parses");
         assert_eq!(read.event, ReplacementEvent::Moved);
+        // The rider's own decline, not a placement decline: a counter-doubling
+        // rider names no token-creation event (CR 614.1a + CR 111.1), so the
+        // token-replacement builder refuses it, the quoted rider is unreadable,
+        // and a fully read placement carrying it fails closed on the rider
+        // alone. That is why the unread-placement lines above carry the
+        // token-creation rider. SYNTHETIC: no printed card has an enters-with
+        // clause with a quoted counter-doubling rider.
+        assert_eq!(
+            enters_with_fails_closed(
+                &format!("This creature enters with a +1/+1 counter on it and with {Q2}"),
+                "Test Creature"
+            ),
+            Some(EntersWithGap::Clause)
+        );
         // A where-X definition the enters-with reader cannot read is not an
         // unread placement and keeps base's dispatch.
         assert_eq!(

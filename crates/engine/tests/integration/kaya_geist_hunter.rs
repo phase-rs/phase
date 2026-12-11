@@ -17,14 +17,17 @@
 
 use std::sync::Arc;
 
+use engine::database::CardDatabase;
 use engine::game::ability_utils::build_resolved_from_def;
+use engine::game::coverage::card_face_gaps;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::planeswalker;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, ControllerRef, Effect, QuantityModification, TargetFilter,
+    AbilityCost, AbilityKind, ControllerRef, Effect, QuantityModification, RestrictionExpiry,
+    TargetFilter,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -255,5 +258,38 @@ fn kaya_minus2_parses_to_floating_token_replacement() {
     assert!(
         !matches!(&*def.effect, Effect::Unimplemented { .. }),
         "Kaya [−2] must not fall through to Effect::Unimplemented"
+    );
+}
+
+/// CR 611.2a + CR 514.2: the [−2]'s "until end of turn" window rides on the installed
+/// replacement's `expiry`, so the exported face reports no coverage gap. This reads the
+/// fixture's stored `parse_warnings`; the swallow-check unit test
+/// `duration_until_eot_accepts_replacement_expiry_window` is the code-level witness.
+#[test]
+fn kaya_face_reports_no_coverage_gap() {
+    let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+    let face = fixture.get_face_by_name("kaya, geist hunter").unwrap();
+
+    // Reach guard: the fixture face carries the real export shape — the window on the
+    // replacement's `expiry`, none on the ability's `duration`.
+    let minus_two = face
+        .abilities
+        .iter()
+        .find(|def| def.cost == Some(AbilityCost::Loyalty { amount: -2 }))
+        .expect("fixture face must carry the [−2] loyalty ability");
+    assert!(
+        matches!(
+            &*minus_two.effect,
+            Effect::AddTargetReplacement { replacement, .. }
+                if replacement.expiry == Some(RestrictionExpiry::EndOfTurn)
+        ),
+        "{minus_two:#?}"
+    );
+    assert_eq!(minus_two.duration, None, "{minus_two:#?}");
+
+    assert!(
+        card_face_gaps(face).is_empty(),
+        "{:?}",
+        card_face_gaps(face)
     );
 }

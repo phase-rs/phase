@@ -5542,7 +5542,8 @@ pub(crate) fn try_parse_leave_battlefield_exile_replacement(lower: &str) -> Opti
 /// The token-doubling shape (`token_owner_scope`, `quantity_modification`,
 /// `event: CreateToken`) is built by the shared `parse_token_replacement`
 /// building block, so any future ×N / halving / plus-spec until-EOT installer
-/// reuses this path.
+/// reuses this path. It gates on `names_token_creation_event`, the same predicate
+/// the static route uses.
 fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
     // Strip the optional leading "until end of turn[, ]" duration prefix via nom;
     // the EOT lifetime is carried explicitly on the def below, so the remainder
@@ -5554,6 +5555,13 @@ fn parse_token_creation_replacement_effect(lower: &str) -> Option<Effect> {
     let (rest, _) = opt(alt((tag::<_, _, OracleError<'_>>(", "), tag(" "))))
         .parse(rest)
         .ok()?;
+
+    // CR 614.1a + CR 111.1: only a clause whose replaced event IS token creation may
+    // install a token replacement. This fn is dispatched on every effect clause, and the
+    // shape builder below scans for "twice/half/N times that many" anywhere — without this
+    // gate, "mill twice that many cards" or a granted combat-damage clause ("… draw half
+    // that many cards") lowered to a CreateToken replacement.
+    crate::parser::oracle_replacement::names_token_creation_event(rest).then_some(())?;
 
     let mut def = crate::parser::oracle_replacement::parse_token_replacement(rest, rest)?;
     // CR 514.2: The installed replacement lasts "until end of turn"; stamp the
