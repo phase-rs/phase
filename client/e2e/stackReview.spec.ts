@@ -1116,11 +1116,12 @@ async function castOptPair(page: Page, options: CastOptions = {}) {
   return page.locator("[data-stack-entry]").first();
 }
 
-/** Puts every paint-contained board back at its scroll origin. The board hides its overflow, so
- *  no player can scroll it, but Playwright scrolls such a box to bring a control into view before
- *  it clicks (the hand card's double click moved the board 192px sideways or 84px down on a
- *  1920x1080 page), and the stack panel then sits that far off from where its layout puts it:
- *  hit tests and gaps measured against it fail only in the runs where the click scrolled. */
+/** Puts every paint-contained board back at its scroll origin so geometry checks start from it.
+ *  The board hides its overflow, so a wheel or touch drag cannot scroll it, but focus can, and
+ *  Playwright scrolls such a box to bring a control into view before it clicks (the hand card's
+ *  double click moved the board 192px sideways or 84px down on a 1920x1080 page), and the stack
+ *  panel then sits that far off from where its layout puts it: hit tests and gaps measured
+ *  against it fail only in the runs where the click scrolled. */
 async function resetBoardScroll(page: Page) {
   await page.evaluate(() => {
     document.querySelectorAll<HTMLElement>(".contain-paint").forEach((board) => board.scrollTo(0, 0));
