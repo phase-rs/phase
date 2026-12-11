@@ -529,6 +529,23 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
   });
 
+  it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    // The panel draws the primary left of (or below) the secondary lane with flex direction,
+    // so the DOM order is what keyboard and screen-reader users get: primary first, as on main.
+    const names = () => screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+    expect(names()).toEqual(["Attack with None", "Attack with All"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }), { detail: 1 });
+    expect(names()).toEqual([expect.stringMatching(/^Confirm Attackers/), "Clear Attackers"]);
+  });
+
   it("opens the attack target picker outside the rail so it can cover the screen", () => {
     const targets = [{ type: "Player", data: 1 }, { type: "Player", data: 2 }] as const;
     const wf: WaitingFor = {

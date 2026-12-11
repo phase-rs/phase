@@ -496,25 +496,6 @@ export function ActionButton() {
       <div className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel>
         {mode === "combat-attackers" && (
           <>
-            <div className="corner-action-secondary">
-              {selectedAttackers.length > 0 ? (
-                <button
-                  disabled={actionBlocked}
-                  onClick={handleClearAttackers}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
-                >
-                  {t("actionButton.clearAttackers")}
-                </button>
-              ) : (
-                <button
-                  disabled={actionBlocked}
-                  onClick={() => selectAllAttackers(validAttackerIds)}
-                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
-                >
-                  {t("actionButton.attackWithAll")}
-                </button>
-              )}
-            </div>
             {selectedAttackers.length > 0 ? (
               <button
                 disabled={actionBlocked}
@@ -534,6 +515,25 @@ export function ActionButton() {
                   : t("actionButton.attackWithNone")}
               </button>
             )}
+            <div className="corner-action-secondary">
+              {selectedAttackers.length > 0 ? (
+                <button
+                  disabled={actionBlocked}
+                  onClick={handleClearAttackers}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {t("actionButton.clearAttackers")}
+                </button>
+              ) : (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => selectAllAttackers(validAttackerIds)}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {t("actionButton.attackWithAll")}
+                </button>
+              )}
+            </div>
           </>
         )}
 
@@ -541,6 +541,13 @@ export function ActionButton() {
           <>
             {blockerPairs.length > 0 ? (
               <>
+                <button
+                  disabled={actionBlocked}
+                  onClick={handleConfirmBlockers}
+                  className={cornerButtonClass("resolve", "primary", actionBlocked)}
+                >
+                  {t("actionButton.confirmBlockers", { count: blockerPairs.length })}
+                </button>
                 <div className="corner-action-secondary">
                   <button
                     disabled={actionBlocked}
@@ -550,13 +557,6 @@ export function ActionButton() {
                     {t("actionButton.resetBlocks")}
                   </button>
                 </div>
-                <button
-                  disabled={actionBlocked}
-                  onClick={handleConfirmBlockers}
-                  className={cornerButtonClass("resolve", "primary", actionBlocked)}
-                >
-                  {t("actionButton.confirmBlockers", { count: blockerPairs.length })}
-                </button>
               </>
             ) : (
               <button
@@ -579,13 +579,6 @@ export function ActionButton() {
 
         {showPriorityPanel && (
           <>
-            {separateOfferRows && <div className="corner-action-offers">{engineOffers}</div>}
-            <div className="corner-action-secondary">
-              {turnControl}
-              {resolveAllButton}
-              {autoPassControl}
-              {!separateOfferRows && engineOffers}
-            </div>
             <button
               disabled={primaryBlocked}
               onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
@@ -607,6 +600,13 @@ export function ActionButton() {
                 </>
               )}
             </button>
+            <div className="corner-action-secondary">
+              {turnControl}
+              {resolveAllButton}
+              {autoPassControl}
+              {!separateOfferRows && engineOffers}
+            </div>
+            {separateOfferRows && <div className="corner-action-offers">{engineOffers}</div>}
           </>
         )}
 

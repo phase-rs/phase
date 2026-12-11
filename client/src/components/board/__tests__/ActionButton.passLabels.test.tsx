@@ -177,7 +177,7 @@ describe("the empty-stack pass buttons say what the pass does", () => {
 
     // Only TurnStatusLine narrates who the table is waiting on.
     const buttons = screen.getAllByRole("button");
-    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Pass turn", "Waiting"]);
+    expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Waiting", "Pass turn"]);
     expect(screen.queryByRole("button", { name: /^Begin Combat$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     for (const button of buttons) {

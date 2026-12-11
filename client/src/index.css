@@ -35,7 +35,8 @@
   --corner-target-width: 0px;
 
   display: flex;
-  flex-direction: row-reverse;
+  /* The primary button is first in the DOM, so Tab reaches it first as on main. */
+  flex-direction: row;
   gap: var(--corner-gap);
   align-self: flex-end;
   width: 270px;
@@ -150,7 +151,7 @@
 /* Leave the normal controls on the last flex line; engine offers grow above it. */
 .corner-action-panel:has(> .corner-action-offers) {
   height: auto;
-  flex-wrap: wrap;
+  flex-wrap: wrap-reverse;
 }
 
 .corner-action-offers {
@@ -256,8 +257,8 @@
     /* The single full-width secondary is 4px shorter than the pair.
        The pair uses that space at the top, keeping the primary docked. */
     height: calc(14px + var(--corner-primary-height) + var(--corner-full-single) + var(--corner-gap));
-    flex-direction: column;
-    justify-content: flex-end;
+    flex-direction: column-reverse;
+    justify-content: flex-start;
     padding: 2px 6px 6px;
 
     @media (pointer: coarse) {
