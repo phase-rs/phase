@@ -21,17 +21,17 @@
 
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::has_cant_be_blocked_static;
+use engine::game::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::game::rehydrate_game_from_card_db;
 use engine::types::ability::TargetRef;
-use engine::types::{Keyword, ProtectionTarget};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, GameState, ManaChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+use engine::types::{Keyword, ProtectionTarget};
 
 use crate::support::shared_card_db;
 
@@ -111,7 +111,10 @@ fn resolve_all(runner: &mut GameRunner) {
             .act(GameAction::PassPriority)
             .expect("priority passes");
     }
-    panic!("the stack did not settle; got {:?}", runner.state().waiting_for);
+    panic!(
+        "the stack did not settle; got {:?}",
+        runner.state().waiting_for
+    );
 }
 
 fn activate_ability(
@@ -198,9 +201,9 @@ fn base_camp_restricted_mana_pays_a_cleric_ability() {
     resolve_all(&mut runner);
 
     assert!(
-        runner.state().objects[&target].has_keyword(&Keyword::Protection(
-            ProtectionTarget::Color(ManaColor::White)
-        )),
+        runner.state().objects[&target].has_keyword(&Keyword::Protection(ProtectionTarget::Color(
+            ManaColor::White
+        ))),
         "the target gains protection from white"
     );
 }
