@@ -21643,6 +21643,12 @@ enum AutoTapSourceOrder {
     FullOutput,
 }
 
+#[derive(Clone, Copy)]
+enum BundleNeedOrder {
+    Scarcity,
+    Original,
+}
+
 /// CR 106.3: classify the counted single-color bundles whose newly visible
 /// width must not displace a complete ordinary-source payment.
 fn counted_single_color_bundle(
@@ -21781,6 +21787,44 @@ fn plan_auto_tap_rows_in_order(
     funding: AutoTapFunding,
     output_projection: Option<&AutoTapOutput>,
 ) -> AutoTapPlan {
+    let plan = |bundle_need_order| {
+        plan_auto_tap_rows_with_bundle_order(
+            state,
+            available,
+            needs,
+            generic_units,
+            payment_context,
+            source_order,
+            funding,
+            output_projection,
+            bundle_need_order,
+        )
+    };
+    let (preferred, reordered_bundle_needs) = plan(BundleNeedOrder::Scarcity);
+    // CR 601.2g + CR 601.2h: Try another assignment before activating any
+    // mana sources. A bundle can cover the same number of shards in either
+    // order while leaving different shards for the rest of the board.
+    if !preferred.covers_cost && reordered_bundle_needs {
+        let (retry, _) = plan(BundleNeedOrder::Original);
+        if retry.covers_cost {
+            return retry;
+        }
+    }
+    preferred
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_auto_tap_rows_with_bundle_order(
+    state: &GameState,
+    available: &[ManaSourceOption],
+    needs: &[AutoTapNeed],
+    generic_units: usize,
+    payment_context: Option<&PaymentContext<'_>>,
+    source_order: AutoTapSourceOrder,
+    funding: AutoTapFunding,
+    output_projection: Option<&AutoTapOutput>,
+    bundle_need_order: BundleNeedOrder,
+) -> (AutoTapPlan, bool) {
     let mut to_tap: Vec<ManaSourceOption> = Vec::new();
     let mut used_sources: HashSet<ObjectId> = HashSet::new();
     let mut assigned = vec![false; needs.len()];
@@ -21790,7 +21834,7 @@ fn plan_auto_tap_rows_in_order(
     // Phase 0: preserve the fixed-output/filter-land pre-pass. Any-one-color
     // rows use Phase 1's scarcity/source ranking: Lotus must supply green
     // when an Island can supply the other blue pip.
-    let mut combination_surplus = assign_combination_sources(
+    let (mut combination_surplus, reordered_bundle_needs) = assign_combination_sources(
         state,
         available,
         needs,
@@ -21799,6 +21843,7 @@ fn plan_auto_tap_rows_in_order(
         &mut to_tap,
         payment_context,
         output_projection,
+        bundle_need_order,
     );
 
     // Preserve a free, colorless source for each generic slot when another
@@ -22052,12 +22097,15 @@ fn plan_auto_tap_rows_in_order(
         }
     }
 
-    AutoTapPlan {
-        to_tap,
-        used_sources,
-        activation_order: AutoTapActivationOrder::FreeSourcesFirst,
-        covers_cost: unfilled_shards == 0 && remaining_generic == 0,
-    }
+    (
+        AutoTapPlan {
+            to_tap,
+            used_sources,
+            activation_order: AutoTapActivationOrder::FreeSourcesFirst,
+            covers_cost: unfilled_shards == 0 && remaining_generic == 0,
+        },
+        reordered_bundle_needs,
+    )
 }
 
 /// CR 601.2g + CR 605.3b: Which mana-source rows an auto-tap plans with.
@@ -22586,8 +22634,10 @@ fn assign_combination_sources(
     to_tap: &mut Vec<ManaSourceOption>,
     payment_context: Option<&PaymentContext<'_>>,
     output_projection: Option<&AutoTapOutput>,
-) -> usize {
+    bundle_need_order: BundleNeedOrder,
+) -> (usize, bool) {
     let mut surplus = 0;
+    let mut reordered_needs = false;
     // Keep fixed output and filter combinations in their existing pre-pass.
     // Flexible one-color choices stay in the scarce-shard loop even when
     // an Aura adds a separate color; fixed output retains this pre-pass.
@@ -22637,7 +22687,7 @@ fn assign_combination_sources(
         if outstanding.is_empty() {
             break;
         }
-        if outstanding.len() > 1 {
+        if matches!(bundle_need_order, BundleNeedOrder::Scarcity) && outstanding.len() > 1 {
             outstanding.sort_by_cached_key(|&index| {
                 auto_tap_need_priority(
                     available,
@@ -22662,6 +22712,7 @@ fn assign_combination_sources(
         // Only commit the combo if it covers at least one non-generic shard.
         // Leave purely generic demand to Phase 2's existing source ranking.
         if let Some((chosen, covered_indices)) = best_combo {
+            reordered_needs |= !outstanding.is_sorted();
             // CR 106.4 + CR 107.4b: collect unused units once. The caller
             // checks the whole plan's activation costs before crediting them
             // toward generic demand (CR 118.10).
@@ -22674,7 +22725,7 @@ fn assign_combination_sources(
             }
         }
     }
-    surplus
+    (surplus, reordered_needs)
 }
 
 /// Score only non-generic coverage for source ranking.
@@ -25918,7 +25969,7 @@ mod tests {
             let mut assigned = vec![false; needs.len()];
             let mut used = HashSet::new();
             let mut selected = Vec::new();
-            let surplus = assign_combination_sources(
+            let (surplus, _) = assign_combination_sources(
                 runner.state(),
                 std::slice::from_ref(row),
                 &needs,
@@ -25927,6 +25978,7 @@ mod tests {
                 &mut selected,
                 Some(&context),
                 Some(&output),
+                BundleNeedOrder::Scarcity,
             );
             assert_eq!(assigned, vec![with_fertile]);
             assert_eq!(selected.len(), usize::from(with_fertile));

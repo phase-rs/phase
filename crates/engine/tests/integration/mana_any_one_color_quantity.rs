@@ -2099,6 +2099,61 @@ fn printed_ulalek_uses_the_complete_colorless_hybrid_allocation() {
 }
 
 #[test]
+fn printed_ulalek_auto_pays_with_karoo_and_dual_lands() {
+    let mut s = board();
+    let karoo = s
+        .add_land_from_oracle(
+            P0,
+            "Karoo",
+            "This land enters tapped.\nWhen this land enters, sacrifice it unless you return an untapped Plains you control to its owner's hand.\n{T}: Add {C}{W}.",
+        )
+        .id();
+    let swamp = s.add_basic_land(P0, ManaColor::Black);
+    let steam_vents = s
+        .add_land(P0, "Steam Vents")
+        .with_subtypes(vec!["Island", "Mountain"])
+        .from_oracle_text("({T}: Add {U} or {R}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.")
+        .id();
+    let breeding_pool = s
+        .add_land(P0, "Breeding Pool")
+        .with_subtypes(vec!["Forest", "Island"])
+        .from_oracle_text("({T}: Add {G} or {U}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.")
+        .id();
+    let ulalek = s.add_creature_to_hand_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5,
+        "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)")
+        .as_legendary().with_subtypes(vec!["Eldrazi"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{C/W}{C/U}{C/B}{C/R}{C/G}")).id();
+    let mut r = s.build();
+    let lands = [karoo, swamp, steam_vents, breeding_pool];
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+
+    // CR 107.4e + CR 601.2g + CR 601.2h: the four lands can supply all
+    // five hybrids by spending Karoo's colorless mana on the missing color.
+    let (_, _, grouped) = legal_actions_full(r.state());
+    let cast = grouped
+        .get(&ulalek)
+        .into_iter()
+        .flatten()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell {
+            object_id,
+            payment_mode: CastPaymentMode::Auto,
+            ..
+        } if *object_id == ulalek)
+        })
+        .expect("Auto should offer Ulalek with Karoo, Swamp, Steam Vents, and Breeding Pool");
+    r.act(cast.clone()).unwrap();
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Stack);
+    r.advance_until_stack_empty();
+
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Battlefield);
+    assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    assert_eq!(r.state().objects[&ulalek].mana_spent_to_cast_amount, 5);
+    assert_complete(&r, 0);
+}
+
+#[test]
 fn colorless_hybrid_preview_preserves_life_choices_raw_indices_and_snow() {
     // Supplemental cost, not a claimed printing: Astrolabe supplies S, Ulalek
     // the five hybrids, K'rrik B/P, and Birthing Pod G/P.
