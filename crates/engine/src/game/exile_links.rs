@@ -1175,6 +1175,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             },
         );
         let alt_ability_cost = exiled(
@@ -1358,6 +1359,7 @@ mod tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         }
     }
 
@@ -3061,6 +3063,7 @@ mod object_sweep_sharing_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 

@@ -107,6 +107,10 @@ pub struct QuantityContext<'a> {
     /// CR 201.5a: the granter stamped on the definition this quantity is read for,
     /// when no resolving ability is in scope to carry it.
     pub granting_object: Option<ObjectIncarnationRef>,
+    /// CR 400.7: the incarnation of `source` a turn-window play grant latched
+    /// when it was made. A top-level `SelfRef` attack-history read names only
+    /// that incarnation's declarations. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl<'a> QuantityContext<'a> {
@@ -125,6 +129,7 @@ impl<'a> QuantityContext<'a> {
             spell: None,
             event_amount: None,
             granting_object: None,
+            source_incarnation: None,
         }
     }
 
@@ -1712,6 +1717,7 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
         CastingPermission::PlayFromExile {
             card_filter,
             alt_ability_cost,
+            play_window,
             ..
         } => {
             card_filter
@@ -1720,6 +1726,11 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
                 && alt_ability_cost
                     .as_ref()
                     .is_none_or(ability_cost_is_cast_stable_for_pre_cast)
+                // CR 601.3: the play window's condition gates the cast; delegate
+                // to the condition stability authority.
+                && play_window
+                    .as_ref()
+                    .is_none_or(|window| static_condition_is_cast_stable_for_pre_cast(&window.condition))
         }
         CastingPermission::ExileWithAltAbilityCost {
             cost, constraint, ..
@@ -4480,6 +4491,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         event_amount: None,
         spell: None,
         granting_object: None,
+        source_incarnation: None,
     }
 }
 
@@ -4662,6 +4674,7 @@ pub fn resolve_quantity_with_parked_targets(
                 spell: None,
                 event_amount: None,
                 granting_object: None,
+                source_incarnation: None,
             },
             &[],
             None,
@@ -7529,28 +7542,44 @@ fn resolve_ref(
         // CR 508.1a: Count creatures that attacked this turn. Declaration-time
         // records are the authority for every scoped form so attackers that
         // left the battlefield still count.
-        QuantityRef::AttackedThisTurn { scope, filter } => usize_to_i32_saturating(
-            state
-                .attacker_declarations_this_turn
-                .iter()
-                .filter(|record| {
-                    count_scope_actor_matches(
-                        state,
-                        scope,
-                        ctx.clone(),
-                        controller,
-                        record.lki.controller,
-                    ) && filter.as_ref().is_none_or(|filter| {
-                        matches_target_filter_on_attack_declaration_record(
+        QuantityRef::AttackedThisTurn { scope, filter } => {
+            // CR 400.7 + CR 508.6: "you attacked with this creature" on a
+            // turn-window play grant names the exact object that made the grant.
+            // A later object reusing the id is a different creature, so with a
+            // latched incarnation the declaration record is matched by identity;
+            // a legacy record without a stamp keeps the object-id-only match.
+            let latched_self = ctx
+                .source_incarnation
+                .filter(|_| matches!(filter, Some(TargetFilter::SelfRef)));
+            usize_to_i32_saturating(
+                state
+                    .attacker_declarations_this_turn
+                    .iter()
+                    .filter(|record| {
+                        count_scope_actor_matches(
                             state,
-                            record,
-                            filter,
-                            &filter_ctx,
-                        )
+                            scope,
+                            ctx.clone(),
+                            controller,
+                            record.lki.controller,
+                        ) && match latched_self {
+                            Some(incarnation) => {
+                                record.object_id == source_id
+                                    && record.incarnation.is_none_or(|stamp| stamp == incarnation)
+                            }
+                            None => filter.as_ref().is_none_or(|filter| {
+                                matches_target_filter_on_attack_declaration_record(
+                                    state,
+                                    record,
+                                    filter,
+                                    &filter_ctx,
+                                )
+                            }),
+                        }
                     })
-                })
-                .count(),
-        ),
+                    .count(),
+            )
+        }
         // CR 700.11: whether the controller descended this turn (a permanent card was
         // put into their graveyard from anywhere this turn); 0/1.
         QuantityRef::DescendedThisTurn => {
@@ -8755,6 +8784,7 @@ pub(crate) fn distinct_counter_kinds_among(
             event_amount: None,
             // CR 201.5a: the definition's granter stamp, as every filter-derived read carries it.
             granting_object: filter_ctx.granting_object,
+            source_incarnation: None,
         };
         let targets = filter_ctx
             .ability
@@ -11721,8 +11751,8 @@ mod tests {
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot, WaitingFor,
-        ZoneChangeRecord,
+        AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot,
+        WaitingFor, ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -12845,6 +12875,55 @@ mod tests {
             2,
             "global creature attacker count must include every player's attackers"
         );
+    }
+
+    /// CR 400.7 + CR 508.6: with a latched source incarnation, "you attacked
+    /// with this creature" counts only the declaration of that exact object.
+    /// Two records share one `ObjectId` (a creature that died and was recast);
+    /// each latched incarnation counts only its own record.
+    #[test]
+    fn attacked_this_turn_self_ref_with_latched_incarnation_counts_only_that_object() {
+        let mut state = GameState::new_two_player(42);
+        let researcher = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Goblin Researcher".to_string(),
+            Zone::Battlefield,
+        );
+        let earlier = state.objects[&researcher].snapshot_for_attack_declaration(researcher);
+        let first = earlier
+            .incarnation
+            .expect("declaration snapshots stamp the incarnation");
+        let recast = first + 3;
+        state.attacker_declarations_this_turn = vec![
+            earlier.clone(),
+            AttackDeclarationRecord {
+                incarnation: Some(recast),
+                ..earlier
+            },
+        ];
+        let attacked_with_self = QuantityExpr::Ref {
+            qty: QuantityRef::AttackedThisTurn {
+                scope: CountScope::Controller,
+                filter: Some(TargetFilter::SelfRef),
+            },
+        };
+        for latched in [first, recast] {
+            assert_eq!(
+                resolve_quantity_with_ctx(
+                    &state,
+                    &attacked_with_self,
+                    PlayerId(0),
+                    QuantityContext {
+                        source_incarnation: Some(latched),
+                        ..QuantityContext::new(researcher)
+                    },
+                ),
+                1,
+                "latched incarnation {latched} must count only its own declaration"
+            );
+        }
     }
 
     #[test]

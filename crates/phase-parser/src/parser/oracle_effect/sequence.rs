@@ -3426,10 +3426,12 @@ fn starts_prefix_clause(current_lower: &str) -> bool {
         // deferred body attached so it reaches `strip_temporal_prefix`.
         tag("at this turn's next end of combat"),
         tag("for as long as "),
-        // CR 508.6: "During any turn [you attacked with X], [effect]" — temporal
-        // attack-history gate (Neyali, Neriv, Boros Strike-Captain). Keep the
-        // whole clause together so the leading-conditional splitter (which gates
-        // the body on the parsed condition) sees the comma, not the chunker.
+        // CR 508.6 + CR 601.3: "During any turn [you attacked with X], [effect]"
+        // — a play window (Neyali, Neriv, Boros Strike-Captain). Keep the whole
+        // clause together for `try_parse_turn_window_play_grant`. A trailing
+        // mana-spend rider is still cut off by `split_comma_clause_boundary` /
+        // `starts_bare_and_clause_lower`, so the chunk loop folds it onto the
+        // grant.
         tag("during any turn "),
         tag("during a turn "),
     ))

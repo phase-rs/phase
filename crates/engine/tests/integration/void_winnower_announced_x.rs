@@ -331,6 +331,7 @@ fn free_mind_spring(scenario: GameScenario) -> (GameRunner, ObjectId) {
         alt_ability_cost: None,
         without_paying_mana_cost: true,
         land_enter_tapped: EtbTapState::Unspecified,
+        play_window: None,
     }];
     (runner, spell)
 }

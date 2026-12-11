@@ -4114,6 +4114,7 @@ mod duration_distribution_tests_7923 {
             // which is what this duration fixture models — NOT the
             // `LandLookCompanion` half of an alternative-cost grant.
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+            play_window: None,
         }
     }
 

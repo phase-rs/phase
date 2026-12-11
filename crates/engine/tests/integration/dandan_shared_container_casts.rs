@@ -1036,6 +1036,7 @@ fn impulse_grant(to: PlayerId) -> CastingPermission {
         alt_ability_cost: None,
         without_paying_mana_cost: false,
         land_enter_tapped: EtbTapState::Unspecified,
+        play_window: None,
     }
 }
 
