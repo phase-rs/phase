@@ -911,11 +911,19 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
   const count = host.getByLabel("+1 more exiled", { exact: true });
   await expect(count).toBeVisible();
   await expect(host.locator("[data-exile-ghost]")).toHaveCount(1);
-  // The host is a tilted land (rotate(8deg) once its tilt settles), so viewport boxes of the badge and ghost are their rotated
-  // axis-aligned bounds, whose lowest corner depends on the tilt. Judge them in the card's own frame: wait until the card's
-  // tilt and the row's decoration scale have settled, then read both boxes with the host's rotation lifted for one
-  // synchronous read (no frame is painted between lifting and restoring it).
-  await expect.poll(() => host.evaluate((el) => (el as HTMLElement).getAnimations({ subtree: true }).length)).toBe(0);
+  // The host is a tilted land, so viewport boxes of the badge and ghost are their rotated axis-aligned bounds, whose lowest
+  // corner depends on the tilt. Wait until the card has settled at its tap angle (its transform is exactly that rotation, with
+  // no entry offset, and nothing on it is animating), then judge the badge against the ghost in the card's own frame: both
+  // boxes are read with the host's rotation lifted for one synchronous read (no frame is painted between lifting and
+  // restoring it).
+  await expect.poll(() => host.evaluate((el) => {
+    const card = el as HTMLElement;
+    const angle = Number(card.dataset.tapAngle) * Math.PI / 180;
+    const m = new DOMMatrix(getComputedStyle(card).transform);
+    const settled = Math.abs(m.a - Math.cos(angle)) < 1e-3 && Math.abs(m.b - Math.sin(angle)) < 1e-3
+      && Math.abs(m.e) < 0.01 && Math.abs(m.f) < 0.01;
+    return Number.isFinite(angle) && settled && card.getAnimations({ subtree: true }).length === 0;
+  })).toBe(true);
   await expect.poll(() => host.evaluate((el) => {
     const card = el as HTMLElement;
     const transform = card.style.transform;
@@ -925,6 +933,11 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
     card.style.transform = transform;
     return { touchesGhost: badge.top <= ghost.bottom, reachesPast: badge.bottom > ghost.bottom };
   })).toEqual({ touchesGhost: true, reachesPast: true });
+  // As painted (tilted), the badge still sits on the ghost: their screen boxes overlap.
+  const paintedGhost = (await host.locator("[data-exile-ghost]").boundingBox())!;
+  const paintedBadge = (await count.boundingBox())!;
+  expect(paintedBadge.x < paintedGhost.x + paintedGhost.width && paintedBadge.x + paintedBadge.width > paintedGhost.x
+    && paintedBadge.y < paintedGhost.y + paintedGhost.height && paintedBadge.y + paintedBadge.height > paintedGhost.y).toBe(true);
   const rows = area.locator("[data-opponent-rows-scroller]");
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
