@@ -121,8 +121,8 @@ export async function measureCornerPanel(page: Page): Promise<PanelMeasure> {
  * a whole row at a time; they are checked after they are scrolled into view.
  */
 export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean }) {
+  expect(m.panel, "the panel exists").not.toBeNull();
   const panel = m.panel!;
-  expect(panel, "the panel exists").not.toBeNull();
   expect(panel.x, "panel inside the viewport (left)").toBeGreaterThanOrEqual(-0.5);
   expect(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
   expect(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
@@ -188,6 +188,20 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
   for (let i = 0; i + 1 < shown.length; i++) {
     const a = shown[i].box!, b = shown[i + 1].box!;
     expect(b.y > a.y + 2 || (Math.abs(b.y - a.y) <= 2 && b.x >= a.x - 1), `"${shown[i].name}" then "${shown[i + 1].name}" reads in DOM order`).toBe(true);
+  }
+  // The panel is bands, top to bottom: engine offers, the primary, then the secondary row; each band starts below the one before,
+  // and the primary and offer buttons fill their band's width. A row layout, or centred content-width buttons, fails here.
+  const bands = ["offers", "primary", "secondary"]
+    .map((kind) => m.rows.find((row) => row.kind === kind))
+    .filter((row): row is NonNullable<typeof row> => row != null && row.box != null && row.buttons.length > 0);
+  for (let i = 0; i + 1 < bands.length; i++) {
+    const a = bands[i].box!, b = bands[i + 1].box!;
+    expect(b.y, `the ${bands[i + 1].kind} band starts below the ${bands[i].kind} band`).toBeGreaterThanOrEqual(a.y + a.h - 0.5);
+  }
+  for (const band of bands.filter((row) => row.kind !== "secondary")) {
+    for (const button of band.buttons.filter((entry) => seen(entry))) {
+      expect(button.box!.w, `"${button.name}" fills the ${band.kind} band's width`).toBeGreaterThanOrEqual(band.box!.w - 1.5);
+    }
   }
   // The rail floats over the board by design, so battlefield cards under it are not a defect;
   // the stack, the hand, the player's plate and dialogs must stay clear of it.

@@ -1700,8 +1700,8 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the mode buttons gone from the action rail, the two 48px rows and
-    // their card fit this board whole on either dock: the controller is in view.
+    // Docked left the two 48px rows and their card fit this board whole. Docked right the corner panel is
+    // two rows tall and bounds the pile, so the second controller is reached by scrolling.
     if (dock === "right") {
       // The two-row corner panel is taller than main's one row, and the pile is bounded by the rail:
       // the second controller starts 42px below the fold and the pile scrolls it into reach.
