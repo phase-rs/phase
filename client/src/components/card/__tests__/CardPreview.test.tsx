@@ -9,6 +9,7 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CardPreview } from "../CardPreview.tsx";
+import { GameCardPreview } from "../GameCardPreview.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
@@ -52,7 +53,7 @@ afterEach(() => {
   vi.clearAllMocks();
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
-  useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
+  useGameStore.setState({ gameState: null, gameId: null, gameMode: null, spellCosts: {}, legalActionsByObject: {} });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
   useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
@@ -845,9 +846,13 @@ describe("CardPreview card back sleeve", () => {
 
 describe("CardPreview report control through a restore", () => {
   // A closing preview retains the old card, while reports read the current
-  // game's turn and mode. Hide Report once the preview's game is replaced.
-  it("offers no report once the game was replaced while the preview closes", () => {
-    const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
+  // game's turn and mode. Replacing the game dismisses the inspection and clears
+  // Alt, but Alt can be pressed again while the preview is still closing: that
+  // exiting preview must not offer Report for a game it no longer belongs to.
+  const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
+  const reports = () => screen.queryAllByRole("button", { name: /report/i });
+
+  it("offers no report on the exiting preview when Alt is pressed after the game was replaced", () => {
     useGameStore.setState({
       gameState: gameStateWithObject(object),
       spellCosts: {},
@@ -856,17 +861,22 @@ describe("CardPreview report control through a restore", () => {
       gameSessionGeneration: 5,
     });
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: true });
-    render(
-      <CardPreview cardName="Walking Ballista" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
-    );
-    // Reach guard: the button is there in the game the preview opened in.
-    expect(screen.queryAllByRole("button", { name: /report/i }).length).toBeGreaterThan(0);
+    render(<GameCardPreview />);
+    // Reach guard: the parsed panel and its Report button show in the game the preview opened in.
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports().length).toBeGreaterThan(0);
 
     act(() => {
       useGameStore.setState({ gameState: gameStateWithObject(object), gameId: "game-b", gameSessionGeneration: 6 });
     });
+    // The replacement dismisses the inspection and clears Alt.
+    expect(useUiStore.getState().altHeld).toBe(false);
+    act(() => useUiStore.setState({ altHeld: true }));
 
-    expect(screen.queryAllByRole("button", { name: /report/i })).toHaveLength(0);
+    // The old preview is still on its way out and its parsed panel is showing again, without Report.
+    expect(document.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports()).toHaveLength(0);
   });
 });
 
@@ -894,11 +904,14 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pills: ObjectCounterDisplay["pills"];
     attacking: boolean;
     actions: number[];
-    /** Name of the static source behind the +1/+1 the card's P/T shows (attribution). */
-    anthem: string;
+    /** Whether Glorious Anthem (id 301) is under the inspected card's controller, so its +1/+1 shows
+     *  in the footer. Object 301 resolves either way; only the attribution refs differ. */
+    anthemApplies: boolean;
   };
-  const anthemOf = (name: string) => battlefieldObject({
-    id: 301, name, static_definitions: [{ modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }] }],
+  // "Creatures you control get +1/+1": a power and a toughness modification, both attributed.
+  const anthemOf = (applies: boolean) => battlefieldObject({
+    id: 301, name: "Glorious Anthem", controller: applies ? 0 : 1, owner: applies ? 0 : 1,
+    static_definitions: [{ modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }] }],
   });
   const old: Position = {
     objects: [
@@ -911,18 +924,24 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pills: [{ counter: "+1/+1", count: 1 }],
     attacking: true,
     actions: [0],
-    anthem: "Glorious Anthem",
+    anthemApplies: true,
   };
 
   // One atomic store update: the position and the game session it belongs to.
   function open(position: Position, gameSessionGeneration = 5) {
     useGameStore.setState({
       gameState: buildGameState({
-        objects: buildObjectMap(...position.objects, anthemOf(position.anthem)),
+        objects: buildObjectMap(...position.objects, anthemOf(position.anthemApplies)),
         battlefield: [...position.objects.map((o) => o.id), 301],
-        attribution: {
-          [String(ID)]: { by_layer: { ModifyPT: [{ type: "Static", data: { source: 301, def_index: 0, mod_index: 0 } }] } },
-        },
+        attribution: position.anthemApplies
+          ? {
+              [String(ID)]: {
+                by_layer: {
+                  ModifyPT: [0, 1].map((mod_index) => ({ type: "Static" as const, data: { source: 301, def_index: 0, mod_index } })),
+                },
+              },
+            }
+          : {},
         combat: position.attacking ? combat : null,
         derived: {
           counter_display: { [ID]: { pills: position.pills } },
@@ -946,7 +965,9 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
     { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
-    { field: "the source behind a P/T bonus", kept: /Glorious Anthem/, replacement: { anthem: "Intangible Virtue" } },
+    // The replacement keeps object 301 resolvable and publishes no attribution for the card (the
+    // Anthem is the other player's there), so only the attribution itself can differ.
+    { field: "the source behind a P/T bonus", kept: /\+1\/\+1 from Glorious Anthem/, replacement: { anthemApplies: false } },
   ];
 
   it.each(rows)("$field", ({ kept, replacement }) => {
@@ -963,6 +984,16 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     });
 
     expect(container.textContent).toBe(before);
+  });
+
+  it("shows the replacement game's attribution on a fresh inspection", () => {
+    open(old);
+    open({ ...old, anthemApplies: false }, 6);
+    const { container } = render(
+      <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={6} position={{ x: 20, y: 20 }} />,
+    );
+
+    expect(container.textContent).not.toMatch(/Glorious Anthem/);
   });
 });
 
