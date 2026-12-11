@@ -156,8 +156,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
   const handFilter = useUiStore((s) => s.handFilter);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
-  // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over.
+  // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over: there the strip takes no
+  // presses (its cards still do). A board choice that disables the hand keeps it disabled.
   const flexEditMode = useUiStore((s) => s.flexEditMode);
+  const stripTapThrough = slimBar && flexEditMode && !interactionDisabled;
   const handCardIds = useMemo(
     () => (player?.hand ?? []).filter((id) => objects?.[id] && id !== pendingObjectId),
     [player?.hand, objects, pendingObjectId],
@@ -616,10 +618,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       <div
       ref={handContainerRef}
       data-player-hand
-      data-tap-through={slimBar && flexEditMode ? "" : undefined}
+      data-tap-through={stripTapThrough ? "" : undefined}
       className={`relative flex items-end justify-center overflow-visible px-4 py-1 ${
         isCompactHeight ? "min-h-[40px]" : "min-h-[calc(var(--card-h)*0.7)]"
-      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none" : slimBar && !flexEditMode ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
+      } ${isMobile ? "touch-none" : ""} ${interactionDisabled ? "pointer-events-none" : slimBar && !stripTapThrough ? "[pointer-events:var(--tap-through-events,auto)]" : ""}`}
       style={{
         // With the slim bar the container must not be a stacking context: a
         // `perspective` (or a z-index) here would trap every card's layer below
@@ -682,7 +684,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           lift the hovered slot into React state. */}
       <motion.div
         data-hand-lift=""
-        data-tap-through={slimBar && flexEditMode ? "" : undefined}
+        data-tap-through={stripTapThrough ? "" : undefined}
         // With the slim bar the lift moves `top`: a transform would trap every
         // card's layer, a carried one included, under the docked bar.
         className={`flex items-end justify-center ${slimBar ? "relative" : ""}`}

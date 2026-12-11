@@ -129,9 +129,10 @@ const seamReading = (page: Page) => page.evaluate(() => {
 });
 
 // The seam is a control a player really reaches: with the transparent resting
-// hand strip lying over the battlefield's lowest row, a press near the bottom of
-// the handle must still be the handle's (the strip lets presses outside its cards
-// through), at every size from a tablet to 4K and on both pointers.
+// hand strip lying over the battlefield's lowest row, a press on the grip bar must
+// still be the grip's, at every size from a tablet to 4K, with the game log closed
+// and open. The presses are real mouse events (the touch contexts only set the
+// device flags), and no style is injected to clear the way.
 const sizes = [
   [1024, 768, true], [1366, 1024, true], [1024, 1366, true], [1440, 900, false], [1920, 1080, false], [3840, 2160, false],
 ] as const;
@@ -152,7 +153,8 @@ for (const [width, height, touch] of sizes) {
           await testInfo.attach(file, { body, contentType: "image/png" });
           if (process.env.SEAM_FRAMES) writeFileSync(join(process.env.SEAM_FRAMES, file), body);
         };
-        await frame("before");
+        const framed = (width === 1024 && height === 768) || (width === 1366 && height === 1024);
+        if (framed) await frame("before");
 
         // Premise: a press on the grip bar lands on the grip, not on something lying over it.
         const before = await seamReading(page);
@@ -164,13 +166,14 @@ for (const [width, height, touch] of sizes) {
         await page.mouse.move(before.x, pressY);
         await page.mouse.down();
         await page.mouse.move(targetX, pressY, { steps: 8 });
+        // The seam sits at the pointer, give or take the lands cell's 8px left padding (flex-grow splits only the room beyond it).
+        await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX), "the seam follows the pointer").toBeLessThanOrEqual(10);
         const during = await seamReading(page);
-        await frame("during");
+        if (framed) await frame("during");
         await page.mouse.up();
         await page.mouse.move(2, 2);
         await testInfo.attach("seam during", { body: JSON.stringify(during), contentType: "application/json" });
-        // The seam follows the pointer (the store clamps and snaps near an even split).
-        expect(Math.abs(during.x - targetX), "the seam ends within a few pixels of the pointer").toBeLessThanOrEqual(4);
+        // The store clamps, and snaps to an even split within 0.04 of it: the drag is far past that.
         expect(Math.abs(during.landsWidth - before.landsWidth), "the columns changed width").toBeGreaterThan(5);
       });
     }
