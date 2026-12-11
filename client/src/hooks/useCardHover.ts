@@ -55,8 +55,9 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     // The touch guard matters most here: on a tablet the finger-lift fires a
     // leave, which would wipe the sticky preview the long-press just opened.
     if (e.pointerType === "touch") return;
-    leaveInspect(objectId);
-  }, [cancelLongPress, leaveInspect, objectId]);
+    if (objectId != null) leaveInspect(objectId);
+    else inspectObject(null);
+  }, [cancelLongPress, inspectObject, leaveInspect, objectId]);
 
   // `data-card-hover` is required for usePreviewDismiss's `:hover` poll —
   // without this attribute the 300ms dismiss loop clears the preview while the
