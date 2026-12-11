@@ -361,10 +361,14 @@ fn prompt_resolution_tap_untap_choice(
         // pool (and the bounds derived from it) excludes permanents already in
         // the requested tap state. Controller is deliberately not part of the
         // test: "You untap up to six lands" (Time Spiral) is open to any
-        // player's tapped lands.
+        // player's tapped lands. CR 101.2: a permanent that can't become
+        // untapped (Blossombind) is no legal untap pick either, so it is left
+        // out of the pool and the bounds alike.
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| match effect_kind {
-                EffectKind::Untap => obj.tapped,
+                EffectKind::Untap => {
+                    obj.tapped && !crate::game::replacement::untap_would_be_prevented(state, *id)
+                }
                 EffectKind::Tap => !obj.tapped,
                 _ => true,
             })
