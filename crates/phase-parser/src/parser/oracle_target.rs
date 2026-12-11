@@ -13657,6 +13657,21 @@ fn parse_zone_phrase_entry(
     Ok((i, (qual, zone)))
 }
 
+/// CR 400.1: the plural card noun "cards" qualified directly by a zone phrase —
+/// "cards from your hand", "cards in target player's graveyard", "cards from
+/// your library". Returns the named zone. Delegates preposition, qualifier,
+/// zone word and boundary to `parse_zone_phrase_entry`, the same authority
+/// `parse_zone_suffix_nom` composes, so the admitted zone phrases cannot drift.
+pub(crate) fn parse_cards_zone_phrase_head(
+    i: &str,
+) -> super::oracle_nom::error::OracleResult<'_, Zone> {
+    preceded(
+        tag("cards "),
+        map(parse_zone_phrase_entry, |(_, zone)| zone),
+    )
+    .parse(i)
+}
+
 /// CR 400.1: the possessor a whole zone list names, or `None` when it names two
 /// different players' zones.
 ///
@@ -14112,6 +14127,40 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    /// CR 400.1: "cards" directly qualified by a zone phrase names that zone's
+    /// population. The zone phrase grammar is `parse_zone_phrase_entry`'s, so
+    /// prepositions, possessives and the shared-zone bare form all carry over;
+    /// a singular noun, a non-card noun, or a "cards" not followed by a zone
+    /// phrase is declined.
+    #[test]
+    fn cards_zone_phrase_head_reads_plural_cards_zone_population() {
+        for (text, zone, remainder) in [
+            ("cards from your hand, then draw", Zone::Hand, ", then draw"),
+            ("cards in your hand", Zone::Hand, ""),
+            ("cards from your library.", Zone::Library, "."),
+            ("cards from target player's graveyard", Zone::Graveyard, ""),
+            ("cards in exile", Zone::Exile, ""),
+        ] {
+            assert_eq!(
+                parse_cards_zone_phrase_head(text),
+                Ok((remainder, zone)),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "card from your hand",
+            "cards revealed this way",
+            "cards from among them",
+            "cards from the top of your library",
+            "creatures from your hand",
+        ] {
+            assert!(
+                parse_cards_zone_phrase_head(text).is_err(),
+                "{text:?} is not a cards-zone population"
+            );
+        }
+    }
 
     /// CR 115.4 + CR 205.3: "any target" with a trailing subtype exclusion. The
     /// single-subtype case is printed (Wrathful Red Dragon). The list case is
