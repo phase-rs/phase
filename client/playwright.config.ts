@@ -14,7 +14,8 @@ export default defineConfig({
   outputDir: "./test-results",
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
-  workers: 1,
+  // Specs share no state beyond the two preview servers, so two tests can run at once.
+  workers: 2,
   // The wasm-dev engines (opt-level 2, but no LTO or wasm-opt) are large; a slow
   // runner needs room to fetch and compile them before the first draft view.
   timeout: 120_000,
