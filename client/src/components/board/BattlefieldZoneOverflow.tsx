@@ -8,6 +8,7 @@ import { manaPipToDisplayColors } from "../card/cardFrame.ts";
 import { ManaSymbol } from "../mana/ManaSymbol.tsx";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ZoneCollapseMode } from "../../stores/preferencesStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -18,6 +19,7 @@ import { SelectField } from "../ui/SelectField.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { BattlefieldRow } from "./BattlefieldRow.tsx";
 import { ResizeHandle } from "../flexlayout/ResizeHandle.tsx";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 type OverflowZone = "lands" | "support" | "creatures";
 type DrawerSide = "left" | "right";
@@ -151,6 +153,7 @@ export function BattlefieldZoneOverflow({
         dividerBeforeIndex={dividerBeforeIndex}
         className={className}
         splitOverview={splitOverview}
+        reserveBlock={!renderInlineRow}
         opponentCards={opponentCards}
       />
     );
@@ -245,6 +248,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
   const { committedAttackerIds, incomingAttackerCounts } = useBoardInteractionState();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ top: false, bottom: false });
+  const isPhone = useIsPhoneScreen();
 
   const objects = useMemo(
     () => objectIds
@@ -309,6 +313,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
         <button
           type="button"
           onClick={onOpen}
+          style={KEEP_TAP_SIZE}
           aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
           className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-200 transition hover:bg-white/20 hover:text-white"
         >
@@ -317,8 +322,11 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
       </div>
       {/* Floor the scroll region at one full card row (+ the pb-1 padding) so a
           cramped half-row never clips the first row of creatures; flex-1 still
-          lets it grow to fill the available space. */}
-      <div className="relative min-h-[calc(var(--card-h)_+_0.25rem)] flex-1" style={CREATURE_GRID_VARS}>
+          lets it grow to fill the available space. A phone's band can be shorter
+          than header + card, where the floor would push into the lands below:
+          there a cut first row is reached by scrolling. */}
+      {/* While something is tapped the row inside pads its top for the tilt; the region takes the header's gap back for it. */}
+      <div className={`relative flex-1 ${isPhone ? "min-h-0" : "min-h-[calc(var(--card-h)_+_0.25rem)] has-[[data-tap-angle]]:-mt-1"}`} style={CREATURE_GRID_VARS}>
         <div
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}
@@ -510,6 +518,7 @@ function ZoneSummaryTile({
     // handle outside the scaled node would stay at the unscaled corner.)
     <span
       data-board-surface=""
+      data-zone-summary=""
       data-split-summary={splitOverview ? "" : undefined}
       className={`game-scaled-chrome relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
@@ -522,13 +531,15 @@ function ZoneSummaryTile({
       }
     >
       {showCollapseControl && (zone === "lands" || zone === "support") && (
-        <ZoneCollapseControl zone={zone} />
+        <div style={KEEP_TAP_SIZE}>
+          <ZoneCollapseControl zone={zone} />
+        </div>
       )}
       <button
         type="button"
         onClick={onOpen}
         data-grouped-ids={objectIds.join(" ")}
-        style={tileMinStyle}
+        style={{ ...tileMinStyle, ...KEEP_TAP_SIZE }}
         className={`relative flex ${sizeClass} max-w-full flex-col justify-center rounded-lg border text-left shadow-[0_10px_24px_rgba(0,0,0,0.28)] backdrop-blur-md transition hover:border-white/30 hover:bg-slate-900/80 ${
           hasInteraction
             ? "border-cyan-300/60 bg-cyan-950/45 ring-1 ring-cyan-300/40"
@@ -910,7 +921,7 @@ function BattlefieldZoneDrawer({
             groups={groups}
             rowType={zone}
             dividerBeforeIndex={dividerBeforeIndex}
-            className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "justify-center" : "justify-end"} ${className ?? ""}`}
+            className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
           />
         </div>
       </div>

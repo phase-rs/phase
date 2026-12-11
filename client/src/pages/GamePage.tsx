@@ -1240,6 +1240,31 @@ function GamePageContent({
     !untapForcedSplit &&
     !multiplayerSplitLayoutNudgeDismissed;
   const gridTemplateRows = splitBoardActive ? splitGridTemplateRows : focusedGridTemplateRows;
+  // The table wash is painted in the battlefield row's box and starts at the
+  // screen's bottom: publish the room between that row and the grid's bottom.
+  // Neither element changes size when the board layout is reset (the rows
+  // move, keeping their heights), so a change of the resolved rows measures
+  // again too.
+  useEffect(() => {
+    const host = tableWashHost;
+    const grid = host?.parentElement;
+    if (!host || !grid) return;
+    const publish = () => {
+      const hostBox = host.getBoundingClientRect();
+      const scale = host.offsetHeight > 0 ? hostBox.height / host.offsetHeight : 1;
+      const below = Math.max(0, grid.getBoundingClientRect().bottom - hostBox.bottom) / (scale || 1);
+      host.style.setProperty("--wash-below", `${below}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(host);
+    observer.observe(grid);
+    window.addEventListener("resize", publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", publish);
+    };
+  }, [tableWashHost, gridTemplateRows]);
   const handleKickPlayer = useCallback((pid: number) => {
     const adapter = useGameStore.getState().adapter as
       | { kickPlayer?: (pid: number) => Promise<void> }
@@ -1787,7 +1812,8 @@ function GamePageContent({
           DialogHost/TargetingOverlay so confirm controls are not hidden behind
           the player hand. Keep this ordering in GAME_Z_LAYER. */}
       <div
-        className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-w-0 h-full${isReconnecting ? " pointer-events-none" : ""}`}
+        data-board-grid=""
+        className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-w-0 h-full${isReconnecting ? " pointer-events-none [--tap-through-events:none]" : ""}`}
         style={{
           paddingTop: "var(--game-top-overlay-offset, 0px)",
           gridTemplateRows,
@@ -1859,7 +1885,7 @@ function GamePageContent({
         </div>
 
         {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield">
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield" data-tap-through>
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
@@ -2035,17 +2061,18 @@ function GamePageContent({
         {!isSpectatorMode && (
           <div
             data-mobile-action-left
+            data-tap-through
             className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
           >
-            <div className="flex flex-col gap-1 max-lg:gap-1">
-              <div className="flex items-center gap-1.5">
+            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
+              <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div data-tap-through className="flex items-center gap-1.5">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>
@@ -2054,6 +2081,7 @@ function GamePageContent({
         <div
           data-mobile-action-right
           data-corner-controls=""
+          data-tap-through
           // Beside the slim bar the column's width is fixed, since the bar is
           // placed from it: a wider one-time tip overhangs to the left instead.
           className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
@@ -2063,22 +2091,23 @@ function GamePageContent({
           {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
               short desktop); only landscape phones keep this copy in the rail. */}
-          <div className="hidden max-lg:landscape:block">
+          <div data-tap-through className="hidden max-lg:landscape:block">
             <CombatPhaseIndicator />
           </div>
           {isSpectatorMode ? (
-            <div className="flex flex-row items-center gap-1.5">
+            <div data-tap-through className="flex flex-row items-center gap-1.5">
               <TurnStatusLine />
               <DayNightBadge />
             </div>
           ) : (
             <>
-              <div className="hidden max-lg:portrait:block max-lg:portrait:w-full">
+              <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
               <ActionRailStatusRow playerHud={playerHudElement} />
               <div
                 data-testid="action-column"
+                data-tap-through
                 // Beside the slim bar the column is one width whatever the button
                 // says: the bar is placed from it.
                 className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0 tight-rail:[&>:last-child_button]:!min-h-12`}

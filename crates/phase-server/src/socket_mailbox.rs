@@ -260,7 +260,9 @@ impl Envelope {
             | ServerMessage::TournamentListUpdate { .. }
             | ServerMessage::TournamentActionAck { .. }
             | ServerMessage::TournamentActionRejected { .. }
-            | ServerMessage::TournamentCredentialRenewed { .. } => return OverBound::Skip(reason),
+            | ServerMessage::TournamentCredentialRenewed { .. }
+            | ServerMessage::HostedSeatGranted { .. }
+            | ServerMessage::HostedSeatRefused { .. } => return OverBound::Skip(reason),
         };
         OverBound::Retry(Box::new(Envelope {
             message: replacement.unwrap_or(message),

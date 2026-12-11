@@ -4,10 +4,14 @@ import type { BattlefieldCardDisplay, TapRotation } from "../../stores/preferenc
 // Keep the renderer and its scrollport's swept bounds on the same spring.
 export const PERMANENT_SPRING = { type: "spring", stiffness: 300, damping: 20, mass: 1 } as const;
 
-/** Compact boards use a smaller angle to avoid crowding adjacent cards. */
+/** The "mtga" tilt is the 8 degrees MTG Arena draws. Classic is a quarter turn, which compact boards soften to avoid crowding. */
 export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation): number {
-  return compactHeight ? 12 : rotation === "mtga" ? 17 : 90;
+  return rotation === "mtga" ? 8 : compactHeight ? 12 : 90;
 }
+
+/** Whether a row reserves room above and below for this tilt. A small tilt does not (its corners use the space between rows, as in
+ * MTG Arena, so cards keep their size); a quarter turn does. */
+const reservesBlock = (angle: number) => angle > 45;
 
 // Renderer offsets also used by the scrollport's paint envelope.
 export const EXILE_GHOST_OFFSET_PX = 20;
@@ -160,7 +164,92 @@ export function tapSweepClearance(face: "--card" | "--art-crop", angle: number) 
   const blockPeak = `min(${sweep}rad, atan2(${width}, ${height}))`;
   const inlinePeak = `min(${sweep}rad, atan2(${height}, ${width}))`;
   return {
-    block: `max(0px, calc((${width} * sin(${blockPeak}) + ${height} * cos(${blockPeak}) - ${height}) / 2))`,
-    inline: `max(0px, calc((${height} * sin(${inlinePeak}) + ${width} * cos(${inlinePeak}) - ${width}) / 2))`,
+    block: `max(0px, calc(${projectedOverhangCss(height, width, blockPeak)}))`,
+    inline: `max(0px, calc(${projectedOverhangCss(width, height, inlinePeak)}))`,
   };
+}
+
+/** The full-card face is an inline-block inside a block wrapper, so the wrapper (and the tilting root) is taller than the face by the line
+ * box's gap below the baseline, about 0.3em at the board's font. The tilt pivots on the taller box, so the reserve counts it. */
+export const FULL_CARD_LINE_GAP_EM = 0.3;
+/** A small tilt's layer: above the lands and support cells (z-10), below the seat HUD (z-20). */
+export const TILTED_CARD_Z_INDEX = 11;
+const ROOT_FONT_PX = 16;
+
+/** Rounding slack on each side of a tapped card: a split pane's zoomed cards round past an exact reserve. */
+const INLINE_SLACK_PX = 1;
+
+/** How far a `width` x `height` face rotated by `angle` radians paints past each side of its own width, around the same centre.
+ * Swap the two to get how far it paints above and below its height. */
+const projectedOverhang = (width: number, height: number, angle: number) => (height * Math.sin(angle) + width * (Math.cos(angle) - 1)) / 2;
+/** The same projection in CSS, where `peak` is the angle expression to evaluate it at. */
+const projectedOverhangCss = (width: string, height: string, peak: string) =>
+  `(${height} * sin(${peak}) + ${width} * cos(${peak}) - ${width}) / 2`;
+
+/** The furthest angle (radians) the tap spring reaches on the way to `angle`: it overshoots. */
+const sweptAngle = (angle: number) => Math.min(Math.PI / 2, angle * Math.PI / 180 * SWEEP_MULTIPLIER);
+/** The angle the inline reserve is sized for. A small tilt takes its resting reserve (its overshoot paints into the row gap, and a
+ * wider reserve wraps narrow lands rows); a quarter turn paints widest halfway, so it takes the whole sweep. */
+const inlineAngle = (angle: number) => (angle > 45 ? sweptAngle(angle) : angle * Math.PI / 180);
+/** The angle at which a face of aspect w/h = `aspect` paints widest within that reserve. */
+const inlinePeakAngle = (aspect: number, angle: number) => Math.min(inlineAngle(angle), Math.atan2(1, aspect));
+
+/** The part of a tapped card's inline overhang that does not scale with card height (the full-card line gap), in px per side, at the
+ * same angle as the part that does. */
+export function tapRestOverhangFixedPx(isArtCrop: boolean, aspect: number, angle: number): number {
+  return INLINE_SLACK_PX + (isArtCrop ? 0 : FULL_CARD_LINE_GAP_EM * ROOT_FONT_PX * Math.sin(inlinePeakAngle(aspect, angle)) / 2);
+}
+
+/** How far a resting tilt of `angle` degrees paints above (and below) a face, per unit of card height. */
+export function tapRestSpill(aspect: number, angle: number): number {
+  return projectedOverhang(1, aspect, angle * Math.PI / 180);
+}
+
+/** The room a row reserves per side for a tilting card, per unit of card height. A card of aspect w/h = `aspect` rotated by x paints
+ * (h*sin x + w*cos x) wide and (w*sin x + h*cos x) tall around the same centre; each peaks at its own angle. A classic 90-degree tap
+ * reserves both over the WHOLE spring (it overshoots and paints widest halfway); a small tilt reserves only its resting width.
+ */
+export function tapRestOverhang(aspect: number, angle: number): { inline: number; block: number } {
+  const block = Math.min(sweptAngle(angle), Math.atan2(aspect, 1));
+  return {
+    inline: Math.max(0, projectedOverhang(aspect, 1, inlinePeakAngle(aspect, angle))),
+    block: reservesBlock(angle) ? Math.max(0, projectedOverhang(1, aspect, block)) : 0,
+  };
+}
+
+/** The same swept overhang resolved in the row's own CSS size context from the rendered face (`--card-w/h` or `--art-crop-w/h`, times
+ * the largest group scale in the row), so rows whose face aspect differs from the nominal one (lands and support render art-crop
+ * faces at about 1.18, creatures at 4:3) reserve what they actually paint.
+ */
+export function tapRestOverhangCss(face: "--card" | "--art-crop", angle: number, scale: number) {
+  const w = `(var(${face}-w) * ${scale})`;
+  const h = `(var(${face}-h) * ${scale})`;
+  // The full-card face sits in an inline-block, so the box that tilts is taller than the face by the line gap below it; its
+  // top corner swings out that much further (see FULL_CARD_LINE_GAP_EM).
+  const hInline = face === "--card" ? `(${h} + ${FULL_CARD_LINE_GAP_EM}em)` : h;
+  const blockPeak = `min(${sweptAngle(angle)}rad, atan2(${w}, ${h}))`;
+  const inlinePeak = `min(${inlineAngle(angle)}rad, atan2(${hInline}, ${w}))`;
+  return {
+    inline: `max(0px, calc(${projectedOverhangCss(w, hInline, inlinePeak)} + ${INLINE_SLACK_PX}px))`,
+    block: reservesBlock(angle) ? `max(0px, calc(${projectedOverhangCss(h, w, blockPeak)}))` : "0px",
+  };
+}
+
+/** How far a small tilt paints above and below its own box, on each side: room a row does not reserve. At rest, or at the furthest
+ * the tap spring swings (what a scrollport, which clips, has to hold). */
+export function tapSpillCss(face: "--card" | "--art-crop", angle: number, scale: number, pose: "rest" | "swept" = "rest"): string {
+  const rad = pose === "swept" ? sweptAngle(angle) : angle * Math.PI / 180;
+  return `calc((var(${face}-w) * ${scale * Math.sin(rad)} + var(${face}-h) * ${scale * (Math.cos(rad) - 1)}) / 2)`;
+}
+
+/** How much further than the resting reserve a small tilt's spring overshoot paints sideways. Between cards it falls in the row gap;
+ * a row adds it once at each of its own edges. */
+export function tapInlineOvershootCss(face: "--card" | "--art-crop", angle: number): string {
+  const rest = inlineAngle(angle);
+  const swept = sweptAngle(angle);
+  const w = `var(${face}-w)`;
+  const h = `var(${face}-h)`;
+  return swept > rest
+    ? `max(0px, calc((${h} * ${Math.sin(swept) - Math.sin(rest)} + ${w} * ${Math.cos(swept) - Math.cos(rest)}) / 2))`
+    : "0px";
 }

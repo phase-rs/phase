@@ -1365,7 +1365,7 @@ for (const display of ["art_crop", "full_card"] as const) {
       // the mounted PermanentCard's spring. No DOM transform or store injection.
       // Local Full Control holds priority so the AI cannot advance this scene.
       await page.keyboard.press("k");
-      const tapAngle = tapRotation === "mtga" ? 17 : 90;
+      const tapAngle = tapRotation === "mtga" ? 8 : 90;
       const badgeSweeps: { label: string; badges: number[][] }[] = [];
       for (const { label, target } of [{ label: "Tap", target: tapAngle }, { label: "Untap", target: 0 }]) {
         await land.click();
@@ -1493,12 +1493,12 @@ for (const display of ["art_crop", "full_card"] as const) {
       // mana ability has left it tapped; local priority holds the snapshot.
       await expect(support).toHaveCount(0);
       await expect(area.locator('[data-permanent-card="131"]')).toHaveCount(0);
-      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "17" : "90");
+      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "8" : "90");
       await rows.evaluate((element) => { element.scrollTop = 0; });
       await expect.poll(() => land.evaluate((element) => {
         const transform = new DOMMatrixReadOnly(getComputedStyle(element).transform);
         return Math.atan2(transform.b, transform.a) * 180 / Math.PI;
-      })).toBeCloseTo(tapRotation === "mtga" ? 17 : 90, 1);
+      })).toBeCloseTo(tapRotation === "mtga" ? 8 : 90, 1);
       const premise = await land.evaluate((element) => {
         if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
         return { width: element.offsetWidth, height: element.offsetHeight };
@@ -1611,10 +1611,10 @@ for (const display of ["art_crop", "full_card"] as const) {
       }
 
       // Restore the constrained support/Battle scene through the same shipped
-      // UI and WASM, not injected DOM geometry. Compact tapping uses 12°.
+      // UI and WASM, not injected DOM geometry. Compact tapping uses 12° classic, 8° MTGA.
       await page.setViewportSize({ width: 844, height: 330 });
       await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation, withBattle: true, auraCount: settledAuraCount });
-      await expect(land).toHaveAttribute("data-tap-angle", "12");
+      await expect(land).toHaveAttribute("data-tap-angle", tapRotation === "mtga" ? "8" : "12");
       await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(1);
       await rows.evaluate((element) => { element.scrollTop = 0; });
       await expect.poll(async () => {
@@ -2336,13 +2336,14 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   await expect(bears).not.toHaveAttribute("data-tap-angle");
   await expect(hint).toHaveCount(0);
 
-  // Park the rail so the hint, when it is due, would start 4 px below the
-  // untapped Bears: clear of them as they stand, inside their tapped picture.
+  // Park the rail so the hint, when it is due, would start 1 px below the
+  // untapped Bears (an 8-degree tilt reaches only a few px further):
+  // clear of them as they stand, inside their tapped picture.
   const untapped = (await bears.boundingBox())!;
   const untappedBottom = untapped.y + untapped.height;
   const railBox = (await rail.boundingBox())!;
   await openCustomizeLayout(page);
-  await dragRail(page, untappedBottom + 4 + footprint.height - railBox.y);
+  await dragRail(page, untappedBottom + 1 + footprint.height - railBox.y);
   await page.getByRole("button", { name: "Done", exact: true }).click();
   const parkedRail = (await rail.boundingBox())!;
   const band = {
@@ -2359,11 +2360,11 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   // Resolve: the stack empties (the hint is due) as the Bears start to turn.
   await startHintFrames(page, '[data-testid="player-area-3"] [data-permanent-card="104"]');
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
-  await expect(bears).toHaveAttribute("data-tap-angle", "17");
+  await expect(bears).toHaveAttribute("data-tap-angle", "8");
   await expect.poll(() => bears.evaluate((element) => {
     const { a, b } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
     return Math.atan2(b, a) * 180 / Math.PI;
-  })).toBeCloseTo(17, 0);
+  })).toBeCloseTo(8, 0);
   // Settled and a while longer.
   await railHintCountsOverFrames(page, 30);
   const frames = await stopHintFrames(page);
@@ -2372,9 +2373,9 @@ test("4-seat split, normal motion: a first-run hint due as the last stack entry 
   // tapped (reaching into its band) it stays yielded.
   expect(frames.filter((frame) => frame.overlap), "frames with the hint over the Bears").toEqual([]);
   expect(new Set(frames.slice(-30).map((frame) => frame.drawn)), "yielded over the tapped Bears").toEqual(new Set([false]));
-  // Premise: the tapped Bears do reach 4 px or more into the band.
+  // Premise: the tapped Bears do reach 2 px or more into the band.
   const tapped = (await bears.boundingBox())!;
-  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 4);
+  expect(tapped.y + tapped.height).toBeGreaterThan(band.top + 2);
 
   // On the same board, moved 8 px clear of the tapped Bears, the hint draws.
   await openCustomizeLayout(page);
@@ -2893,7 +2894,6 @@ for (const seats of [2, 4] as const) {
         bands: { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } },
       });
       const area = page.getByTestId("player-area-1");
-      const middle = area.locator('[data-debug-label="Middle Row"]').locator("../..");
       const land = area.locator('[data-permanent-card="111"]');
       const support = area.locator('[data-permanent-card="121"]');
       let previousLandWidth = 0;
@@ -2904,11 +2904,40 @@ for (const seats of [2, 4] as const) {
         await expect(support).toBeVisible();
         // Strict painted growth, not merely an inherited CSS token. The
         // reviewed subtree override leaves both widths constant and fails.
-        await expect.poll(async () => (await land.boundingBox())?.width ?? 0).toBeGreaterThan(previousLandWidth * 1.2);
-        await expect.poll(async () => (await support.boundingBox())?.width ?? 0).toBeGreaterThan(previousSupportWidth * 1.2);
-        const landBox = (await land.boundingBox())!;
-        const supportBox = (await support.boundingBox())!;
-        const rowBox = (await middle.boundingBox())!;
+        // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
+        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
+        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
+        // 20% step is required.
+        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
+        // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
+        // load: read only after longer than that without one, so no re-measure is still to come.
+        await area.evaluate((element) => new Promise<void>((resolve) => {
+          let timer = 0;
+          const quiet = () => {
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+              sizes.disconnect();
+              mutations.disconnect();
+              resolve();
+            }, 1500);
+          };
+          const sizes = new ResizeObserver(quiet);
+          const mutations = new MutationObserver(quiet);
+          for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
+            sizes.observe(node);
+          }
+          mutations.observe(element, { childList: true, subtree: true });
+          quiet();
+        }));
+        // One reading of both faces and their row, taken in one frame.
+        const settled = await area.evaluate((element) => {
+          const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
+          const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
+          return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
+        });
+        const { land: landBox, support: supportBox, row: rowBox } = settled;
+        expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
+        expect(supportBox.width, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * step);
         // This fixture must be unconstrained: neither face is clipped/scrolled.
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);

@@ -10,6 +10,7 @@
 //! in; a declined one was).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::format::FormatConfig;
@@ -66,8 +67,10 @@ struct Resolution {
 }
 
 /// Drive a started resolution to an empty stack through public actions,
-/// answering each CR 903.9b commander prompt with the next of `answers` and
-/// declining every "may" instruction (CR 608.2d).
+/// answering each CR 903.9b commander prompt with the next of `answers`,
+/// declining every "may" instruction, and choosing every offered land for
+/// Time Spiral's "You untap up to six lands." (CR 608.2d: both choices are
+/// made while the effect applies).
 fn finish(runner: &mut GameRunner, mut events: Vec<GameEvent>, answers: &[usize]) -> Resolution {
     let mut prompted = Vec::new();
     let mut declined_optional = Vec::new();
@@ -80,6 +83,14 @@ fn finish(runner: &mut GameRunner, mut events: Vec<GameEvent>, answers: &[usize]
                 declined_optional.push(*player);
                 GameAction::DecideOptionalEffect { accept: false }
             }
+            WaitingFor::EffectZoneChoice {
+                cards,
+                count,
+                effect_kind: EffectKind::Untap,
+                ..
+            } => GameAction::SelectCards {
+                cards: cards.iter().take(*count).copied().collect(),
+            },
             WaitingFor::ReplacementChoice {
                 player,
                 kind: ReplacementChoiceKind::OptionalBranch,
@@ -349,12 +360,7 @@ fn time_spiral_four_players_mixed_commander_answers_complete() {
         .act(GameAction::DecideOptionalEffect { accept: false })
         .expect("the owner leaves the commander in the graveyard");
 
-    let events = runner
-        .cast(spell)
-        .target_object(land)
-        .resolve()
-        .events()
-        .to_vec();
+    let events = runner.cast(spell).resolve().events().to_vec();
     let resolution = finish(&mut runner, events, &[ACCEPT, DECLINE, ACCEPT]);
 
     assert_eq!(resolution.prompted, [P0, P1, P3]);
