@@ -5391,8 +5391,9 @@ fn finalize_awaiting_damage_result(
 /// Magic's "you may play cards exiled this way" names the cards its exile
 /// moved, so its grant is bound to that concrete set here, the way
 /// `ResolvedAbility::bind_tracked_set_sentinel_recursive` binds a
-/// cost-published set across the activation gap. When nothing replaces the
-/// draw, the draw unions into that same set, so the binding changes nothing.
+/// cost-published set across the activation gap. When the draw happens, its
+/// result is published separately so the earlier set still names only the
+/// objects the earlier instructions affected.
 ///
 /// CR 608.2c + CR 700.2: stop at another mode root or after binding the
 /// inputs to a later producer. That producer's readers must remain free to
@@ -33913,6 +33914,12 @@ fn resolve_chain_body(
     ) && state.staged_population_parent.is_some();
     let mut window_cleanup_owned = None;
     if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
+        // CR 608.2c + CR 121.1: a continuation pinned to an earlier result
+        // must keep reading that population. Start the draw's publication
+        // in a fresh set so cards put into hand do not join the earlier set.
+        if draw_pinned_owned.is_some() {
+            state.chain_tracked_set_id = None;
+        }
         publish_tracked_set_with_damage_delivery(
             state,
             ability,

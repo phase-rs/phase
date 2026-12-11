@@ -121,6 +121,13 @@ fn hex_magic_exiles_whole_hand_and_draws_that_many() {
             id.0
         );
     }
+    for id in [d1, d2, d3] {
+        assert!(
+            play_from_exile_granted_by(&outcome, id, hex).is_empty(),
+            "card {} drawn by Hex Magic was not exiled by it",
+            id.0
+        );
+    }
     assert!(!has_any_play_from_exile(&outcome, opp_hand));
     outcome.assert_zone(&[already_exiled], Zone::Exile);
     assert!(
