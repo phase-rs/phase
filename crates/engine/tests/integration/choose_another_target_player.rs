@@ -323,10 +323,10 @@ fn excludes_triggering_player() -> TargetFilter {
 
 #[test]
 fn another_target_player_in_a_spell_is_not_the_triggering_player() {
-    // Cruel Entertainment is the one printed "choose" clause outside The Lord
-    // of Pain that contains "another target player". A spell names no
-    // triggering player; its "another" is relative to the first target, so the
-    // triggering-player reading must not claim it.
+    // Cruel Entertainment and Cultural Exchange are the printed "choose"
+    // clauses outside The Lord of Pain that contain "another target player".
+    // Neither is in a trigger, and "another" is relative to an earlier target,
+    // so the triggering-player reading must not claim them.
     let parsed = parse_oracle_text(
         CRUEL_ENTERTAINMENT,
         "Cruel Entertainment",

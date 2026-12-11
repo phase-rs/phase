@@ -22122,8 +22122,8 @@ fn try_parse_subjectless_cant(lower: &str) -> Option<ImperativeFamilyAst> {
 /// (`trigger_subject_is_player`). "Another" is relative to that player, so the
 /// target is any player but the triggering one (The Lord of Pain: "Whenever a
 /// player casts their first spell each turn, choose another target player.").
-/// Declines in any other context and for any longer phrase, where "another"
-/// can name a different player ("you and another target player").
+/// Declines outside such a trigger, and when any words follow the phrase, so
+/// a longer target phrase keeps its existing parse.
 fn parse_another_target_player_of_trigger_event(
     rest_lower: &str,
     ctx: &ParseContext,
