@@ -334,7 +334,14 @@ export function useHandScrubPreview(
     cancelScrub();
     // A glide already running ends with the surface: no held card on the desktop hand.
     endGlide();
-  }, [cancelScrub, enabled, endGlide]);
+    // So does the pose of a release still waiting on its dispatch. Its auto-pass
+    // hold stays tied to the outcome (`settle` releases it); a newer generation
+    // keeps the late settlement from starting a glide from stale geometry.
+    if (useUiStore.getState().mobileHandGesture) {
+      gestureGenerationRef.current += 1;
+      setMobileHandGesture(null);
+    }
+  }, [cancelScrub, enabled, endGlide, setMobileHandGesture]);
 
   // The cancellations the hand's pointer stream cannot see. The same sources
   // cancel a desktop gesture: undo, a session change, a prompt change and a

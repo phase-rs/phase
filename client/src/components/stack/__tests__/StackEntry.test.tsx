@@ -153,6 +153,26 @@ describe("StackEntry", () => {
     vi.useRealTimers();
   });
 
+  it("keeps a long press made during a refusal's preview suppression for when it ends", () => {
+    vi.useFakeTimers();
+    try {
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(document.querySelector('[data-stack-entry="77"]')!, {
+        button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch",
+      });
+      act(() => vi.advanceTimersByTime(500));
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
   it("identifies the represented stack object and compact group for contextual errors", () => {
     const entry = buildStackEntry({ id: 77, source_id: 42 });
 

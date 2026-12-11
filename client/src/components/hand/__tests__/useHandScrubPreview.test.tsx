@@ -737,8 +737,12 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11, castReady: true });
 
     rerender(<ScrubHarness {...props} enabled={false} />);
+    // The overlay goes with the surface at once; the submission's hold stays tied to its outcome.
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
     await refuse();
 
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
     fireEvent.mouseEnter(screen.getByTestId("zone-wing"));

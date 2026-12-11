@@ -97,6 +97,38 @@ describe("uiStore", () => {
     });
   });
 
+  it("closing one surface's sticky preview keeps another surface's pending request", () => {
+    const store = useUiStore.getState();
+    act(() => {
+      store.inspectObjectSticky(5);
+      // A hover from another surface replaces the shown card, then closes its own sticky flag.
+      store.inspectObject(9, undefined, "immediate");
+      store.setPreviewSticky(false);
+    });
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(5);
+
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(5);
+      useUiStore.getState().setPreviewSticky(false);
+    });
+    expect(useUiStore.getState().deliberateInspection).toBeNull();
+  });
+
+  it("restores only requests made after the release, and none after a dismissal", () => {
+    const store = useUiStore.getState();
+    act(() => store.inspectObjectSticky(5));
+    const mark = store.previewRequestMark();
+    act(() => store.suppressCardReturnPreview("a", { restoreRequestsSince: mark }));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("a"));
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    act(() => useUiStore.getState().dismissPreview());
+    act(() => useUiStore.getState().suppressCardReturnPreview("b", { restoreRequestsSince: mark }));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("b"));
+  });
+
   it("addSelectedCard appends to selectedCardIds", () => {
     act(() => {
       useUiStore.getState().addSelectedCard(5);

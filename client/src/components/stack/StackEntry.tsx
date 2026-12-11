@@ -166,6 +166,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     (s) => s.gameState?.derived?.stack_revealed_cards?.[entry.id],
   );
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
+  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   // A spell's stack entry id is its object id, so a card flight veils the
   // entry by that id.
   const flightHidden = useFlightVeil(entry.id);
@@ -194,6 +196,12 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     claimStackPreview(previewOwner.current);
     inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
   }, [inspectObject, entry.source_id]);
+  // A long press is a deliberate request: it waits out a refusal instead of being dropped.
+  const openStickyPreview = useCallback(() => {
+    if (!isLiveRef.current) return;
+    claimStackPreview(previewOwner.current);
+    inspectObjectSticky(entry.source_id, undefined, "cursor", undefined, "stack");
+  }, [inspectObjectSticky, entry.source_id]);
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
   // shown or still waiting out the hover delay, and not since replaced by another surface's.
@@ -305,7 +313,6 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     };
   }, [isMobile, isLive, closeOwnPreview, openPreview]);
 
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const priorityYields = useGameStore((s) => s.gameState?.priority_yields);
   // CR 117.3d: a triggered ability can be pre-committed to auto-pass priority via
   // the always-visible yield pill rendered below (the menu it opens dispatches
@@ -318,8 +325,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   } = useLongPress(() => {
     // A hold that began before the entry left the stack (or the stack emptied) opens nothing.
     if (!isLiveRef.current) return;
-    openPreview();
-    setPreviewSticky(true);
+    openStickyPreview();
     hoverReported.current = true;
     onHoverChange?.(true);
   });

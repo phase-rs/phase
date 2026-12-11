@@ -937,7 +937,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => {
-    if (!sticky) set({ previewSticky: false, deliberateInspection: null });
+    if (!sticky) {
+      // Only the request being closed is forgotten, not another surface's pending one.
+      set((state) => ({
+        previewSticky: false,
+        deliberateInspection:
+          state.deliberateInspection?.id === state.inspectedObjectId ? null : state.deliberateInspection,
+      }));
+    }
     else if (get().cardReturnPreviewOwners.size === 0) set({ previewSticky: true });
   },
   acquireCardGestureHold: (owner, options) =>
