@@ -6110,6 +6110,12 @@ mod tests {
     /// trigger (e.g. Blech, Loafing Pest, issue #4366) fires once, not once per
     /// damaged target. Regression: per-assignment life gain emitted one
     /// `LifeChanged` per target, over-triggering such abilities.
+    ///
+    /// This unit test feeds `apply_combat_damage` its batch directly, so it pins the
+    /// batch contract alone (any recipients, no prompt). The production path for a
+    /// trampling lifelinker, through the real attack, block and assignment prompt,
+    /// is `a_trampling_lifelinker_names_itself_on_the_one_gain_after_both_hits` in
+    /// `tests/integration/life_loss_precedes_combat_damage_event.rs`.
     #[test]
     fn lifelink_one_source_many_targets_gains_life_once() {
         let mut state = setup();

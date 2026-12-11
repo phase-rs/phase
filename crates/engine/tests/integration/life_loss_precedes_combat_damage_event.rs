@@ -757,8 +757,8 @@ fn child_of_night(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
 }
 
 /// Declares `attacks` (attacker, defending player) and, when `blocks` is not empty, the blocks
-/// (blocker, attacker), then plays combat damage out and returns every event of the action.
-fn attack_and_block(
+/// (blocker, attacker), and returns every event of those actions. Combat damage is not dealt yet.
+fn declare_attack_and_blocks(
     runner: &mut GameRunner,
     attacks: &[(ObjectId, PlayerId)],
     blocks: &[(ObjectId, ObjectId)],
@@ -802,8 +802,49 @@ fn attack_and_block(
                 .events,
         );
     }
+    events
+}
+
+/// Declares `attacks` and `blocks` (see `declare_attack_and_blocks`), then plays combat damage
+/// out and returns every event of the action.
+fn attack_and_block(
+    runner: &mut GameRunner,
+    attacks: &[(ObjectId, PlayerId)],
+    blocks: &[(ObjectId, ObjectId)],
+) -> Vec<GameEvent> {
+    let mut events = declare_attack_and_blocks(runner, attacks, blocks);
     events.extend(runner.combat_damage().events().to_vec());
     events
+}
+
+/// One entry of the damage and life stream: a hit (source, recipient, amount) or a life change
+/// (player, amount, the damage source it names).
+#[derive(Debug, PartialEq)]
+enum Beat {
+    Hit(ObjectId, TargetRef, u32),
+    Life(PlayerId, i32, Option<ObjectId>),
+}
+
+/// Every `DamageDealt` and `LifeChanged` in `events`, in the order the engine reported them.
+fn beats(events: &[GameEvent]) -> Vec<Beat> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target,
+                amount,
+                ..
+            } => Some(Beat::Hit(*source_id, target.clone(), *amount)),
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } => Some(Beat::Life(*player_id, *amount, damage_source.0)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Child of Night: "Lifelink". Daybreak Chaplain: "Lifelink (Damage dealt by this creature also
@@ -1191,4 +1232,128 @@ fn a_life_gain_that_is_not_damage_caused_names_no_source() {
         shape(outcome.events())
     );
     assert_eq!(runner.life(P0), 23);
+}
+
+/// Moldering Karok (3/3), verbatim Oracle text: "Trample, lifelink".
+/// CR 702.19b: its controller first assigns lethal damage (2) to the blocking Grizzly Bears
+/// (2/2) and the rest (1) to the defending player, through the real assignment prompt.
+/// CR 702.15b + CR 120.3f: the one lifelink gain is the total (3), names Karok, and is reported
+/// after the last hit. CR 120.3a: P1's loss names Karok and is reported just before the hit
+/// that causes it.
+#[test]
+fn a_trampling_lifelinker_names_itself_on_the_one_gain_after_both_hits() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let karok = scenario
+        .add_creature(P0, "Moldering Karok", 3, 3)
+        .from_oracle_text_with_keywords(&["Trample", "Lifelink"], "Trample, lifelink")
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    let mut events = declare_attack_and_blocks(&mut runner, &[(karok, P1)], &[(bears, karok)]);
+    for _ in 0..8 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { .. }
+        ) {
+            break;
+        }
+        events.extend(
+            runner
+                .act(GameAction::PassPriority)
+                .expect("pass priority toward the damage assignment")
+                .events,
+        );
+    }
+    // CR 702.19b: the trampling attacker's controller is asked how to divide its 3 damage.
+    let WaitingFor::AssignCombatDamage {
+        player,
+        attacker_id,
+        total_damage,
+        ref blockers,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "the assignment prompt is asked for: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        (player, attacker_id, total_damage, blockers.len()),
+        (P0, karok, 3, 1)
+    );
+    assert_eq!(blockers[0].blocker_id, bears);
+    events.extend(
+        runner
+            .act(GameAction::AssignCombatDamage {
+                mode: Default::default(),
+                assignments: vec![(bears, 2)],
+                trample_damage: 1,
+                controller_damage: 0,
+            })
+            .expect("lethal to the blocker and the rest to the player is a legal assignment")
+            .events,
+    );
+    events.extend(runner.combat_damage().events().to_vec());
+
+    assert_eq!(
+        beats(&events),
+        vec![
+            // The blocker's hit on Karok (P0's creature) is reported first, as in the
+            // two-gain test below; then Karok's two hits and its one gain.
+            Beat::Hit(bears, TargetRef::Object(karok), 2),
+            Beat::Hit(karok, TargetRef::Object(bears), 2),
+            Beat::Life(P1, -1, Some(karok)),
+            Beat::Hit(karok, TargetRef::Player(P1), 1),
+            Beat::Life(P0, 3, Some(karok)),
+        ],
+        "{:#?}",
+        shape(&events)
+    );
+    assert_eq!((runner.life(P0), runner.life(P1)), (23, 19));
+}
+
+/// The board the client's two-gain regression replays. P0 attacks P1 with Child of Night (2/1,
+/// lifelink) and Grizzly Bears (2/2). P1 blocks Child of Night with an earlier-created Grizzly
+/// Bears and the other Grizzly Bears with Daybreak Chaplain (1/3, lifelink). Nothing reaches a
+/// player. CR 702.15e: each lifelink source's gain is a separate event; CR 510.2: the hits are
+/// simultaneous, so the order is the engine's report, not a rule. Observed: the hits on P0's
+/// creatures (the blockers', in the order the blockers were created) come first, then the hits
+/// on P1's creatures; each gain follows every hit, in the order its source's first lifelink hit
+/// was reported, so Chaplain's gain (P1, +1) precedes Child of Night's (P0, +2).
+#[test]
+fn two_lifelink_gains_in_a_blocked_combat_follow_all_hits_in_the_reported_order() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let child = child_of_night(&mut scenario, P0);
+    let attacking_bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let blocking_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let chaplain = scenario
+        .add_creature(P1, "Daybreak Chaplain", 1, 3)
+        .from_oracle_text_with_keywords(&["Lifelink"], CHAPLAIN)
+        .id();
+    let mut runner = scenario.build();
+
+    let events = attack_and_block(
+        &mut runner,
+        &[(child, P1), (attacking_bears, P1)],
+        &[(blocking_bears, child), (chaplain, attacking_bears)],
+    );
+
+    assert_eq!(
+        beats(&events),
+        vec![
+            Beat::Hit(blocking_bears, TargetRef::Object(child), 2),
+            Beat::Hit(chaplain, TargetRef::Object(attacking_bears), 1),
+            Beat::Hit(child, TargetRef::Object(blocking_bears), 2),
+            Beat::Hit(attacking_bears, TargetRef::Object(chaplain), 2),
+            Beat::Life(P1, 1, Some(chaplain)),
+            Beat::Life(P0, 2, Some(child)),
+        ],
+        "{:#?}",
+        shape(&events)
+    );
+    assert_eq!((runner.life(P0), runner.life(P1)), (22, 21));
 }

@@ -59543,6 +59543,12 @@ mod tests {
             damage_source: DamageResultSource(Some(ObjectId(7))),
         };
         let wire = serde_json::to_value(&parked).expect("a parked gain serializes");
+        // `ProposedEvent` is externally tagged: the payload sits under `LifeGain`.
+        assert_eq!(
+            wire["LifeGain"]["damage_source"],
+            serde_json::json!(ObjectId(7)),
+            "a named parked gain writes its source at LifeGain.damage_source: {wire}"
+        );
         let ProposedEvent::LifeGain { damage_source, .. } =
             serde_json::from_value(wire.clone()).expect("a parked gain decodes")
         else {
@@ -59551,21 +59557,13 @@ mod tests {
         assert_eq!(damage_source.0, Some(ObjectId(7)));
 
         // A gain parked by an older save has no `damage_source` key; it decodes unreported.
-        fn without_source(value: &mut serde_json::Value) -> bool {
-            match value {
-                serde_json::Value::Object(map) => {
-                    map.remove("damage_source").is_some() || map.values_mut().any(without_source)
-                }
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_)
-                | serde_json::Value::String(_)
-                | serde_json::Value::Array(_) => false,
-            }
-        }
         let mut old_save = wire;
+        let removed = old_save["LifeGain"]
+            .as_object_mut()
+            .expect("the LifeGain payload is an object")
+            .remove("damage_source");
         assert!(
-            without_source(&mut old_save),
+            removed.is_some(),
             "reach-guard: the named gain wrote the key: {old_save}"
         );
         let ProposedEvent::LifeGain { damage_source, .. } =
@@ -59583,8 +59581,11 @@ mod tests {
             damage_source: DamageResultSource::default(),
         })
         .expect("an unnamed parked gain serializes");
+        let payload = unnamed_wire["LifeGain"]
+            .as_object()
+            .expect("the LifeGain payload is an object");
         assert!(
-            !without_source(&mut unnamed_wire.clone()),
+            payload.contains_key("amount") && !payload.contains_key("damage_source"),
             "an unnamed parked gain omits the key: {unnamed_wire}"
         );
     }
