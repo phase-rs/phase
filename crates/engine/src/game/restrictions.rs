@@ -2,9 +2,10 @@ use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, ActivationRestriction, CastTimingPermission, CastingPermission,
-    CastingRestriction, CommanderOwnership, ControllerRef, FilterProp, ParsedCondition,
-    QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind, TargetFilter, TypeFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
+    CastingPermission, CastingRestriction, CommanderOwnership, ContinuousModification,
+    ControllerRef, CostCategory, FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope,
+    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -94,12 +95,14 @@ pub(crate) fn restriction_scope_matches_player(
 
 /// CR 602.5b / CR 602.5d: loop-invariant existence gates for rare static modes
 /// consulted by activation restrictions. A false gate is a sound skip because
-/// it is computed from currently-functioning statics; a true gate falls through
-/// to the exact per-ability scan so semantics stay unchanged.
+/// it is computed from currently-functioning statics and player-scoped transient
+/// continuous effects; a true gate falls through to the exact per-ability scan
+/// so semantics stay unchanged.
 #[derive(Debug, Clone, Copy)]
 pub struct ActivationRestrictionStaticGates {
     has_modify_activation_limit: bool,
-    has_activate_as_instant: bool,
+    has_static_activate_as_instant: bool,
+    has_transient_activate_as_instant: bool,
 }
 
 impl ActivationRestrictionStaticGates {
@@ -113,9 +116,30 @@ impl ActivationRestrictionStaticGates {
                 state,
                 StaticModeKind::ModifyActivationLimit,
             ),
-            has_activate_as_instant: static_kind_present(state, StaticModeKind::ActivateAsInstant),
+            has_static_activate_as_instant: static_kind_present(
+                state,
+                StaticModeKind::ActivateAsInstant,
+            ),
+            has_transient_activate_as_instant: transient_activate_as_instant_present(state),
         }
     }
+}
+
+/// CR 611.2 + CR 606.3 + CR 304.5: cheap presence check for resolution-installed
+/// player-scoped `ActivateAsInstant` continuous effects (e.g. Jace's Machinations).
+/// Keeps the common path (empty `transient_continuous_effects` or no `ActivateAsInstant`
+/// grants) free of exact permission scans.
+fn transient_activate_as_instant_present(state: &crate::types::game_state::GameState) -> bool {
+    state.transient_continuous_effects.iter().any(|tce| {
+        matches!(tce.affected, TargetFilter::SpecificPlayer { .. })
+            && tce.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantStaticAbility { definition }
+                        if matches!(definition.mode, StaticMode::ActivateAsInstant { .. })
+                )
+            })
+    })
 }
 
 /// CR 601.3: A player can begin to cast a spell only if a rule or effect allows that player
@@ -1417,6 +1441,60 @@ fn effective_activation_limit_per_game(
     activation_limit_from_statics(state, player, source_id, tag.keyword_str(), gates)
 }
 
+/// CR 606.3 + CR 304.5 + CR 702.6a: Single matching authority for an
+/// `ActivateAsInstant` static definition, shared by printed/emblem statics
+/// (`game_active_statics`) and live player-scoped transient continuous effects.
+fn activate_as_instant_def_matches(
+    state: &crate::types::game_state::GameState,
+    source_id: ObjectId,
+    ability_tag: Option<AbilityTag>,
+    cost_categories: &[CostCategory],
+    def: &StaticDefinition,
+    static_source_id: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    let StaticMode::ActivateAsInstant {
+        cost_category: permitted_category,
+        keyword,
+    } = &def.mode
+    else {
+        return false;
+    };
+    // CR 702.6a class-narrowing: when the static names an ability tag
+    // (Leonin Shikari's "equip abilities"), match the activating
+    // ability's `AbilityTag` directly instead of its cost category.
+    // The tagged class isn't defined by cost shape — an Equip ability
+    // with a non-mana cost (e.g. a sacrifice cost) still carries
+    // `AbilityTag::Equip` and must still gain the permission — so
+    // `cost_category` is only consulted when there's no tag to match.
+    match keyword {
+        Some(keyword) => {
+            if ability_tag != Some(*keyword) {
+                return false;
+            }
+        }
+        None => {
+            if !cost_categories.contains(permitted_category) {
+                return false;
+            }
+        }
+    }
+    // CR 109.5 + CR 608.2c: Evaluate the affected filter against the granting
+    // player's controller context (safe even when a resolution-installed source
+    // has moved to graveyard or exile).
+    def.affected.as_ref().is_some_and(|filter| {
+        super::filter::matches_target_filter(
+            state,
+            source_id,
+            filter,
+            &super::filter::FilterContext::from_source_with_controller(
+                static_source_id,
+                controller,
+            ),
+        )
+    })
+}
+
 fn has_activate_as_instant_permission(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
@@ -1440,61 +1518,81 @@ fn has_activate_as_instant_permission(
         return false;
     }
 
-    if !gates.has_activate_as_instant {
+    if !gates.has_static_activate_as_instant && !gates.has_transient_activate_as_instant {
         return false;
     }
 
     let ability_tag = ability.ability_tag;
 
-    crate::game::perf_counters::record_restriction_static_exact_scan();
-    // CR 114.4: emblem abilities function in the command zone, so the
-    // permission scan is game-scoped (battlefield + command zone), not
-    // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
-    // instant loyalty timing from the command zone. This aligns the exact
-    // scan with its presence gate, which already folds command-zone statics
-    // (the layers refresh builds it from `game_functioning_statics`).
-    crate::game::functioning_abilities::game_active_statics(state).any(|(static_source, def)| {
-        if static_source.controller != player {
-            return false;
+    if gates.has_static_activate_as_instant {
+        crate::game::perf_counters::record_restriction_static_exact_scan();
+        // CR 114.4: emblem abilities function in the command zone, so the
+        // permission scan is game-scoped (battlefield + command zone), not
+        // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
+        // instant loyalty timing from the command zone. This aligns the exact
+        // scan with its presence gate, which already folds command-zone statics
+        // (the layers refresh builds it from `game_functioning_statics`).
+        let static_match = crate::game::functioning_abilities::game_active_statics(state).any(
+            |(static_source, def)| {
+                static_source.controller == player
+                    && activate_as_instant_def_matches(
+                        state,
+                        source_id,
+                        ability_tag,
+                        &cost_categories,
+                        def,
+                        static_source.id,
+                        static_source.controller,
+                    )
+            },
+        );
+        if static_match {
+            return true;
         }
-        let StaticMode::ActivateAsInstant {
-            cost_category: permitted_category,
-            keyword,
-        } = &def.mode
-        else {
-            return false;
-        };
-        // CR 702.6a class-narrowing: when the static names an ability tag
-        // (Leonin Shikari's "equip abilities"), match the activating
-        // ability's `AbilityTag` directly instead of its cost category.
-        // The tagged class isn't defined by cost shape — an Equip ability
-        // with a non-mana cost (e.g. a sacrifice cost) still carries
-        // `AbilityTag::Equip` and must still gain the permission — so
-        // `cost_category` is only consulted when there's no tag to match.
-        match keyword {
-            Some(keyword) => {
-                if ability_tag != Some(*keyword) {
-                    return false;
-                }
+    }
+
+    // CR 611.2 + CR 611.2c + CR 606.3 + CR 304.5: Resolution-installed
+    // player-scoped instant-timing permissions (e.g. Jace's Machinations).
+    // Unlike object-targeted continuous effects, rules-modifying continuous
+    // effects apply dynamically to objects matching `definition.affected`
+    // throughout their duration (CR 611.2c) and survive their source leaving
+    // the stack/graveyard.
+    if gates.has_transient_activate_as_instant {
+        return state.transient_continuous_effects.iter().any(|tce| {
+            let TargetFilter::SpecificPlayer { id } = tce.affected else {
+                return false;
+            };
+            if id != player {
+                return false;
             }
-            None => {
-                if !cost_categories.contains(permitted_category) {
-                    return false;
-                }
+            // CR 611.2b: Respect duration liveness (e.g. "for as long as" host
+            // conditions) via the shared layer liveness predicate.
+            if !super::layers::transient_effect_is_live(state, tce) {
+                return false;
             }
-        }
-        def.affected.as_ref().is_some_and(|filter| {
-            super::filter::matches_target_filter(
-                state,
-                source_id,
-                filter,
-                &super::filter::FilterContext::from_source_with_controller(
-                    static_source.id,
-                    static_source.controller,
-                ),
-            )
-        })
-    })
+            tce.modifications.iter().any(|modification| {
+                let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                    return false;
+                };
+                if let Some(ref condition) = definition.condition {
+                    if !super::layers::evaluate_condition(state, condition, player, tce.source_id) {
+                        return false;
+                    }
+                }
+                activate_as_instant_def_matches(
+                    state,
+                    source_id,
+                    ability_tag,
+                    &cost_categories,
+                    definition,
+                    tce.source_id,
+                    player,
+                )
+            })
+        });
+    }
+
+    false
 }
 
 /// CR 307.5: Does `restriction` confine `player`'s activation of ability

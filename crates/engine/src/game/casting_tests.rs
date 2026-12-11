@@ -42976,6 +42976,376 @@ mod loyalty_gate {
         );
     }
 
+    fn add_transient_activate_as_instant(
+        state: &mut GameState,
+        source_id: ObjectId,
+        controller: PlayerId,
+        duration: Duration,
+        tce_affected: TargetFilter,
+        cost_category: CostCategory,
+        keyword: Option<AbilityTag>,
+        def_affected: TargetFilter,
+        def_condition: Option<StaticCondition>,
+    ) {
+        let mut def = StaticDefinition::new(StaticMode::ActivateAsInstant {
+            cost_category,
+            keyword,
+        })
+        .affected(def_affected)
+        .resolution_installed();
+        if let Some(cond) = def_condition {
+            def = def.condition(cond);
+        }
+        state.add_transient_continuous_effect(
+            source_id,
+            controller,
+            duration,
+            tce_affected,
+            vec![ContinuousModification::GrantStaticAbility {
+                definition: Box::new(def),
+            }],
+            None,
+        );
+    }
+
+    /// CR 606.3 + CR 304.5 + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant` permission allows loyalty activation outside sorcery
+    /// timing WITHOUT triggering the battlefield/command-zone static exact scan.
+    #[test]
+    fn transient_activate_as_instant_skips_static_scan_and_grants_loyalty_timing() {
+        let mut state = setup_game_at_main_phase();
+        let pw = add_planeswalker(
+            &mut state,
+            PlayerId(0),
+            "Jace",
+            4,
+            vec![make_loyalty_ability(1)],
+        );
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            obj.card_types.subtypes.push("Jace".to_string());
+            obj.base_card_types = obj.card_types.clone();
+            obj.base_abilities = obj.abilities.clone();
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Jace's Machinations".to_string(),
+            Zone::Graveyard,
+        );
+        set_opponent_combat_priority(&mut state);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        // Positive control: absent both static and transient grants -> denied with 0 exact scans.
+        crate::game::perf_counters::reset();
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "without a transient or static grant, loyalty timing must be denied"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "absent both grants must avoid exact static scan"
+        );
+
+        // Install player-scoped transient grant (no printed static on board).
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            CostCategory::PaysLoyalty,
+            None,
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker)
+                    .subtype("Jace".to_string())
+                    .controller(ControllerRef::You),
+            ),
+            None,
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "transient player-scoped ActivateAsInstant must grant loyalty timing on opponent combat"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans,
+            0,
+            "transient-only grant must skip the battlefield/command-zone static exact scan"
+        );
+
+        // Multi-authority: adding a non-matching printed static alongside the live
+        // transient grant must still allow activation via the transient fallback.
+        {
+            let obj = state.objects.get_mut(&pw).unwrap();
+            let non_matching = StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLife,
+                keyword: None,
+            })
+            .affected(TargetFilter::SelfRef);
+            Arc::make_mut(&mut obj.base_static_definitions).push(non_matching.clone());
+            obj.static_definitions.push(non_matching);
+        }
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset();
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), pw, 0),
+            "live transient grant must still succeed when a non-matching printed static is also present"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().restriction_static_exact_scans > 0,
+            "printed static presence must run the static scan before falling through to transient"
+        );
+    }
+
+    /// CR 611.2b + CR 611.2c + CR 109.5: Hostile transient `ActivateAsInstant`
+    /// TCEs (wrong cost category, false `StaticCondition`, dead `ForAsLongAs`
+    /// duration, mismatched `affected` filter, wrong `SpecificPlayer`, and
+    /// object-scoped `SpecificObject`) must all fail closed.
+    #[test]
+    fn transient_activate_as_instant_hostile_tces_denied() {
+        let make_board = || {
+            let mut state = setup_game_at_main_phase();
+            let pw = add_planeswalker(
+                &mut state,
+                PlayerId(0),
+                "Jace",
+                4,
+                vec![make_loyalty_ability(1)],
+            );
+            state
+                .objects
+                .get_mut(&pw)
+                .unwrap()
+                .card_types
+                .subtypes
+                .push("Jace".to_string());
+            let source_card_id = CardId(state.next_object_id);
+            let source = create_object(
+                &mut state,
+                source_card_id,
+                PlayerId(0),
+                "Source Permanent".to_string(),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&source)
+                .unwrap()
+                .entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
+            set_opponent_combat_priority(&mut state);
+            (state, pw, source)
+        };
+
+        // Positive reach-guard: valid matching transient grant returns true.
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                CostCategory::PaysLoyalty,
+                None,
+                TargetFilter::Typed(
+                    TypedFilter::new(TypeFilter::Planeswalker)
+                        .subtype("Jace".to_string())
+                        .controller(ControllerRef::You),
+                ),
+                None,
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: matching positive control TCE must allow loyalty activation"
+            );
+        }
+
+        let jace_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker)
+                .subtype("Jace".to_string())
+                .controller(ControllerRef::You),
+        );
+
+        let hostile_cases: Vec<(
+            &str,
+            Duration,
+            TargetFilter,
+            CostCategory,
+            TargetFilter,
+            Option<StaticCondition>,
+        )> = vec![
+            (
+                "wrong cost category (PaysLife)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                CostCategory::PaysLife,
+                jace_filter.clone(),
+                None,
+            ),
+            (
+                "false StaticCondition (SourceEnteredThisTurn on non-entered source)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                CostCategory::PaysLoyalty,
+                jace_filter.clone(),
+                Some(StaticCondition::SourceEnteredThisTurn),
+            ),
+            (
+                "dead ForAsLongAs duration (source not on battlefield)",
+                Duration::UntilHostLeavesPlay,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                CostCategory::PaysLoyalty,
+                jace_filter.clone(),
+                None,
+            ),
+            (
+                "mismatched affected filter (creature you control)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                CostCategory::PaysLoyalty,
+                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                None,
+            ),
+            (
+                "wrong SpecificPlayer (P1 instead of P0)",
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificPlayer { id: PlayerId(1) },
+                CostCategory::PaysLoyalty,
+                jace_filter.clone(),
+                None,
+            ),
+        ];
+
+        for (label, duration, tce_affected, cost_category, def_affected, def_condition) in
+            hostile_cases
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                duration,
+                tce_affected,
+                cost_category,
+                None,
+                def_affected,
+                def_condition,
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "{label}: hostile transient ActivateAsInstant must be denied"
+            );
+        }
+
+        // Object-bound SpecificObject TCE is ignored by the SpecificPlayer transient branch
+        // (and when source is not the planeswalker, layers won't graft onto pw either).
+        {
+            let (mut state, pw, source) = make_board();
+            add_transient_activate_as_instant(
+                &mut state,
+                source,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: source },
+                CostCategory::PaysLoyalty,
+                None,
+                jace_filter,
+                None,
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "SpecificObject TCE on a graveyard source must not be read by SpecificPlayer transient branch"
+            );
+        }
+    }
+
+    /// CR 602.5e + CR 702.6a + CR 611.2c: A transient player-scoped
+    /// `ActivateAsInstant { ManaOnly, Some(Equip) }` allows Equip-tagged
+    /// abilities at instant timing while refusing untagged sorcery-speed
+    /// abilities on the same board.
+    #[test]
+    fn transient_activate_as_instant_tagged_equip_allows_equip_and_rejects_untagged() {
+        let mut state = setup_game_at_main_phase();
+        let equipment_card_id = CardId(state.next_object_id);
+        let equipment = create_object(
+            &mut state,
+            equipment_card_id,
+            PlayerId(0),
+            "Test Equipment".to_string(),
+            Zone::Battlefield,
+        );
+        let mut untagged_sorcery = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(AbilityCost::Mana {
+            cost: ManaCost::Cost {
+                shards: vec![],
+                generic: 2,
+            },
+        });
+        untagged_sorcery
+            .activation_restrictions
+            .push(ActivationRestriction::AsSorcery);
+        {
+            let obj = state.objects.get_mut(&equipment).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.abilities = Arc::new(vec![
+                make_equip_ability(AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![],
+                        generic: 2,
+                    },
+                }),
+                untagged_sorcery,
+            ]);
+        }
+        let spell_card_id = CardId(state.next_object_id);
+        let spell_source = create_object(
+            &mut state,
+            spell_card_id,
+            PlayerId(0),
+            "Transient Equip Grant".to_string(),
+            Zone::Graveyard,
+        );
+        add_transient_activate_as_instant(
+            &mut state,
+            spell_source,
+            PlayerId(0),
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: PlayerId(0) },
+            CostCategory::ManaOnly,
+            Some(AbilityTag::Equip),
+            TargetFilter::Typed(TypedFilter::permanent()),
+            None,
+        );
+        set_opponent_combat_priority(&mut state);
+        add_mana(&mut state, PlayerId(0), ManaType::Colorless, 2);
+        crate::game::layers::evaluate_layers(&mut state);
+
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "CR 702.6a: transient Equip ActivateAsInstant must allow Equip-tagged ability on opponent combat"
+        );
+        assert!(
+            !can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "CR 702.6a: transient Equip ActivateAsInstant must reject untagged sorcery-speed ability"
+        );
+    }
+
     /// Build an equip ability tagged `AbilityTag::Equip`, so tag-keyed statics
     /// (Leonin Shikari's class) can match it regardless of its cost shape.
     /// `cost` is parameterized so the mana- and non-mana-cost cases share one
