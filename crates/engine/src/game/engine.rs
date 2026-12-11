@@ -4154,7 +4154,7 @@ enum MandatoryDecision {
 }
 
 /// CR 104.4b + CR 732.4 + CR 732.5: writes the outcome of the mandatory span `span` — a draw, a
-/// forced win, or a draw offered without end — and returns whether it wrote one. A span's
+/// forced win, or an offer naming its reading's count — and returns whether it wrote one. A span's
 /// verdict is kept per span start and out verdict, so its reading and proof run once.
 fn mandatory_outcome(
     state: &mut GameState,
