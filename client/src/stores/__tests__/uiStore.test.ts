@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePreferencesStore } from "../preferencesStore";
 import { blockerAssignmentPairs, useUiStore } from "../uiStore";
 
+// Read through loose types so these tests also compile against a tree without the request store.
+const pendingRequest = () =>
+  (useUiStore.getState() as unknown as { deliberateInspection?: { id: number } | null }).deliberateInspection;
+const restoreSince = (mark: number) => ({ restoreRequestsSince: mark }) as never;
+
 describe("uiStore", () => {
   beforeEach(() => {
     act(() => {
@@ -105,13 +110,13 @@ describe("uiStore", () => {
       store.inspectObject(9, undefined, "immediate");
       store.setPreviewSticky(false);
     });
-    expect(useUiStore.getState().deliberateInspection?.id).toBe(5);
+    expect(pendingRequest()?.id).toBe(5);
 
     act(() => {
       useUiStore.getState().inspectObjectSticky(5);
       useUiStore.getState().setPreviewSticky(false);
     });
-    expect(useUiStore.getState().deliberateInspection).toBeNull();
+    expect(pendingRequest()).toBeNull();
   });
 
   it("closing a stack preview of the same card keeps the board's request, and clears a queued one", () => {
@@ -121,7 +126,7 @@ describe("uiStore", () => {
       useUiStore.getState().inspectObject(5, undefined, "immediate", "cursor", "stack");
       useUiStore.getState().setPreviewSticky(false);
     });
-    expect(useUiStore.getState().deliberateInspection?.id).toBe(5);
+    expect(pendingRequest()?.id).toBe(5);
 
     act(() => {
       useUiStore.getState().suppressCardReturnPreview("refusal");
@@ -162,13 +167,13 @@ describe("uiStore", () => {
     const store = useUiStore.getState();
     act(() => store.inspectObjectSticky(5));
     const mark = store.previewRequestMark();
-    act(() => store.suppressCardReturnPreview("a", { restoreRequestsSince: mark }));
+    act(() => store.suppressCardReturnPreview("a", restoreSince(mark)));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     act(() => useUiStore.getState().releaseCardReturnPreview("a"));
 
     act(() => useUiStore.getState().inspectObjectSticky(6));
     act(() => useUiStore.getState().dismissPreview());
-    act(() => useUiStore.getState().suppressCardReturnPreview("b", { restoreRequestsSince: mark }));
+    act(() => useUiStore.getState().suppressCardReturnPreview("b", restoreSince(mark)));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     act(() => useUiStore.getState().releaseCardReturnPreview("b"));
   });
