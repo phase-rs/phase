@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 
 import type { ObjectId, WaitingFor } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
@@ -105,8 +105,14 @@ export function useBlockDraft(): BlockDraft {
  * The effect depends on the offer key, not on object identity, so the equal
  * copies every commit installs neither rebind nor wipe the staged blocks. A new
  * key (another prompt, session, acting seat or rewind) starts empty, and the
- * staging is dropped once the prompt is gone; a seat that momentarily cannot act
- * just hides the offer (see {@link useBlockDraft}).
+ * staging is dropped once the prompt is gone. It runs in the layout phase, so the
+ * offer is bound in the same commit as the prompt: no click can land before it.
+ *
+ * A different decision drops the previous one's offer and staging even while this
+ * seat cannot act (another seat's prompt is up); only the same decision seen while
+ * this seat momentarily cannot act keeps its staging and just hides the offer (see
+ * {@link useBlockDraft}). Nothing therefore survives an excursion to another
+ * seat's prompt, whatever order a takeback's state and notice arrive in.
  */
 export function useBindBlockOffer(enabled: boolean) {
   const prompt = useGameStore((s) => s.waitingFor);
@@ -114,12 +120,11 @@ export function useBindBlockOffer(enabled: boolean) {
   const viewer = useGameStore((s) => s.viewerInteraction);
   const rewind = useGameStore((s) => s.rewindCount);
   const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null;
-  useEffect(() => {
-    if (key === null) {
-      if (useUiStore.getState().blockOffer) {
-        useUiStore.setState({ blockOffer: null, blockerAssignments: new Map(), pendingBlocker: null });
-      }
-      return;
+  useLayoutEffect(() => {
+    const bound = useUiStore.getState().blockOffer;
+    if (key === null || (bound !== null && bound.key !== key)) {
+      if (bound) useUiStore.setState({ blockOffer: null, blockerAssignments: new Map(), pendingBlocker: null });
+      if (key === null) return;
     }
     const live = useGameStore.getState().waitingFor;
     if (!enabled || live?.type !== "DeclareBlockers" || liveKey() !== key) return;

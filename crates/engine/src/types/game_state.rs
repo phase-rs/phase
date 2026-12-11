@@ -26533,8 +26533,9 @@ pub enum WaitingFor {
         /// CR 509.1a + CR 101.1: per creature able to block, the room left
         /// for its draft: entry `n` is how many more of its offered attackers
         /// it may take once it holds `n` of them directly (trailing zero
-        /// entries omitted). Computed by `combat::block_draft_rooms`, the same
-        /// arithmetic the declaration validator reads, from the rows of
+        /// entries omitted). Built by `combat::block_draft_room_rows` from
+        /// `combat::block_draft_rooms`, the same arithmetic the declaration
+        /// validator reads, out of the rows of
         /// `block_capacities` and the creature's offered targets, so a client
         /// drafts a block from the prompt itself with no capacity arithmetic
         /// of its own. A creature with no row has no room.

@@ -362,18 +362,16 @@ describe("useBindBlockOffer", () => {
     rerender({ enabled: false });
     setPrompt(prompt({ player: 1, valid_block_targets: { "300": [201] }, valid_blocker_ids: [300], block_capacities: { "300": 1 }, block_draft_rooms: { 300: [1] } }));
 
-    // Nothing has cleared B's staging yet: the other seat's prompt is not ours to bind.
-    expect(held(101)).toEqual([200]);
+    // Another seat's prompt ends B's decision, even though this seat cannot bind it: nothing of B's is kept.
+    expect(useUiStore.getState().blockOffer).toBeNull();
+    expect(held(101)).toEqual([]);
 
-    // The takeback is approved: B's prompt returns equal to the one discarded, one rewind later. This
-    // seat can act again only once B's prompt is back, so the bind is enabled after it, as ActionButton does.
-    const stale = useUiStore.getState().blockOffer;
-    act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
+    // The takeback is approved. The restored state arrives first, with the old rewind count (a wire order
+    // the adapters use), and this seat can act again only once B's prompt is back, as ActionButton does.
     setPrompt(prompt());
-    const game = useGameStore.getState();
-    // Reach guard: without the rewind in the key, the restored prompt would still match the discarded offer.
-    expect(blockOfferKey(prompt(), game.gameSessionGeneration, game.viewerInteraction, game.rewindCount - 1)).toBe(stale?.key);
     rerender({ enabled: true });
+    expect(held(101)).toEqual([]);
+    act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
 
     expect(useUiStore.getState().blockOffer?.rooms).toEqual(ROOMS);
     expect(held(101)).toEqual([]);

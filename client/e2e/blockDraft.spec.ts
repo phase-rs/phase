@@ -245,7 +245,7 @@ for (const { name, viewport } of SETUPS) {
       // Precondition: nothing is staged, so there is nothing to confirm yet.
       await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
 
-      // t = 0: the first click comes the moment the prompt shows, before any worker answer can be relied on.
+      // t = 0: the first click comes the moment the prompt shows; the offer is bound with the prompt, so it lands.
       const started = Date.now();
       await click(page, BRIGADE);
       await click(page, LIONS);
