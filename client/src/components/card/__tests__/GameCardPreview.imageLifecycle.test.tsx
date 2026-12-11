@@ -9,6 +9,9 @@ import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { GameCardPreview } from "../GameCardPreview.tsx";
+// The art-crop face translates names over the network; tests stay offline.
+
+vi.mock("../../../hooks/usePortugueseCardContent", () => ({ usePortugueseCardContent: () => null }));
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -250,7 +253,7 @@ describe("GameCardPreview hand image lifecycle", () => {
       expect(lifecycle.fetchCardImageAssetByOracleId).toHaveBeenCalledWith(
         ORACLE_A,
         "Alpha Face",
-        "normal",
+        "art_crop", // the hand preview is a full-card art-crop face
       );
       expect(lifecycle.localOracleIds).toContain(ORACLE_A);
     });
@@ -286,7 +289,8 @@ describe("GameCardPreview hand image lifecycle", () => {
     await waitFor(() => {
       expect(screen.getByAltText("Beta Card")).toHaveAttribute("src", REMOTE_B);
     });
-    expect(lifecycle.fetchCardImageAssetByOracleId).toHaveBeenCalledTimes(2);
+    // Warm `normal` tile for Beta + the art-crop previews of Alpha and Beta.
+    expect(lifecycle.fetchCardImageAssetByOracleId).toHaveBeenCalledTimes(3);
     expect(lifecycle.remoteRepositoryCalls).toEqual([REMOTE_B, REMOTE_B]);
 
     act(() => {

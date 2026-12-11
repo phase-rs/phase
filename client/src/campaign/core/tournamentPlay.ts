@@ -1,4 +1,5 @@
 import { TOURNAMENTS, type TournamentTier } from "../config/campaignConfig";
+import type { DeckFormat } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import { createTournament, pendingRoundIndex, tierAvailable, type TournamentEntryRefusal } from "./tournament";
 import type { ActiveMatch, CampaignSave } from "./types";
@@ -9,6 +10,8 @@ export interface EnterTournamentInput {
   tier: TournamentTier;
   deckId: string;
   deckName: string;
+  /** Format of the deck (a weekly tournament asks for the week's format). */
+  deckFormat: DeckFormat;
   /** ISO timestamp supplied by the caller. */
   now: string;
   /** Local calendar day (`YYYY-MM-DD`) and the Monday of the local week, supplied by the caller. */
@@ -37,6 +40,7 @@ export function enterTournament(save: CampaignSave, input: EnterTournamentInput)
     startedAt: input.now,
     deckId: input.deckId,
     deckName: input.deckName,
+    format: input.deckFormat,
     prizeEdition: input.prizeEdition,
   });
   return {

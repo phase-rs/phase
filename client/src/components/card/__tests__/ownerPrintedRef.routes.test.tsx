@@ -35,11 +35,12 @@ function json(value: unknown) {
 async function setup() {
   const entry = { oracle_id: A, name: "Twin", face_names: ["twin"], layout: "normal",
     mana_cost: "{1}", cmc: 1, type_line: "Creature", colors: [], color_identity: [], keywords: [],
-    faces: [{ normal: legacy }] };
+    faces: [{ normal: legacy, art_crop: legacy }] };
   const printing = (id: string, pair: CardPrinting, url: string) => ({
     id, set: pair.set_code, collector_number: pair.collector_number, set_name: pair.set_code,
     released_at: "2026-01-01", border_color: "black", frame_effects: [], full_art: false,
-    faces: [{ normal: url }],
+    // Hand, zone and preview surfaces draw the art crop, so it carries the same URL as the full card.
+    faces: [{ normal: url, art_crop: url }],
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost/");

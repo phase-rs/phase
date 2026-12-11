@@ -111,6 +111,7 @@ const URL_B = "/owner-b.jpg";
 const URL_V = "/viewer.jpg";
 const CROP_A = "/owner-a-crop.jpg";
 const CROP_V = "/viewer-crop.jpg";
+const CROP_B = "/owner-b-crop.jpg";
 
 function json(value: unknown) {
   return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
@@ -188,7 +189,7 @@ async function setup({ holdCatalog = false, dfc = false, homonyms = false } = {}
     artOverrides: { [ORACLE]: { scryfallId: VIEWER, setCode: "pin", collectorNumber: "3" } }, artChain: [] });
   const connectivity = (await import("../../../stores/connectivityStore.ts")).useConnectivityStore;
   connectivity.setState({ forcedOffline: false, browserOnline: true });
-  for (const [id, full, crop] of [[OWNER_A, URL_A, CROP_A], [OWNER_B, URL_B, "/owner-b-crop.jpg"], [VIEWER, URL_V, CROP_V]]) {
+  for (const [id, full, crop] of [[OWNER_A, URL_A, CROP_A], [OWNER_B, URL_B, CROP_B], [VIEWER, URL_V, CROP_V]]) {
     for (const face of [0, 1]) {
       for (const rung of ["small", "normal", "art_crop"] as const) {
         const variant = rung === "art_crop" ? "art_crop" : "full_card";
@@ -373,10 +374,10 @@ describe("owner printing carrier surfaces (group 1)", () => {
       const { PlayerHand } = await import("../../hand/PlayerHand.tsx");
       const surface = render(<PlayerHand />);
       const target = (id: number) => surface.container.querySelector<HTMLElement>(`[data-object-id="${id}"]`)!;
-      await expectImage(target(a.id), URL_A);
-      await expectImage(target(b.id), URL_B);
-      await toggleCycle(env, target(a.id));
-      await expectImage(target(b.id), URL_B);
+      await expectImage(target(a.id), CROP_A);
+      await expectImage(target(b.id), CROP_B);
+      await toggleCycle(env, target(a.id), CROP_A, CROP_V);
+      await expectImage(target(b.id), CROP_B);
       const current = env.store.getState().gameState!;
       act(() => env.store.setState({ gameState: { ...current,
         objects: { ...current.objects, [a.id]: { ...a, printing: printingB }, [b.id]: { ...b, printing: null } },
@@ -384,8 +385,8 @@ describe("owner printing carrier surfaces (group 1)", () => {
           hand: [...player.hand].reverse(), graveyard: [...player.graveyard].reverse() } : player),
         exile: [...current.exile].reverse(),
       } }));
-      await expectImage(target(a.id), URL_B);
-      await expectImage(target(b.id), URL_V);
+      await expectImage(target(a.id), CROP_B);
+      await expectImage(target(b.id), CROP_V);
     },
   );
 
@@ -410,10 +411,12 @@ describe("owner printing carrier surfaces (group 1)", () => {
       const surface = render(kind === "drawer" ? <MobileHandDrawer />
         : kind === "held" ? held(object) : <OpponentHand playerId={1} />);
       const container = kind === "opponent" ? surface.container : document.body;
-      await toggleCycle(env, container);
+      // Owner and drawer hands show the art crop; the opponent's hand shows card backs.
+      const shown = kind === "opponent" ? [URL_A, URL_V] as const : [CROP_A, CROP_V] as const;
+      await toggleCycle(env, container, shown[0], shown[1]);
       if (kind === "held") surface.rerender(held({ ...object, printing: undefined }));
       else env.seed([{ ...object, printing: undefined }], state);
-      await expectImage(container, URL_V);
+      await expectImage(container, shown[1]);
     },
   );
 
@@ -843,23 +846,23 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     const linked = render(<GameCardPreview />);
     const expectCatalog = async () => {
       await waitFor(() => expect(within(catalog.container).getByRole("img", { name: "Alpha" }))
-        .toHaveAttribute("src", URL_V));
+        .toHaveAttribute("src", CROP_V));
     };
     await expectCatalog();
-    await expectImage(linked.container, URL_V);
+    await expectImage(linked.container, CROP_V);
     await act(async () => env.admit());
-    await expectImage(linked.container, URL_A);
+    await expectImage(linked.container, CROP_A);
     await expectCatalog();
     for (const show of [false, true]) {
       act(() => env.preferences.getState().setShowOwnerPrintings(show));
-      await expectImage(linked.container, show ? URL_A : URL_V);
+      await expectImage(linked.container, show ? CROP_A : CROP_V);
       await expectCatalog();
     }
     const current = env.store.getState().gameState!;
     act(() => env.store.setState({ gameState: { ...current, objects: { ...current.objects,
       [object.id]: { ...object, printing: printingB },
     } } }));
-    await expectImage(linked.container, URL_B);
+    await expectImage(linked.container, CROP_B);
     await expectCatalog();
   });
 
@@ -877,19 +880,19 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     env.ui.setState({ inspectedObjectId: object.id, previewSticky: true });
     const { GameCardPreview } = await import("../GameCardPreview.tsx");
     render(<GameCardPreview />);
-    await toggleCycle(env, document.body);
+    await toggleCycle(env, document.body, CROP_A, CROP_V);
     if (!mobile) {
       fireEvent.keyDown(window, { key: "Control", ctrlKey: true });
-      await toggleCycle(env, document.body, "/owner-a-back.jpg", "/viewer-back.jpg");
+      await toggleCycle(env, document.body, "/owner-a-crop-back.jpg", "/viewer-crop-back.jpg");
       fireEvent.keyUp(window, { key: "Control" });
     }
     act(() => env.ui.setState({ inspectedObjectId: sibling.id }));
-    await expectImage(document.body, URL_B);
+    await expectImage(document.body, CROP_B);
     const current = env.store.getState().gameState!;
     act(() => env.store.setState({ gameState: { ...current, objects: { ...current.objects,
       [sibling.id]: { ...sibling, printing: undefined },
     } } }));
-    await expectImage(document.body, URL_V);
+    await expectImage(document.body, CROP_V);
   });
 
   it("V7 shows an emblem's source printing in its object-linked preview", async () => {
@@ -900,9 +903,9 @@ describe("owner printing remaining carrier surfaces (group 2)", () => {
     env.ui.setState({ inspectedObjectId: emblem.id, previewSticky: true });
     const { GameCardPreview } = await import("../GameCardPreview.tsx");
     render(<GameCardPreview />);
-    await toggleCycle(env, document.body);
+    await toggleCycle(env, document.body, CROP_A, CROP_V);
     env.seed([{ ...emblem, emblem_source: { ...emblem.emblem_source!, printing: undefined } }]);
-    await expectImage(document.body, URL_V);
+    await expectImage(document.body, CROP_V);
   });
 
   it("V11 captures each revealed library row independently of same-name siblings", async () => {

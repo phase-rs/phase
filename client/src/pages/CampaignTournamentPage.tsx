@@ -251,7 +251,7 @@ export function CampaignTournamentPage() {
                     ) : (
                       <select id="tournament-deck" className={selectClass} value={chosenDeckId} onChange={(e) => setDeckId(e.target.value)}>
                         {playable.map((deck) => (
-                          <option key={deck.id} value={deck.id}>{deck.name}</option>
+                          <option key={deck.id} value={deck.id}>{deck.name} ({t(`deck.formats.${deck.format}`)})</option>
                         ))}
                       </select>
                     )}

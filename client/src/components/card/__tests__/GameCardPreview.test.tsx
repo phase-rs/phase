@@ -13,6 +13,9 @@ import {
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHand } from "../../hand/PlayerHand.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
+// The art-crop face translates names over the network; tests stay offline.
+
+vi.mock("../../../hooks/usePortugueseCardContent", () => ({ usePortugueseCardContent: () => null }));
 
 // CardPreview renders <img alt={cardName} …>; mocking the image hook lets us
 // assert the forwarded name without loading Scryfall assets. Mirrors the mocks

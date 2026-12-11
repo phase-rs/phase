@@ -34,7 +34,7 @@ const rich = (gold = 5000): CampaignSave => ({
 });
 
 const entry = (tier: TournamentTier = "silver") => ({
-  tier, deckId: "d1", deckName: "Deck", now: "2026-03-04T10:00:00.000Z", day: "2026-03-04", weekStart: "2026-03-02", prizeEdition: "TST",
+  tier, deckId: "d1", deckName: "Deck", now: "2026-03-04T10:00:00.000Z", day: "2026-03-04", weekStart: "2026-03-02", deckFormat: "limited" as const, prizeEdition: "TST",
 });
 
 const entered = (tier: TournamentTier = "silver", gold = 5000): CampaignSave => {
@@ -92,7 +92,8 @@ describe("weeklyFormat", () => {
 
   it("is the same for everyone (no save in the seed) and handles a one-format list", () => {
     expect(weeklyFormat(1234, formats)).toBe(weeklyFormat(1234, formats));
-    expect(weeklyFormat(1234)).toBe("limited");
+    expect(["limited", "expanded"]).toContain(weeklyFormat(1234));
+    expect(weeklyFormat(1234)).toBe(weeklyFormat(1234, ["limited", "expanded"]));
     expect(weeklyFormat(5, ["only"])).toBe("only");
   });
 
@@ -113,7 +114,7 @@ describe("tierAvailable", () => {
 });
 
 describe("createTournament", () => {
-  const make = (number = 0) => createTournament({ saveId: "s1", tier: "bronze", number, startedAt: "x", deckId: "d", deckName: "D", prizeEdition: "TST" });
+  const make = (number = 0) => createTournament({ saveId: "s1", tier: "bronze", number, startedAt: "x", deckId: "d", deckName: "D", format: "limited", prizeEdition: "TST" });
 
   it("seats the player and seven distinct generated names, paired in order", () => {
     const t = make();
@@ -141,7 +142,7 @@ describe("createTournament", () => {
 });
 
 describe("resolveRound", () => {
-  const fresh = () => createTournament({ saveId: "s1", tier: "gold", number: 0, startedAt: "x", deckId: "d", deckName: "D", prizeEdition: "TST" });
+  const fresh = () => createTournament({ saveId: "s1", tier: "gold", number: 0, startedAt: "x", deckId: "d", deckName: "D", format: "limited", prizeEdition: "TST" });
 
   it("a win moves on to a round with half the tables and the player in it", () => {
     let t = fresh();
@@ -189,7 +190,7 @@ describe("resolveRound", () => {
     let firstWins = 0;
     const runs = 400;
     for (let n = 0; n < runs; n += 1) {
-      const t = resolveRound("s1", createTournament({ saveId: "s1", tier: "gold", number: n, startedAt: "x", deckId: "d", deckName: "D", prizeEdition: "TST" }), true);
+      const t = resolveRound("s1", createTournament({ saveId: "s1", tier: "gold", number: n, startedAt: "x", deckId: "d", deckName: "D", format: "limited", prizeEdition: "TST" }), true);
       const table = t.rounds[0].pairs.findIndex((p) => !p.includes(t.playerSeat));
       if (t.rounds[0].winners[table] === t.rounds[0].pairs[table][0]) firstWins += 1;
     }

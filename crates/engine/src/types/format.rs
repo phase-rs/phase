@@ -6766,7 +6766,7 @@ mod tests {
         assert_eq!(config.format, GameFormat::Limited);
         assert_eq!(config.starting_life, 20);
         assert_eq!(config.min_players, 2);
-        assert_eq!(config.max_players, 2);
+        assert_eq!(config.max_players, 4);
         assert_eq!(config.deck_size, DeckSizeRule::Minimum(40));
         assert!(!config.singleton);
         assert!(!config.command_zone);

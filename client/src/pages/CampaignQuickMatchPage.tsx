@@ -11,9 +11,10 @@ import { saveActiveGame, useGameStore } from "../stores/gameStore";
 import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { CampaignObjectivesResult } from "../campaign/CampaignObjectivesList";
 import { CampaignSpoilsPanel } from "../campaign/CampaignSpoilsPanel";
+import { DEFAULT_DECK_FORMAT } from "../campaign/config/campaignConfig";
 import { CampaignStatusBar } from "../campaign/CampaignStatusBar";
 import { buildCatalog } from "../campaign/core/collection";
-import { deckIssues } from "../campaign/core/deck";
+import { deckIssues, type DeckFormat } from "../campaign/core/deck";
 import type { EnemyDeck } from "../campaign/core/enemyDeck";
 import { difficultyMultiplier } from "../campaign/core/quickMatch";
 import { useCampaignStore } from "../campaign/store/campaignStore";
@@ -58,6 +59,8 @@ export function CampaignQuickMatchPage() {
     [save, catalog],
   );
   const chosenDeckId = playable.some((d) => d.id === deckId) ? deckId : (playable[0]?.id ?? "");
+  // The enemy is built for the format of the chosen deck.
+  const chosenFormat = playable.find((d) => d.id === chosenDeckId)?.format ?? DEFAULT_DECK_FORMAT;
   const chosenDifficulty = difficulty ?? save?.quick.lastDifficulty ?? "Medium";
   const inProgress = save?.activeMatch ?? null;
   const canSetUp = !!save && !!pools && !inProgress && !resultId;
@@ -66,7 +69,7 @@ export function CampaignQuickMatchPage() {
     setDrawing(true);
     setEnemyFailed(false);
     try {
-      const drawn = await useCampaignStore.getState().drawEnemy(id);
+      const drawn = await useCampaignStore.getState().drawEnemy(id, chosenFormat);
       setEnemy(drawn);
       setEnemyFailed(drawn === null);
     } catch (cause) {
@@ -77,14 +80,14 @@ export function CampaignQuickMatchPage() {
     }
   }
 
-  // The first enemy is drawn as soon as the screen can show one.
-  const [autoDrawn, setAutoDrawn] = useState(false);
+  // An enemy is drawn as soon as the screen can show one, and again when the deck's format changes.
+  const [drawnFormat, setDrawnFormat] = useState<DeckFormat | null>(null);
   useEffect(() => {
-    if (!canSetUp || autoDrawn || playable.length === 0) return;
-    setAutoDrawn(true);
+    if (!canSetUp || playable.length === 0 || drawnFormat === chosenFormat) return;
+    setDrawnFormat(chosenFormat);
     void drawEnemy();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit
-  }, [canSetUp, autoDrawn, playable.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per format
+  }, [canSetUp, drawnFormat, chosenFormat, playable.length]);
 
   async function play() {
     if (!enemy || !chosenDeckId) return;
@@ -234,7 +237,7 @@ export function CampaignQuickMatchPage() {
                     ) : (
                       <select id="quick-deck" className={selectClass} value={chosenDeckId} onChange={(e) => setDeckId(e.target.value)}>
                         {playable.map((deck) => (
-                          <option key={deck.id} value={deck.id}>{deck.name}</option>
+                          <option key={deck.id} value={deck.id}>{deck.name} ({t(`deck.formats.${deck.format}`)})</option>
                         ))}
                       </select>
                     )}
