@@ -7,7 +7,9 @@
 //! A, P2+P3 team B (see `game::topology::teammates`).
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to_with_events;
 use engine::game::engine as game_engine;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
@@ -51,6 +53,9 @@ const DEEPROOT_WARRIOR: &str =
 const BATTLE_STRAIN: &str =
     "Whenever a creature blocks, this enchantment deals 1 damage to that creature's controller.";
 const OCHRAN_ASSASSIN: &str = "Deathtouch\nAll creatures able to block this creature do so.";
+const GORE_HOUSE_CHAINWALKER: &str = "Menace";
+const MESA_PEGASUS: &str = "Flying\nBanding";
+const LURE: &str = "Enchant creature\nAll creatures able to block enchanted creature do so.";
 const RIVER_BOA: &str = "Islandwalk\n{G}: Regenerate this creature.";
 const ARCHANGEL_OF_TITHES: &str = "Flying\nAs long as this creature is untapped, creatures can't attack you or planeswalkers you control unless their controller pays {1} for each of those creatures.\nAs long as this creature is attacking, creatures can't block unless their controller pays {1} for each of those creatures.";
 const COURTLY_PROVOCATEUR: &str =
@@ -1530,6 +1535,92 @@ fn split_menace_lure_block_cannot_be_declined_by_both_teammates() {
         .expect("the joint block starts with P2's bear");
     declare_blockers_as(&mut runner, P3, &[(p3_bear, stalker)])
         .expect("the joint block completes with P3's bear");
+}
+
+/// CR 509.1c + CR 702.22h + CR 805.10d (R10-F2, R11-F1): the
+/// team-maximum search scores extra pairs through settled maps, not
+/// just the declared list. Gore-House Chainwalker (menace) bands with
+/// a Lured Mesa Pegasus; P2's ground bear blocks only the Chainwalker
+/// while P3's Storm Crow can take either member. The lure is
+/// satisfiable only with P2's pairs settled and propagated, so the
+/// after-maximum must see them — pre-fix it scored the settled block
+/// without the extra edges and falsely rejected P2's block with the
+/// team-maximum error.
+#[test]
+fn team_maximum_sees_propagation_from_extra_pairs() {
+    let mut sc = team_board();
+    let walker = sc
+        .add_creature_from_oracle(P0, "Gore-House Chainwalker", 2, 1, GORE_HOUSE_CHAINWALKER)
+        .id();
+    let pegasus = sc
+        .add_creature_from_oracle(P0, "Mesa Pegasus", 1, 1, MESA_PEGASUS)
+        .id();
+    let lure = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let crow = sc
+        .add_creature_from_oracle(P3, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let mut runner = sc.build();
+    let mut setup_events = Vec::new();
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure, pegasus, &mut setup_events),
+        "reach: Lure enchants the Pegasus"
+    );
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (walker, AttackTarget::Player(P3)),
+                (pegasus, AttackTarget::Player(P3)),
+            ],
+            bands: vec![vec![walker, pegasus]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    let (first, _, _) = blocker_prompt(&runner);
+    assert_eq!(first, P2, "reach: P2 declares first in APNAP order");
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, walker)])
+        .expect("the lure stays satisfiable through propagation of P2's block");
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers {
+            player,
+            must_be_blocked_targets,
+            ..
+        } => {
+            assert_eq!(
+                *player,
+                P3,
+                "reach: the teammate is prompted next, got {:?}",
+                runner.state().waiting_for
+            );
+            assert!(
+                must_be_blocked_targets
+                    .get(&crow)
+                    .is_some_and(|targets| targets.contains(&pegasus)),
+                "P3's live prompt binds the Crow to the Lured Pegasus: {must_be_blocked_targets:?}"
+            );
+        }
+        other => panic!("expected P3's DeclareBlockers prompt, got {other:?}"),
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for member in [walker, pegasus] {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(&member)
+                .is_some_and(|blockers| blockers == &vec![p2_bear]),
+            "P2's block lands on the Chainwalker and propagates to the Pegasus"
+        );
+    }
 }
 
 /// Perf (CodeRabbit round-2 N2, R2-F6): the team-completion lookahead
