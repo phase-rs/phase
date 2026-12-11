@@ -26,7 +26,7 @@ use engine::types::game_state::{
     StackResolutionSession, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -40,6 +40,7 @@ const SOUL_WARDEN: &str = "Whenever another creature enters, you gain 1 life.";
 const DOUBLING_SEASON: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.";
 const PARALLEL_LIVES: &str = "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.";
 const PEREGRIN_TOOK: &str = "If one or more tokens would be created under your control, those tokens plus an additional Food token are created instead.\nSacrifice three Foods: Draw a card.";
+const SHATTER: &str = "Destroy target artifact.";
 const ESIX: &str = "Flying\nThe first time you would create one or more tokens during each of your turns, you may instead choose a creature other than Esix and create that many tokens that are copies of that creature.";
 const MIRE_TRITON: &str =
     "Deathtouch\nWhen this creature enters, mill two cards and you gain 2 life.";
@@ -430,6 +431,68 @@ fn per_creation_event_replacement_adds_one_food_per_member() {
     assert_eq!(tokens_named(&reference.state, "Insect"), RUN);
     assert_eq!(tokens_named(&reference.state, "Food"), RUN);
     assert_eq!(bulk.counters.bulk_entries, RUN as u64);
+}
+
+/// CR 117.3d + CR 117.4 + CR 601.2c: on A5's board P1 holds Shatter ("Destroy target artifact.")
+/// with two Mountains, and no artifact is on the battlefield when P0 asks to resolve the stack,
+/// so P1 passes its window over member 1. Member 1's Food (an artifact, CR 111.10b) gives Shatter a
+/// target, so P0's request passes no window of P1's after it: P1 holds its window over member 2 and
+/// destroys that Food.
+#[test]
+fn a_seat_freed_by_the_first_food_casts_shatter_at_the_second_member() {
+    let mut state = landfall_board(0, |s| {
+        scutes(s, RUN);
+        s.add_creature_from_oracle(P0, "Peregrin Took", 2, 3, PEREGRIN_TOOK);
+        for _ in 0..2 {
+            s.add_basic_land(P1, ManaColor::Red);
+        }
+        s.add_spell_to_hand_from_oracle(P1, "Shatter", true, SHATTER)
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            });
+    });
+    let members: Vec<ObjectId> = state.stack.iter().rev().map(|entry| entry.id).collect();
+    let shatter = state.players[1]
+        .hand
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == "Shatter")
+        .expect("Shatter in P1's hand");
+    apply(
+        &mut state,
+        P0,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilStackEmpty,
+        },
+    )
+    .expect("P0 may request Resolve All");
+    let mut cast_over = None;
+    for _ in 0..400 {
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            break;
+        };
+        let Some(top) = state.stack.back().map(|entry| entry.id) else {
+            break;
+        };
+        if player == P1 && cast_over.is_none() {
+            cast_over = Some(top);
+            let food = state
+                .battlefield
+                .iter()
+                .copied()
+                .find(|id| state.objects[id].name == "Food")
+                .expect("a Food to target");
+            let mut runner = engine::game::scenario::GameRunner::from_state(state.clone());
+            runner.cast(shatter).target_object(food).commit();
+            state = runner.state().clone();
+        }
+        apply(&mut state, player, GameAction::PassPriority).expect("the pass applies");
+    }
+    assert_eq!(
+        (cast_over, state.stack.len(), tokens_named(&state, "Food")),
+        (Some(members[1]), 0, RUN - 1)
+    );
 }
 
 /// A6: Esix's optional replacement (CR 616.1) refuses at admission; the first
