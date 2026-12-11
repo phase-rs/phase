@@ -811,6 +811,69 @@ fn eerie_ai_offers_a_winning_full_pool_choice_when_the_sample_has_pairs() {
 }
 
 #[test]
+fn eerie_ai_offers_a_winning_singleton_in_the_last_slot() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let lands = [
+        "Forest",
+        "Forest",
+        "Island",
+        "Swamp",
+        "Plains",
+        "Mountain",
+        "Wastes",
+        "Snow-Covered Forest",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Plains",
+        "Snow-Covered Mountain",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let oracle = grave(&mut setup, "Thassa's Oracle");
+    let persecutor = grave(&mut setup, "Abyssal Persecutor");
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert!(cards
+        .iter()
+        .copied()
+        .eq(lands.into_iter().chain([oracle, persecutor])));
+    assert!(runner.state().players[0].library.is_empty());
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    // CR 201.2b: The two Forests invalidate one sampled pair, freeing a slot.
+    // CR 101.2: Returning Persecutor would prevent Oracle's win.
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(&candidate.action, GameAction::SelectCards { cards } if cards.as_slice() == [oracle])
+        })
+        .expect("the last candidate slot offers Thassa's Oracle alone");
+    runner.act(winning.action).unwrap();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, oracle);
+    // CR 104.1: The win ends the duel immediately, preserving the resolving
+    // trigger on the terminal stack.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
 fn eerie_offers_an_owned_creature_that_died_under_opponent_control() {
     let mut setup = GameScenario::new();
     setup.at_phase(Phase::PostCombatMain);

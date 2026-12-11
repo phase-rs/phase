@@ -1734,8 +1734,21 @@ pub fn candidate_actions_broad_with_probe(
                 ..
             }) = constraint
             {
-                // Use spare capacity for a full-pool choice that can include
-                // cards beyond the bounded sample, even when legal pairs survived.
+                // Keep every legal sampled selection. Use spare slots first for
+                // singletons whose cards appear in no selection, then for the
+                // greedy full-pool set, then for any remaining legal singletons.
+                if *up_to && *count > 0 {
+                    for &card in cards.iter() {
+                        if selections.len() >= SELECTION_CANDIDATE_CAP {
+                            break;
+                        }
+                        if !selections.iter().flatten().any(|&id| id == card)
+                            && legal(std::slice::from_ref(&card))
+                        {
+                            selections.push(vec![card]);
+                        }
+                    }
+                }
                 if selections.len() < SELECTION_CANDIDATE_CAP {
                     let mut maximal = Vec::new();
                     for &card in cards.iter() {
@@ -1751,7 +1764,7 @@ pub fn candidate_actions_broad_with_probe(
                         && (*up_to || maximal.len() == *count)
                         && !selections.contains(&maximal)
                     {
-                        selections.insert(0, maximal);
+                        selections.push(maximal);
                     }
                 }
                 if *up_to && *count > 0 {
