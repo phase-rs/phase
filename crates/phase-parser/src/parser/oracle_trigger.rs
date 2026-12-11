@@ -3273,7 +3273,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     let modifiers = &ir.modifiers;
 
     // Lower the body
-    let execute = match &ir.body {
+    let mut execute = match &ir.body {
         Some(TriggerBody::EffectChain(chain_ir)) => {
             let lowered =
                 lower_trigger_effect_chain_with_provenance(chain_ir, modifiers, &ir.die_results);
@@ -3433,6 +3433,19 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         None => None,
     };
 
+    // CR 102.1 + CR 603.2c: On "whenever a player casts..." triggers, "each other
+    // player" excludes the caster (the triggering player), not the source's
+    // controller. Rewrite here immediately after the effect chain is lowered,
+    // before `apply_player_scope_rewrites` (invoked from assembly) can map the
+    // intermediate `Opponent` scope to `AllExcept { exclude: Controller }`.
+    if let Some(ability) = execute.as_deref_mut() {
+        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
+            &def,
+            ability,
+            &modifiers.effect_lower,
+        );
+    }
+
     // CR 120.3 + CR 506.2: For triggers that introduce an
     // event-bound player ("deals combat damage to a player, they lose half
     // their life"), rebind the body's `PlayerScope::Target` possessive
@@ -3440,10 +3453,10 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // damaged/attacked player rather than an absent chosen target.
     let transport = execute.as_deref().map(|execute| {
         crate::parser::oracle_ir::history_provenance::HistoryTransport::from_lowered(
-            execute, history,
+            execute,
+            history.clone(),
         )
     });
-    let mut execute = execute;
     // CR 608.2c + CR 608.2d — PRECEDENCE between the two `optional_player`
     // producers. This detector reads the TRIGGER BODY's head (`tag("they may ")`,
     // `optional_player_from_effect_body`) and can only ever say `TriggeringPlayer`.
@@ -3587,14 +3600,6 @@ pub(crate) fn lower_trigger_ir_with_provenance(
             crate::parser::oracle_effect::rewrite_event_anchored_zone_counts_to_scoped(ability);
         }
     }
-    if let Some(ability) = execute.as_deref_mut() {
-        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
-            &def,
-            ability,
-            &modifiers.effect_lower,
-        );
-    }
-
     // CR 603.2c: `try_parse_counter_trigger` marks the kind-agnostic "one or
     // more counters" phrasing as batched-by-phrasing (`def.batched = true`) but
     // cannot see the lowered effect. Re-gate `CounterAdded` here now that
@@ -25215,7 +25220,19 @@ fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     if !scan_contains(effect_lower, "each other player") {
         return;
     }
-    if ability.player_scope != Some(PlayerFilter::Opponent) {
+    // Accept both Opponent (legacy intermediate) and AllExcept { Controller }
+    // (direct parse for spells). Both mean "all players except the controller"
+    // and need to be rewritten to "all players except the triggering player"
+    // for SpellCast triggers.
+    let is_each_other_player_scope = match &ability.player_scope {
+        Some(PlayerFilter::Opponent) => true,
+        Some(PlayerFilter::AllExcept {
+            exclude,
+            relation: PlayerRelation::All,
+        }) if matches!(**exclude, PlayerFilter::Controller) => true,
+        _ => false,
+    };
+    if !is_each_other_player_scope {
         return;
     }
     ability.player_scope = Some(PlayerFilter::AllExcept {
