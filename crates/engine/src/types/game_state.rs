@@ -59556,7 +59556,11 @@ mod tests {
                 serde_json::Value::Object(map) => {
                     map.remove("damage_source").is_some() || map.values_mut().any(without_source)
                 }
-                _ => false,
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::String(_)
+                | serde_json::Value::Array(_) => false,
             }
         }
         let mut old_save = wire;
