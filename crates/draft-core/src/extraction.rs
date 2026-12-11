@@ -431,6 +431,7 @@ pub fn extract_all_set_pools(
 mod tests {
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+    use serde_json::json;
 
     use super::*;
     use crate::pack_generator::PackGenerator;
@@ -841,12 +842,6 @@ mod tests {
     #[test]
     #[ignore = "requires the full local MTGJSON set corpus"]
     fn real_booster_products_resolve_opened_finishes() {
-        use crate::pack_generator::PackGenerator;
-        use crate::pack_source::PackSource;
-        use rand::SeedableRng;
-        use rand_chacha::ChaCha8Rng;
-        use serde_json::json;
-
         let pools = extract_all_set_pools(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/mtgjson/sets"),
         )
