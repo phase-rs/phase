@@ -27197,6 +27197,14 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
     );
 
     let execute = def.execute.as_deref().expect("execute ability");
+    // CR 102.3: "each other player" means all players except the controller (teammates included)
+    assert_eq!(
+        execute.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*execute.effect {
         Effect::Sacrifice {
             target,
@@ -27204,10 +27212,10 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
             ..
         } => {
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            assert_eq!(
-                *target,
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-            );
+            // CR 701.21a: the filter carries no controller because the actor
+            // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+            // sacrifice resolver still limits each player to permanents they control.
+            assert_eq!(*target, TargetFilter::Typed(TypedFilter::creature()));
         }
         other => panic!("expected Sacrifice, got {other:?}"),
     }

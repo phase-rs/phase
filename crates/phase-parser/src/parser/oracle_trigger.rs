@@ -3273,7 +3273,7 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     let modifiers = &ir.modifiers;
 
     // Lower the body
-    let execute = match &ir.body {
+    let mut execute = match &ir.body {
         Some(TriggerBody::EffectChain(chain_ir)) => {
             let lowered =
                 lower_trigger_effect_chain_with_provenance(chain_ir, modifiers, &ir.die_results);
@@ -3433,6 +3433,20 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         None => None,
     };
 
+    // CR 608.2c: On "whenever a player casts..." triggers (Zenith Chronicler:
+    // "Whenever a player casts their first multicolored spell each turn, each
+    // other player draws a card."), the English antecedent of "each other
+    // player" is the caster (the triggering player), not the source's
+    // controller. The lowered body reaches this point with the controller-
+    // excluding scope already chosen, so rebind its excluded player here.
+    if let Some(ability) = execute.as_deref_mut() {
+        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
+            &def,
+            ability,
+            &modifiers.effect_lower,
+        );
+    }
+
     // CR 120.3 + CR 506.2: For triggers that introduce an
     // event-bound player ("deals combat damage to a player, they lose half
     // their life"), rebind the body's `PlayerScope::Target` possessive
@@ -3440,10 +3454,10 @@ pub(crate) fn lower_trigger_ir_with_provenance(
     // damaged/attacked player rather than an absent chosen target.
     let transport = execute.as_deref().map(|execute| {
         crate::parser::oracle_ir::history_provenance::HistoryTransport::from_lowered(
-            execute, history,
+            execute,
+            history.clone(),
         )
     });
-    let mut execute = execute;
     // CR 608.2c + CR 608.2d — PRECEDENCE between the two `optional_player`
     // producers. This detector reads the TRIGGER BODY's head (`tag("they may ")`,
     // `optional_player_from_effect_body`) and can only ever say `TriggeringPlayer`.
@@ -3587,14 +3601,6 @@ pub(crate) fn lower_trigger_ir_with_provenance(
             crate::parser::oracle_effect::rewrite_event_anchored_zone_counts_to_scoped(ability);
         }
     }
-    if let Some(ability) = execute.as_deref_mut() {
-        rewrite_each_other_player_scope_for_any_caster_spell_triggers(
-            &def,
-            ability,
-            &modifiers.effect_lower,
-        );
-    }
-
     // CR 603.2c: `try_parse_counter_trigger` marks the kind-agnostic "one or
     // more counters" phrasing as batched-by-phrasing (`def.batched = true`) but
     // cannot see the lowered effect. Re-gate `CounterAdded` here now that
@@ -25199,23 +25205,51 @@ fn type_only_filter(qualifier: &str) -> Option<TargetFilter> {
     }
 }
 
-/// CR 102.1 + CR 603.2c: On "whenever a player casts..." triggers, "each other
-/// player" excludes the caster (the triggering player), not the source's
-/// controller. The effect-chain stripper maps bare "each other player" to
-/// `Opponent` (controller-relative); rewrite here once the trigger subject is
-/// known to be any player.
+/// CR 608.2c: On "whenever a player casts..." triggers, the antecedent of "each
+/// other player" is the caster (the triggering player), not the source's
+/// controller. The effect-chain lowering excludes the controller; rewrite here
+/// once the trigger subject is known to be the casting player. The same holds
+/// when `valid_target` restricts the caster to one named player (Curse of
+/// Echoes: "Whenever enchanted player casts…", CR 303.4m): the restricted
+/// caster is still the `SpellCast` event's player, so "each other player"
+/// excludes that player — not the Aura's controller.
 fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     trigger_def: &TriggerDefinition,
     ability: &mut AbilityDefinition,
     effect_lower: &str,
 ) {
-    if trigger_def.mode != TriggerMode::SpellCast || trigger_def.valid_target.is_some() {
+    if trigger_def.mode != TriggerMode::SpellCast {
         return;
+    }
+    // CR 303.4m + CR 608.2c: a `valid_target` that names the casting player
+    // (`AttachedTo` = the enchanted player, `SourceChosenPlayer` = the chosen
+    // player, `TriggeringPlayer`) restricts WHOSE cast fires the trigger but
+    // not the identity of the caster the event carries, so the rewrite still
+    // applies. Any other restriction (e.g. a controller-relative `Typed`
+    // filter) leaves the antecedent ambiguous and declines.
+    match &trigger_def.valid_target {
+        None
+        | Some(TargetFilter::AttachedTo)
+        | Some(TargetFilter::SourceChosenPlayer)
+        | Some(TargetFilter::TriggeringPlayer) => {}
+        Some(_) => return,
     }
     if !scan_contains(effect_lower, "each other player") {
         return;
     }
-    if ability.player_scope != Some(PlayerFilter::Opponent) {
+    // The body may carry either `Opponent` or `AllExcept { Controller }`. They
+    // differ in team games (CR 102.3: `Opponent` leaves out teammates), but on
+    // a SpellCast trigger both exclude the wrong antecedent, so each is
+    // rewritten to "all players except the triggering player".
+    let is_each_other_player_scope = match &ability.player_scope {
+        Some(PlayerFilter::Opponent) => true,
+        Some(PlayerFilter::AllExcept {
+            exclude,
+            relation: PlayerRelation::All,
+        }) if matches!(**exclude, PlayerFilter::Controller) => true,
+        _ => false,
+    };
+    if !is_each_other_player_scope {
         return;
     }
     ability.player_scope = Some(PlayerFilter::AllExcept {

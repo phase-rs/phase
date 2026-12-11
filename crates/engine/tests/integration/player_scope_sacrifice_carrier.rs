@@ -31,6 +31,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, PayCostKind, PendingPlayerScopeSacrificeChoice,
     PendingPlayerScopeSacrificeCompletion, StackEntryKind, WaitingFor,
@@ -1868,4 +1869,103 @@ fn a_departure_that_settles_a_staged_population_still_reports_the_spell_resolved
         Zone::Exile,
         "the spell's card left with its departed owner"
     );
+}
+
+/// CR 102.3 + CR 701.21a: in Two-Headed Giant (P0+P1 team A, P2+P3 team B),
+/// Grave Pact's "each other player sacrifices a creature of their choice"
+/// includes the controller's teammate P1, and each prompted player is
+/// offered only creatures they control. Restoring the old `Opponent` scope
+/// would skip P1 entirely (no prompt, both P1 creatures survive).
+#[test]
+fn grave_pact_in_two_headed_giant_makes_teammate_sacrifice_only_their_own() {
+    const P3: PlayerId = PlayerId(3);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let _grave_pact = scenario.add_real_card(P0, "Grave Pact", Zone::Battlefield, db());
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, db());
+    let fodder = scenario.add_creature(P0, "Fodder", 1, 1).id();
+    let a1 = scenario.add_creature(P1, "A1", 2, 2).id();
+    let b1 = scenario.add_creature(P1, "B1", 2, 2).id();
+    let a2 = scenario.add_creature(P2, "A2", 2, 2).id();
+    let b2 = scenario.add_creature(P2, "B2", 2, 2).id();
+    let a3 = scenario.add_creature(P3, "A3", 2, 2).id();
+    let b3 = scenario.add_creature(P3, "B3", 2, 2).id();
+    let mut runner = scenario.build();
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: feeder,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("reach: Carrion Feeder's ability is activatable");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("reach: the fodder is sacrificed as the cost");
+
+    let own: [(PlayerId, HashSet<ObjectId>); 3] = [
+        (P1, set(&[a1, b1])),
+        (P2, set(&[a2, b2])),
+        (P3, set(&[a3, b3])),
+    ];
+    let mut prompted: Vec<PlayerId> = Vec::new();
+    for _ in 0..60 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty()
+                    && runner
+                        .state()
+                        .pending_player_scope_sacrifice_choice
+                        .is_none()
+                {
+                    break;
+                }
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::EffectZoneChoice { .. } => {
+                let (player, cards) = prompt_cards(runner.state());
+                let expected = own
+                    .iter()
+                    .find(|(p, _)| *p == player)
+                    .map(|(_, cards)| cards.clone())
+                    .expect("prompted player is one of the affected seats");
+                assert_eq!(
+                    cards, expected,
+                    "CR 701.21a: {player:?} sees only their own creatures"
+                );
+                prompted.push(player);
+                let pick = *cards.iter().min().expect("reach: a creature is offered");
+                choose(&mut runner, &[pick]);
+            }
+            other => panic!("unexpected prompt while resolving Grave Pact: {other:?}"),
+        }
+    }
+    assert_eq!(
+        prompted,
+        vec![P1, P2, P3],
+        "CR 102.3: teammate P1 is prompted between P0 and the opponents"
+    );
+
+    let sacrificed: Vec<ObjectId> = own
+        .iter()
+        .flat_map(|(_, cards)| cards.iter().copied())
+        .filter(|id| zone(&runner, *id) == Zone::Graveyard)
+        .collect();
+    assert_eq!(
+        sacrificed.len(),
+        3,
+        "exactly one creature per affected player is sacrificed"
+    );
+    assert!(
+        sacrificed.iter().any(|id| *id == a1 || *id == b1),
+        "the teammate sacrificed one of theirs"
+    );
+    assert_eq!(
+        zone(&runner, feeder),
+        Zone::Battlefield,
+        "the controller is not prompted"
+    );
+    assert_settled(runner.state());
 }

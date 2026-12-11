@@ -773,10 +773,11 @@ fn goat_post_extraction_body_anchors_each_other_player_scope() {
     );
 }
 
-/// CR 102.2 + CR 119.3 + CR 608.2c: without an immediately preceding owner
-/// antecedent, "each other player" stays on the generic existing opponent path.
+/// CR 102.3 + CR 119.3 + CR 608.2c: "each other player" means every player
+/// except the controller (teammates included in team games). This is distinct
+/// from "each opponent", which excludes teammates per CR 102.3.
 #[test]
-fn unanchored_each_other_player_remains_generic_opponent_scope() {
+fn each_other_player_scopes_to_all_except_controller() {
     let def = parse_effect_chain("each other player loses 1 life", AbilityKind::Spell);
     assert_attachment_chain_has_no_unimplemented(&def);
     assert!(matches!(
@@ -786,7 +787,13 @@ fn unanchored_each_other_player_remains_generic_opponent_scope() {
             ..
         }
     ));
-    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        def.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
 }
 
 #[test]
@@ -7081,14 +7088,16 @@ fn damage_each_player_scope_other_opponent() {
     );
 }
 
-/// "each other player" reduces to plain `Opponent` — outside trigger
-/// context "other" anaphors the controller, leaving only opponents.
-/// Syphon Soul class.
+/// "each other player" scopes to all players except the controller
+/// (CR 102.3: teammates included). Syphon Soul class.
 #[test]
 fn damage_each_player_scope_other_player() {
     assert_eq!(
         parse_damage_each_player_scope("each other player", false),
-        Some(PlayerFilter::Opponent)
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
     );
 }
 
@@ -40544,7 +40553,13 @@ fn strip_each_player_subject_still_strips_imperatives() {
 
     let (scope, result) =
         strip_each_player_subject("each other player sacrifices a creature", false);
-    assert_eq!(scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     assert_eq!(result, "sacrifice a creature");
 
     let (scope, result) = strip_each_player_subject("each player draws a card", false);
@@ -40826,7 +40841,13 @@ fn strip_each_player_subject_strips_leading_also() {
     assert_eq!(result, "draw a card");
 
     let (scope, result) = strip_each_player_subject("each other player also loses 2 life", false);
-    assert_eq!(scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     assert_eq!(result, "lose 2 life");
 }
 
@@ -40863,13 +40884,25 @@ fn strip_each_scope_who_cant_subject_matrix() {
     let (scope, body) =
         strip_each_scope_who_cant_subject("each other player who can't, discards a card")
             .expect("each other player who can't");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "discards a card");
 
     let (scope, body) =
         strip_each_scope_who_cant_subject("each other player who cannot discards a card")
             .expect("each other player who cannot");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "discards a card");
 
     // Case insensitivity via the nom_on_lower bridge.
@@ -41661,7 +41694,13 @@ fn strip_each_scope_who_does_subject_matrix() {
     let (scope, body) =
         strip_each_scope_who_does_subject("each other player who does, loses 1 life")
             .expect("each other player who does");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "loses 1 life");
 
     let (scope, body) = strip_each_scope_who_does_subject("each player who does draws seven cards")
@@ -63131,6 +63170,55 @@ fn villainous_choice_supports_life_lost_restricted_all_players() {
 }
 
 #[test]
+fn villainous_choice_each_other_player_excludes_controller_includes_teammate() {
+    let ability = parse_effect_chain(
+        "Each other player who lost 3 or more life this turn faces a villainous choice — You draw a card, or that player discards a card.",
+        AbilityKind::Spell,
+    );
+
+    match &*ability.effect {
+        Effect::ChooseOneOf {
+            chooser,
+            branches,
+            kind,
+        } => {
+            assert_eq!(
+                *kind,
+                ChooseOneOfKind::Villainous,
+                "the villainous prefix must set the Villainous instruction kind"
+            );
+            // CR 102.3: "each other player" is every player except the
+            // controller — teammate-inclusive — expressed by composing
+            // existing filters: AllExcept over AnyOf[Controller, players
+            // below the threshold], not All (admits controller) and not
+            // Opponent (excludes teammates).
+            assert_eq!(
+                *chooser,
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::AnyOf {
+                        filters: vec![
+                            PlayerFilter::Controller,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::LifeLost {
+                                    player: PlayerScope::ScopedPlayer,
+                                    window: TurnWindow::ThisTurn,
+                                }),
+                                comparator: Comparator::LT,
+                                value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                            },
+                        ],
+                    }),
+                    relation: PlayerRelation::All,
+                }
+            );
+            assert_eq!(branches.len(), 2);
+        }
+        other => panic!("expected ChooseOneOf, got {other:?}"),
+    }
+}
+
+#[test]
 fn davros_token_then_restricted_villainous_choice_chain() {
     let ability = parse_effect_chain(
             "Create a 3/3 black Dalek artifact creature token with menace. Then each opponent who lost 3 or more life this turn faces a villainous choice — You draw a card, or that player discards a card.",
@@ -63330,14 +63418,21 @@ fn parse_effect_chain_each_other_player_defaults_sacrifice_to_scoped_player() {
         "each other player sacrifices a creature of their choice",
         AbilityKind::Spell,
     );
-    assert_eq!(ability.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        ability.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*ability.effect {
         Effect::Sacrifice { target, .. } => match target {
-            TargetFilter::Typed(tf) => assert_eq!(
-                tf.controller,
-                Some(ControllerRef::You),
-                "player-scoped sacrifice must restrict choices to the scoped player's creatures"
-            ),
+            TargetFilter::Typed(tf) => {
+                // CR 701.21a: the filter carries no controller because the actor
+                // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+                // sacrifice resolver still limits each player to permanents they control.
+                assert_eq!(tf.controller, None);
+            }
             other => panic!("expected Typed Sacrifice target, got {other:?}"),
         },
         other => panic!("expected Effect::Sacrifice, got {other:?}"),
