@@ -32,7 +32,11 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           targets: wasm32-unknown-unknown
-          cache-shared-key: rust-wasm
+          cache-shared-key: rust-wasm-netlify
+          # Sem isto o cache guarda só as bibliotecas de terceiros e descarta o
+          # motor e o parser (crates do próprio projeto), que são a parte lenta.
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
           # Um RUSTFLAGS no ambiente (o padrão desta action é "-D warnings")
           # apagaria o link-arg de 16 MiB de pilha de .cargo/config.toml, que o
           # build-wasm.sh exige. Mantém o config.toml como autoridade.
@@ -72,7 +76,9 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
-          cache-shared-key: rust-tool
+          cache-shared-key: rust-tool-netlify
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
