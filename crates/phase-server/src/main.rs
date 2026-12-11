@@ -14529,6 +14529,20 @@ mod fifo_scheduler_tests {
         crate::socket_mailbox::Sender,
         crate::socket_mailbox::Receiver,
     ) {
+        socket_seat_at(fx, code, token, Instant::now()).await
+    }
+
+    /// [`socket_seat`] with the reattach received at `received_at`.
+    async fn socket_seat_at(
+        fx: &Fixture,
+        code: &str,
+        token: &str,
+        received_at: Instant,
+    ) -> (
+        SocketIdentity,
+        crate::socket_mailbox::Sender,
+        crate::socket_mailbox::Receiver,
+    ) {
         let (tx, rx) = crate::socket_mailbox::channel();
         let mut identity = super::issue_4548_deadlock_tests::empty_identity();
         let (guard, _, _) = reconnect_draft_seat(
@@ -14538,7 +14552,7 @@ mod fifo_scheduler_tests {
             token.to_string(),
             None,
             &tx,
-            Instant::now(),
+            received_at,
         )
         .await
         .expect("the seat reattaches");
@@ -14551,7 +14565,17 @@ mod fifo_scheduler_tests {
         identity: &SocketIdentity,
         tx: &crate::socket_mailbox::Sender,
     ) {
-        disconnect_draft_seat_if_current(&fx.scheduler, identity, tx, Instant::now()).await;
+        close_socket_at(fx, identity, tx, Instant::now()).await;
+    }
+
+    /// [`close_socket`] with the close detected at `disconnected_at`.
+    async fn close_socket_at(
+        fx: &Fixture,
+        identity: &SocketIdentity,
+        tx: &crate::socket_mailbox::Sender,
+        disconnected_at: Instant,
+    ) {
+        disconnect_draft_seat_if_current(&fx.scheduler, identity, tx, disconnected_at).await;
     }
 
     fn saved_pod(fx: &Fixture, code: &str) -> PersistedDraftSession {
@@ -17791,14 +17815,15 @@ mod fifo_scheduler_tests {
         let s = &fx.scheduler;
         let (code, tokens) = earlier_build_legacy_row(&fx, 600, None).await;
         let (seat3, seat3_tx, _seat3_rx) = socket_seat(&fx, &code, &tokens[3]).await;
-        s.draft_state.lock().await.reconnect.grace_period = Duration::from_millis(600);
-        let t0 = tokio::time::Instant::now();
-        close_socket(&fx, &seat3, &seat3_tx).await;
+        let grace = Duration::from_millis(600);
+        s.draft_state.lock().await.reconnect.grace_period = grace;
+        let departed = Instant::now();
+        close_socket_at(&fx, &seat3, &seat3_tx, departed).await;
         assert_eq!(row_marks(&fx, &code)[3], false);
         let generation = saved(&fx, &code)["command_streams"][3]["generation"].clone();
-        tokio::time::sleep_until(t0 + Duration::from_millis(300)).await;
         let conn = fault(&fx.db_path, Some(&code));
-        let refused = reattach_seat(&fx, &code, &tokens[3]).await;
+        // Received halfway through the grace.
+        let refused = return_at(&fx, &code, &tokens[3], departed + grace / 2).await;
         assert!(refused
             .err()
             .is_some_and(|reason| reason.starts_with("failed to save")));
@@ -17818,7 +17843,19 @@ mod fifo_scheduler_tests {
             generation
         );
         release(conn);
-        tokio::time::sleep_until(t0 + Duration::from_millis(650)).await;
+        // The sweep runs well past the original deadline. A return received
+        // just past that deadline is refused before the sweep.
+        tokio::time::sleep(grace * 2).await;
+        assert_eq!(
+            return_at(
+                &fx,
+                &code,
+                &tokens[3],
+                departed + grace + Duration::from_millis(1)
+            )
+            .await,
+            Err(LAPSED.to_string())
+        );
         sweep_seats(&fx).await;
         // The auto-pick settles the lapse, which keeps its verdict: a later
         // return is refused as lapsed.
@@ -17835,8 +17872,11 @@ mod fifo_scheduler_tests {
         assert_eq!(saved_pools(&fx, &code)[3], 1);
         // Sibling: a successful return consumes the record only after it lands.
         let (seat4, seat4_tx, _seat4_rx) = socket_seat(&fx, &code, &tokens[4]).await;
-        close_socket(&fx, &seat4, &seat4_tx).await;
-        reattach_seat(&fx, &code, &tokens[4]).await.unwrap();
+        let seat4_departed = Instant::now();
+        close_socket_at(&fx, &seat4, &seat4_tx, seat4_departed).await;
+        return_at(&fx, &code, &tokens[4], seat4_departed + grace / 2)
+            .await
+            .unwrap();
         assert!(!s
             .draft_state
             .lock()
@@ -18399,10 +18439,14 @@ mod fifo_scheduler_tests {
         let s = &fx.scheduler;
         let pod = fenced_legacy_pod(&fx, DraftKind::Winston, false).await;
         let (host, host_tx, _host_rx) = socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
-        s.draft_state.lock().await.reconnect.grace_period = Duration::from_millis(50);
-        close_socket(&fx, &host, &host_tx).await;
-        socket_seat(&fx, &pod.code, &pod.tokens[0]).await;
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        let grace = Duration::from_millis(50);
+        s.draft_state.lock().await.reconnect.grace_period = grace;
+        let departed = Instant::now();
+        close_socket_at(&fx, &host, &host_tx, departed).await;
+        // The host's return is received halfway through its grace; the sweep
+        // runs well past the deadline.
+        socket_seat_at(&fx, &pod.code, &pod.tokens[0], departed + grace / 2).await;
+        tokio::time::sleep(grace * 4).await;
         sweep_seats(&fx).await;
         assert!(s.draft_state.lock().await.sessions.contains_key(&pod.code));
         assert!(row(&fx, &pod.code).is_some());
@@ -29712,14 +29756,19 @@ mod issue_4548_full_create_tests {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let msg = socket
-            .next()
-            .await
-            .expect("websocket message")
-            .expect("websocket frame");
-        match msg {
-            WsMessage::Text(text) => serde_json::from_str(&text).expect("server message"),
-            other => panic!("expected text server message, got {other:?}"),
+        loop {
+            let msg = socket
+                .next()
+                .await
+                .expect("websocket message")
+                .expect("websocket frame");
+            match msg {
+                WsMessage::Text(text) => {
+                    return serde_json::from_str(&text).expect("server message")
+                }
+                WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+                other => panic!("expected text server message, got {other:?}"),
+            }
         }
     }
 
@@ -29729,13 +29778,17 @@ mod issue_4548_full_create_tests {
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
-        let frame = socket
-            .next()
-            .await
-            .expect("websocket message")
-            .expect("websocket frame");
-        let WsMessage::Binary(bytes) = frame else {
-            panic!("expected binary server message, got {frame:?}");
+        let bytes = loop {
+            let frame = socket
+                .next()
+                .await
+                .expect("websocket message")
+                .expect("websocket frame");
+            match frame {
+                WsMessage::Binary(bytes) => break bytes,
+                WsMessage::Ping(_) | WsMessage::Pong(_) => continue,
+                other => panic!("expected binary server message, got {other:?}"),
+            }
         };
         let json = wire::decode_client_envelope(bytes.to_vec(), MAX_WS_MESSAGE_BYTES)
             .await
@@ -36429,12 +36482,6 @@ mod issue_4548_full_create_tests {
             let retry = tokio::spawn(async move {
                 super::fifo_scheduler::retry_held_results(&scheduler, None).await;
             });
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            assert!(!retry.is_finished(), "the commit waits for the lobby guard");
-            assert!(
-                app.draft_sessions.try_lock().is_err(),
-                "it waits holding its draft guard"
-            );
             let views = |frames: &[ServerMessage]| {
                 frames
                     .iter()
@@ -36442,6 +36489,18 @@ mod issue_4548_full_create_tests {
                     .count()
             };
             let mut guest = Vec::new();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while views(&guest) == 0 {
+                    guest.push(recv_server_message(&mut pod.seats[1].sock).await);
+                }
+            })
+            .await
+            .expect("the start's view");
+            assert!(!retry.is_finished(), "the commit waits for the lobby guard");
+            assert!(
+                app.draft_sessions.try_lock().is_err(),
+                "it waits holding its draft guard"
+            );
             let _ = tokio::time::timeout(Duration::from_millis(400), async {
                 loop {
                     guest.push(recv_server_message(&mut pod.seats[1].sock).await);
