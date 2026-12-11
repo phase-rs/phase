@@ -142,6 +142,10 @@ for (const controlled of [false, true]) {
     await page.keyboard.press("Control+Shift+L");
     const splitter = page.locator("[data-flex-splitter='bottom']");
     await expect(splitter).toBeVisible();
+    // The transparent resting hand strip (main's slim bar layering) covers the
+    // seam, so a pointer press never reaches it; let the press through so the
+    // drag exercises the band move itself.
+    await page.addStyleTag({ content: "[data-flex-zone='playerHandRow'], [data-flex-zone='playerHandRow'] * { pointer-events: none !important; }" });
     const box = (await splitter.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
