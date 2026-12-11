@@ -7442,7 +7442,9 @@ fn parse_next_spell_reduction_amount(input: &str) -> OracleResult<'_, QuantityEx
             ),
             tag(" less to cast"),
             opt(preceded(
-                tag(" for each "),
+                // Untyped rider only: the removal result counts every removed
+                // counter, so a typed noun ("charge counter") would overcount.
+                (tag(" for each "), peek(tag("counter "))),
                 super::oracle_quantity::parse_counters_removed_this_way,
             )),
         ),

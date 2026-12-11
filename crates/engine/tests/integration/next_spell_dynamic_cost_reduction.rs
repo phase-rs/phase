@@ -4,13 +4,14 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::Zone;
 
 const ELMINSTER: &str = "Whenever you scry, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of cards looked at while scrying this way.\n[+2]: Draw a card, then scry 2.";
 const KAZA: &str = "Flying, haste\n{T}: The next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of Wizards you control as this ability resolves.";
 const MUSE: &str = "Flying\nWhenever this creature attacks, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is this creature's power as this ability resolves.";
+const CULTIST: &str = "Devoid (This card has no color.)\nWhen you cast this spell, remove all counters from up to one target permanent or opponent. The next spell you cast this turn costs {1} less to cast for each counter removed this way.\nDeathtouch";
 
 fn add_payoff(scenario: &mut GameScenario, instant: bool) -> ObjectId {
     scenario
@@ -260,22 +261,36 @@ fn maelstrom_muse_uses_last_known_power_if_it_leaves_in_response() {
 }
 
 #[test]
-fn next_spell_reduction_uses_the_number_of_counters_actually_removed() {
+fn mutated_cultist_reduces_the_next_spell_by_counters_removed_from_a_permanent() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let remover = scenario
-        .add_artifact_from_oracle(
-            P0,
-            "Counter removal fixture",
-            "{T}: Remove all counters from target permanent. The next spell you cast this turn costs {1} less to cast for each counter removed this way.",
-        )
+    let cultist = scenario
+        .add_creature_to_hand_from_oracle(P0, "Mutated Cultist", 1, 3, CULTIST)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 2,
+            shards: vec![ManaCostShard::Black],
+        })
+        .with_subtypes(vec!["Eldrazi", "Horror"])
         .id();
     let target = scenario.add_creature(P0, "Counter bearer", 2, 2).id();
-    scenario.with_counter(target, CounterType::Plus1Plus1, 3);
+    scenario.with_counter(target, CounterType::Plus1Plus1, 2);
+    scenario.with_counter(target, CounterType::Stun, 1);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Black, ManaType::Colorless, ManaType::Colorless]
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
     let payoff = add_payoff(&mut scenario, true);
     let mut runner = scenario.build();
 
-    runner.activate(remover, 0).target_object(target).resolve();
-    assert!(runner.state().objects[&target].counters.is_empty());
+    let outcome = runner.cast(cultist).target_object(target).resolve();
+    assert_eq!(outcome.stack_size(), 0);
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    outcome.assert_zone(&[cultist], Zone::Battlefield);
+    assert!(outcome.state().objects[&target].counters.is_empty());
     assert_mana_paid(&mut runner, payoff, 2);
 }

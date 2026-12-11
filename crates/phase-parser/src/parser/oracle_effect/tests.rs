@@ -121111,6 +121111,19 @@ fn next_spell_cost_reduction_rejects_unbound_or_unrepresentable_clauses() {
 }
 
 #[test]
+fn next_spell_cost_reduction_rejects_typed_counter_rider() {
+    let def = parse_effect_chain(
+        "The next spell you cast this turn costs {1} less to cast for each charge counter removed this way.",
+        AbilityKind::Activated,
+    );
+    assert!(
+        matches!(*def.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        def.effect
+    );
+}
+
+#[test]
 fn next_spell_cost_reduction_preserves_fixed_and_counter_scaled_amounts() {
     for (line, value, spell_filter) in [
         (
