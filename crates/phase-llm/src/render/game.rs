@@ -1885,9 +1885,30 @@ mod tests {
             "Swords to Plowshares".to_string(),
             Zone::Exile,
         );
+        let revealed = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(2),
+            "Departed Hand".to_string(),
+            Zone::Hand,
+        );
+        state.revealed_cards.insert(revealed);
+        let emblem = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(2),
+            "Departed Emblem".to_string(),
+            Zone::Command,
+        );
+        state.objects.get_mut(&emblem).expect("created").is_emblem = true;
+        if !state.command_zone.contains(&emblem) {
+            state.command_zone.push_back(emblem);
+        }
         let live = rendered(&state, PlayerId(0));
         // Reach guard: while seat 2 is alive, its zones are on the board.
         assert!(live.contains("Departed Graveyard"), "{live}");
+        assert!(live.contains("Departed Hand"), "{live}");
+        assert!(live.contains("Departed Emblem (emblem)"), "{live}");
         assert!(
             live.contains("Departed Exile (owned by Player 2)"),
             "{live}"
@@ -2009,6 +2030,82 @@ mod tests {
             "{board}"
         );
         assert!(!board.contains(". Filigree Racer (controlled"), "{board}");
+    }
+
+    /// What a stack entry has locked in reads beside it: its chosen modes,
+    /// its targets and how it was cast, from the engine's stack projection.
+    #[test]
+    fn a_stack_entry_states_its_modes_targets_and_paid_facts() {
+        use engine::types::ability::{Effect, ResolvedAbility};
+        use engine::types::game_state::{StackEntry, StackEntryKind};
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let spell = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Kozilek's Return".to_string(),
+            Zone::Stack,
+        );
+        let entry = StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: Some(Box::new(ResolvedAbility::new(
+                    Effect::Unimplemented {
+                        name: "test".to_string(),
+                        description: None,
+                    },
+                    vec![engine::types::ability::TargetRef::Player(PlayerId(1))],
+                    spell,
+                    PlayerId(0),
+                ))),
+                casting_variant: Default::default(),
+                actual_mana_spent: 0,
+            },
+        };
+        state.stack.push_back(entry.clone());
+        let mut detail = derive_views(&state, None)
+            .stack_entry_details
+            .remove(&spell)
+            .expect("the engine projects every stack entry");
+        detail.selected_mode_labels = vec!["Deal 2 damage".to_string(), "Draw".to_string()];
+        detail.paid = vec![
+            StackPaidFactView::XValue { value: 3 },
+            StackPaidFactView::Kicked { count: 2 },
+            StackPaidFactView::Convoked { count: 1 },
+        ];
+        assert_eq!(
+            stack_entry_line(&state, &entry, Some(&detail), PlayerId(1)),
+            "Kozilek's Return (controlled by Player 0) [modes: Deal 2 damage; Draw; \
+             targeting You; X = 3; kicked 2 times; convoked with 1]"
+        );
+        // With no projection the entry still reads by name and controller.
+        assert_eq!(
+            stack_entry_line(&state, &entry, None, PlayerId(1)),
+            "Kozilek's Return (controlled by Player 0)"
+        );
+    }
+
+    /// CR 400.7: an ability whose source has left its zone names the source
+    /// by its last known name.
+    #[test]
+    fn a_departed_source_is_named_by_its_last_known_name() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Mogg Fanatic".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = state.objects[&id].snapshot_public_characteristics();
+        state.objects.remove(&id);
+        assert_eq!(known_name(&state, id), None);
+        state.lki_cache.insert(id, snapshot);
+        assert_eq!(known_name(&state, id).as_deref(), Some("Mogg Fanatic"));
     }
 
     /// CR 302.6: only a creature can be summoning sick. A land that entered
