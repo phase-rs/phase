@@ -27900,6 +27900,48 @@ fn non_targeted_multi_untap_chooses_at_resolution() {
     );
 }
 
+/// CR 115.10a + CR 608.2d + CR 109.5: a controller-subject clause ("You untap
+/// up to six lands") reads like its imperative sibling (Frantic Search's "Untap
+/// up to three lands"): no word "target", so the caster chooses up to six lands
+/// while the spell resolves. Time Spiral ruling: "You choose which lands to
+/// untap as the spell resolves. They aren't targeted, and they don't have to be
+/// lands that you control."
+#[test]
+fn subject_first_multi_untap_chooses_at_resolution() {
+    const TIME_SPIRAL: &str = "Exile Time Spiral. Each player shuffles their hand and graveyard into their library, then draws seven cards. You untap up to six lands.";
+    let parsed = parse_oracle_text(
+        TIME_SPIRAL,
+        "Time Spiral",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = &parsed.abilities[0];
+    assert!(
+        !crate::types::ability_visit::ability_tree_any(spell, &|d| {
+            matches!(&*d.effect, Effect::Unimplemented { .. })
+        }),
+        "Time Spiral's chain must parse without gaps: {spell:?}"
+    );
+
+    let untap = std::iter::successors(Some(spell), |d| d.sub_ability.as_deref())
+        .find(|d| matches!(&*d.effect, Effect::SetTapState { .. }))
+        .expect("Time Spiral should chain to an untap instruction");
+    assert!(matches!(
+        &*untap.effect,
+        Effect::SetTapState {
+            scope: EffectScope::Single,
+            state: TapStateChange::Untap,
+            ..
+        }
+    ));
+    assert_eq!(
+        untap.multi_target,
+        Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 6 }))
+    );
+    assert_eq!(untap.target_choice_timing, TargetChoiceTiming::Resolution);
+}
+
 /// CR 608.2c + CR 603.7a + CR 505.1 + CR 601.2h: Mana Sculpt end-to-end.
 ///
 /// "Counter target spell. If you control a Wizard, add an amount of {C}
@@ -34126,8 +34168,12 @@ fn parse_exile_until_nonland_play_that_card_stays_play_from_exile() {
     }
 }
 
+/// CR 608.2c: "the exiled card" names only what this ability's exile
+/// instruction exiled, so the grant binds the Exiled-caused members of the
+/// chain's tracked set — never a milled (Advanced Reconstruction) or
+/// sacrificed (Reno and Rude) member that shares that set.
 #[test]
-fn parse_play_the_exiled_card_this_turn_targets_tracked_set() {
+fn parse_play_the_exiled_card_this_turn_targets_exiled_caused_tracked_set() {
     let def = parse_effect_chain(
         "You may play the exiled card this turn.",
         AbilityKind::Spell,
@@ -34138,12 +34184,7 @@ fn parse_play_the_exiled_card_this_turn_targets_tracked_set() {
     else {
         panic!("expected GrantCastingPermission, got {:?}", def.effect);
     };
-    assert_eq!(
-        *target,
-        TargetFilter::TrackedSet {
-            id: TrackedSetId(0)
-        }
-    );
+    assert_eq!(*target, exiled_caused_tracked_set());
     assert!(matches!(
         permission,
         CastingPermission::PlayFromExile {
@@ -34152,6 +34193,25 @@ fn parse_play_the_exiled_card_this_turn_targets_tracked_set() {
             ..
         }
     ));
+
+    // CR 701.17c: the "that card" reader (Ark of Hunger: "Mill a card. You
+    // may play that card this turn.") finds the milled card in the public
+    // zone it moved to, so it keeps the unfiltered tracked-set binding.
+    let ark = parse_effect_chain(
+        "Mill a card. You may play that card this turn.",
+        AbilityKind::Spell,
+    );
+    assert!(matches!(ark.effect.as_ref(), Effect::Mill { .. }));
+    let grant = ark.sub_ability.as_deref().expect("permission sub-ability");
+    let Effect::GrantCastingPermission { target, .. } = grant.effect.as_ref() else {
+        panic!("expected GrantCastingPermission, got {:?}", grant.effect);
+    };
+    assert_eq!(
+        *target,
+        TargetFilter::TrackedSet {
+            id: TrackedSetId(0)
+        }
+    );
 }
 
 /// CR 118.5 + CR 118.9 + CR 608.2c: Fallen Shinobi class —
@@ -34532,12 +34592,9 @@ fn advanced_reconstruction_body_uses_random_exile_and_tracked_permission() {
     else {
         panic!("expected GrantCastingPermission, got {:?}", grant.effect);
     };
-    assert_eq!(
-        *target,
-        TargetFilter::TrackedSet {
-            id: TrackedSetId(0)
-        }
-    );
+    // CR 608.2c + CR 701.17a: only the randomly exiled card is "the exiled
+    // card"; the milled card shares the chain set but is not exiled.
+    assert_eq!(*target, exiled_caused_tracked_set());
     assert!(matches!(
         permission,
         CastingPermission::PlayFromExile {
@@ -65422,11 +65479,13 @@ fn play_exiled_nonland_card_until_eot_with_any_type_mana_grant() {
         mana_spend_permission,
         Some(ManaSpendPermission::AnyTypeOrColor)
     );
+    // CR 608.2c + CR 205.2a: the printed "nonland" qualifier narrows the
+    // Exiled-caused members to nonland cards.
     assert_eq!(
         target,
-        TargetFilter::TrackedSet {
-            id: TrackedSetId(0)
-        }
+        exiled_caused_tracked_set_matching(TargetFilter::Typed(
+            TypedFilter::card().with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+        ))
     );
     assert_eq!(
         grantee,
@@ -65440,7 +65499,10 @@ fn play_exiled_nonland_card_until_eot_with_any_type_mana_grant() {
 #[test]
 fn play_exiled_nonland_card_until_eot_no_mana_conjunct() {
     let e = parse_effect("cast the exiled nonland card until end of turn");
-    let Effect::GrantCastingPermission { permission, .. } = e else {
+    let Effect::GrantCastingPermission {
+        permission, target, ..
+    } = e
+    else {
         panic!("expected GrantCastingPermission, got {e:?}");
     };
     let CastingPermission::PlayFromExile {
@@ -65453,6 +65515,12 @@ fn play_exiled_nonland_card_until_eot_no_mana_conjunct() {
     };
     assert_eq!(duration, Duration::UntilEndOfTurn);
     assert_eq!(mana_spend_permission, None);
+    assert_eq!(
+        target,
+        exiled_caused_tracked_set_matching(TargetFilter::Typed(
+            TypedFilter::card().with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+        ))
+    );
 }
 
 /// Regression: the pre-existing bare "the exiled card" referent (Expressive
@@ -65461,7 +65529,10 @@ fn play_exiled_nonland_card_until_eot_no_mana_conjunct() {
 #[test]
 fn play_exiled_card_this_turn_regression_unchanged() {
     let e = parse_effect("you may play the exiled card this turn");
-    let Effect::GrantCastingPermission { permission, .. } = e else {
+    let Effect::GrantCastingPermission {
+        permission, target, ..
+    } = e
+    else {
         panic!("expected GrantCastingPermission, got {e:?}");
     };
     let CastingPermission::PlayFromExile {
@@ -65474,6 +65545,7 @@ fn play_exiled_card_this_turn_regression_unchanged() {
     };
     assert_eq!(duration, Duration::UntilEndOfTurn);
     assert_eq!(mana_spend_permission, None);
+    assert_eq!(target, exiled_caused_tracked_set());
 }
 
 /// CR 607.2a + CR 611.2a: Furious Rise / Superior Foes / Unstable Amulet
@@ -95474,16 +95546,20 @@ fn mana_spend_rider_grammar() {
 /// each sentence fell through to the catch-all static and lost its grant.
 #[test]
 fn inline_any_mana_conjunct_accepts_it_and_the_comma() {
-    for (text, expected_duration) in [
+    for (text, expected_duration, expected_target) in [
         (
             "You may play that card for as long as it remains exiled, and mana of any type can \
              be spent to cast it.",
             Duration::Permanent,
+            None,
         ),
         (
             "You may play the exiled card this turn, and mana of any type can be spent to cast \
              it.",
             Duration::UntilEndOfTurn,
+            // CR 608.2c + CR 701.21a: Reno and Rude's "the exiled card" binds
+            // only the Exiled-caused member, never the sacrificed one.
+            Some(exiled_caused_tracked_set()),
         ),
     ] {
         let chain = parse_effect_chain(text, AbilityKind::Spell);
@@ -95494,6 +95570,7 @@ fn inline_any_mana_conjunct_accepts_it_and_the_comma() {
                     mana_spend_permission,
                     ..
                 },
+            target,
             ..
         } = &*chain.effect
         else {
@@ -95503,6 +95580,9 @@ fn inline_any_mana_conjunct_accepts_it_and_the_comma() {
             );
         };
         assert_eq!(*duration, expected_duration, "{text:?}");
+        if let Some(expected_target) = expected_target {
+            assert_eq!(*target, expected_target, "{text:?}");
+        }
         assert_eq!(
             *mana_spend_permission,
             Some(ManaSpendPermission::AnyTypeOrColor),

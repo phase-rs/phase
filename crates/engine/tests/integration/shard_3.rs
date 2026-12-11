@@ -140,6 +140,7 @@ mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
+mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
@@ -462,6 +463,7 @@ mod issue_10431_resumed_batch_terminal_completion;
 mod issue_10763_pump_target_prompt_restore;
 mod issue_1092_chthonian_nightmare;
 mod issue_11040_darksteel_colossus_mill;
+mod issue_11074_merged_exile_counts;
 mod issue_11132_where_x_pt_adjustment;
 mod issue_11133_where_x_pt_clamp;
 mod issue_1120_warden_of_the_grove;

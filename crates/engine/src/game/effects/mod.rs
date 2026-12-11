@@ -49,17 +49,18 @@ use crate::types::ability::{AttackSubject, CombatHistoryScope};
 use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKind};
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
-    AutoMayChoice, CastOfferKind, ClauseMinimumSnapshot, ContinuationXAnnouncement,
-    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, DiscardCause, GameState, LKISnapshot,
-    ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation,
-    PendingCostMoveResume, PendingDiscardBatchCompletion, PendingPlayerScopeReveal,
-    PendingPlayerScopeSacrificeChoice, PendingPlayerScopeSacrificeCompletion,
-    PendingPlayerScopeSacrificeFollowUp, PendingPlayerScopeTail, PendingSacrificeMove,
-    PendingSacrificeProvenance, RepeatIterationChoice, RepeatIterationMovement,
-    RepeatProcessRequest, RepeatUntilIterationWitness, RepeatUntilStopWitness,
-    ResolutionOptionalPaymentOption, ResolutionPaymentOrigin, ReturnResultOccurrenceId,
-    ScopedLibrarySearchCompletion, SeatCreatedTokens, TrackedMemberOrigin, WaitingFor,
-    ZoneChangeRecord, ZoneOpponentChooserPurpose,
+    AutoMayChoice, CastOfferKind, ClauseArrivalCounts, ClauseMinimumSnapshot,
+    ContinuationXAnnouncement, CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor,
+    DiscardCause, GameState, LKISnapshot, ManaAbilityResume, MayTriggerAutoChoiceKey,
+    MemberOrderPurpose, PendingContinuation, PendingCostMoveResume, PendingDiscardBatchCompletion,
+    PendingPlayerScopeReveal, PendingPlayerScopeSacrificeChoice,
+    PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
+    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
+    RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
+    RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
+    ResolutionPaymentOrigin, ReturnResultOccurrenceId, ScopedLibrarySearchCompletion,
+    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -2008,6 +2009,30 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
             {
                 extend_clause_ledger(ledger, clause_zone_changed_ids(events));
             }
+            // CR 608.2c + CR 608.2i: the answered seat's arrivals join the
+            // clause's per-seat counts under the same action-local bound; a
+            // seat's count is computed from its whole move.
+            let arrival_additions = state
+                .active_ability_continuation()
+                .and_then(|pending| pending.player_scope_tail.as_ref())
+                .and_then(|scope| scope.arrival_counts.as_ref())
+                .and_then(|counts| {
+                    effect_counts_by_player_in_window(
+                        EffectKind::ChangeZoneAll,
+                        source_id,
+                        events,
+                        Some(counts.destination),
+                    )
+                });
+            if let Some(additions) = arrival_additions {
+                if let Some(counts) = state
+                    .active_ability_continuation_frame_mut()
+                    .and_then(|frame| frame.pending.player_scope_tail.as_mut())
+                    .and_then(|scope| scope.arrival_counts.as_mut())
+                {
+                    counts.by_player.extend(additions);
+                }
+            }
             let linked_additions = if links {
                 linked_exile_batch_from_events(state, source_id, events)
             } else {
@@ -2205,6 +2230,15 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                 // clause — every seat's moves, not only the last answer's.
                 if let Some(ledger) = scope.zone_changed_this_way.take() {
                     state.last_zone_changed_ids = ledger;
+                }
+                // CR 608.2c + CR 608.2i: the paused clause has completed; its
+                // tail's "that many" reads every seat's own count.
+                if let Some(counts) = scope.arrival_counts.take() {
+                    install_previous_effect_counts_by_player(
+                        state,
+                        Some(counts.by_player.into_iter().collect()),
+                        false,
+                    );
                 }
                 // CR 603.10 + CR 608.2c: the choice-driven instruction just completed; its entries are observed before the resumed chain runs.
                 settle_entries_before_instruction(state, events, &scope.after_scope, None);
@@ -25834,9 +25868,47 @@ fn previous_effect_counts_by_player_from_events(
     source_id: ObjectId,
     events: &[GameEvent],
 ) -> Option<HashMap<PlayerId, i32>> {
-    match kind {
-        EffectKind::Discard | EffectKind::DiscardCard | EffectKind::ChangeZoneAll => {}
-        _ => return None,
+    effect_counts_by_player_in_window(kind, source_id, events, None)
+}
+
+/// The effect kinds that publish a per-player count table.
+fn is_per_player_count_producer(kind: EffectKind) -> bool {
+    matches!(
+        kind,
+        EffectKind::Discard | EffectKind::DiscardCard | EffectKind::ChangeZoneAll
+    )
+}
+
+/// CR 608.2c + CR 608.2i: each owner's count of the cards a completed mass move moved; with a
+/// zone, only those that arrived there.
+fn change_zone_arrivals_by_owner<'a>(
+    records: impl IntoIterator<Item = &'a ZoneChangeRecord>,
+    arrival_zone: Option<Zone>,
+) -> HashMap<PlayerId, i32> {
+    let mut counts = HashMap::new();
+    // CR 614.6: a member a replacement put elsewhere never arrived in the instruction's
+    // destination, so an arrival count excludes it. The record's own destination is read, never
+    // the object's live zone: a token that arrived and then ceased to exist (CR 704.5d) still
+    // counts.
+    for record in records
+        .into_iter()
+        .filter(|record| arrival_zone.is_none_or(|zone| record.to_zone == zone))
+    {
+        *counts.entry(record.arrival.owner).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// [`previous_effect_counts_by_player_from_events`] with an opt-in arrival filter: with
+/// `arrival_zone`, a `ChangeZoneAll` window counts only the moved cards that arrived there.
+fn effect_counts_by_player_in_window(
+    kind: EffectKind,
+    source_id: ObjectId,
+    events: &[GameEvent],
+    arrival_zone: Option<Zone>,
+) -> Option<HashMap<PlayerId, i32>> {
+    if !is_per_player_count_producer(kind) {
+        return None;
     }
     // CR 608.2c: An effect's terminal marker bounds exactly its own completed
     // instruction. The supplied slice is already scoped to the current parent
@@ -25853,13 +25925,14 @@ fn previous_effect_counts_by_player_from_events(
         )
     })?;
 
-    let mut counts = HashMap::new();
-    match kind {
+    let window = &events[..=resolved_index];
+    let counts = match kind {
         // CR 701.9a: `Discarded::source_id` is the causal source authority.
         // A same-window discard from another effect cannot be attributed to
         // this instruction merely because it happened before this marker.
         EffectKind::Discard | EffectKind::DiscardCard => {
-            for event in &events[..=resolved_index] {
+            let mut counts = HashMap::new();
+            for event in window {
                 if let GameEvent::Discarded {
                     player_id,
                     source_id: Some(event_source),
@@ -25871,20 +25944,21 @@ fn previous_effect_counts_by_player_from_events(
                     }
                 }
             }
+            counts
         }
         // CR 608.2c: A mass zone move's recipients are the owners recorded at
         // the move event. This collects all cards moved by the completed
         // ChangeZoneAll instruction, including zero-card players as an empty
         // map when the terminal marker is present.
-        EffectKind::ChangeZoneAll => {
-            for event in &events[..=resolved_index] {
-                if let GameEvent::ZoneChanged { record, .. } = event {
-                    *counts.entry(record.arrival.owner).or_insert(0) += 1;
-                }
-            }
-        }
+        EffectKind::ChangeZoneAll => change_zone_arrivals_by_owner(
+            window.iter().filter_map(|event| match event {
+                GameEvent::ZoneChanged { record, .. } => Some(&**record),
+                _ => None,
+            }),
+            arrival_zone,
+        ),
         _ => unreachable!("producer kind was selected above"),
-    }
+    };
     Some(counts)
 }
 
@@ -25944,6 +26018,22 @@ fn install_previous_effect_counts_by_player(
             false
         }
     }
+}
+
+/// CR 608.2c + CR 608.2i + CR 614.6: a paused `ChangeZoneAll` population
+/// completes outside its chain driver, so its settle publishes what the
+/// driver's postlude publishes for one that did not pause: each owner's
+/// count of the moved cards that arrived in the destination, and their sum.
+pub(crate) fn publish_paused_change_zone_all_counts(
+    state: &mut GameState,
+    destination: Zone,
+    records: &[ZoneChangeRecord],
+) {
+    install_previous_effect_counts_by_player(
+        state,
+        Some(change_zone_arrivals_by_owner(records, Some(destination))),
+        false,
+    );
 }
 
 /// Publish one COMPLETED `player_scope` clause's terminal results: the
@@ -26296,6 +26386,24 @@ fn tail_reads_zone_change_ledger(tail: &ResolvedAbility) -> bool {
             .as_ref()
             .is_some_and(condition_depends_on_zone_change_this_way)
     })
+}
+
+/// CR 608.2c + CR 608.2i: does a detached tail read the clause's "that many"
+/// (`EventContextAmount`)? The walk stops at the tail's first own per-player
+/// count producer: a later "that many" names that producer's count, not the
+/// clause's (nearest publisher).
+fn tail_reads_effect_count(tail: &ResolvedAbility) -> bool {
+    std::iter::successors(Some(tail), |node| node.sub_ability.as_deref())
+        .find_map(|node| {
+            if effect_consumes_event_context_amount(&node.effect) {
+                Some(true)
+            } else if is_per_player_count_producer(EffectKind::from(&node.effect)) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// CR 607.2a: the linked-exile channel is live exactly when the detached tail
@@ -27286,17 +27394,29 @@ fn perform_player_scope_sacrifices(
         i32::try_from(completion.sacrificed.len())
             .expect("a game cannot announce more sacrifices than i32 can represent"),
     );
-    if completion.publish_fresh_tracked_set {
-        // CR 608.2c + CR 701.21a: an interactive sacrifice publishes a fresh
-        // tracked set for a chained "sacrificed this way" consumer, so each
-        // member carries the action this completion names — otherwise
-        // `FilteredTrackedSetSize { caused_by: Sacrificed }` reads 0 (Hunger
-        // Tide Rises chapter IV, #5977). The completion carries no destination,
-        // so the table answers from the kind alone.
+    if completion.publish_tracked_set {
+        // CR 608.2c + CR 701.21a: a sacrifice is a producer in its resolution
+        // chain whether or not it paused for a choice. The paused route
+        // publishes into the chain set like the inline route
+        // (`resolve_ability_with_events`' outer publisher), so an earlier
+        // producer's members stay visible to a later reader ("the exiled
+        // card", Reno and Rude), and the cause stamp keeps "sacrificed this
+        // way" readers exact — otherwise `FilteredTrackedSetSize { caused_by:
+        // Sacrificed }` reads 0 (Hunger Tide Rises chapter IV, #5977). With no
+        // earlier producer the chain has no set yet and this allocates one,
+        // identical to a fresh publication. The completion carries no
+        // destination, so the table answers from the kind alone.
         let cause = completion
             .effect_kind
             .and_then(|kind| this_way_cause_for_action(kind, None));
-        publish_fresh_tracked_set_with_causes(state, completion.sacrificed.clone(), cause);
+        publish_tracked_set_with_causes(
+            state,
+            completion
+                .sacrificed
+                .iter()
+                .map(|id| (*id, cause))
+                .collect(),
+        );
     }
     // CR 118.12 + CR 608.2c + CR 609.3: "Sacrifice a creature. If you do, [rider]." — seed
     // the performed-flag for a sacrifice that completed through the INTERACTIVE
@@ -30969,9 +31089,20 @@ fn resolve_chain_body(
         let after_scope_needs_zone_change_ledger = after_scope
             .as_deref()
             .is_some_and(tail_reads_zone_change_ledger);
+        // CR 608.2c + CR 608.2i: "that many" after a paused clause names each
+        // seat's own count; the sidecar carries the counts across the pause.
+        let seat_count_destination = match &scoped_template.effect {
+            Effect::ChangeZoneAll { destination, .. }
+                if after_scope.as_deref().is_some_and(tail_reads_effect_count) =>
+            {
+                Some(*destination)
+            }
+            _ => None,
+        };
         let after_scope_owned_by_sidecar = after_scope_needs_linked_exile
             || after_scope_needs_created_union
-            || after_scope_needs_zone_change_ledger;
+            || after_scope_needs_zone_change_ledger
+            || seat_count_destination.is_some();
 
         if should_collect_player_scope_sacrifice_choices(&scoped_template) {
             progress = start_player_scope_sacrifice_choices(
@@ -31514,6 +31645,16 @@ fn resolve_chain_body(
                     linked_exile_batch: batches.linked_exile,
                     created_tokens: after_scope_needs_created_union.then_some(seat_results),
                     zone_changed_this_way,
+                    // Seeded with the seats the pre-pause publication above
+                    // counted.
+                    arrival_counts: seat_count_destination.map(|destination| ClauseArrivalCounts {
+                        destination,
+                        by_player: state
+                            .last_effect_counts_by_player
+                            .iter()
+                            .map(|(player, count)| (*player, *count))
+                            .collect(),
+                    }),
                 };
                 match paused_legs {
                     // CR 616.1: the legs may sit beneath a replacement-choice
@@ -33539,6 +33680,32 @@ fn resolve_chain_body(
         .and_then(|scope| scope.zone_changed_this_way.as_mut())
     {
         extend_clause_ledger(ledger, clause_zone_changed_ids(&events[events_before..]));
+    }
+    // CR 608.2c + CR 608.2i: a generated leg's completed move adds its seat's
+    // arrivals to the clause's per-seat counts.
+    if EffectKind::from(&ability.effect) == EffectKind::ChangeZoneAll {
+        let seat_counts = state
+            .resolving_player_scope_tail
+            .as_ref()
+            .and_then(|scope| scope.arrival_counts.as_ref())
+            .and_then(|counts| {
+                effect_counts_by_player_in_window(
+                    EffectKind::ChangeZoneAll,
+                    ability.source_id,
+                    &events[events_before..],
+                    Some(counts.destination),
+                )
+            })
+            .map(|counts| fill_zero_contributors(counts, ability.scoped_player.as_slice()));
+        if let Some(seat_counts) = seat_counts {
+            if let Some(counts) = state
+                .resolving_player_scope_tail
+                .as_mut()
+                .and_then(|scope| scope.arrival_counts.as_mut())
+            {
+                counts.by_player.extend(seat_counts);
+            }
+        }
     }
     if let Some((links, collects)) = scope_channels {
         let created_additions = if collects {
@@ -39855,6 +40022,7 @@ mod tests {
                                         linked_exile_batch: vec![],
                                         created_tokens: None,
                                         zone_changed_this_way: None,
+                                        arrival_counts: None,
                                     });
                                 }
                                 _ => unreachable!(),
@@ -78533,6 +78701,85 @@ mod tests {
         );
     }
 
+    /// CR 608.2c + CR 614.6: with an arrival zone, a ChangeZoneAll window
+    /// counts only the moved cards that arrived there; without one, every
+    /// moved card counts as before.
+    #[test]
+    fn effect_counts_in_window_arrival_filter_counts_only_arrivals() {
+        let source = ObjectId(10);
+        let mut redirected = zone_changed_event(ObjectId(4), PlayerId(0));
+        if let GameEvent::ZoneChanged { to, record, .. } = &mut redirected {
+            *to = Zone::Command;
+            record.to_zone = Zone::Command;
+        }
+        let window = vec![
+            zone_changed_event(ObjectId(1), PlayerId(0)),
+            zone_changed_event(ObjectId(2), PlayerId(0)),
+            zone_changed_event(ObjectId(3), PlayerId(0)),
+            redirected,
+            resolved_event(EffectKind::ChangeZoneAll, source),
+        ];
+
+        assert_eq!(
+            effect_counts_by_player_in_window(
+                EffectKind::ChangeZoneAll,
+                source,
+                &window,
+                Some(Zone::Library),
+            ),
+            Some(HashMap::from([(PlayerId(0), 3)])),
+            "the redirected card never arrived in the library"
+        );
+        assert_eq!(
+            previous_effect_counts_by_player_from_events(
+                EffectKind::ChangeZoneAll,
+                source,
+                &window
+            ),
+            Some(HashMap::from([(PlayerId(0), 4)])),
+            "the unfiltered count is unchanged"
+        );
+    }
+
+    /// CR 608.2c + CR 614.6 + CR 704.5d: a paused population's settle
+    /// publishes each owner's arrivals and their sum from the settled records,
+    /// never from live objects: a record whose object no longer exists (a token
+    /// that arrived and ceased to exist) still counts.
+    #[test]
+    fn paused_change_zone_all_publishes_each_owners_arrivals_from_records() {
+        let mut state = GameState::new_two_player(42);
+        let record = |id: u64, owner: PlayerId, to: Zone| ZoneChangeRecord {
+            owner,
+            arrival: crate::types::game_state::ArrivalIdentity {
+                owner,
+                controller: PlayerId(0),
+            },
+            ..ZoneChangeRecord::test_minimal(ObjectId(id), Some(Zone::Hand), to)
+        };
+        let records = vec![
+            record(1, PlayerId(0), Zone::Library),
+            record(2, PlayerId(0), Zone::Library),
+            record(3, PlayerId(0), Zone::Library),
+            record(4, PlayerId(0), Zone::Command),
+            record(5, PlayerId(1), Zone::Library),
+        ];
+        assert!(
+            records
+                .iter()
+                .all(|record| !state.objects.contains_key(&record.object_id)),
+            "fixture premise: no record's object exists"
+        );
+
+        publish_paused_change_zone_all_counts(&mut state, Zone::Library, &records);
+
+        assert_eq!(
+            state.last_effect_counts_by_player,
+            HashMap::from([(PlayerId(0), 3), (PlayerId(1), 1)])
+        );
+        assert_eq!(state.last_effect_count, Some(4));
+        assert_eq!(state.last_effect_amount, Some(4));
+    }
+
     #[test]
     fn count_producer_installs_total_scalar_alongside_per_player_counts() {
         let mut state = GameState::new_two_player(42);
@@ -80606,6 +80853,7 @@ mod entry_observation_settlement_tests {
             linked_exile_batch: Vec::new(),
             created_tokens: None,
             zone_changed_this_way: None,
+            arrival_counts: None,
         });
         settle_entries_before_instruction(&mut state, &events, &seat_scoped, None);
         assert!(

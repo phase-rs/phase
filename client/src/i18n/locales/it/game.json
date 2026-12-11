@@ -964,8 +964,9 @@
       "orPlayer": "{{noun}} o un giocatore"
     },
     "confirmTap": "Conferma TAP ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Mantieni i bersagli attuali",
+    "keepRemainingCopyTargets": "Mantieni tutti i bersagli rimanenti",
     "keepCurrentTarget": "Mantieni questo bersaglio",
+    "keepCurrentTargetAndContinue": "Mantieni questo bersaglio e continua",
     "skip": "Salta",
     "opponentChoice": "(a scelta dell'avversario)",
     "chooseNewTarget": "Scegli il nuovo bersaglio della magia",
