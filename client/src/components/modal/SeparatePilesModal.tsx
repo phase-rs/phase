@@ -304,7 +304,7 @@ export function SeparatePilesChoiceModal({
   };
 
   const renderPublicCard = (name: string) => (
-    <div role="group" aria-label={name}>
+    <div role="group" aria-label={name} {...hoverProps(name)}>
       <CardImage cardName={name} size="normal" />
     </div>
   );

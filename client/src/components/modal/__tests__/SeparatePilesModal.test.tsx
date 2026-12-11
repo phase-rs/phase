@@ -1,7 +1,10 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -12,6 +15,11 @@ const dispatchMock = vi.fn();
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
+}));
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+  useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
 }));
 
 let compactHeight = false;
@@ -143,6 +151,7 @@ describe("SeparatePilesPartitionModal (via CardChoiceModal)", () => {
 describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
   beforeEach(() => {
     dispatchMock.mockClear();
+    compactHeight = false;
     const waitingFor: WaitingFor = {
       type: "SeparatePilesChoice",
       data: {
@@ -167,9 +176,23 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
 
   afterEach(() => {
     cleanup();
+    useUiStore.getState().dismissPreview();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
-  it("renders every projected card back and the unindexed public identities", () => {
+  it.each([
+    { width: 1920, compact: false, pointerType: "mouse" },
+    { width: 1920, compact: false, pointerType: "touch" },
+    { width: 800, compact: true, pointerType: "mouse" },
+    { width: 800, compact: true, pointerType: "touch" },
+  ])("inspects a public card with $pointerType at width $width", ({
+    width, compact, pointerType,
+  }) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("innerWidth", width);
+    compactHeight = compact;
+    usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
     const waitingFor = useGameStore.getState().waitingFor!;
     useGameStore.setState({
       gameState: {
@@ -178,15 +201,34 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
           private_library_pile: {
             faces: "FaceDownFirst",
             face_down_count: 3,
-            face_up_names: ["Birds of Paradise"],
+            face_up_names: ["Curator of Destinies", "Birds of Paradise"],
           },
         },
       },
     });
-    render(<CardChoiceModal />);
-    expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(3);
-    expect(screen.getByRole("group", { name: "Birds of Paradise" })).toBeInTheDocument();
-    expect(screen.queryByRole("group", { name: "Grizzly Bears" })).not.toBeInTheDocument();
+    render(<><CardChoiceModal /><GameCardPreview /></>);
+    const backs = screen.getAllByRole("img", { name: "Card back" });
+    expect(backs).toHaveLength(3);
+    for (const back of backs) expect(back.closest("[data-card-hover]")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Grizzly Bears" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Llanowar Elves" })).not.toBeInTheDocument();
+
+    const name = pointerType === "mouse" ? "Curator of Destinies" : "Birds of Paradise";
+    const tile = screen.getByRole("group", { name });
+    expect(document.querySelector("[data-card-preview]")).toBeNull();
+    fireEvent.pointerEnter(tile, { pointerType });
+    if (pointerType === "touch") {
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+      const touch = { pointerType, button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: 10 };
+      fireEvent.pointerDown(tile, touch);
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(tile, touch);
+      fireEvent.click(tile);
+    }
+
+    expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", name);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(dispatchMock).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Choose Face Up" }));
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChoosePile",

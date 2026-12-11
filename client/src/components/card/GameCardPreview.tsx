@@ -46,9 +46,10 @@ export function GameCardPreview() {
   // the first render of a replaced game already knows the open inspection is
   // from the old one; otherwise it would draw the new game's card for as long as
   // the closing zoom stays on screen.
-  const inspectionRef = useRef({ objectId: inspectedObjectId, generation: sessionGeneration });
-  if (inspectionRef.current.objectId !== inspectedObjectId) {
-    inspectionRef.current = { objectId: inspectedObjectId, generation: sessionGeneration };
+  const inspectionTarget = inspectedObjectId ?? inspectedCardName;
+  const inspectionRef = useRef({ target: inspectionTarget, generation: sessionGeneration });
+  if (inspectionRef.current.target !== inspectionTarget) {
+    inspectionRef.current = { target: inspectionTarget, generation: sessionGeneration };
   }
   const inspectionReplaced = inspectionRef.current.generation !== sessionGeneration && !touchGestureLive;
   // Every replacement also clears the store, which cancels a hover still waiting
