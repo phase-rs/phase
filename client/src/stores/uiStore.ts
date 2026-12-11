@@ -953,11 +953,20 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setPreviewSticky: (sticky) => {
     if (!sticky) {
       // Only the request being closed is forgotten, not another surface's pending one.
-      set((state) => ({
-        previewSticky: false,
-        deliberateInspection:
-          state.deliberateInspection?.id === state.inspectedObjectId ? null : state.deliberateInspection,
-      }));
+      set((state) => {
+        const request = state.deliberateInspection;
+        // The request is the one on screen when its card and its surface are both the
+        // current preview's: a stack focus on the same card is another request.
+        const closing = request !== null
+          && request.id === state.inspectedObjectId
+          && request.source === state.previewSource;
+        // While a refusal holds previews back, `inspectObject(null)` is dropped, so the
+        // closed request would be revealed when the hold ends: clear it here.
+        if (closing && state.cardReturnPreviewOwners.size > 0) {
+          return { ...CLEARED_PREVIEW, deliberateInspection: null };
+        }
+        return { previewSticky: false, deliberateInspection: closing ? null : request };
+      });
     }
     else if (get().cardReturnPreviewOwners.size === 0) set({ previewSticky: true });
   },

@@ -114,6 +114,24 @@ describe("uiStore", () => {
     expect(useUiStore.getState().deliberateInspection).toBeNull();
   });
 
+  it("closing a stack preview of the same card keeps the board's request, and clears a queued one", () => {
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(5, 0, "cursor", undefined, "playerHand");
+      // The stack's own preview of the same card replaces what is shown.
+      useUiStore.getState().inspectObject(5, undefined, "immediate", "cursor", "stack");
+      useUiStore.getState().setPreviewSticky(false);
+    });
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(5);
+
+    act(() => {
+      useUiStore.getState().suppressCardReturnPreview("refusal");
+      useUiStore.getState().inspectObjectSticky(7, 0, "cursor", undefined, "stack");
+      useUiStore.getState().setPreviewSticky(false);
+      useUiStore.getState().releaseCardReturnPreview("refusal");
+    });
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, deliberateInspection: null });
+  });
+
   it("restores only requests made after the release, and none after a dismissal", () => {
     const store = useUiStore.getState();
     act(() => store.inspectObjectSticky(5));
