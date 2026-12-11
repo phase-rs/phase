@@ -6289,22 +6289,15 @@ fn surface_copy_entry_pause(
 /// CR 303.4g + CR 614.12a + CR 707.5: deny the entry of a copied Aura with
 /// no legal host on the pre-event board. The entrant's deferred entry events
 /// are discarded unpublished (no ETB observer or granted trigger fires) and
-/// the object remains in its current zone (CR 303.4g). No ZoneChanged event is
-/// emitted because the object never entered the battlefield. The paused
-/// delivery capture records an empty delivery so the enclosing batch counts
-/// the member terminal with ZoneMoveCompletion::Remained.
+/// the object remains in its current zone (CR 303.4g). The entry ZoneChanged
+/// event is removed, the object is reverted to its pre-move zone and incarnation,
+/// and the paused delivery is marked as Remained.
 fn deny_unhosted_copied_aura_entry(
     state: &mut GameState,
     source_id: ObjectId,
-    _events: &mut Vec<GameEvent>,
+    events: &mut Vec<GameEvent>,
 ) {
-    let Some(_pin) = state
-        .objects
-        .get(&source_id)
-        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
-    else {
-        return;
-    };
+    // Take parked entries first so they don't replay.
     let _ = take_parked_entries_of(state, source_id);
     if state
         .entering_aura_authority
@@ -6313,9 +6306,9 @@ fn deny_unhosted_copied_aura_entry(
     {
         state.entering_aura_authority = None;
     }
-    // CR 303.4g: the Aura remains in its current zone — no ZoneChanged event.
-    // Capture an empty delivery so completion_from_delivery_events yields Remained.
-    state.capture_paused_zone_change_delivery_for_member(source_id, &[]);
+    // CR 303.4g: revert the entry so the Aura never entered the battlefield.
+    // This restores the object to its origin zone with its original incarnation.
+    let _ = crate::game::zone_pipeline::revert_copied_aura_entry(state, source_id, events);
 }
 
 fn finish_copy_target_choice_entry_after_counters(

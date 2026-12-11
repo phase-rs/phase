@@ -1905,6 +1905,101 @@ fn move_batch_member_with_terminal(
     )
 }
 
+/// CR 303.4g + CR 614.12a + CR 707.5: Revert a copied Aura's battlefield entry
+/// when it has no legal host. The object is returned to its origin zone with its
+/// pre-move incarnation, the entry ZoneChanged event is removed, and the
+/// paused delivery is marked as Remained. This implements CR 303.4g's "the Aura
+/// remains in its current zone" by making the entry never have happened.
+pub(crate) fn revert_copied_aura_entry(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    // Find the paused delivery for this member to get the pre-move incarnation
+    // and origin zone.
+    let (origin_zone, pre_move_incarnation, member, _owner) = if let Some(paused) = state
+        .active_change_zone_frame_mut()
+        .and_then(|frame| frame.pending.as_mut())
+        .and_then(|owner| owner.paused_current.as_mut())
+        .filter(|paused| paused.member.object_id == object_id)
+    {
+        let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
+            return false;
+        };
+        (
+            *from,
+            paused.member.incarnation,
+            paused.member,
+            paused.member.object_id,
+        )
+    } else if let Some(paused) = state
+        .resolution_stack
+        .active_batch_delivery_or_post_replacement_child_mut()
+        .and_then(|owner| owner.paused_current.as_mut())
+        .filter(|paused| paused.member.object_id == object_id)
+    {
+        let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
+            return false;
+        };
+        (
+            *from,
+            paused.member.incarnation,
+            paused.member,
+            paused.member.object_id,
+        )
+    } else {
+        // No paused delivery found - cannot revert properly.
+        return false;
+    };
+
+    // Get the owner before mutably borrowing the object.
+    let owner = state.objects.get(&object_id).map(|obj| obj.controller);
+    let Some(owner) = owner else {
+        return false;
+    };
+
+    // CR 303.4g: token Auras are not created; non-tokens remain in their zone.
+    let is_token = state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.is_token);
+    if is_token {
+        // For tokens, "not created" means remove from battlefield entirely.
+        // The token was just created, so its pre-move state is non-existent.
+        state.battlefield.retain(|&id| id != object_id);
+        state.objects.remove(&object_id);
+    } else {
+        // Remove from battlefield zone list.
+        crate::game::zones::remove_from_zone(state, object_id, Zone::Battlefield, owner);
+        // Revert to pre-move zone and incarnation.
+        let Some(obj) = state.objects.get_mut(&object_id) else {
+            return false;
+        };
+        obj.zone = origin_zone;
+        obj.incarnation = pre_move_incarnation;
+        // Clear attachment since the Aura never entered attached.
+        obj.attached_to = None;
+        // Add to origin zone list.
+        crate::game::zones::add_to_zone(state, object_id, origin_zone, owner);
+    }
+
+    // Remove the entry ZoneChanged event from the main events vec.
+    // The event was generated during the original move_to_zone call.
+    events.retain(|event| {
+        !matches!(
+            event,
+            GameEvent::ZoneChanged { record, .. }
+                if record.trigger_source_context()
+                    .is_some_and(|ctx| ctx.identity.reference == member)
+        )
+    });
+
+    // Mark the paused delivery as Remained with empty events.
+    let _ = state.capture_paused_zone_change_delivery_for_member(object_id, &[]);
+
+    true
+}
+
 /// CR 306.5b + CR 310.4b: a planeswalker / battle has the intrinsic "enters
 /// with" loyalty / defense counters; CR 306.5c + CR 310.4c: on the battlefield
 /// its loyalty / defense IS that counter count, so a forced placement installs

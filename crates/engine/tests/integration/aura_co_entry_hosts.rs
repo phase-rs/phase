@@ -2278,7 +2278,7 @@ const ECHOING_DEEPS: &str = "You may have this land enter tapped as a copy of an
 const SPLENDID_RECLAMATION: &str =
     "Return all land cards from your graveyard to the battlefield tapped.";
 const CARTOUCHE_OF_KNOWLEDGE: &str =
-    "Enchant creature you control\nWhen this Aura enters, draw a card.";
+    "Enchant creature you control\nWhen this Aura enters, draw a card.\nEnchanted creature gets +1/+1 and has flying.";
 const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
 const OPEN_THE_VAULTS: &str = "Return all artifact and enchantment cards from all graveyards to the battlefield under their owners' control. (Auras with nothing to enchant remain in graveyards.)";
 const BLACK_KNIGHT: &str = "First strike\nProtection from white";
@@ -2430,6 +2430,42 @@ fn a_copied_aura_with_no_legal_host_never_enters() {
         zone(&runner, copier),
         Zone::Graveyard,
         "CR 303.4g: the unhostable copied Aura remains in its zone"
+    );
+    // CR 303.4g + CR 400.7: the copier never entered, so its incarnation is unchanged.
+    let copier_incarnation = runner.state().objects[&copier].incarnation;
+    assert_eq!(
+        copier_incarnation, 0,
+        "copier must retain its original graveyard incarnation (no entry/departure)"
+    );
+    // No ZoneChanged entry or departure events for the copier.
+    let copier_events: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, .. } if *object_id == copier
+            )
+        })
+        .collect();
+    assert!(
+        copier_events.is_empty(),
+        "copier must have no ZoneChanged events (never entered or left battlefield): {copier_events:?}"
+    );
+    // No Cartouche draw trigger fired.
+    let draw_events: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CardDrawn { player_id, .. } if *player_id == P1
+            )
+        })
+        .collect();
+    assert!(
+        draw_events.is_empty(),
+        "Cartouche's draw trigger must not fire (no entry): {draw_events:?}"
     );
     assert_eq!(
         runner.state().players[0].hand.len(),
