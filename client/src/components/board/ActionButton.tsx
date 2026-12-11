@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -68,10 +68,6 @@ function cornerButtonClass(
   return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
 }
 
-// A pointer click on Confirm Attackers this soon after Attack with All is the
-// repeat of the same tap, not a decision: nobody reads the result that fast.
-const REPEAT_TAP_MS = 350;
-
 export function ActionButton() {
   const { t } = useTranslation("game");
   const priorityTooltipId = useId();
@@ -105,7 +101,6 @@ export function ActionButton() {
   );
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
-  const attackWithAllAtRef = useRef(Number.NEGATIVE_INFINITY);
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const assignBlocker = useUiStore((s) => s.assignBlocker);
@@ -284,15 +279,7 @@ export function ActionButton() {
     }
   }
 
-  function handleConfirmAttackers(event: ReactMouseEvent<HTMLButtonElement>) {
-    // Attack with All turns into Confirm Attackers in the same place, so the
-    // second click of a double click or double tap lands on Confirm and would
-    // answer a declaration the player has not yet seen. A repeat click (detail
-    // above one, or a pointer click within REPEAT_TAP_MS where a browser does not
-    // count taps, as on iOS) is ignored; a keyboard or assistive activation
-    // (click count 0) and a later click confirm.
-    if (event.detail > 1) return;
-    if (event.detail > 0 && performance.now() - attackWithAllAtRef.current < REPEAT_TAP_MS) return;
+  function handleConfirmAttackers() {
     if (isMultiTarget) {
       setShowTargetPicker(true);
       return;
@@ -515,12 +502,10 @@ export function ActionButton() {
               ) : (
                 <button
                   disabled={actionBlocked}
-                  onClick={() => handleSkipConfirm("attackers")}
+                  onClick={() => selectAllAttackers(validAttackerIds)}
                   className={cornerButtonClass("secondary", "secondary", actionBlocked)}
                 >
-                  {skipArmed === "attackers"
-                    ? t("actionButton.attackWithNoneConfirm")
-                    : t("actionButton.attackWithNone")}
+                  {t("actionButton.attackWithAll")}
                 </button>
               )}
             </div>
@@ -535,13 +520,12 @@ export function ActionButton() {
             ) : (
               <button
                 disabled={actionBlocked}
-                onClick={() => {
-                  attackWithAllAtRef.current = performance.now();
-                  selectAllAttackers(validAttackerIds);
-                }}
-                className={cornerButtonClass("resolve", "primary", actionBlocked)}
+                onClick={() => handleSkipConfirm("attackers")}
+                className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
-                {t("actionButton.attackWithAll")}
+                {skipArmed === "attackers"
+                  ? t("actionButton.attackWithNoneConfirm")
+                  : t("actionButton.attackWithNone")}
               </button>
             )}
           </>
