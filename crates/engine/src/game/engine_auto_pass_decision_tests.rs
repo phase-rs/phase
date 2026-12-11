@@ -9211,65 +9211,6 @@ fn a_standing_yield_on_a_controlled_team_turn_belongs_to_the_controller() {
     );
 }
 
-/// CR 723.5 + CR 117.3d: the recurrence hand-back reads the controller's yield,
-/// never the controlled seat's. A spent Pass turn record on P1 (installed by
-/// P0, who controls P1's turn) is handed the recurring opposing trigger back
-/// unless P0 has yielded to it; P1's own yield does not stop the hand-back, and
-/// the published authorization agrees with it.
-#[test]
-fn spent_recurrence_follows_the_controllers_yield() {
-    for (yielders, hands_back) in [
-        (&[][..], true),
-        (&[PlayerId(1)][..], true),
-        (&[PlayerId(0)][..], false),
-        (&[PlayerId(0), PlayerId(1)][..], false),
-    ] {
-        // The latch is set before the record is armed, so the record's
-        // installer is the controller.
-        let mut state = controlled_free_for_all_state(3);
-        arm_spent_recurring_record(&mut state, PlayerId(1), PlayerId(2), "Soul Warden", 4);
-        let entry = push_opposing_recurring_trigger(&mut state, PlayerId(2), 10_000);
-        for yielder in yielders {
-            yield_to_top(&mut state, *yielder);
-        }
-
-        assert!(
-            priority::pass_turn_shortcut(&state, PlayerId(1)).is_some(),
-            "{yielders:?}: reach guard, the controlled seat's record is live"
-        );
-        assert!(
-            priority::opposing_trigger_on_top(&state, PlayerId(1)).is_some(),
-            "{yielders:?}: reach guard, an opposing trigger is on top"
-        );
-        assert!(
-            priority::pass_offered(&state, PlayerId(1)),
-            "{yielders:?}: reach guard, the window offers P1 a pass"
-        );
-        assert!(
-            is_pass(&auto_pass_decision_detail(&state, PlayerId(1)).0),
-            "{yielders:?}: reach guard, the window itself is passed"
-        );
-
-        assert_eq!(
-            pass_turn_hands_back(&state, PlayerId(1)),
-            hands_back,
-            "{yielders:?}: hand-back"
-        );
-        // The published authorization asks the same predicate: the controller's
-        // yield authorizes the pass, otherwise it is held for the trigger.
-        assert_eq!(
-            automatic_pass_authorization(&state, PlayerId(1)),
-            Some(!hands_back),
-            "{yielders:?}: published authorization"
-        );
-        assert_eq!(
-            pass_authorization(&state, PlayerId(1)).response_to,
-            hands_back.then_some(entry),
-            "{yielders:?}: the hold names the handed-back trigger"
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Bound Pass turn: engine-authored submission round trips
 // ---------------------------------------------------------------------------

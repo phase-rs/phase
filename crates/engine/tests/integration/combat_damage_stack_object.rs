@@ -452,10 +452,12 @@ fn the_resolution_fence_captures_a_combat_damage_entry() {
 /// Row 6 — a player can never pre-yield priority to combat damage (CR 117.3d).
 ///
 /// Routed through the auto-pass recommendation, which consults
-/// `is_priority_yielded` with **no** controller conjunct — unlike the session
-/// gate, which short-circuits on `top.controller != player` and would make this
-/// row decided by the entry's seat. The two boards below differ only in the top
-/// stack entry.
+/// `is_priority_yielded` with no conjunct on the stack entry's controller.
+/// The predicate reads the yields of the window seat's authorized submitter
+/// (CR 723.5), and this board has no controlled turn, so P0's own yield applies.
+/// The session gate, by contrast, short-circuits on `top.controller != player`,
+/// which would make this row decided by the entry's seat. The two boards below
+/// differ only in the top stack entry.
 #[test]
 fn combat_damage_is_never_priority_yielded() {
     // NOTE: `combat_damage_entry` sets `source_id` to the ENTRY id (a
