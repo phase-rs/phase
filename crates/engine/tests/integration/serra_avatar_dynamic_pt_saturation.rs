@@ -196,8 +196,8 @@ fn assert_back_at_priority(runner: &GameRunner, waiting_for: &WaitingFor) {
 
 /// CR 117.3d: P1, the active player, holds priority with an empty stack and
 /// passes; P0 receives priority and acts at instant speed (CR 117.1a,
-/// CR 605.3a). Nothing is on the stack, so P0 has not passed and the step
-/// does not end (CR 117.4).
+/// CR 605.3a). P0 has not passed since, so the players have not all passed
+/// in succession and the step does not end (CR 117.4).
 fn p1_passes_priority_to_p0(runner: &mut GameRunner) {
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
