@@ -531,6 +531,36 @@ describe("hand card surface", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
   });
 
+  it("opens hover previews again when a resumed refusal return is replaced and never settles", async () => {
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+    vi.useFakeTimers();
+    try {
+      const card = setup({ offered: false });
+      const finishGlide = suspendRefusalGlide(card);
+      drive(card, { x: 0, y: -120 });
+      await settle();
+
+      // A click that selects the card replaces the resumed return on the same
+      // value; Motion never settles the replaced animation.
+      dragDouble.animate.mockReturnValueOnce(Object.assign(new Promise<undefined>(() => {}), { stop: () => {} }));
+      fireEvent.pointerDown(card, contact);
+      fireEvent.pointerUp(card, contact);
+      await settle();
+      finishGlide();
+      await settle();
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(null);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a clicked log card after a refused glide without replaying a hover", async () => {
     const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
     const { logPanelOpen } = useUiStore.getState();

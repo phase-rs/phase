@@ -142,6 +142,27 @@ function stopReturn(gesture: CardGesture) {
   animation?.stop?.();
 }
 
+/** How long past an animation's own length a return may take to report that it ended. */
+const RETURN_SETTLE_FALLBACK_MS = 1500;
+
+/**
+ * Settle when the animation ends, or after `budgetMs` if it never reports it.
+ * Motion does not settle the promise of an animation that a newer animation on
+ * the same value (a click that selects the card, say) replaces mid-flight, and a
+ * return that never settles would keep its preview suppression for good.
+ */
+function settleWhenDone(animation: unknown, settle: () => void, budgetMs: number): void {
+  let done = false;
+  const once = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    settle();
+  };
+  const timer = setTimeout(once, budgetMs);
+  void Promise.resolve(animation).then(once, once);
+}
+
 function pointerIdOf(event: MouseEvent | TouchEvent | PointerEvent): number | null {
   if (!("pointerId" in event)) return null;
   const id = event.pointerId;
@@ -252,7 +273,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     const settle = () => {
       if (gesture.returnAnimation === animation) finish(gesture);
     };
-    void Promise.resolve(animation).then(settle, settle);
+    settleWhenDone(animation, settle, RETURN_SETTLE_FALLBACK_MS);
   }, [animate, apply, endHold, finish, scope]);
 
   /**
@@ -288,7 +309,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         if (gestureRef.current !== gesture || gesture.returnAnimation !== glide) return;
         finish(gesture);
       };
-      void Promise.resolve(glide).then(settle, settle);
+      settleWhenDone(glide, settle, UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
     });
   }, [animate, apply, endHold, finish, motionOff, returnToRest, scope]);
 
