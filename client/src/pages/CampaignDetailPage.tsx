@@ -119,6 +119,9 @@ export function CampaignDetailPage() {
                 <MenuPanel>
                   <CampaignStatusBar save={save} />
                   <div className="mt-3 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/quick`)} className={menuButtonClass({ tone: "emerald", size: "sm" })}>
+                      {t("quick.open")}
+                    </button>
                     <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
                       {t("collection.open")}
                     </button>

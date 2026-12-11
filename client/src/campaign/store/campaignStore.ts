@@ -10,10 +10,15 @@ import type { LimitedSetPool } from "../core/limitedPool";
 import { recycle, type RecycleRefusal } from "../core/recycle";
 import { buyBoosters, type BoosterPurchase, type BuyRefusal } from "../core/shop";
 import { spendWildcard, type WildcardRefusal } from "../core/wildcards";
-import { createDeck, type CampaignDeck } from "../core/deck";
+import type { SelectableAiDifficulty } from "../../constants/ai";
+import { createDeck, deckIssues, type CampaignDeck } from "../core/deck";
+import { drawEnemyDeck, type EnemyDeck } from "../core/enemyDeck";
+import { buildCampaignLaunch, type CampaignLaunch } from "../core/launch";
+import { drawEnemySeed, expireStaleMatch, finishQuickMatch, startQuickMatch } from "../core/quickMatch";
+import { loadEnemyFacts } from "../persistence/enemyFacts";
 import { createCampaignSave, normalizeCampaignName } from "../core/save";
 import { deleteDeck, upsertDeck } from "../core/saveDecks";
-import { CampaignImportError, type CampaignSave } from "../core/types";
+import { CampaignImportError, type CampaignSave, type MatchRecord, type MatchResult, type MatchStats } from "../core/types";
 import { boosterEditions, loadLimitedPools } from "../persistence/limitedPools";
 import {
   deleteCampaignSave,
@@ -46,6 +51,21 @@ export interface CampaignStoreState {
   /** Saves an edited deck (replaces the one with the same id). Returns whether it was stored. */
   saveDeck: (id: string, deck: CampaignDeck) => Promise<boolean>;
   removeDeck: (id: string, deckId: string) => Promise<void>;
+  /**
+   * Draws the next enemy for a quick match (advances the save's enemy counter, so "draw another"
+   * gives a new one). `null` when card data is missing or no edition yields a playable deck.
+   */
+  drawEnemy: (id: string) => Promise<EnemyDeck | null>;
+  /**
+   * Writes the match in progress and returns what the game needs to start. Persisted BEFORE the
+   * game begins. `null` for an unknown campaign, a match already in progress, or a deck that
+   * cannot be played with this collection.
+   */
+  startMatch: (id: string, input: { deckId: string; difficulty: SelectableAiDifficulty; enemy: EnemyDeck }) => Promise<CampaignLaunch | null>;
+  /** Settles the match in progress (pays gold, writes history). `null` when nothing was settled. */
+  settleMatch: (id: string, input: { matchId: string; result: MatchResult; abandoned: boolean; stats: MatchStats | null }) => Promise<MatchRecord | null>;
+  /** Counts a match left unfinished for too long as an abandoned loss. */
+  expireStaleMatch: (id: string) => Promise<void>;
   /** File name and contents for downloading a save. */
   exportSave: (id: string) => { filename: string; contents: string } | null;
 }
@@ -232,6 +252,50 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const save = get().saves.find((s) => s.id === id);
     if (!save) return;
     await commitSave(save, deleteDeck(save, deckId, new Date().toISOString()));
+  },
+
+  async drawEnemy(id) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return null;
+    const [pools, facts] = await Promise.all([loadLimitedPools(), loadEnemyFacts()]);
+    if (!facts) return null;
+    const drawn = drawEnemySeed(save);
+    const enemy = drawEnemyDeck(drawn.seed, boosterEditions(pools).map((e) => e.code), pools, facts);
+    await commitSave(save, { ...drawn.save, updatedAt: new Date().toISOString() });
+    return enemy;
+  },
+
+  async startMatch(id, { deckId, difficulty, enemy }) {
+    const save = get().saves.find((s) => s.id === id);
+    const deck = save?.decks.find((d) => d.id === deckId);
+    if (!save || !deck || save.activeMatch) return null;
+    const catalog = catalogFor(await loadLimitedPools());
+    if (deckIssues(deck, save.inventory, catalog).length > 0) return null;
+    const now = new Date().toISOString();
+    const matchId = crypto.randomUUID();
+    const next = startQuickMatch(save, { id: matchId, startedAt: now, difficulty, deckId, deckName: deck.name, enemy });
+    await commitSave(save, { ...next, updatedAt: now });
+    return buildCampaignLaunch({ saveId: id, matchId, difficulty, deck, enemy, catalog });
+  },
+
+  async settleMatch(id, { matchId, result, abandoned, stats }) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return null;
+    const now = new Date();
+    const out = finishQuickMatch(save, {
+      matchId, result, abandoned, stats, endedAt: now.toISOString(), day: localDay(now),
+    });
+    if (!out.record) return null;
+    await commitSave(save, { ...out.save, updatedAt: now.toISOString() });
+    return out.record;
+  },
+
+  async expireStaleMatch(id) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save?.activeMatch) return;
+    const now = new Date();
+    const next = expireStaleMatch(save, now.toISOString(), localDay(now));
+    if (next !== save) await commitSave(save, { ...next, updatedAt: now.toISOString() });
   },
 
   exportSave(id) {

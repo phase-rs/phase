@@ -75,6 +75,8 @@ export interface ActiveGameMeta {
   formatConfig?: FormatConfig;
   /** Compact handoff for reconstructing the same Jumpstart seat decks. */
   jumpstart?: import("../adapter/engine-queries").JumpstartSelection;
+  /** Campaign quick match: both decks are supplied by the campaign instead of drawn. */
+  campaign?: import("../campaign/core/launch").CampaignLaunch;
   /** Bare 5-char room code for P2P guest resume. */
   p2pRoomCode?: string;
   /** Present for native-engine solo (AI) games hosted by the local

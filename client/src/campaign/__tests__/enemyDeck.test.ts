@@ -135,3 +135,22 @@ describe("buildEnemyDeck", () => {
     expect(deck.colors).toHaveLength(2);
   });
 });
+
+describe("drawEnemyDeck", () => {
+  it("is deterministic per seed and returns a full deck from a known edition", async () => {
+    const { drawEnemyDeck } = await import("../core/enemyDeck");
+    const { pool, facts } = bigPool();
+    const a = drawEnemyDeck(42, ["BIG"], { BIG: pool }, lookupOf(facts));
+    const b = drawEnemyDeck(42, ["BIG"], { BIG: pool }, lookupOf(facts));
+    expect(a).not.toBeNull();
+    expect(b).toEqual(a);
+    expect(a?.setCode).toBe("BIG");
+  });
+
+  it("returns null when no edition has enough known cards", async () => {
+    const { drawEnemyDeck } = await import("../core/enemyDeck");
+    const { pool } = bigPool();
+    expect(drawEnemyDeck(1, ["BIG"], { BIG: pool }, () => null)).toBeNull();
+    expect(drawEnemyDeck(1, ["NOPE"], { BIG: pool }, () => null)).toBeNull();
+  });
+});

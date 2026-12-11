@@ -213,5 +213,51 @@
       "unknown-campaign": "Campaign not found.",
       "failed": "Recycling failed."
     }
+  },
+  "quick": {
+    "launchMissing": "This match can no longer be started. Go back to the campaign and start a new one.",
+    "viewResult": "See campaign result",
+    "title": "Quick match",
+    "description": "Pick a deck and a difficulty, face a random sealed deck and earn gold.",
+    "deck": "Your deck",
+    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "difficulty": "Difficulty",
+    "goldBonus": "{{percent}}% gold",
+    "enemy": "Enemy",
+    "enemyName": "Sealed deck {{colors}}",
+    "drawing": "Drawing an enemy…",
+    "enemyFailed": "Could not draw an enemy. Generate the card data files and reload.",
+    "drawAnother": "Draw another",
+    "play": "Play",
+    "starting": "Starting…",
+    "startError": "Could not start the match.",
+    "colorJoin": "-",
+    "colors": {
+      "W": "White",
+      "U": "Blue",
+      "B": "Black",
+      "R": "Red",
+      "G": "Green"
+    },
+    "open": "Quick match",
+    "inProgress": {
+      "title": "Match in progress",
+      "body": "You left a match with \"{{deck}}\" unfinished. Resume it, or give up (counts as a loss).",
+      "resume": "Resume",
+      "giveUp": "Give up"
+    },
+    "result": {
+      "win": "Victory!",
+      "loss": "Defeat",
+      "abandoned": "The match was abandoned and counted as a loss.",
+      "base": "Match: {{gold}} gold",
+      "firstWin": "First win of the day: +{{gold}} gold",
+      "multiplier": "Difficulty multiplier: ×{{value}}",
+      "total": "Total: {{gold}} gold",
+      "against": "Against a sealed deck {{colors}} ({{set}}) on {{difficulty}}",
+      "again": "Play again",
+      "back": "Back to campaign",
+      "notFound": "Result not found."
+    }
   }
 }

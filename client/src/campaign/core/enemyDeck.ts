@@ -4,7 +4,7 @@ import { baseKey } from "./cardKey";
 import { emptyBasics, suggestBasics, type BasicLandName } from "./deck";
 import type { LimitedSetPool, Rarity } from "./limitedPool";
 import { rarityTier } from "./rarity";
-import { shuffle, type RngResult, type RngState } from "./rng";
+import { pickOne, shuffle, type RngResult, type RngState } from "./rng";
 
 /** The five colors, in WUBRG order. */
 export type ColorLetter = "W" | "U" | "B" | "R" | "G";
@@ -227,4 +227,32 @@ export function buildEnemyDeck(
     },
     state: current,
   };
+}
+
+/** An enemy needs at least this many spells to be worth fielding; thinner editions are skipped. */
+export const MIN_ENEMY_SPELLS = 15;
+
+/**
+ * Draws the enemy for a quick match: picks an edition at random from
+ * `editionCodes` and builds its sealed deck; an edition whose cards are mostly
+ * unknown to `lookup` (fewer than {@link MIN_ENEMY_SPELLS} spells) is skipped
+ * and the next draw is tried. `null` when no edition yields a playable deck.
+ */
+export function drawEnemyDeck(
+  seed: number,
+  editionCodes: readonly string[],
+  pools: Readonly<Record<string, LimitedSetPool>>,
+  lookup: EnemyFactsLookup,
+  attempts = 8,
+): EnemyDeck | null {
+  const usable = editionCodes.filter((code) => pools[code]);
+  let state: RngState = seed;
+  for (let n = 0; n < Math.min(attempts, usable.length * 2); n += 1) {
+    const pick = pickOne(state, usable);
+    state = pick.state;
+    const built = buildEnemyDeck(state, pools[pick.value], lookup);
+    state = built.state;
+    if (built.value.cards.length >= MIN_ENEMY_SPELLS) return built.value;
+  }
+  return null;
 }

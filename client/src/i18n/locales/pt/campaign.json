@@ -213,5 +213,51 @@
       "unknown-campaign": "Campanha não encontrada.",
       "failed": "A reciclagem falhou."
     }
+  },
+  "quick": {
+    "launchMissing": "Esta partida não pode mais ser iniciada. Volte à campanha e comece outra.",
+    "viewResult": "Ver resultado da campanha",
+    "title": "Partida rápida",
+    "description": "Escolha um deck e uma dificuldade, enfrente um deck selado sorteado e ganhe ouro.",
+    "deck": "Seu deck",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma só edição na coleção.",
+    "difficulty": "Dificuldade",
+    "goldBonus": "{{percent}}% de ouro",
+    "enemy": "Inimigo",
+    "enemyName": "Deck selado {{colors}}",
+    "drawing": "Sorteando um inimigo…",
+    "enemyFailed": "Não foi possível sortear um inimigo. Gere os arquivos de dados das cartas e recarregue.",
+    "drawAnother": "Sortear outro",
+    "play": "Jogar",
+    "starting": "Iniciando…",
+    "startError": "Não foi possível iniciar a partida.",
+    "colorJoin": "-",
+    "colors": {
+      "W": "Branco",
+      "U": "Azul",
+      "B": "Preto",
+      "R": "Vermelho",
+      "G": "Verde"
+    },
+    "open": "Partida rápida",
+    "inProgress": {
+      "title": "Partida em andamento",
+      "body": "Você saiu de uma partida com \"{{deck}}\" sem terminar. Retome, ou desista (conta como derrota).",
+      "resume": "Retomar",
+      "giveUp": "Desistir"
+    },
+    "result": {
+      "win": "Vitória!",
+      "loss": "Derrota",
+      "abandoned": "A partida foi abandonada e contou como derrota.",
+      "base": "Partida: {{gold}} de ouro",
+      "firstWin": "Primeira vitória do dia: +{{gold}} de ouro",
+      "multiplier": "Multiplicador da dificuldade: ×{{value}}",
+      "total": "Total: {{gold}} de ouro",
+      "against": "Contra um deck selado {{colors}} ({{set}}) em {{difficulty}}",
+      "again": "Jogar de novo",
+      "back": "Voltar à campanha",
+      "notFound": "Resultado não encontrado."
+    }
   }
 }

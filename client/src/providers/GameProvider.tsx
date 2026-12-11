@@ -17,6 +17,7 @@ import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
 import type { JumpstartSelection } from "../adapter/engine-queries";
+import { isPlayableLaunch, launchDeckToParsed, type CampaignLaunch } from "../campaign/core/launch";
 import {
   NativeEngineVersionMismatchError,
   WebSocketAdapter,
@@ -58,7 +59,7 @@ import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
 import { loadP2PTerminalResult, type P2PTerminalResult } from "../services/p2pTerminalResult";
-import type { ExpandedDeck, ParsedDeck } from "../services/deckParser";
+import { expandParsedDeck, type ExpandedDeck, type ParsedDeck } from "../services/deckParser";
 import {
   captureActiveDeckSleeve,
   captureLaunchDeck,
@@ -851,6 +852,8 @@ export interface GameProviderProps {
   pile?: string;
   launchDeck?: LaunchDeckSnapshot;
   jumpstart?: JumpstartSelection;
+  /** Campaign quick match launch (`source=campaign`): the two decks, already built. */
+  campaign?: CampaignLaunch;
   onWsEvent?: (event: WsAdapterEvent) => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
@@ -882,6 +885,7 @@ export function GameProvider({
   pile,
   launchDeck,
   jumpstart,
+  campaign,
   onWsEvent,
   onP2PEvent,
   onReady,
@@ -890,7 +894,7 @@ export function GameProvider({
   onResumeReset,
   children,
 }: GameProviderProps) {
-  const { t } = useTranslation(["game", "common", "draft", "multiplayer", "menu"]);
+  const { t } = useTranslation(["game", "common", "draft", "multiplayer", "menu", "campaign"]);
 
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
@@ -998,6 +1002,7 @@ export function GameProvider({
       && source !== "draft"
       && source !== "multiplayer"
       && source !== "jumpstart"
+      && source !== "campaign"
       && firstPlayer === undefined
       && canAttemptNativeEngine(usePreferencesStore.getState().nativeEngineEnabled)
       && nativeEngineKey !== null;
@@ -1842,7 +1847,9 @@ export function GameProvider({
       };
     }
 
-    const isJumpstart = source === "jumpstart";
+    const isCampaign = source === "campaign";
+    // Jumpstart and campaign matches bring their own decks: no active deck is read.
+    const isJumpstart = source === "jumpstart" || isCampaign;
     const activeDeckName = isJumpstart ? null : launchDeck ? launchDeck.name : localStorage.getItem(ACTIVE_DECK_KEY);
     const randomPlayerDeck = isRandomDeckSelection(activeDeckName);
     const suppliesDeck = formatConfig ? formatSuppliesDeck(formatConfig.format) : false;
@@ -1858,6 +1865,20 @@ export function GameProvider({
         });
     activateGameSleeve(gameId);
     const buildLocalDeckList = async () => {
+      if (isCampaign) {
+        if (!isPlayableLaunch(campaign)) throw new Error(tRef.current("campaign:quick.launchMissing"));
+        if (!cancelled) activateOwnGameSleeve(gameId, 0, localSelection.localSleeve);
+        return submitLocalHandoff(
+          {
+            player: { ...expandParsedDeck(launchDeckToParsed(campaign.playerMain)), bracket_tier: null },
+            opponent: { ...expandParsedDeck(launchDeckToParsed(campaign.opponentMain)), bracket_tier: null },
+            ai_decks: [],
+            ai_difficulties: [campaign.difficulty],
+          },
+          localSelection.presentation,
+          null,
+        );
+      }
       if (isJumpstart) {
         if (!jumpstart) throw new Error(tRef.current("menu:home.jumpstart.missingSelection"));
         const decks = await getSharedAdapter().query("jumpstartDecks", jumpstart);
@@ -2594,7 +2615,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck, jumpstart]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck, jumpstart, campaign]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would
