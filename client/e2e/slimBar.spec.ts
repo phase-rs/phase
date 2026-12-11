@@ -1060,7 +1060,7 @@ for (const [width, height, touch] of [
 });
 
 // A touch screen needs 44px targets and an 18px gap between the phase tiles, so
-// its full arrangement is wider. Where the room is there, the ten tiles stay in
+// its full arrangement is wider. Where the room is there, the eleven tiles stay in
 // the row in every game state, and the bar keeps one width.
 for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2160]] as const) {
   test.describe(`touch bar at ${width}x${height}`, () => {
