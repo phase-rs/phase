@@ -7615,7 +7615,7 @@ fn parse_repeat_count_tail(input: &str) -> OracleResult<'_, QuantityExpr> {
 /// Strip "each player/opponent [verb]s" subject prefix.
 /// Returns the PlayerFilter scope and the predicate with deconjugated verb.
 /// "Each opponent discards a card" → (Some(Opponent), "discard a card")
-/// "Each other player sacrifices a creature" → (Some(Opponent), "sacrifice a creature")
+/// "Each other player sacrifices a creature" → (Some(AllExcept { exclude: Controller }), "sacrifice a creature")
 /// "Each player draws a card" → (Some(All), "draw a card")
 pub(crate) fn strip_player_scope_subject(
     text: &str,
@@ -7808,7 +7808,17 @@ fn strip_each_player_subject_with_discard_antecedent(
                     PlayerFilter::HighestSpeed,
                     tag("each player with the highest speed among players "),
                 ),
-                value(PlayerFilter::Opponent, tag("each other player ")),
+                // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+                // other players on their team, and opponents are all players not on their
+                // team. "each other player" = every player except the controller, so it is
+                // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+                value(
+                    PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::Controller),
+                        relation: PlayerRelation::All,
+                    },
+                    tag("each other player "),
+                ),
                 // CR 102.2 + CR 603.2: "each of ⟨that player | its controller⟩'s
                 // opponents" — the TRIGGERING player's opponents (mandatory variant),
                 // fanned out per-player. Must precede the bare "each opponent " arm,
@@ -8066,7 +8076,13 @@ pub(super) fn strip_each_scope_who_cant_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8096,7 +8112,13 @@ pub(super) fn strip_each_scope_who_doesnt_subject(text: &str) -> Option<(PlayerF
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8133,7 +8155,13 @@ pub(super) fn strip_each_scope_who_does_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8190,7 +8218,13 @@ pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8932,7 +8966,8 @@ pub(super) fn parse_damage_player_scope(
 /// so the dispatch routes to `OpponentOtherThanTriggering` (a `PlayerFilter`
 /// variant that excludes both the controller and the triggering player).
 /// "each other player" excludes the controller (the only "other" antecedent
-/// available outside trigger context) and reduces to plain `Opponent`.
+/// available outside trigger context) and lowers to `AllExcept { exclude:
+/// Controller }`, so the controller's teammates are included (CR 102.3).
 ///
 /// `target_anchor_in_scope` is the caller's `chain_prior_targeted_player`: it
 /// gates ONLY the "each of your other opponents/foes" arm, whose "other"
@@ -9124,7 +9159,17 @@ fn parse_damage_each_player_scope_with_remainder(
                     tag("other foe"),
                 )),
             ),
-            value(PlayerFilter::Opponent, tag("other player")),
+            // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+            // other players on their team, and opponents are all players not on their
+            // team. "each other player" = every player except the controller, so it is
+            // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("other player"),
+            ),
             // CR 109.5: "your" on an object refers to the object's controller, so
             // "each of your opponents" is the PARTITIVE spelling of the same
             // player scope as "each opponent" — a surface variant, not a new

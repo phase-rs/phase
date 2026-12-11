@@ -33,8 +33,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, DelayedTriggerCondition, Effect, ReplacementDefinition,
-    ReplacementMode, ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerLifetime, Effect,
+    ReplacementDefinition, ReplacementMode, ResolvedAbility, TargetFilter, TargetRef,
+    TriggerDefinition, TypedFilter,
 };
 use engine::types::ability::{
     ControllerRef, EffectKind, FaceDownProfile, LibraryShuffleMode, QuantityExpr,
@@ -5017,6 +5018,7 @@ fn d29_delayed_dies_watcher_fires_once_across_pause_save_and_resume() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: victim },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(ResolvedAbility::new(
                 Effect::GainLife {

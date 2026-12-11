@@ -1,4 +1,5 @@
 import {
+  useContext,
   memo,
   useCallback,
   useEffect,
@@ -30,8 +31,12 @@ import { type BlockerAssignments, useUiStore } from "../../stores/uiStore.ts";
 import { blockersByAttacker, blockTargetSelection, partitionBlockTargets } from "../../utils/combat.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { MeldedCardFrame } from "./MeldedCardFrame.tsx";
+import { permanentTapAngle, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
+import { TapRoomContext, useTiltHold } from "./useTiltHold.ts";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { PermanentCard } from "./PermanentCard.tsx";
 import { type GroupRenderMode, groupStaggerPx, type BattlefieldRowType } from "./groupRenderMode.ts";
+import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface GroupedPermanentProps {
   group: GroupedPermanentType;
@@ -104,6 +109,10 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   const playerId = usePlayerId();
   const canActForWaitingState = useCanActForWaitingState();
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
+  const tapRotation = usePreferencesStore((s) => s.tapRotation);
+  const isCompactHeight = useIsCompactHeight();
+  const groupTilted = useTiltHold(group.representative?.tapped ? 1 : 0) > 0;
+  const groupHoldsTapRoom = useContext(TapRoomContext) || groupTilted;
   const combatMode = useUiStore((s) => s.combatMode);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const setGroupSelectedAttackers = useUiStore((s) => s.setGroupSelectedAttackers);
@@ -260,7 +269,14 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
 
   if (renderMode === "expanded") {
     return (
-      <div className="relative flex flex-wrap items-end gap-1" data-board-surface="">
+      <div
+        className="relative flex flex-wrap items-end gap-1"
+        data-board-surface=""
+        // Cards of an expanded tapped group that wrap onto a second line keep the tilt's block overhang between the lines.
+        style={groupTilted
+          ? { rowGap: `calc(0.25rem + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).block})` }
+          : undefined}
+      >
         {group.ids.map((id) => (
           <PermanentCard key={id} objectId={id} />
         ))}
@@ -271,6 +287,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
           type="button"
           onClick={onExpand}
           className="absolute left-1 top-1 z-30 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] font-bold text-white ring-1 ring-gray-500 transition-colors hover:bg-black"
+          style={KEEP_TAP_SIZE}
           aria-label={t("permanent.collapseGroup", { name: group.name })}
           title={t("permanent.collapseGroup", { name: group.name })}
         >
@@ -303,6 +320,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             onExpand();
           }}
           className="absolute -left-3 -top-3 z-40 flex h-8 min-w-8 items-center justify-center rounded-full bg-black px-1.5 text-sm font-extrabold text-white ring-2 ring-white/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105"
+          style={KEEP_TAP_SIZE}
           aria-label={t("permanent.expandGroup", { name: group.name })}
         >
           {group.isUnboundedPile ? "∞" : `×${group.count}`}
@@ -314,6 +332,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
               event.stopPropagation();
               setPickerOpen((open) => !open);
             }}
+            style={KEEP_TAP_SIZE}
             className="absolute -bottom-2 left-1/2 z-40 -translate-x-1/2 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold uppercase leading-none text-black ring-1 ring-black/40 shadow-[0_2px_8px_rgba(0,0,0,0.55)] transition-transform hover:scale-105 hover:bg-amber-300"
             aria-label={t("permanent.chooseToken", { name: group.name })}
             aria-expanded={pickerOpen}
@@ -351,14 +370,19 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
   }
 
   const staggerPx = groupStaggerPx(rowType);
+  // Each member sits in its own stacking context, so the layer a small tilt takes (PermanentCard) must be on that wrapper too.
+  const tiltLayer = groupTilted && permanentTapAngle(isCompactHeight, tapRotation) <= 45 ? TILTED_CARD_Z_INDEX : 0;
 
   return (
     <div
       className="relative"
       data-board-surface=""
       style={{
-        // Reserve width for staggered cards beyond the first
-        paddingRight: `${(group.count - 1) * staggerPx}px`,
+        // Reserve width for staggered cards beyond the first. A tapped pile (its members share the tapped state) also reserves the
+        // tilt overhang of its first and last card: each card is inset by one overhang (PermanentCard) and paints one past that.
+        paddingRight: groupHoldsTapRoom
+          ? `calc(${(group.count - 1) * staggerPx}px + 2 * ${tapRestOverhangCss(battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card", permanentTapAngle(isCompactHeight, tapRotation), 1).inline})`
+          : `${(group.count - 1) * staggerPx}px`,
       }}
     >
       {/* Each card staggered to the right, last card on top */}
@@ -370,7 +394,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             left: `${i * staggerPx}px`,
             // A preview source must rise above unselected cards in this local
             // stacking context; its own outline cannot escape this wrapper.
-            zIndex: manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i,
+            zIndex: tiltLayer + (manaPaymentPreviewSourceIds.includes(id) ? group.count + i : i),
           }}
         >
           <PermanentCard objectId={id} />
@@ -399,6 +423,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
             ? "ring-2 ring-orange-500 shadow-[0_0_8px_2px_rgba(249,115,22,0.6)]"
             : "ring-1 ring-gray-500"
         }`}
+        style={KEEP_TAP_SIZE}
         aria-label={`Expand ${group.name} group`}
       >
         {group.isUnboundedPile ? "∞" : group.count}

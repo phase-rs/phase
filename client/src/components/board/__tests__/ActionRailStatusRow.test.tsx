@@ -250,6 +250,16 @@ describe("ActionRailStatusRow", () => {
     expect(phaseChip.parentElement).toContainElement(screen.getByTestId("bar-mode-chip"));
   });
 
+  it("lets taps through the gap between the phase chip and the mode chip on a tall landscape tablet", () => {
+    // 1000x750: below the desktop breakpoint, not a short screen. The chips sit in a wrapper whose 6px gap can lie over a hand card.
+    setViewport(1000, 750);
+    const { playerHud } = mountPlayerHud();
+    renderRow(playerHud);
+    const wrapper = screen.getByRole("button", { name: /Current phase: Main 1\./ }).parentElement!;
+    expect(wrapper).toContainElement(screen.getByTestId("bar-mode-chip"));
+    expect(wrapper, "an empty box over the hand takes no tap").toHaveAttribute("data-tap-through");
+  });
+
   it("bounds the row to the room right of the docked plate, Manual and Undo", () => {
     const { playerHud } = mountPlayerHud();
     const row = renderRow(playerHud);
