@@ -634,6 +634,194 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
         .is_err());
 }
 
+/// What an opponent holds at its response window: Lightning Bolt ("Lightning
+/// Bolt deals 3 damage to any target.") and a Mountain to cast it with.
+#[derive(Clone, Copy)]
+struct Hand {
+    bolt: bool,
+    mountain: bool,
+}
+
+const NOTHING: Hand = Hand {
+    bolt: false,
+    mountain: false,
+};
+const BOLT_AND_MOUNTAIN: Hand = Hand {
+    bolt: true,
+    mountain: true,
+};
+
+/// P0 casts Chain of Smog with Witherbloom Apprentice out, as in
+/// [`setup_shortcut`]; each opponent `seat` holds `hands(seat)`.
+fn setup_shortcut_holding(
+    player_count: u8,
+    hands: impl Fn(PlayerId) -> Hand,
+) -> (GameRunner, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(player_count, 4_242);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(
+        P0,
+        "Witherbloom Apprentice",
+        Zone::Battlefield,
+        witherbloom_db(),
+    );
+    let chain = scenario.add_real_card(P0, "Chain of Smog", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
+    }
+    for seat in (1..player_count).map(PlayerId) {
+        let hand = hands(seat);
+        if hand.bolt {
+            scenario.add_real_card(seat, "Lightning Bolt", Zone::Hand, db);
+        }
+        if hand.mountain {
+            scenario.add_real_card(seat, "Mountain", Zone::Battlefield, db);
+        }
+    }
+    (scenario.build(), chain)
+}
+
+/// CR 732.2b: a responder may shorten a proposal only "by naming a place where
+/// they will make a game choice that's different than what's been proposed".
+/// CR 732.2c then makes them "make a different game choice". Chain of Smog
+/// ("Target player discards two cards. That player may copy this spell and may
+/// choose a new target for that copy.") with Witherbloom Apprentice's Magecraft
+/// is proposed. A responder whose only choice at the place is a pass can't name
+/// one, so the engine refuses their Shorten, as it does for a loop shortcut,
+/// and leaves their answer open: that holds for a Mountain with no spell and
+/// for a Lightning Bolt it can't pay for. Only the seat holding both may
+/// shorten, at every seat count.
+#[test]
+fn precast_shorten_is_refused_where_the_responder_has_no_different_choice() {
+    for seats in [2u8, 3, 4] {
+        let answerer = PlayerId(seats - 1);
+        let (mut runner, chain) = setup_shortcut_holding(seats, |seat| {
+            if seat == answerer {
+                BOLT_AND_MOUNTAIN
+            } else if seat == P1 {
+                // Lightning Bolt with no mana to cast it.
+                Hand {
+                    bolt: true,
+                    mountain: false,
+                }
+            } else {
+                // A Mountain with no spell to cast.
+                Hand {
+                    bolt: false,
+                    mountain: true,
+                }
+            }
+        });
+        let epoch = cast_to_offer(&mut runner, chain);
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("declare shortcut");
+
+        for responder in (1..seats).map(PlayerId) {
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                player,
+                breakpoint_ids,
+                ..
+            } = runner.state().waiting_for.clone()
+            else {
+                panic!("{seats} seats: expected {responder:?}'s response window");
+            };
+            assert_eq!(player, responder, "{seats} seats");
+            let before = runner.state().waiting_for.clone();
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten {
+                    breakpoint_id: breakpoint_ids[0],
+                },
+            };
+            if responder == answerer {
+                runner
+                    .act(shorten)
+                    .expect("a responder with a castable Lightning Bolt names a different choice");
+                assert_eq!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: answerer },
+                    "{seats} seats: the shortened route stops at the Bolt holder"
+                );
+                assert!(
+                    runner.act(GameAction::PassPriority).is_err(),
+                    "{seats} seats: the Bolt holder must make a different choice (CR 732.2c)"
+                );
+            } else {
+                assert!(
+                    runner.act(shorten).is_err(),
+                    "{seats} seats: {responder:?} has no choice there but a pass"
+                );
+                assert_eq!(runner.state().waiting_for, before, "the answer stays open");
+                runner
+                    .act(GameAction::PrecastCopyShortcut {
+                        epoch,
+                        response: PrecastCopyShortcutResponse::Accept,
+                    })
+                    .expect("accepting stays available");
+            }
+        }
+    }
+}
+
+/// With every opponent holding nothing the proposal can't be shortened by
+/// anyone, and the responders' accepts take the whole route (Chain copied three
+/// times, the stack empty) rather than stranding a seat at a priority it may not
+/// pass.
+#[test]
+fn precast_route_with_no_responder_answer_is_taken_whole() {
+    for seats in [2u8, 3, 4] {
+        let (mut runner, chain) = setup_shortcut_holding(seats, |_| NOTHING);
+        let epoch = cast_to_offer(&mut runner, chain);
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+            })
+            .expect("declare shortcut");
+        for responder in (1..seats).map(PlayerId) {
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                player,
+                breakpoint_ids,
+                ..
+            } = runner.state().waiting_for.clone()
+            else {
+                panic!("{seats} seats: expected {responder:?}'s response window");
+            };
+            assert_eq!(player, responder, "{seats} seats");
+            assert!(
+                runner
+                    .act(GameAction::PrecastCopyShortcut {
+                        epoch,
+                        response: PrecastCopyShortcutResponse::Shorten {
+                            breakpoint_id: breakpoint_ids[0],
+                        },
+                    })
+                    .is_err(),
+                "{seats} seats: {responder:?} has nothing but a pass"
+            );
+            runner
+                .act(GameAction::PrecastCopyShortcut {
+                    epoch,
+                    response: PrecastCopyShortcutResponse::Accept,
+                })
+                .expect("accepting stays available");
+        }
+        assert!(runner.state().stack.is_empty(), "{seats} seats");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner
+            .act(GameAction::PassPriority)
+            .expect("no seat is held at a boundary it can't change");
+    }
+}
+
 /// CR 732.2c + CR 117.3d: manual and auto passes remain blocked until a real,
 /// different action is accepted by the normal reducer.
 #[test]
