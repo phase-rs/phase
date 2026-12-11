@@ -3,9 +3,9 @@ use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
-    CastingPermission, CastingRestriction, CommanderOwnership, ContinuousModification,
-    ControllerRef, CostCategory, FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope,
-    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
+    CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
+    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
+    StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -93,6 +93,30 @@ pub(crate) fn restriction_scope_matches_player(
     }
 }
 
+/// CR 602.5b / CR 602.5d: which source kinds can currently grant
+/// `ActivateAsInstant` — the typed presence value behind
+/// [`ActivationRestrictionStaticGates`]. `StaticOnly` is the O(1) presence
+/// index (printed/emblem statics); `TransientOnly` is the live player-scoped
+/// transient grant authority. `None` skips both exact scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivateAsInstantSources {
+    None,
+    StaticOnly,
+    TransientOnly,
+    Both,
+}
+
+impl ActivateAsInstantSources {
+    fn from_presence(static_present: bool, transient_present: bool) -> Self {
+        match (static_present, transient_present) {
+            (false, false) => Self::None,
+            (true, false) => Self::StaticOnly,
+            (false, true) => Self::TransientOnly,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
 /// CR 602.5b / CR 602.5d: loop-invariant existence gates for rare static modes
 /// consulted by activation restrictions. A false gate is a sound skip because
 /// it is computed from currently-functioning statics and player-scoped transient
@@ -101,8 +125,7 @@ pub(crate) fn restriction_scope_matches_player(
 #[derive(Debug, Clone, Copy)]
 pub struct ActivationRestrictionStaticGates {
     has_modify_activation_limit: bool,
-    has_static_activate_as_instant: bool,
-    has_transient_activate_as_instant: bool,
+    activate_as_instant_sources: ActivateAsInstantSources,
 }
 
 impl ActivationRestrictionStaticGates {
@@ -111,35 +134,32 @@ impl ActivationRestrictionStaticGates {
         // Read the two discriminants from the O(1) `StaticModePresence` index (Unit 1)
         // instead of sweeping `game_functioning_statics`. A post-flush-precise superset:
         // a spurious `true` falls through to the exact per-ability `check_static_ability`.
+        let has_static_activate_as_instant =
+            static_kind_present(state, StaticModeKind::ActivateAsInstant);
+        let has_transient_activate_as_instant = transient_activate_as_instant_present(state);
         ActivationRestrictionStaticGates {
             has_modify_activation_limit: static_kind_present(
                 state,
                 StaticModeKind::ModifyActivationLimit,
             ),
-            has_static_activate_as_instant: static_kind_present(
-                state,
-                StaticModeKind::ActivateAsInstant,
+            activate_as_instant_sources: ActivateAsInstantSources::from_presence(
+                has_static_activate_as_instant,
+                has_transient_activate_as_instant,
             ),
-            has_transient_activate_as_instant: transient_activate_as_instant_present(state),
         }
     }
 }
 
 /// CR 611.2 + CR 606.3 + CR 304.5: cheap presence check for resolution-installed
 /// player-scoped `ActivateAsInstant` continuous effects (e.g. Jace's Machinations).
-/// Keeps the common path (empty `transient_continuous_effects` or no `ActivateAsInstant`
-/// grants) free of exact permission scans.
+/// Shares `static_abilities::player_scoped_transient_grant_definitions` with the
+/// exact permission scan, so the player scope and the liveness gate have one
+/// authority; only the mode shape is decided here. Keeps the common path (empty
+/// `transient_continuous_effects` or no `ActivateAsInstant` grants) free of
+/// exact permission scans.
 fn transient_activate_as_instant_present(state: &crate::types::game_state::GameState) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        matches!(tce.affected, TargetFilter::SpecificPlayer { .. })
-            && tce.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::GrantStaticAbility { definition }
-                        if matches!(definition.mode, StaticMode::ActivateAsInstant { .. })
-                )
-            })
-    })
+    super::static_abilities::player_scoped_transient_grant_definitions(state, None)
+        .any(|(_, _, definition)| matches!(definition.mode, StaticMode::ActivateAsInstant { .. }))
 }
 
 /// CR 601.3: A player can begin to cast a spell only if a rule or effect allows that player
@@ -1518,21 +1538,17 @@ fn has_activate_as_instant_permission(
         return false;
     }
 
-    if !gates.has_static_activate_as_instant && !gates.has_transient_activate_as_instant {
-        return false;
-    }
-
     let ability_tag = ability.ability_tag;
 
-    if gates.has_static_activate_as_instant {
+    // CR 114.4: emblem abilities function in the command zone, so the static
+    // permission scan is game-scoped (battlefield + command zone), not
+    // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
+    // instant loyalty timing from the command zone. This aligns the exact scan
+    // with its presence gate, which already folds command-zone statics (the
+    // layers refresh builds it from `game_functioning_statics`).
+    let static_scan = || {
         crate::game::perf_counters::record_restriction_static_exact_scan();
-        // CR 114.4: emblem abilities function in the command zone, so the
-        // permission scan is game-scoped (battlefield + command zone), not
-        // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
-        // instant loyalty timing from the command zone. This aligns the exact
-        // scan with its presence gate, which already folds command-zone statics
-        // (the layers refresh builds it from `game_functioning_statics`).
-        let static_match = crate::game::functioning_abilities::game_active_statics(state).any(
+        crate::game::functioning_abilities::game_active_statics(state).any(
             |(static_source, def)| {
                 static_source.controller == player
                     && activate_as_instant_def_matches(
@@ -1545,37 +1561,29 @@ fn has_activate_as_instant_permission(
                         static_source.controller,
                     )
             },
-        );
-        if static_match {
-            return true;
-        }
-    }
+        )
+    };
 
     // CR 611.2 + CR 611.2c + CR 606.3 + CR 304.5: Resolution-installed
     // player-scoped instant-timing permissions (e.g. Jace's Machinations).
-    // Unlike object-targeted continuous effects, rules-modifying continuous
-    // effects apply dynamically to objects matching `definition.affected`
-    // throughout their duration (CR 611.2c) and survive their source leaving
-    // the stack/graveyard.
-    if gates.has_transient_activate_as_instant {
-        return state.transient_continuous_effects.iter().any(|tce| {
-            let TargetFilter::SpecificPlayer { id } = tce.affected else {
-                return false;
-            };
-            if id != player {
-                return false;
-            }
-            // CR 611.2b: Respect duration liveness (e.g. "for as long as" host
-            // conditions) via the shared layer liveness predicate.
-            if !super::layers::transient_effect_is_live(state, tce) {
-                return false;
-            }
-            tce.modifications.iter().any(|modification| {
-                let ContinuousModification::GrantStaticAbility { definition } = modification else {
-                    return false;
-                };
+    // `player_scoped_transient_grant_definitions` owns the player scope and the
+    // CR 611.2b liveness gate; this scan only decides whether a live grant of
+    // this definition matches the activating ability. Unlike object-targeted
+    // continuous effects, rules-modifying continuous effects apply dynamically
+    // to objects matching `definition.affected` throughout their duration
+    // (CR 611.2c) and survive their source leaving the stack/graveyard.
+    let transient_scan = || {
+        super::static_abilities::player_scoped_transient_grant_definitions(state, Some(player)).any(
+            |(static_source_id, controller, definition)| {
+                // CR 611.3a: the granted definition's own gate stays live and can
+                // flip long after the affected set was fixed (CR 611.2c).
                 if let Some(ref condition) = definition.condition {
-                    if !super::layers::evaluate_condition(state, condition, player, tce.source_id) {
+                    if !super::layers::evaluate_condition(
+                        state,
+                        condition,
+                        player,
+                        static_source_id,
+                    ) {
                         return false;
                     }
                 }
@@ -1585,14 +1593,19 @@ fn has_activate_as_instant_permission(
                     ability_tag,
                     &cost_categories,
                     definition,
-                    tce.source_id,
-                    player,
+                    static_source_id,
+                    controller,
                 )
-            })
-        });
-    }
+            },
+        )
+    };
 
-    false
+    match gates.activate_as_instant_sources {
+        ActivateAsInstantSources::None => false,
+        ActivateAsInstantSources::StaticOnly => static_scan(),
+        ActivateAsInstantSources::TransientOnly => transient_scan(),
+        ActivateAsInstantSources::Both => static_scan() || transient_scan(),
+    }
 }
 
 /// CR 307.5: Does `restriction` confine `player`'s activation of ability
