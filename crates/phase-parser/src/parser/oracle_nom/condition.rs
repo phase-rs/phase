@@ -7882,6 +7882,7 @@ fn parse_youve_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
         parse_youve_card_history_condition,
         parse_youve_zone_history_condition,
         parse_youve_life_history_condition,
+        parse_youve_energy_history_condition,
         parse_youve_combat_history_condition,
         parse_youve_player_action_history_condition,
         // CR 603.4 + CR 608.2c: "you've done all four this turn" — back-references
@@ -8051,6 +8052,25 @@ fn parse_youve_life_history_condition(input: &str) -> OracleResult<'_, StaticCon
         ),
     ))
     .parse(input)
+}
+
+/// CR 107.14 + CR 122.1: "you've paid or lost N or more {E} this turn" (Izzet
+/// Generatorium's activation restriction). Paying {E} removes energy counters, so
+/// paid and lost energy are one per-turn tally, `EnergyPaidOrLostThisTurn`, the
+/// same quantity Blaster Hulk's "for each {E} you've paid or lost this turn"
+/// reads. Input is positioned after "you've "; callers pass lowercase text, so
+/// the symbol arrives as `{e}`.
+fn parse_youve_energy_history_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(
+        tag("paid or lost "),
+        parse_ge_threshold,
+        tag("{e} this turn"),
+    )
+    .parse(input)?;
+    Ok((
+        rest,
+        make_quantity_ge(QuantityRef::EnergyPaidOrLostThisTurn, n),
+    ))
 }
 
 fn parse_youve_combat_history_condition(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -14400,6 +14420,44 @@ mod tests {
                 Comparator::GE,
                 1
             )
+        );
+    }
+
+    fn energy_paid_or_lost_ge(n: i32) -> StaticCondition {
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::EnergyPaidOrLostThisTurn,
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: n },
+        }
+    }
+
+    /// CR 107.14 + CR 122.1: Izzet Generatorium's "Activate only if you've paid or
+    /// lost four or more {E} this turn" reads the per-turn paid-or-lost energy tally
+    /// as a `>= N` threshold. The remainder must be empty: the restriction route
+    /// wraps `parse_inner_condition` in `all_consuming`. The "at least N" idiom and
+    /// the curly apostrophe share the same grammar; a different threshold carries
+    /// through, so the arm is not pinned to four.
+    #[test]
+    fn youve_paid_or_lost_n_or_more_energy_this_turn_is_a_tally_threshold() {
+        for (text, n) in [
+            ("you've paid or lost four or more {e} this turn", 4),
+            ("you\u{2019}ve paid or lost four or more {e} this turn", 4),
+            ("you've paid or lost at least two {e} this turn", 2),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).expect("must parse");
+            assert_eq!(rest, "", "{text:?} should be fully consumed");
+            assert_eq!(cond, energy_paid_or_lost_ge(n), "{text:?}");
+        }
+        // The energy symbol is required: life ("you've lost life this turn") keeps its
+        // own arm, and "paid or lost four or more life" is not this condition.
+        assert!(
+            !matches!(
+                parse_inner_condition("you've paid or lost four or more life this turn"),
+                Ok(("", cond)) if cond == energy_paid_or_lost_ge(4)
+            ),
+            "only {{E}} is energy"
         );
     }
 

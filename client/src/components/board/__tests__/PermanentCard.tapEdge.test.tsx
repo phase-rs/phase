@@ -183,7 +183,7 @@ afterEach(() => {
 describe("PermanentCard tap edges", () => {
   it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {
     usePreferencesStore.setState({ tapRotation });
-    const angle = tapRotation === "classic" ? 90 : 17;
+    const angle = tapRotation === "classic" ? 90 : 8;
     const overshoot = Math.min(5, reservedOvershoot(angle));
     const { container } = render(<PermanentCard objectId={7} />);
     expect(container.querySelector("[data-tap-flash]")).toBeNull();
@@ -847,8 +847,8 @@ describe("PermanentCard tap edges", () => {
   });
 
   it.each([
-    { rotation: "mtga", compact: false, angle: 17 },
-    { rotation: "mtga", compact: true, angle: 12 },
+    { rotation: "mtga", compact: false, angle: 8 },
+    { rotation: "mtga", compact: true, angle: 8 },
     { rotation: "classic", compact: true, angle: 12 },
     { rotation: "classic", compact: false, angle: 90 },
   ] as const)("keeps the $rotation compact=$compact peak inside existing clearance", ({ rotation, compact, angle }) => {

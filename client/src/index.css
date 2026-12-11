@@ -217,6 +217,20 @@ html {
   color-scheme: dark;
 }
 
+/* A layout box that paints nothing must not take taps from what shows through it
+   (the hand under the action rail). Its children take them as usual; a child's
+   own pointer-events utility still wins. */
+@layer components {
+  [data-tap-through] {
+    pointer-events: none;
+  }
+
+  [data-tap-through] > :where(:not([data-tap-through])) {
+    /* An input gate above (GamePage while reconnecting) sets --tap-through-events: none, so nothing is switched back on. */
+    pointer-events: var(--tap-through-events, auto);
+  }
+}
+
 @utility draft-card-area-drop-active {
   isolation: isolate;
   background-color: rgb(255 255 255 / 0.08);
@@ -1779,6 +1793,21 @@ select.select-dark option {
     opacity: 0.85;
     transform: none;
   }
+}
+
+/* useFitSeatZoom lays a seat out at another size behind a still copy of it. */
+[data-seat-held] {
+  opacity: 0;
+}
+
+[data-seat-held],
+[data-seat-held] * {
+  pointer-events: none !important;
+}
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card] {
+  transform: none !important;
 }
 
 /* Life bar (mock-up overview/life-bar.html). A 5px bar under the name: the
