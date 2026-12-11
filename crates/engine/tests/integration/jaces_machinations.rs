@@ -5,10 +5,10 @@
 //! Verbatim MTGJSON Oracle text (5.3.0+20261127):
 //! - Jace's Machinations ({2}{U}, Instant):
 //!   "Until end of turn, you may activate loyalty abilities of Jace planeswalkers
-//!    you control on any player's turn any time you could cast an instant.
-//!    Empower Jace 8. (Put eight loyalty counters on a Jace token you control.
-//!    If you don't control one, first create a blue Jace planeswalker token with
-//!    \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")"
+//!   you control on any player's turn any time you could cast an instant.
+//!   Empower Jace 8. (Put eight loyalty counters on a Jace token you control.
+//!   If you don't control one, first create a blue Jace planeswalker token with
+//!   \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")"
 //! - Jace, the Mind Sculptor (verbatim MTGJSON Oracle text)
 //! - Ajani Goldmane (verbatim MTGJSON Oracle text)
 
