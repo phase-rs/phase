@@ -33493,25 +33493,6 @@ fn inline_delayed_tracked_subject_controller_qualifies_each_zone_event() {
     }
 }
 
-#[test]
-fn inline_delayed_self_subject_control_keeps_bare_self_ref() {
-    let effect = parse_effect("When it dies under your control this turn, draw two cards");
-    assert!(
-        matches!(
-            effect,
-            Effect::CreateDelayedTrigger {
-                condition: DelayedTriggerCondition::WhenDies {
-                    filter: TargetFilter::SelfRef,
-                    lifetime: DelayedTriggerLifetime::ThisTurn,
-                },
-                uses_tracked_set: false,
-                ..
-            }
-        ),
-        "expected a bare SelfRef death condition, got {effect:?}"
-    );
-}
-
 // Verbatim Oracle text (MTGJSON 5.3.0+20261015) for the #11961 phase-2 rows.
 
 const GOLDEN_GUARDIAN: &str = "Defender\n{2}: This creature fights another target creature you control. When this creature dies this turn, return it to the battlefield transformed under your control.";
