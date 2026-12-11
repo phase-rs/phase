@@ -305,6 +305,12 @@ describe("hosted standing AutoPass", () => {
     usePreferencesStore.setState({ priorityPassingMode: "AutoPass", animationSpeedMultiplier: 1 });
     const view = recommendedPassView("t.0.1", 0);
     useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
+    // The local seat holds priority, so the controller treats the window as its own.
+    const held = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: { ...held, priority_player: 0 },
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    });
     const controller = createGameLoopController({ mode: "online" });
     const owner = "held card";
     const passes = () => submissions(socket).flatMap(({ data }) => data.submission ? [data.submission] : []);
