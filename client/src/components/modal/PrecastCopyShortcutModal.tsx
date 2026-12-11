@@ -1,6 +1,7 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
+import type { GameAction, PrecastCopyShortcutResponse } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { DialogShell } from "./DialogShell.tsx";
@@ -68,11 +69,39 @@ export function PrecastCopyShortcutOfferModal() {
   );
 }
 
+type PrecastShortenAction = Extract<GameAction, { type: "PrecastCopyShortcut" }> & {
+  data: { response: Extract<PrecastCopyShortcutResponse, { type: "Shorten" }> };
+};
+
+function isOfferedShorten(
+  action: GameAction,
+  epoch: number | null,
+): action is PrecastShortenAction {
+  return (
+    epoch !== null &&
+    action.type === "PrecastCopyShortcut" &&
+    action.data.epoch === epoch &&
+    action.data.response.type === "Shorten"
+  );
+}
+
 export function RespondToPrecastCopyShortcutModal() {
   const { t } = useTranslation("game");
   const canAct = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const legalActions = useGameStore((s) => s.legalActions);
   const dispatch = useGameStore((s) => s.dispatch);
+  const epoch = waitingFor?.type === "RespondToPrecastCopyShortcut" ? waitingFor.data.epoch : null;
+  // The engine's validated legal actions carry a Shorten only where the reducer accepts it, so
+  // the modal renders exactly those actions and dispatches them unchanged. The public
+  // `breakpoint_ids` list every boundary issued to the responder and says nothing about admission.
+  const offeredShortens = useMemo(
+    () =>
+      legalActions.filter((action): action is PrecastShortenAction =>
+        isOfferedShorten(action, epoch),
+      ),
+    [legalActions, epoch],
+  );
 
   const handleAccept = useCallback(() => {
     if (waitingFor?.type !== "RespondToPrecastCopyShortcut") return;
@@ -83,22 +112,14 @@ export function RespondToPrecastCopyShortcutModal() {
   }, [dispatch, waitingFor]);
 
   const handleShorten = useCallback(
-    (breakpointId: number) => {
-      if (waitingFor?.type !== "RespondToPrecastCopyShortcut") return;
-      dispatch({
-        type: "PrecastCopyShortcut",
-        data: {
-          epoch: waitingFor.data.epoch,
-          response: { type: "Shorten", data: { breakpoint_id: breakpointId } },
-        },
-      });
+    (action: PrecastShortenAction) => {
+      dispatch(action);
     },
-    [dispatch, waitingFor],
+    [dispatch],
   );
 
   if (waitingFor?.type !== "RespondToPrecastCopyShortcut" || !canAct) return null;
 
-  const breakpointIds = waitingFor.data.breakpoint_ids ?? [];
   return (
     <DialogShell
       title={t("precastShortcut.respondTitle")}
@@ -116,13 +137,15 @@ export function RespondToPrecastCopyShortcutModal() {
       }
     >
       <div className="flex flex-col gap-3 px-3 py-3 lg:px-5 lg:py-5">
-        {breakpointIds.map((breakpointId) => (
+        {offeredShortens.map((action) => (
           <button
-            key={breakpointId}
-            onClick={() => handleShorten(breakpointId)}
+            key={action.data.response.data.breakpoint_id}
+            onClick={() => handleShorten(action)}
             className="min-h-11 rounded-[16px] border border-white/8 bg-white/5 px-4 py-2 text-left font-semibold text-slate-200 transition hover:bg-white/8"
           >
-            {t("precastShortcut.shortenAtBreakpoint", { breakpointId })}
+            {t("precastShortcut.shortenAtBreakpoint", {
+              breakpointId: action.data.response.data.breakpoint_id,
+            })}
           </button>
         ))}
       </div>

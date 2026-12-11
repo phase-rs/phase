@@ -149,11 +149,7 @@ pub(super) fn handle(
             },
             PrecastCopyShortcutResponse::Shorten { breakpoint_id },
         ) => {
-            let Some(breakpoint) = offer
-                .breakpoints
-                .iter()
-                .find(|breakpoint| breakpoint.id == breakpoint_id && breakpoint.owner == *player)
-                .cloned()
+            let Some(breakpoint) = issued_breakpoint(&offer, *player, breakpoint_id).cloned()
             else {
                 return Err(EngineError::InvalidAction(
                     "Pre-cast shortcut breakpoint is not issued to this responder".to_string(),
@@ -633,6 +629,54 @@ fn shortened_boundary(
     Ok(work)
 }
 
+/// The breakpoint `breakpoint_id` names when it was issued to `player`: the one lookup the reducer's
+/// Shorten arm and `admitted_shorten_breakpoints` (the typed projection) share.
+fn issued_breakpoint(
+    offer: &PrecastShortcutOfferRuntime,
+    player: PlayerId,
+    breakpoint_id: u64,
+) -> Option<&PrecastShortcutBreakpoint> {
+    offer
+        .breakpoints
+        .iter()
+        .find(|breakpoint| breakpoint.id == breakpoint_id && breakpoint.owner == player)
+}
+
+/// The subset of `issued` breakpoint ids the reducer would accept a Shorten at for `player`, for the
+/// responder's exact-choice projection to offer. It asks `names_a_different_choice`, the same gate
+/// the reducer's Shorten arm asks, so the projection offers exactly what the reducer accepts. An id
+/// whose boundary cannot be rebuilt (stale breakpoint, replay failure) is not offered, as the
+/// reducer would refuse it.
+///
+/// The answer is private to the responder: `WaitingFor::RespondToPrecastCopyShortcut` keeps listing
+/// every issued id to every seat, and the caller exposes this list only in the responder's own
+/// viewer-scoped opportunities. `state` is the authoritative state (the private sidecar and the
+/// responder's real hand are not on a viewer-filtered copy).
+pub(crate) fn admitted_shorten_breakpoints(
+    state: &GameState,
+    player: PlayerId,
+    epoch: u64,
+    issued: &[u64],
+) -> Vec<u64> {
+    let Some(offer) = state
+        .precast_shortcut_runtime
+        .offer
+        .as_ref()
+        .filter(|offer| offer.epoch == epoch)
+    else {
+        return Vec::new();
+    };
+    issued
+        .iter()
+        .copied()
+        .filter(|&breakpoint_id| {
+            issued_breakpoint(offer, player, breakpoint_id).is_some_and(|breakpoint| {
+                names_a_different_choice(state, offer, breakpoint).unwrap_or(false)
+            })
+        })
+        .collect()
+}
+
 /// CR 732.2b: a responder shortens by "naming a place where they will make a game choice that's
 /// different than what's been proposed"; the proposal has each responder pass (CR 117.3d). The
 /// breakpoint owner's seat is probed (the semantic owner, never the CR 723.5 submitter) on the
@@ -645,11 +689,11 @@ fn shortened_boundary(
 /// holds `SimulationProbeGuard` and the real replay does not.
 ///
 /// CR 732.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
-/// CR 605.3a let a player activate a mana ability whenever they have priority; read literally a
-/// mana tap is an action. The Mountain-only refusal is therefore not CR-derived: it is the
-/// committed test's reading and the loop authority `has_different_priority_choice`'s (via
-/// `has_meaningful_priority_action`), under which a mana tap with nothing to spend it on changes
-/// nothing.
+/// CR 605.3a let a player activate a mana ability whenever they have priority, so a mana tap is a
+/// different game choice than the proposed pass. The gate reads `has_different_game_choice`, which
+/// counts it; the responder may then take it, and `note_meaningful_action` discharges CR 732.2c's
+/// requirement. The loop family keeps the narrower `has_different_priority_choice` reading.
+/// This is the one predicate the reducer's Shorten arm and `admitted_shorten_breakpoints` share.
 fn names_a_different_choice(
     state: &GameState,
     offer: &PrecastShortcutOfferRuntime,
@@ -658,7 +702,7 @@ fn names_a_different_choice(
     // The probe is hypothetical: no loop detection or play-trace recording (`in_simulation_probe`).
     let _probe = super::engine::SimulationProbeGuard::enter();
     let boundary = shortened_boundary(state, offer, breakpoint, &mut Vec::new())?;
-    Ok(crate::ai_support::has_different_priority_choice(
+    Ok(crate::ai_support::has_different_game_choice(
         &boundary,
         breakpoint.owner,
     ))

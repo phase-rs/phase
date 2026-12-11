@@ -25543,6 +25543,51 @@ one on the bottom of your library.";
             }
         }
 
+        /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
+        /// ("({T}: Add {R}.)") is now issued the Shorten (CR 732.1: taking a mana ability is an
+        /// action, CR 605.3a), and still answers Accept: the AI never lists a standalone mana tap
+        /// as a priority candidate, so its own place choice is the pass and it is never stranded
+        /// behind its own Shorten.
+        #[test]
+        fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the Accept below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(state, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
         /// R6. The conservative paths take the Accept although the Shorten is issued.
         #[test]
         fn the_conservative_paths_accept() {

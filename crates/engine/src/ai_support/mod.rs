@@ -1763,16 +1763,45 @@ fn shortcut_probe(
     (probe, actions)
 }
 
+/// How a Shorten gate reads a standalone mana ability at the place it probes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandaloneMana {
+    /// The loop family's reading: a mana tap alone is not a different choice.
+    Ignored,
+    /// The pre-cast family's reading: a mana tap is an action, so it is a different choice.
+    Counted,
+}
+
 /// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
-/// proposed for it (CR 117.3d), counted as a meaningful priority action; standalone mana does not
-/// count.
-///
-/// SINGLE AUTHORITY: the loop path's `extend_shorten_run` and the pre-cast path's
-/// `names_a_different_choice` both ask this, so the two shortcut families refuse a Shorten that
-/// names no different choice by one rule.
-pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+/// proposed for it (CR 117.3d). The one body both Shorten gates read; `mana` says how a standalone
+/// mana ability counts, and nothing else differs between the two readings.
+fn has_different_choice(at: &GameState, seat: PlayerId, mana: StandaloneMana) -> bool {
     let (probe, actions) = shortcut_probe(at, seat);
     has_meaningful_priority_action(probe.state(), &actions)
+        || (mana == StandaloneMana::Counted && has_activatable_mana_action(probe.state()))
+}
+
+/// True when the seat at `state`'s priority has an untapped, usable mana ability on the grouped
+/// board map (`activatable_object_mana_actions`, the list the board offers and
+/// `interaction::actor_candidates` adds as explicit mana).
+fn has_activatable_mana_action(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !activatable_object_mana_actions(state).is_empty()
+}
+
+/// The loop family's reading of CR 732.2b: a different choice is a meaningful priority action, and
+/// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
+/// unchanged by the pre-cast reading below.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, StandaloneMana::Ignored)
+}
+
+/// The pre-cast family's reading of CR 732.2b: any legal action other than the pass is a different
+/// game choice (CR 732.1: "either taking an action or passing priority"), including a mana ability
+/// (CR 605.3a and CR 117.1d: a player may activate one whenever they have priority). The pre-cast
+/// path's `names_a_different_choice` asks this.
+pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, StandaloneMana::Counted)
 }
 
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later

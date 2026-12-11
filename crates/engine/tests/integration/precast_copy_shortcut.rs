@@ -740,20 +740,39 @@ fn precast_a_refused_shorten_leaves_an_earlier_shorten_standing() {
 }
 
 /// What an opponent holds at its response window: Lightning Bolt ("Lightning
-/// Bolt deals 3 damage to any target.") and a Mountain to cast it with.
+/// Bolt deals 3 damage to any target.") and a Mountain ("({T}: Add {R}.)") to
+/// cast it with, the Mountain untapped unless `tapped`.
 #[derive(Clone, Copy)]
 struct Hand {
     bolt: bool,
     mountain: bool,
+    tapped: bool,
 }
 
 const NOTHING: Hand = Hand {
     bolt: false,
     mountain: false,
+    tapped: false,
 };
 const BOLT_AND_MOUNTAIN: Hand = Hand {
     bolt: true,
     mountain: true,
+    tapped: false,
+};
+const BOLT_NO_MANA: Hand = Hand {
+    bolt: true,
+    mountain: false,
+    tapped: false,
+};
+const MOUNTAIN_ONLY: Hand = Hand {
+    bolt: false,
+    mountain: true,
+    tapped: false,
+};
+const TAPPED_MOUNTAIN_ONLY: Hand = Hand {
+    bolt: false,
+    mountain: true,
+    tapped: true,
 };
 
 /// P0 casts Chain of Smog with Witherbloom Apprentice out, as in
@@ -775,16 +794,114 @@ fn setup_shortcut_holding(
     for _ in 0..2 {
         scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black);
     }
+    let mut tapped_mountains = Vec::new();
     for seat in (1..player_count).map(PlayerId) {
         let hand = hands(seat);
         if hand.bolt {
             scenario.add_real_card(seat, "Lightning Bolt", Zone::Hand, db);
         }
         if hand.mountain {
-            scenario.add_real_card(seat, "Mountain", Zone::Battlefield, db);
+            let mountain = scenario.add_real_card(seat, "Mountain", Zone::Battlefield, db);
+            if hand.tapped {
+                tapped_mountains.push(mountain);
+            }
         }
     }
-    (scenario.build(), chain)
+    let mut runner = scenario.build();
+    for mountain in tapped_mountains {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&mountain)
+            .expect("the scenario built the Mountain")
+            .tapped = true;
+    }
+    (runner, chain)
+}
+
+/// The Mountain `seat` controls on the battlefield.
+fn mountain_of(runner: &GameRunner, seat: PlayerId) -> ObjectId {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.name == "Mountain" && object.controller == seat
+        })
+        .expect("the seat holds a Mountain")
+}
+
+fn shorten_action(epoch: u64, breakpoint_id: u64) -> GameAction {
+    GameAction::PrecastCopyShortcut {
+        epoch,
+        response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+    }
+}
+
+fn accept_action(epoch: u64) -> GameAction {
+    GameAction::PrecastCopyShortcut {
+        epoch,
+        response: PrecastCopyShortcutResponse::Accept,
+    }
+}
+
+/// Declare the route, accept for every earlier responder, and stop at `responder`'s window;
+/// returns the breakpoint id issued to it.
+fn respond_up_to(runner: &mut GameRunner, epoch: u64, responder: PlayerId) -> u64 {
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("declare shortcut");
+    loop {
+        let WaitingFor::RespondToPrecastCopyShortcut {
+            player,
+            breakpoint_ids,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            panic!(
+                "expected a responder window, got {:?}",
+                runner.state().waiting_for
+            )
+        };
+        if player == responder {
+            return breakpoint_ids[0];
+        }
+        runner
+            .act(accept_action(epoch))
+            .expect("an earlier responder accepts");
+    }
+}
+
+/// Tap `seat`'s Mountain through the action the grouped board map offers for it.
+fn tap_mountain(runner: &mut GameRunner, seat: PlayerId) -> Result<(), EngineError> {
+    let mountain = mountain_of(runner, seat);
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let selection = grouped
+        .get(&mountain)
+        .into_iter()
+        .flatten()
+        .find_map(|action| match action {
+            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            _ => None,
+        })
+        .expect("the grouped board map offers the untapped Mountain's mana ability");
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .map(|_| ())
+}
+
+fn life_of(state: &GameState, seat: PlayerId) -> i32 {
+    state
+        .players
+        .iter()
+        .find(|player| player.id == seat)
+        .map(|player| player.life)
+        .expect("the seat exists")
 }
 
 /// CR 732.2b: a responder may shorten a proposal only "by naming a place where
@@ -792,85 +909,533 @@ fn setup_shortcut_holding(
 /// CR 732.2c then makes them "make a different game choice". Chain of Smog
 /// ("Target player discards two cards. That player may copy this spell and may
 /// choose a new target for that copy.") with Witherbloom Apprentice's Magecraft
-/// is proposed. A responder whose only choice at the place is a pass can't name
-/// one, so the engine refuses their Shorten, as it does for a loop shortcut,
-/// and leaves their answer open: that holds for a Mountain with no spell and
-/// for a Lightning Bolt it can't pay for. Only the seat holding both may
-/// shorten, at every seat count.
+/// is proposed. A responder may shorten when it has any legal action other than
+/// the pass (CR 732.1: a game choice is "either taking an action or passing
+/// priority"), and that includes a mana ability (CR 605.3a: a player may
+/// activate one whenever they have priority): a printed Mountain ("({T}: Add
+/// {R}.)") that is untapped, alone or with a Lightning Bolt ("Lightning Bolt
+/// deals 3 damage to any target."). It may not when its only choice is the
+/// pass: nothing in hand, a Lightning Bolt it has no mana for, or a tapped
+/// Mountain. The engine then refuses the Shorten and leaves the answer open.
+/// Checked for each responder seat at every seat count, the other seats holding
+/// nothing.
 #[test]
-fn precast_shorten_is_refused_where_the_responder_has_no_different_choice() {
+fn precast_shorten_is_admitted_exactly_where_the_responder_has_a_legal_action() {
     for seats in [2u8, 3, 4] {
-        let answerer = PlayerId(seats - 1);
-        let (mut runner, chain) = setup_shortcut_holding(seats, |seat| {
-            if seat == answerer {
-                BOLT_AND_MOUNTAIN
-            } else if seat == P1 {
-                // Lightning Bolt with no mana to cast it.
-                Hand {
-                    bolt: true,
-                    mountain: false,
-                }
-            } else {
-                // A Mountain with no spell to cast.
-                Hand {
-                    bolt: false,
-                    mountain: true,
-                }
-            }
-        });
-        let epoch = cast_to_offer(&mut runner, chain);
-        runner
-            .act(GameAction::PrecastCopyShortcut {
-                epoch,
-                response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
-            })
-            .expect("declare shortcut");
-
         for responder in (1..seats).map(PlayerId) {
-            let WaitingFor::RespondToPrecastCopyShortcut {
-                player,
-                breakpoint_ids,
-                ..
-            } = runner.state().waiting_for.clone()
-            else {
-                panic!("{seats} seats: expected {responder:?}'s response window");
-            };
-            assert_eq!(player, responder, "{seats} seats");
-            let before = runner.state().waiting_for.clone();
-            let shorten = GameAction::PrecastCopyShortcut {
-                epoch,
-                response: PrecastCopyShortcutResponse::Shorten {
-                    breakpoint_id: breakpoint_ids[0],
-                },
-            };
-            if responder == answerer {
-                runner
-                    .act(shorten)
-                    .expect("a responder with a castable Lightning Bolt names a different choice");
-                assert_eq!(
-                    runner.state().waiting_for,
-                    WaitingFor::Priority { player: answerer },
-                    "{seats} seats: the shortened route stops at the Bolt holder"
-                );
-                assert!(
-                    runner.act(GameAction::PassPriority).is_err(),
-                    "{seats} seats: the Bolt holder must make a different choice (CR 732.2c)"
-                );
-            } else {
-                assert_refused_for_no_different_choice(
-                    runner.act(shorten),
-                    &format!("{seats} seats: {responder:?} has no choice there but a pass"),
-                );
-                assert_eq!(runner.state().waiting_for, before, "the answer stays open");
-                runner
-                    .act(GameAction::PrecastCopyShortcut {
-                        epoch,
-                        response: PrecastCopyShortcutResponse::Accept,
-                    })
-                    .expect("accepting stays available");
+            for (label, hand, admitted) in [
+                ("nothing", NOTHING, false),
+                ("Bolt without a land", BOLT_NO_MANA, false),
+                ("tapped Mountain", TAPPED_MOUNTAIN_ONLY, false),
+                ("untapped Mountain", MOUNTAIN_ONLY, true),
+                ("Bolt and Mountain", BOLT_AND_MOUNTAIN, true),
+            ] {
+                let context = format!("{seats} seats, {responder:?}, {label}");
+                let (mut runner, chain) =
+                    setup_shortcut_holding(
+                        seats,
+                        |seat| {
+                            if seat == responder {
+                                hand
+                            } else {
+                                NOTHING
+                            }
+                        },
+                    );
+                let epoch = cast_to_offer(&mut runner, chain);
+                let breakpoint = respond_up_to(&mut runner, epoch, responder);
+                let before = runner.state().waiting_for.clone();
+                let result = runner.act(shorten_action(epoch, breakpoint));
+                if admitted {
+                    result.unwrap_or_else(|error| panic!("{context}: should shorten: {error:?}"));
+                    // A shorter does not skip later responders; each of them holds nothing.
+                    while matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::RespondToPrecastCopyShortcut { .. }
+                    ) {
+                        runner
+                            .act(accept_action(epoch))
+                            .expect("a later responder accepts");
+                    }
+                    assert_eq!(
+                        runner.state().waiting_for,
+                        WaitingFor::Priority { player: responder },
+                        "{context}: the shortened route stops at the responder"
+                    );
+                    assert!(
+                        runner.act(GameAction::PassPriority).is_err(),
+                        "{context}: the responder must make a different choice (CR 732.2c)"
+                    );
+                } else {
+                    assert_refused_for_no_different_choice(result, &context);
+                    assert_eq!(
+                        runner.state().waiting_for,
+                        before,
+                        "{context}: the answer stays open"
+                    );
+                    runner
+                        .act(accept_action(epoch))
+                        .expect("accepting stays available");
+                }
             }
         }
     }
+}
+
+/// CR 732.1 + CR 605.3a + CR 117.1d: Chain of Smog ("Target player discards two
+/// cards. That player may copy this spell and may choose a new target for that
+/// copy.") with Witherbloom Apprentice's Magecraft ("Whenever you cast or copy an
+/// instant or sorcery spell, each opponent loses 1 life and you gain 1 life.") is
+/// proposed, and the responder holds only an untapped Mountain ("({T}: Add {R}.)").
+/// Tapping it is an action, so naming its place is a different game choice
+/// (CR 732.2b): Shorten is accepted, the tap discharges CR 732.2c's requirement,
+/// and the pass after it is the engine's ordinary flow for the shortened prefix.
+/// Reverting the counted mana reading refuses the Shorten, so the first step fails.
+#[test]
+fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
+    for seats in [2u8, 3, 4] {
+        let responder = P1;
+        let (mut runner, chain) = setup_shortcut_holding(seats, |seat| {
+            if seat == responder {
+                MOUNTAIN_ONLY
+            } else {
+                NOTHING
+            }
+        });
+        let mountain = mountain_of(&runner, responder);
+        let responder_life = life_of(runner.state(), responder);
+        let caster_life = life_of(runner.state(), P0);
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, responder);
+
+        // 1. Shorten is accepted.
+        runner
+            .act(shorten_action(epoch, breakpoint))
+            .unwrap_or_else(|error| {
+                panic!("{seats} seats: a Mountain's mana ability is a different choice: {error:?}")
+            });
+        // A shorter does not skip later responders; each holds nothing, so its own Shorten is
+        // refused and it accepts.
+        while let WaitingFor::RespondToPrecastCopyShortcut {
+            player,
+            breakpoint_ids,
+            ..
+        } = runner.state().waiting_for.clone()
+        {
+            assert_ne!(player, responder, "{seats} seats");
+            assert_refused_for_no_different_choice(
+                runner.act(shorten_action(epoch, breakpoint_ids[0])),
+                &format!("{seats} seats: {player:?} holds nothing"),
+            );
+            runner
+                .act(accept_action(epoch))
+                .expect("a later responder accepts");
+        }
+
+        // Reach guards: the route stopped at the Mountain holder, who may not pass yet, and the
+        // board offers the tap (the flat list holds neither the pass nor the tap).
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: responder },
+            "{seats} seats"
+        );
+        assert!(
+            runner.act(GameAction::PassPriority).is_err(),
+            "{seats} seats: CR 732.2c withholds the pass before a different choice"
+        );
+        let (flat, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+        assert!(
+            !flat.contains(&GameAction::PassPriority),
+            "{seats} seats: the latch withholds the pass from the flat list"
+        );
+        assert!(
+            grouped.get(&mountain).is_some_and(|actions| actions
+                .iter()
+                .any(|action| matches!(action, GameAction::TapLandForMana { .. }))),
+            "{seats} seats: the grouped board map offers the tap"
+        );
+        assert_eq!(runner.state().stack.len(), 2, "{seats} seats");
+
+        // 2. Tap: accepted, the Mountain is tapped, nothing used the stack (CR 605.3b).
+        tap_mountain(&mut runner, responder)
+            .expect("the Mountain's mana ability is accepted at the shortened boundary");
+        assert!(runner.state().objects[&mountain].tapped, "{seats} seats");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: responder },
+            "{seats} seats"
+        );
+        assert_eq!(
+            runner.state().stack.len(),
+            2,
+            "{seats} seats: a mana ability does not use the stack"
+        );
+
+        // 3. Pass: accepted now that the tap discharged the requirement.
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the tap discharged the requirement, so the pass is accepted");
+        if seats == 2 {
+            // P0 passed in the prefix and P1 passes now: the Magecraft trigger resolves and
+            // Chain of Smog stays beneath it.
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(life_of(runner.state(), responder), responder_life - 1);
+            assert_eq!(life_of(runner.state(), P0), caster_life + 1);
+        } else {
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P2 },
+                "{seats} seats: priority moves on in turn order"
+            );
+            assert!(runner.state().priority_passes.contains(&P0));
+            assert!(runner.state().priority_passes.contains(&responder));
+            assert_eq!(runner.state().stack.len(), 2);
+        }
+    }
+}
+
+/// CR 732.2b: with no legal action but the pass there is no different choice to
+/// name. A tapped Mountain ("({T}: Add {R}.)") alone, a Lightning Bolt ("Lightning
+/// Bolt deals 3 damage to any target.") with no land, and an empty hand are each
+/// refused with the no-different-choice reason and no state change, at every seat
+/// count. The tapped-Mountain board pairs with the untapped one: untapping the
+/// same Mountain admits the same Shorten, so the refusal is decided by the absence
+/// of an action. Accepting the always-admitting reading flips every refusal here.
+#[test]
+fn precast_shorten_is_refused_with_no_usable_mana_source_and_no_other_action() {
+    for seats in [2u8, 3, 4] {
+        for (label, hand) in [
+            ("tapped Mountain only", TAPPED_MOUNTAIN_ONLY),
+            ("Bolt without a land", BOLT_NO_MANA),
+            ("nothing", NOTHING),
+        ] {
+            let context = format!("{seats} seats, {label}");
+            let responder = P1;
+            let (mut runner, chain) =
+                setup_shortcut_holding(
+                    seats,
+                    |seat| {
+                        if seat == responder {
+                            hand
+                        } else {
+                            NOTHING
+                        }
+                    },
+                );
+            let epoch = cast_to_offer(&mut runner, chain);
+            let breakpoint = respond_up_to(&mut runner, epoch, responder);
+            let before = runner.state().clone();
+            assert_refused_for_no_different_choice(
+                runner.act(shorten_action(epoch, breakpoint)),
+                &context,
+            );
+            assert_eq!(
+                runner.state().waiting_for,
+                before.waiting_for,
+                "{context}: the refusal keeps the answer open"
+            );
+            assert_eq!(runner.state().stack.len(), before.stack.len(), "{context}");
+            assert_eq!(
+                runner.state().priority_passes,
+                before.priority_passes,
+                "{context}"
+            );
+            assert_eq!(
+                runner.state().state_revision,
+                before.state_revision,
+                "{context}: no state is written before the gate"
+            );
+            // Positive control: the same board with the Mountain untapped is admitted.
+            if hand.mountain && hand.tapped {
+                let mut control = runner.state().clone();
+                control
+                    .objects
+                    .get_mut(&mountain_of(&runner, responder))
+                    .expect("the Mountain exists")
+                    .tapped = false;
+                apply(&mut control, responder, shorten_action(epoch, breakpoint))
+                    .expect("untapping the Mountain makes the same Shorten admissible");
+            }
+            runner
+                .act(accept_action(epoch))
+                .expect("accepting stays available");
+        }
+    }
+}
+
+/// The responder `viewer`'s typed exact choices at a pre-cast response window: the opportunity's
+/// id and each choice's id with the shortcut response its surface names.
+fn precast_exact_choices(
+    state: &GameState,
+    viewer: PlayerId,
+) -> (
+    engine::types::interaction::InteractionId,
+    Vec<(
+        engine::types::interaction::InteractionChoiceId,
+        engine::types::interaction::InteractionShortcutResponseCode,
+    )>,
+) {
+    use engine::game::interaction::derive_viewer_interaction;
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionPresentationSurface,
+    };
+
+    let filtered = filter_state_for_viewer(state, viewer);
+    let view = derive_viewer_interaction(state, &filtered, viewer);
+    assert!(view.can_submit, "reach guard: {viewer:?} is the submitter");
+    let [opportunity] = &view.opportunities[..] else {
+        panic!("one opportunity at the response window")
+    };
+    let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+        panic!("the response window is projected as exact choices")
+    };
+    let offered = choices
+        .iter()
+        .filter_map(|choice| {
+            choice.surfaces.iter().find_map(|surface| match surface {
+                InteractionPresentationSurface::ShortcutResponse { response } => {
+                    Some((choice.id.clone(), *response))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    (opportunity.interaction_id.clone(), offered)
+}
+
+/// CR 732.2b: the responder's exact-choice projection offers Shorten exactly when the reducer
+/// accepts it, so the client is never shown a button the reducer refuses. Boards: an empty hand,
+/// a Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") with no land, a tapped
+/// Mountain ("({T}: Add {R}.)"), an untapped Mountain, and the Bolt with the Mountain; the first
+/// and the last responder at 2, 3 and 4 seats. The reducer's verdict is also asserted against the
+/// board table, so the projection is never checked only against its own source. Reverting the
+/// projection to offer every issued breakpoint, or to the loop reading, flips a row here.
+#[test]
+fn precast_exact_choices_offer_shorten_exactly_when_the_reducer_accepts_it() {
+    use engine::game::interaction::{bind_interaction_authority, preview_interaction};
+    use engine::types::interaction::{
+        InteractionPreviewRequest, InteractionPreviewStatus, InteractionResponse,
+        InteractionSessionId, InteractionShortcutResponseCode, PreviewRequestId,
+    };
+
+    for seats in [2u8, 3, 4] {
+        for responder in [P1, PlayerId(seats - 1)] {
+            for (label, hand, admitted) in [
+                ("nothing", NOTHING, false),
+                ("Bolt without a land", BOLT_NO_MANA, false),
+                ("tapped Mountain", TAPPED_MOUNTAIN_ONLY, false),
+                ("untapped Mountain", MOUNTAIN_ONLY, true),
+                ("Bolt and Mountain", BOLT_AND_MOUNTAIN, true),
+            ] {
+                let context = format!("{seats} seats, {responder:?}, {label}");
+                let (mut runner, chain) =
+                    setup_shortcut_holding(
+                        seats,
+                        |seat| {
+                            if seat == responder {
+                                hand
+                            } else {
+                                NOTHING
+                            }
+                        },
+                    );
+                bind_interaction_authority(
+                    runner.state_mut(),
+                    InteractionSessionId(format!("precast-exact-{seats}-{}", responder.0)),
+                )
+                .expect("valid interaction authority binding");
+                let epoch = cast_to_offer(&mut runner, chain);
+                let breakpoint = respond_up_to(&mut runner, epoch, responder);
+                let state = runner.state();
+                let shorten = shorten_action(epoch, breakpoint);
+
+                // The reducer's verdict, against the board table.
+                let reducer_accepts = apply(&mut state.clone(), responder, shorten.clone()).is_ok();
+                assert_eq!(
+                    reducer_accepts, admitted,
+                    "{context}: the board decides, not the window"
+                );
+
+                // The typed projection offers Accept always, and Shorten iff the reducer accepts.
+                let (interaction_id, offered) = precast_exact_choices(state, responder);
+                let responses: Vec<_> = offered.iter().map(|(_, response)| *response).collect();
+                assert!(
+                    responses.contains(&InteractionShortcutResponseCode::Accept),
+                    "{context}"
+                );
+                assert_eq!(
+                    responses.contains(&InteractionShortcutResponseCode::Shorten),
+                    reducer_accepts,
+                    "{context}: offered iff accepted"
+                );
+                assert_eq!(offered.len(), 1 + usize::from(reducer_accepts), "{context}");
+
+                // The flat legal list (the one the client renders) agrees.
+                let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(state, responder);
+                assert_eq!(flat.contains(&shorten), reducer_accepts, "{context}");
+
+                // An offered Shorten is accepted by the typed boundary.
+                if let Some((choice_id, _)) = offered
+                    .iter()
+                    .find(|(_, response)| *response == InteractionShortcutResponseCode::Shorten)
+                {
+                    let preview = preview_interaction(
+                        state,
+                        responder,
+                        &InteractionPreviewRequest {
+                            request_id: PreviewRequestId("precast-shorten".to_string()),
+                            interaction_id,
+                            response: InteractionResponse::Choose {
+                                choice_id: choice_id.clone(),
+                            },
+                        },
+                    );
+                    assert_eq!(
+                        preview.status,
+                        InteractionPreviewStatus::Confirmable,
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// CR 732.2b + hidden information: the responder's result is private to the responder. Two boards
+/// differ only in whether the responder's Mountain ("({T}: Add {R}.)") is tapped, which decides
+/// whether a Shorten is admitted; every other seat's view of the response window, its typed
+/// projection, and its legal actions are identical across the two boards. The boards differ in a
+/// public flag, not in a hidden card, so this proves the window and the non-responders'
+/// projections carry no admission signal; a hidden-card-only difference is not covered.
+/// Dropping un-admitted breakpoints from the public `WaitingFor`, or handing a non-submitter the
+/// responder's opportunity, flips an assertion here.
+#[test]
+fn precast_responders_result_is_not_visible_to_any_other_seat() {
+    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+    use engine::types::interaction::InteractionSessionId;
+
+    for seats in [2u8, 3, 4] {
+        let responder = P1;
+        let board = |hand: Hand| {
+            let (mut runner, chain) =
+                setup_shortcut_holding(
+                    seats,
+                    |seat| {
+                        if seat == responder {
+                            hand
+                        } else {
+                            NOTHING
+                        }
+                    },
+                );
+            bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId(format!("precast-privacy-{seats}")),
+            )
+            .expect("valid interaction authority binding");
+            let epoch = cast_to_offer(&mut runner, chain);
+            respond_up_to(&mut runner, epoch, responder);
+            runner
+        };
+        let admitted = board(BOLT_AND_MOUNTAIN);
+        let refused = board(Hand {
+            tapped: true,
+            ..BOLT_AND_MOUNTAIN
+        });
+
+        // Reach guard: the responder's own typed projection differs between the boards.
+        let offers_shorten = |runner: &GameRunner| {
+            precast_exact_choices(runner.state(), responder)
+                .1
+                .iter()
+                .any(|(_, response)| {
+                    *response
+                        == engine::types::interaction::InteractionShortcutResponseCode::Shorten
+                })
+        };
+        assert!(offers_shorten(&admitted), "{seats} seats");
+        assert!(!offers_shorten(&refused), "{seats} seats");
+
+        for viewer in (0..seats).map(PlayerId).filter(|seat| *seat != responder) {
+            let (a, r) = (admitted.state(), refused.state());
+            let (fa, fr) = (
+                filter_state_for_viewer(a, viewer),
+                filter_state_for_viewer(r, viewer),
+            );
+            assert_eq!(
+                serde_json::to_value(&fa.waiting_for).unwrap(),
+                serde_json::to_value(&fr.waiting_for).unwrap(),
+                "{seats} seats, {viewer:?}: the public window is the same whatever the responder holds"
+            );
+            let WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } = &fr.waiting_for
+            else {
+                panic!("{seats} seats, {viewer:?}: expected the response window");
+            };
+            assert_eq!(
+                breakpoint_ids.len(),
+                1,
+                "{seats} seats, {viewer:?}: the refused responder's boundary is still issued publicly"
+            );
+            let (view_a, view_r) = (
+                derive_viewer_interaction(a, &fa, viewer),
+                derive_viewer_interaction(r, &fr, viewer),
+            );
+            for view in [&view_a, &view_r] {
+                assert!(
+                    !view.can_submit && view.opportunities.is_empty(),
+                    "{seats} seats, {viewer:?}: a non-submitter gets no opportunity"
+                );
+            }
+            assert_eq!(view_a.availability, view_r.availability, "{seats} seats");
+            assert_eq!(
+                view_a.authorized_submitters, view_r.authorized_submitters,
+                "{seats} seats"
+            );
+            assert!(
+                engine::ai_support::legal_actions_for_viewer(a, viewer)
+                    .0
+                    .is_empty(),
+                "{seats} seats, {viewer:?}"
+            );
+            assert!(
+                engine::ai_support::legal_actions_for_viewer(r, viewer)
+                    .0
+                    .is_empty(),
+                "{seats} seats, {viewer:?}"
+            );
+        }
+    }
+}
+
+/// The pre-cast family counts a mana ability as a different game choice and the loop family's
+/// reading does not, on the same board: a responder holding only an untapped Mountain
+/// ("({T}: Add {R}.)") at the response window of Chain of Smog with Witherbloom Apprentice, and
+/// again at the committed shortened boundary. Pins that the loop path's reading is unchanged.
+#[test]
+fn precast_counts_a_mana_ability_and_the_loop_reading_does_not() {
+    let (mut runner, chain) =
+        setup_shortcut_holding(2, |seat| if seat == P1 { MOUNTAIN_ONLY } else { NOTHING });
+    let epoch = cast_to_offer(&mut runner, chain);
+    let breakpoint = respond_up_to(&mut runner, epoch, P1);
+    let state = runner.state();
+    assert!(
+        engine::ai_support::has_different_game_choice(state, P1),
+        "CR 732.1 + CR 605.3a: the tap is a different game choice"
+    );
+    assert!(
+        !engine::ai_support::has_different_priority_choice(state, P1),
+        "the loop family's reading is unchanged"
+    );
+
+    runner
+        .act(shorten_action(epoch, breakpoint))
+        .expect("the Mountain holder shortens");
+    let boundary = runner.state();
+    assert_eq!(boundary.waiting_for, WaitingFor::Priority { player: P1 });
+    assert!(engine::ai_support::has_different_game_choice(boundary, P1));
+    assert!(!engine::ai_support::has_different_priority_choice(
+        boundary, P1
+    ));
 }
 
 /// With every opponent holding nothing the proposal can't be shortened by
