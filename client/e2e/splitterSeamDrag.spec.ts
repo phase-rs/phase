@@ -157,10 +157,13 @@ for (const [width, height, touch] of sizes) {
         const framed = (width === 1024 && height === 768) || (width === 1366 && height === 1024);
         if (framed) await frame("before");
 
-        // Premise: a press on the grip bar lands on the grip, not on something lying over it.
+        // Premise: a press on the grip bar lands on the grip, not on something lying over it. The strip's empty
+        // box lets presses through; a hand card that crosses the grip still takes its own (on a 4K table the fan
+        // reaches the bar's lower half), so the press goes on the first part of the bar a card does not cover.
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
-        expect(before.centre.hits, `a press at the grip bar's centre lands on: ${before.centre.top}`).toBe(true);
+        const press = [before.centre, before.top, before.bottom].find((probe) => probe.hits);
+        expect(press, `a press on the grip bar lands on the grip; at its centre it lands on: ${before.centre.top}`).toBeDefined();
 
         // The strip only lets presses through where it is empty: a hand card still takes the press on its visible top.
         const cardHit = await page.evaluate(() => Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).some((card) => {
@@ -170,7 +173,7 @@ for (const [width, height, touch] of sizes) {
         expect(cardHit, "a press on a hand card's visible top still lands on a hand card in Customize Layout").toBe(true);
 
         const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
-        const pressY = before.centre.y;
+        const pressY = press!.y;
         await page.mouse.move(before.x, pressY);
         await page.mouse.down();
         await page.mouse.move(targetX, pressY, { steps: 8 });
