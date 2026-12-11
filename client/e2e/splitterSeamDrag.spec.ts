@@ -119,10 +119,12 @@ const settled = (page: Page) => page.evaluate(() => new Promise<void>((resolve, 
 }));
 
 /**
- * Where the seam's visible grip mark is, and what a press on it lands on: the topmost
+ * Where the seam's visible grip mark is, and who owns a press on it: the topmost
  * element at the mark's top, centre and bottom. The mark is the one painted element
  * inside the handle (the handle itself is a wider, taller, transparent hit area).
  * A press on the mark is the seam's when the handle contains the topmost element there.
+ * The owner is read as a word ("grip", "hand card", "hand strip" or what the element is)
+ * so a failing plain matcher names what was in the way.
  */
 const seamReading = (page: Page) => page.evaluate(() => {
   const handle = document.querySelector("[data-flex-splitter='lands-support']")!;
@@ -140,20 +142,29 @@ const seamReading = (page: Page) => page.evaluate(() => {
   const probe = (y: number) => {
     const chain = document.elementsFromPoint(x, y);
     const top = chain.length > 0 ? chain[0] : null;
-    return {
-      y, hits: top !== null && handle.contains(top), top: top ? describe(top) : "nothing",
-      // What is in the way: a hand card (takes its own press), or the hand's strip (its empty box, which must not).
-      card: top !== null && top.closest("[data-hand-card]") !== null,
-      strip: top !== null && top.closest("[data-player-hand]") !== null && top.closest("[data-hand-card]") === null,
-    };
+    // A hand card takes its own press; the hand's strip (its empty box) must not.
+    const owner = top === null ? "nothing"
+      : handle.contains(top) ? "grip"
+        : top.closest("[data-hand-card]") !== null ? "hand card"
+          : top.closest("[data-player-hand]") !== null ? "hand strip"
+            : describe(top);
+    return { y, owner };
   };
-  // The first point down the whole handle (its invisible hit area reaches above the mark) that is the grip's.
-  let free: number | null = null;
-  for (let y = box.y + 4; y < box.y + box.height - 4 && free === null; y += 4) if (probe(y).hits) free = y;
+  // Down the mark's own height: the first point that is not the grip's, and who owns it (null when the grip owns all of it).
+  let coveredBy: string | null = null;
+  let coveredY: number | null = null;
+  for (let y = bar.y; y <= bar.y + bar.height && coveredBy === null; y += 2) {
+    const reading = probe(y);
+    if (reading.owner !== "grip") { coveredBy = reading.owner; coveredY = y; }
+  }
+  // Strictly above the painted mark, down the handle's own invisible hit area: the first point that is the grip's.
+  let above: number | null = null;
+  for (let y = box.y + 4; y < bar.y && above === null; y += 4) if (probe(y).owner === "grip") above = y;
   const lands = document.querySelector("[data-flex-zone='lands-col']")!.getBoundingClientRect();
   const support = document.querySelector("[data-flex-zone='support-col']")!.getBoundingClientRect();
   return {
-    x, y: bar.y + bar.height / 2, markTop: bar.y, markHeight: bar.height, handleTop: box.y, handleHeight: box.height, free,
+    x, y: bar.y + bar.height / 2, markTop: bar.y, markHeight: bar.height, handleTop: box.y, handleHeight: box.height,
+    coveredBy, coveredY, above,
     top: probe(bar.y + bar.height * 0.15), centre: probe(bar.y + bar.height / 2), bottom: probe(bar.y + bar.height * 0.85),
     landsWidth: lands.width, supportWidth: support.width,
   };
@@ -164,22 +175,24 @@ const seamReading = (page: Page) => page.evaluate(() => {
 // mark must still be the grip's, at every size from a tablet to 1080p, with the game
 // log closed and open. Those legs press the mark itself and fail when the strip is
 // what lies over it, even if some unpainted part of the handle still takes a drag.
-// At 3840x2160 the settled hand fan paints over the whole mark (same on main), so
-// that size has its own test: it first requires that what covers the mark is a hand
-// card (never the strip) and only then presses the handle's free hit area above the
-// cards. The presses are real mouse events (the touch contexts only set the device
-// flags), and no style is injected to clear the way.
+// At 3840x2160 the settled hand fan paints a hand card over the mark (same on main), so
+// that size has its own test. It requires, with the log closed and open alike, that a
+// hand card owns the press where the mark is covered (never the strip, and never the
+// grip: if the card lost that press the test fails), and that the grip owns a point
+// above the painted mark, where the drag then starts. The presses are real mouse
+// events (the touch contexts only set the device flags), and no style is injected to
+// clear the way.
 const sizes = [
   [1024, 768, true], [1366, 1024, true], [1024, 1366, true], [1440, 900, false], [1920, 1080, false], [3840, 2160, false],
 ] as const;
 for (const [width, height, touch] of sizes) {
-  // Where the settled fan covers the whole mark, a press cannot start on it (a hand card takes it, by design).
+  // Where the settled fan covers the mark, a press cannot start on it (a hand card takes it, by design).
   const fanCoversMark = width >= 3840;
   test.describe(`${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
     for (const log of ["closed", "open"] as const) {
       const title = fanCoversMark
-        ? `a hand card covers the grip mark, and the grip's free hit area above the cards follows a drag with the log ${log}`
+        ? `a hand card covers the grip mark, and a drag from the grip's hit area above the mark moves the seam with the log ${log}`
         : `the lands/support seam follows a drag from the grip's visible mark with the log ${log}`;
       test(title, async ({ page }, testInfo) => {
         await load(page, 2);
@@ -201,21 +214,20 @@ for (const [width, height, touch] of sizes) {
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
 
-        // Premise: the hand's strip never lies over the grip's mark (its empty box lets presses through), at its
-        // top, centre or bottom. A hand card may: it keeps its own press. The message says whether some unpainted
-        // part of the handle would still have taken a drag, which is what a weaker test would have started from.
-        const marks = [before.top, before.centre, before.bottom];
-        const stripped = marks.find((mark) => mark.strip);
-        expect(stripped, `the hand strip lies over the visible grip mark (${stripped?.top}); the handle's unpainted part ${before.free === null ? "is covered too" : `would still take a press at y=${before.free}`}`).toBeUndefined();
+        // Premise (plain matchers, so the received value names what is in the way): the hand's strip never lies over
+        // the grip's mark (its empty box lets presses through), at its top, centre or bottom. A hand card may: it keeps its own press.
+        expect([before.top.owner, before.centre.owner, before.bottom.owner]).not.toContain("hand strip");
 
         let pressY: number;
-        if (fanCoversMark && !before.centre.hits) {
-          // The mark is covered: that must be by a hand card, before the unpainted hit area above the cards is used.
-          expect(before.centre.card, `what covers the grip mark's centre is a hand card, not ${before.centre.top}`).toBe(true);
-          expect(before.free, "the grip's free hit area above the hand cards takes a press").not.toBeNull();
-          pressY = before.free!;
+        if (fanCoversMark) {
+          // The mark is covered by a hand card, which owns the press at that point (a dead or lower card would leave the grip there).
+          expect(before.coveredBy).toBe("hand card");
+          // The drag starts where the grip owns the press, above the painted mark.
+          expect(before.above).not.toBeNull();
+          pressY = before.above!;
+          expect(pressY).toBeLessThan(before.markTop);
         } else {
-          expect(before.centre.hits, `a press on the grip mark's centre lands on the grip, not on ${before.centre.top}`).toBe(true);
+          expect(before.centre.owner).toBe("grip");
           pressY = before.centre.y;
         }
 
@@ -224,21 +236,21 @@ for (const [width, height, touch] of sizes) {
           const box = card.getBoundingClientRect();
           return document.elementsFromPoint(box.x + box.width / 2, box.y + box.height * 0.15)[0]?.closest("[data-hand-card]") != null;
         }));
-        expect(cardHit, "a press on a hand card's visible top still lands on a hand card in Customize Layout").toBe(true);
+        expect(cardHit).toBe(true);
 
         const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
         await page.mouse.move(before.x, pressY);
         await page.mouse.down();
         await page.mouse.move(targetX, pressY, { steps: 8 });
         // The seam sits at the pointer, give or take the lands cell's 8px left padding (flex-grow splits only the room beyond it).
-        await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX), { message: "the seam follows the pointer" }).toBeLessThanOrEqual(10);
+        await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX)).toBeLessThanOrEqual(10);
         const during = await seamReading(page);
         if (framed) await frame("during");
         await page.mouse.up();
         await page.mouse.move(2, 2);
         await testInfo.attach("seam during", { body: JSON.stringify(during), contentType: "application/json" });
         // The store clamps, and snaps to an even split within 0.04 of it: the drag is far past that.
-        expect(Math.abs(during.landsWidth - before.landsWidth), "the columns changed width").toBeGreaterThan(5);
+        expect(Math.abs(during.landsWidth - before.landsWidth)).toBeGreaterThan(5);
       });
     }
   });
