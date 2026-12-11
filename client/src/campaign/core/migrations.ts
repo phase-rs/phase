@@ -66,6 +66,14 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
       activeMatch: activeMatch ? { ...activeMatch, tournament: null } : (activeMatch ?? null),
     };
   },
+  8: (save) => {
+    const activeMatch = save.activeMatch as Record<string, unknown> | null | undefined;
+    return {
+      ...save,
+      missions: { day: "", week: "", daily: [], weekly: [] },
+      activeMatch: activeMatch ? { ...activeMatch, deckColors: 0 } : (activeMatch ?? null),
+    };
+  },
 };
 
 /**

@@ -24,7 +24,7 @@ const fresh = (): CampaignSave =>
   createCampaignSave({ id: "s1", name: "Camp", startEdition: "TST", now: "2026-01-01T00:00:00.000Z", seed: 1 });
 
 const started = (save = fresh(), difficulty: "Medium" | "Hard" | "VeryEasy" = "Medium", at = "2026-01-02T10:00:00.000Z") =>
-  startQuickMatch(save, { id: "g1", startedAt: at, difficulty, deckId: "d1", deckName: "My deck", enemy });
+  startQuickMatch(save, { id: "g1", startedAt: at, difficulty, deckId: "d1", deckName: "My deck", deckColors: 0, enemy });
 
 describe("computeMatchGold", () => {
   it("pays 270 for a win and 60 for a loss on Medium", () => {
@@ -89,10 +89,10 @@ describe("startQuickMatch / finishQuickMatch", () => {
   it("gives the first-win bonus only once per local day", () => {
     const base = { result: "win" as const, abandoned: false, stats: null };
     let save = finishQuickMatch(started(), { ...base, matchId: "g1", endedAt: "2026-01-02T10:30:00.000Z", day: "2026-01-02" }).save;
-    save = startQuickMatch(save, { id: "g2", startedAt: "2026-01-02T11:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", enemy });
+    save = startQuickMatch(save, { id: "g2", startedAt: "2026-01-02T11:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", deckColors: 0, enemy });
     save = finishQuickMatch(save, { ...base, matchId: "g2", endedAt: "2026-01-02T11:30:00.000Z", day: "2026-01-02" }).save;
     expect(save.gold).toBe(1470 + 270);
-    save = startQuickMatch(save, { id: "g3", startedAt: "2026-01-03T11:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", enemy });
+    save = startQuickMatch(save, { id: "g3", startedAt: "2026-01-03T11:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", deckColors: 0, enemy });
     save = finishQuickMatch(save, { ...base, matchId: "g3", endedAt: "2026-01-03T11:30:00.000Z", day: "2026-01-03" }).save;
     expect(save.gold).toBe(1470 + 270 + 1470);
   });
@@ -108,7 +108,7 @@ describe("startQuickMatch / finishQuickMatch", () => {
   it("keeps only the newest history entries, newest first", () => {
     let save = fresh();
     for (let n = 0; n < QUICK_MATCH.historyLimit + 5; n += 1) {
-      save = startQuickMatch(save, { id: `g${n}`, startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", enemy });
+      save = startQuickMatch(save, { id: `g${n}`, startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "My deck", deckColors: 0, enemy });
       save = finishQuickMatch(save, { matchId: `g${n}`, result: "loss", endedAt: "2026-01-02T10:10:00.000Z", day: "2026-01-02", abandoned: false, stats: null }).save;
     }
     expect(save.history).toHaveLength(QUICK_MATCH.historyLimit);

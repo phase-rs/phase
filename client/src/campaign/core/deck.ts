@@ -186,6 +186,25 @@ const COLOR_TO_BASIC: Readonly<Record<string, BasicLandName>> = {
   G: "Forest",
 };
 
+/**
+ * How many of the five colors the spells of a deck use (0 when a spell's facts are unknown, so a
+ * guess never counts a deck as one- or two-colored). Lands are ignored, basics included.
+ */
+export function deckColorCount(
+  deck: CampaignDeck,
+  catalog: CardCatalog,
+  facts: (cardName: string) => DeckCardFacts | null,
+): number {
+  const costs: string[] = [];
+  for (const key of Object.keys(deck.main)) {
+    const card = catalog[key];
+    const found = card ? facts(card.name) : null;
+    if (!found) return 0;
+    if (!found.isLand) costs.push(found.manaCost);
+  }
+  return Object.values(colorWeights(costs)).filter((weight) => weight > 0).length;
+}
+
 /** Colored-mana weight per basic land type; a hybrid symbol splits its weight among its colors. */
 export function colorWeights(manaCosts: readonly string[]): Record<BasicLandName, number> {
   const weights = emptyBasics();

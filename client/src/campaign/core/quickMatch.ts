@@ -1,6 +1,7 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
 import { DIFFICULTY_GOLD_MULTIPLIER, QUICK_MATCH } from "../config/campaignConfig";
 import type { EnemyDeck } from "./enemyDeck";
+import { recordMissionEvent } from "./missions";
 import { drawObjectives, objectiveGold, objectiveWildcards, settleObjectives } from "./objectives";
 import { hashSeed } from "./rng";
 import { spoilOffer } from "./spoils";
@@ -52,6 +53,8 @@ export interface StartQuickMatchInput {
   difficulty: SelectableAiDifficulty;
   deckId: string;
   deckName: string;
+  /** Colors in the deck (see `deckColorCount`); 0 when unknown. */
+  deckColors: number;
   enemy: EnemyDeck;
 }
 
@@ -132,9 +135,13 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
     objectives,
     spoilsOffered: offer.length > 0,
   };
+  // Only a match played to the end and won counts for missions (reference spec, section 13).
+  const counted = result === "win" && !input.abandoned
+    ? recordMissionEvent(save, { type: "win", difficulty: match.difficulty, deckColors: match.deckColors }, input.day)
+    : save;
   return {
     save: {
-      ...save,
+      ...counted,
       gold: save.gold + gold.total,
       wildcards,
       pendingSpoils,
@@ -185,7 +192,8 @@ function finishTournamentMatch(
     { ...base, gold: base.gold + prize.gold, tournament: { ...after, prize } },
     Array<string>(prize.boosters).fill(after.prizeEdition),
   );
-  return { save: paid, record };
+  // A tournament that ended counts for the tournament missions, and only for those.
+  return { save: recordMissionEvent(paid, { type: "tournamentFinished", tier: after.tier, placement: after.placement }, input.day), record };
 }
 
 /**

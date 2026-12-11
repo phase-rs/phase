@@ -4,6 +4,8 @@ import {
   DIFFICULTY_GOLD_MULTIPLIER,
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
+  MISSIONS,
+  MISSION_SLOTS,
   OBJECTIVES,
   TOURNAMENTS,
   TOURNAMENT_ROUNDS,
@@ -60,6 +62,7 @@ export function createCampaignSave({ id, name, startEdition, now, seed }: NewCam
     pendingSpoils: [],
     tournament: null,
     tournamentDays: { bronze: "", silver: "", gold: "", weekly: "" },
+    missions: { day: "", week: "", daily: [], weekly: [] },
   };
   // Starter kit: normal boosters of the chosen edition (never a god pack) and some Wildcards.
   return grantBoosters(empty, Array<string>(STARTER_KIT.boosters).fill(startEdition.toUpperCase()), { kit: true });
@@ -133,6 +136,7 @@ function isActiveMatch(value: unknown): boolean {
     isRecord(value) &&
     Array.isArray(value.objectives) &&
     value.objectives.every(isObjectiveId) &&
+    isNonNegativeInt(value.deckColors) &&
     typeof value.startedAt === "string" &&
     !Number.isNaN(Date.parse(value.startedAt)) &&
     isRecord(value.enemy) &&
@@ -201,6 +205,31 @@ function isTournament(value: unknown): boolean {
   );
 }
 
+function isMissionEntry(period: "day" | "week") {
+  return (value: unknown): boolean =>
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id in MISSIONS &&
+    MISSIONS[value.id as keyof typeof MISSIONS].period === period &&
+    isNonNegativeInt(value.progress) &&
+    value.progress <= MISSIONS[value.id as keyof typeof MISSIONS].target &&
+    typeof value.claimed === "boolean";
+}
+
+function isMissionBoard(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.day === "string" &&
+    typeof value.week === "string" &&
+    Array.isArray(value.daily) &&
+    value.daily.length <= MISSION_SLOTS.day.length &&
+    value.daily.every(isMissionEntry("day")) &&
+    Array.isArray(value.weekly) &&
+    value.weekly.length <= MISSION_SLOTS.week.length &&
+    value.weekly.every(isMissionEntry("week"))
+  );
+}
+
 function isPendingSpoil(value: unknown): boolean {
   return (
     isRecord(value) &&
@@ -254,6 +283,7 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
   if (value.tournament !== null && !isTournament(value.tournament)) return fail("tournament");
   const days = value.tournamentDays;
   if (!isRecord(days) || !TOURNAMENT_TIERS.every((tier) => typeof days[tier] === "string")) return fail("tournamentDays");
+  if (!isMissionBoard(value.missions)) return fail("missions");
   if (!Array.isArray(value.pendingSpoils) || !value.pendingSpoils.every(isPendingSpoil)) return fail("pendingSpoils");
   if (value.activeMatch !== null && !isActiveMatch(value.activeMatch)) return fail("activeMatch");
   if (!Array.isArray(value.history) || value.history.length > QUICK_MATCH.historyLimit || !value.history.every(isMatchRecord)) return fail("history");

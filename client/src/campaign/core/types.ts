@@ -1,5 +1,5 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
-import type { ObjectiveId, TournamentTier } from "../config/campaignConfig";
+import type { MissionId, ObjectiveId, TournamentTier } from "../config/campaignConfig";
 import type { CampaignDeck } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import type { Rarity } from "./limitedPool";
@@ -49,6 +49,27 @@ export interface CampaignSave {
   tournament: Tournament | null;
   /** Last local day (`YYYY-MM-DD`) a daily tier was entered, and the Monday (`YYYY-MM-DD`) of the last weekly entry. */
   tournamentDays: Record<TournamentTier, string>;
+  /** Daily and weekly missions with their progress (Phase 8). */
+  missions: MissionBoard;
+}
+
+/** One drawn mission: progress counts up to the mission's target; the prize is collected by hand. */
+export interface MissionEntry {
+  id: MissionId;
+  progress: number;
+  claimed: boolean;
+}
+
+/**
+ * The boards in play. `day` / `week` (`YYYY-MM-DD` of the day / of the Monday) say which period each
+ * board belongs to; when the period passes the board is redrawn and unclaimed prizes are lost.
+ * Both are empty before the first board is drawn.
+ */
+export interface MissionBoard {
+  day: string;
+  week: string;
+  daily: MissionEntry[];
+  weekly: MissionEntry[];
 }
 
 export type TournamentPlacement = "quarter" | "semi" | "final" | "champion";
@@ -125,6 +146,8 @@ export interface ActiveMatch {
   enemy: EnemyDeck;
   /** The two objectives drawn for this match (Phase 6); none in a tournament match. */
   objectives: ObjectiveId[];
+  /** Colors in the player's deck when the match began; 0 when unknown (feeds the deck missions). */
+  deckColors: number;
   /** Set for a tournament match: which tournament and which round (0 = quarterfinal). */
   tournament: { id: string; round: number } | null;
 }

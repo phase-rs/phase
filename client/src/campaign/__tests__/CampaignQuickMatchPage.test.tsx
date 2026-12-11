@@ -63,7 +63,7 @@ describe("CampaignQuickMatchPage", () => {
 
   it("shows the match in progress with resume and give up; giving up pays the loss gold", async () => {
     const id = await setup((s) =>
-      startQuickMatch(s, { id: "g1", startedAt: new Date().toISOString(), difficulty: "Medium", deckId: "d1", deckName: "Mono", enemy }),
+      startQuickMatch(s, { id: "g1", startedAt: new Date().toISOString(), difficulty: "Medium", deckId: "d1", deckName: "Mono", deckColors: 0, enemy }),
     );
     at(`/campaign/${id}/quick`);
     await screen.findByText("Match in progress");
@@ -76,7 +76,7 @@ describe("CampaignQuickMatchPage", () => {
 
   it("shows the result screen with the gold breakdown", async () => {
     const id = await setup((s) => {
-      const started = startQuickMatch(s, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Hard", deckId: "d1", deckName: "Mono", enemy });
+      const started = startQuickMatch(s, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Hard", deckId: "d1", deckName: "Mono", deckColors: 0, enemy });
       return finishQuickMatch(started, { matchId: "g1", result: "win", endedAt: "2026-01-02T10:20:00.000Z", day: "2026-01-02", abandoned: false, stats: null }).save;
     });
     at(`/campaign/${id}/quick?result=g1`);
@@ -96,7 +96,7 @@ describe("CampaignQuickMatchPage", () => {
       ],
     };
     const id = await setup((s) => {
-      const started = startQuickMatch(s, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Mono", enemy: richEnemy });
+      const started = startQuickMatch(s, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Mono", deckColors: 0, enemy: richEnemy });
       const stats = { turns: 2, spellsCast: 12, bigSpellsCast: 6, lifeLost: 0, finalLife: 20 };
       return finishQuickMatch(started, { matchId: "g1", result: "win", endedAt: "2026-01-02T10:20:00.000Z", day: "2026-01-02", abandoned: false, stats }).save;
     });

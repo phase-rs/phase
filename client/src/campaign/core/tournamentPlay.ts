@@ -72,6 +72,7 @@ export function startTournamentMatch(
     deckName: tournament.deckName,
     enemy: input.enemy,
     objectives: [],
+    deckColors: 0,
     tournament: { id: tournament.id, round },
   };
   return { ...save, activeMatch };

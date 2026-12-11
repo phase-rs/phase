@@ -6,7 +6,7 @@ import type { SelectableAiDifficulty } from "../../constants/ai";
  */
 
 /** Current save-file schema. Bump together with a new entry in `core/migrations.ts`. */
-export const SAVE_SCHEMA_VERSION = 8;
+export const SAVE_SCHEMA_VERSION = 9;
 
 /** Marker written into exported files so imports can reject unrelated JSON. */
 export const EXPORT_FORMAT = "phase-campaign-save";
@@ -281,3 +281,72 @@ export const TOURNAMENT_NAMES: readonly string[] = [
   "Ignatius", "Jocasta", "Kestrel", "Lysander", "Marisol", "Nikolai", "Ondine", "Percival",
   "Quillon", "Rosalind", "Soren", "Thalia", "Ulrich", "Vesper", "Wilhelmina", "Xander",
 ];
+
+// --- Phase 8: missions (reference spec, section 13) ---
+
+export type MissionPeriod = "day" | "week";
+/** One mission is drawn per slot; the weekly board has the extra `tournament` slot. */
+export type MissionSlot = "fight" | "deck" | "eco" | "tournament";
+
+/** What a mission counts. Only quick matches feed the match kinds; only tournaments feed the tournament kinds. */
+export type MissionKind =
+  | "wins"
+  | "winsAboveMedium"
+  | "winsTwoColors"
+  | "winsOneColor"
+  | "boostersOpened"
+  | "cardsBought"
+  | "recycles"
+  | "tournamentTopTwo"
+  | "tournamentChampionGoldOrWeekly";
+
+/** What a collected mission pays. A booster is of an edition drawn when it is collected. */
+export interface MissionReward {
+  gold?: number;
+  boosters?: number;
+  wildcard?: "common" | "uncommon" | "rare" | "mythic";
+}
+
+export interface MissionDefinition {
+  period: MissionPeriod;
+  slot: MissionSlot;
+  kind: MissionKind;
+  target: number;
+  reward: MissionReward;
+}
+
+export const MISSIONS = {
+  dayWin2: { period: "day", slot: "fight", kind: "wins", target: 2, reward: { gold: 180 } },
+  dayWinHard1: { period: "day", slot: "fight", kind: "winsAboveMedium", target: 1, reward: { gold: 240 } },
+  dayTwoColors2: { period: "day", slot: "deck", kind: "winsTwoColors", target: 2, reward: { boosters: 1 } },
+  dayOneColor1: { period: "day", slot: "deck", kind: "winsOneColor", target: 1, reward: { boosters: 1 } },
+  dayOpen2: { period: "day", slot: "eco", kind: "boostersOpened", target: 2, reward: { wildcard: "uncommon" } },
+  dayBuy1: { period: "day", slot: "eco", kind: "cardsBought", target: 1, reward: { wildcard: "common" } },
+  dayRecycle1: { period: "day", slot: "eco", kind: "recycles", target: 1, reward: { wildcard: "common" } },
+  weekWin8: { period: "week", slot: "fight", kind: "wins", target: 8, reward: { gold: 900 } },
+  weekWinHard3: { period: "week", slot: "fight", kind: "winsAboveMedium", target: 3, reward: { gold: 1200 } },
+  weekTwoColors3: { period: "week", slot: "deck", kind: "winsTwoColors", target: 3, reward: { boosters: 2 } },
+  weekOneColor3: { period: "week", slot: "deck", kind: "winsOneColor", target: 3, reward: { boosters: 2 } },
+  weekOpen5: { period: "week", slot: "eco", kind: "boostersOpened", target: 5, reward: { wildcard: "rare" } },
+  weekBuy3: { period: "week", slot: "eco", kind: "cardsBought", target: 3, reward: { wildcard: "rare" } },
+  weekRecycle2: { period: "week", slot: "eco", kind: "recycles", target: 2, reward: { wildcard: "rare" } },
+  weekTopTwo: { period: "week", slot: "tournament", kind: "tournamentTopTwo", target: 1, reward: { boosters: 3 } },
+  weekChampion: { period: "week", slot: "tournament", kind: "tournamentChampionGoldOrWeekly", target: 1, reward: { boosters: 2, wildcard: "rare" } },
+} as const satisfies Record<string, MissionDefinition>;
+
+export type MissionId = keyof typeof MISSIONS;
+
+/** Slots of each board, in display order. */
+export const MISSION_SLOTS: Readonly<Record<MissionPeriod, readonly MissionSlot[]>> = {
+  day: ["fight", "deck", "eco"],
+  week: ["fight", "deck", "eco", "tournament"],
+};
+
+/** Paid instead of a booster or Wildcard reward when no edition can be drawn. */
+export const MISSION_FALLBACK_GOLD = 120;
+
+/** A win "above Medium": any AI difficulty ranked higher than this one. */
+export const MISSION_MEDIUM_DIFFICULTY = "Medium" as const;
+
+/** Tournament tiers whose title counts for the champion mission. */
+export const MISSION_CHAMPION_TIERS: readonly TournamentTier[] = ["gold", "weekly"];

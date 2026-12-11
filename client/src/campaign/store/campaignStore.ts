@@ -11,7 +11,10 @@ import { recycle, type RecycleRefusal } from "../core/recycle";
 import { buyBoosters, type BoosterPurchase, type BuyRefusal } from "../core/shop";
 import { spendWildcard, type WildcardRefusal } from "../core/wildcards";
 import type { SelectableAiDifficulty } from "../../constants/ai";
-import { createDeck, deckIssues, type CampaignDeck } from "../core/deck";
+import { createDeck, deckColorCount, deckIssues, type CampaignDeck } from "../core/deck";
+import { claimMission, recordMissionEvent, refreshMissions, type MissionClaimRefusal } from "../core/missions";
+import type { MissionPeriod } from "../config/campaignConfig";
+import { loadCardFacts } from "../persistence/cardFacts";
 import { drawEnemyDeck, type EnemyDeck } from "../core/enemyDeck";
 import { buildCampaignLaunch, type CampaignLaunch } from "../core/launch";
 import { drawEnemySeed, expireStaleMatch, finishQuickMatch, startQuickMatch } from "../core/quickMatch";
@@ -80,6 +83,10 @@ export interface CampaignStoreState {
   startTournamentRound: (id: string) => Promise<CampaignLaunch | null>;
   /** Dismisses a finished tournament. */
   closeTournament: (id: string) => Promise<void>;
+  /** Redraws the boards when the day or the week changed (what was not collected is lost). */
+  refreshMissions: (id: string) => Promise<void>;
+  /** Collects the prize of a finished mission; booster prizes come from an edition drawn now. */
+  claimMission: (id: string, period: MissionPeriod, index: number) => Promise<ActionResult<MissionClaimRefusal>>;
   /** Counts a match left unfinished for too long as an abandoned loss. */
   expireStaleMatch: (id: string) => Promise<void>;
   /** File name and contents for downloading a save. */
@@ -193,7 +200,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     if (!opened) return null;
     const touched = [...new Set(opened.cards.map((c) => c.setCode.toUpperCase()))];
     const bonus = claimEditionBonuses(opened.save, catalogFor(pools), touched, now);
-    await commitSave(save, bonus.save);
+    await commitSave(save, recordMissionEvent(bonus.save, { type: "boosterOpened" }, localDay(new Date())));
     return {
       cards: opened.cards,
       godPack: opened.godPack,
@@ -221,7 +228,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     if (!result.ok) return result;
     const changed = Object.keys(result.save.inventory).filter((k) => result.save.inventory[k] !== save.inventory[k]);
     const bonus = claimEditionBonuses(result.save, catalogFor(pools), changed.map(setOfKey), now.toISOString());
-    await commitSave(save, bonus.save);
+    await commitSave(save, recordMissionEvent(bonus.save, { type: "cardBought" }, localDay(now)));
     return { ok: true };
   },
 
@@ -233,7 +240,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const result = spendWildcard(save, cardKey, catalogFor(pools), now);
     if (!result.ok) return result;
     const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(cardKey)], now);
-    await commitSave(save, bonus.save);
+    await commitSave(save, recordMissionEvent(bonus.save, { type: "cardBought" }, localDay(new Date())));
     return { ok: true };
   },
 
@@ -245,7 +252,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const result = recycle(save, selection, catalogFor(pools), now);
     if (!result.ok) return result;
     const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(result.received)], now);
-    await commitSave(save, bonus.save);
+    await commitSave(save, recordMissionEvent(bonus.save, { type: "recycled" }, localDay(new Date())));
     return { ok: true, received: result.received };
   },
 
@@ -289,7 +296,9 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     if (deckIssues(deck, save.inventory, catalog).length > 0) return null;
     const now = new Date().toISOString();
     const matchId = crypto.randomUUID();
-    const next = startQuickMatch(save, { id: matchId, startedAt: now, difficulty, deckId, deckName: deck.name, enemy });
+    const facts = await loadCardFacts();
+    const deckColors = facts ? deckColorCount(deck, catalog, facts) : 0;
+    const next = startQuickMatch(save, { id: matchId, startedAt: now, difficulty, deckId, deckName: deck.name, deckColors, enemy });
     await commitSave(save, { ...next, updatedAt: now });
     return buildCampaignLaunch({ saveId: id, matchId, difficulty, deck, enemy, catalog });
   },
@@ -368,6 +377,24 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const now = new Date().toISOString();
     const next = closeTournament(save, now);
     if (next !== save) await commitSave(save, next);
+  },
+
+  async refreshMissions(id) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return;
+    const next = refreshMissions(save, localDay(new Date()));
+    if (next !== save) await commitSave(save, { ...next, updatedAt: new Date().toISOString() });
+  },
+
+  async claimMission(id, period, index) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const editions = boosterEditions(await loadLimitedPools()).map((e) => e.code);
+    const now = new Date();
+    const result = claimMission(save, { period, index, day: localDay(now), editions });
+    if (!result.ok) return result;
+    await commitSave(save, { ...result.save, updatedAt: now.toISOString() });
+    return { ok: true };
   },
 
   async expireStaleMatch(id) {

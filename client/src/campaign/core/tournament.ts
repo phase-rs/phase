@@ -29,6 +29,12 @@ export function weekStart(date: Date): string {
   return dayText(date.getFullYear(), date.getMonth(), date.getDate() - sinceMonday);
 }
 
+/** The Monday (`YYYY-MM-DD`) of the week that contains the local calendar day `day` (`YYYY-MM-DD`). */
+export function weekOfDay(day: string): string {
+  const [year, month, date] = day.split("-").map(Number);
+  return weekStart(new Date(year, month - 1, date));
+}
+
 /** Weeks since the epoch Monday for the local week of `date`; consecutive weeks differ by 1. */
 export function weekIndex(date: Date): number {
   const sinceMonday = (date.getDay() + 6) % 7;

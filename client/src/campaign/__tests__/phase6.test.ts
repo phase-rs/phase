@@ -36,7 +36,7 @@ const enemy: EnemyDeck = {
 const fresh = (): CampaignSave =>
   createCampaignSave({ id: "s1", name: "Camp", startEdition: "TST", now: "2026-01-01T00:00:00.000Z", seed: 1 });
 const started = (save = fresh()) =>
-  startQuickMatch(save, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Deck", enemy });
+  startQuickMatch(save, { id: "g1", startedAt: "2026-01-02T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Deck", deckColors: 0, enemy });
 const finish = (save: CampaignSave, result: "win" | "loss", s: MatchStats | null, abandoned = false) =>
   finishQuickMatch(save, { matchId: "g1", result, endedAt: "2026-01-02T10:30:00.000Z", day: "2026-01-02", abandoned, stats: s });
 
@@ -178,7 +178,7 @@ describe("match flow with objectives and spoils", () => {
   it("each match draws from a new seed", () => {
     const first = started();
     const settled = finish(first, "loss", null).save;
-    const second = startQuickMatch(settled, { id: "g2", startedAt: "2026-01-03T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Deck", enemy });
+    const second = startQuickMatch(settled, { id: "g2", startedAt: "2026-01-03T10:00:00.000Z", difficulty: "Medium", deckId: "d1", deckName: "Deck", deckColors: 0, enemy });
     expect(second.quick.matchesStarted).toBe(2);
     expect(started(settled).activeMatch?.objectives).toEqual(second.activeMatch?.objectives);
   });
