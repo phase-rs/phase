@@ -56,6 +56,8 @@ pub(crate) struct GameExecutor {
     #[cfg(test)]
     historical_publication: PublicationGate,
     #[cfg(test)]
+    terminal_handoff: PublicationGate,
+    #[cfg(test)]
     persistence_admission: PersistenceNotice,
     #[cfg(test)]
     persistence_lease: PersistenceNotice,
@@ -110,6 +112,8 @@ impl GameExecutor {
             ai_step_hook: None,
             #[cfg(test)]
             historical_publication: Arc::default(),
+            #[cfg(test)]
+            terminal_handoff: Arc::default(),
             #[cfg(test)]
             persistence_admission: Arc::default(),
             #[cfg(test)]
@@ -259,6 +263,24 @@ impl GameExecutor {
     #[cfg(test)]
     pub(crate) async fn before_historical_publication(&self) {
         let gate = self.historical_publication.lock().take();
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+    }
+
+    /// Pause the next action or interaction that ends its game, holding its
+    /// game, before its terminal reaches the result handoff.
+    #[cfg(test)]
+    pub(crate) fn arm_terminal_handoff(&self) -> Arc<crate::socket_test_hooks::BootstrapGate> {
+        let gate = Arc::new(crate::socket_test_hooks::BootstrapGate::default());
+        *self.terminal_handoff.lock() = Some(gate.clone());
+        gate
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn before_terminal_handoff(&self) {
+        let gate = self.terminal_handoff.lock().take();
         if let Some(gate) = gate {
             gate.entered.notify_one();
             gate.release.notified().await;

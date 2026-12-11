@@ -44,7 +44,8 @@ pub struct MatchScore {
     pub draws: u8,
 }
 
-/// Server-authorized causes for ending an unfinished best-of-three match.
+/// Server-authorized causes for ending a two-seat match outside the game: a
+/// forfeit of an unfinished best-of-three, or an organized event's settlement.
 ///
 /// This is deliberately separate from [`crate::types::actions::GameAction::Concede`]:
 /// that public action is a current-game concession under CR 104.3a, whereas a
@@ -60,7 +61,9 @@ pub enum MatchForfeitCause {
     EventSettlement,
 }
 
-/// Immutable result of a trusted match-level forfeit.
+/// Result of a trusted match-level forfeit or event settlement. A forfeit's
+/// result is final; an event settlement replaces it, or clears it when the
+/// event names no winner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchForfeitResult {
     pub winner: PlayerId,
