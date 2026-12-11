@@ -34,7 +34,7 @@ const JACES_MACHINATIONS: &str = "Until end of turn, you may activate loyalty ab
 const JACE_THE_MIND_SCULPTOR: &str = "[+2]: Look at the top card of target player's library. You may put that card on the bottom of that player's library.\n[0]: Draw three cards, then put two cards from your hand on top of your library in any order.\n[\u{2212}1]: Return target creature to its owner's hand.\n[\u{2212}12]: Exile all cards from target player's library, then that player shuffles their hand into their library.";
 
 /// Ajani Goldmane (verbatim MTGJSON Oracle text) — non-Jace planeswalker control.
-const AJANI_GOLDMANE: &str = "+1: You gain 2 life.\n\u{2212}1: Put a +1/+1 counter on each creature you control. Those creatures gain vigilance until end of turn.\n\u{2212}6: Create a white Avatar creature token. It has \"This token's power and toughness are each equal to your life total.\"";
+const AJANI_GOLDMANE: &str = "[+1]: You gain 2 life.\n[\u{2212}1]: Put a +1/+1 counter on each creature you control. Those creatures gain vigilance until end of turn.\n[\u{2212}6]: Create a white Avatar creature token. It has \"This token's power and toughness are each equal to your life total.\"";
 
 /// FRA Jace planeswalker token preset UUID (known-tokens.toml).
 const JACE_TOKEN_PRESET_ID: &str = "635f825d-d6fb-59ac-a807-af08713a3794";

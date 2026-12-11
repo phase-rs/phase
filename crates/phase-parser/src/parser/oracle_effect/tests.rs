@@ -121014,9 +121014,13 @@ fn parse_jaces_machinations_verbatim() {
     );
 }
 
-/// CR 602.5e + CR 606.3 + CR 702.6a + CR 611.2a: Duration-scoped instant-timing
-/// activation permissions generalize across leading/trailing durations, optional
-/// "the "/"on any player's turn" infixes, and tagged ability classes (equip).
+/// CR 602.5e + CR 304.5 + CR 606.3 + CR 702.6a + CR 611.2a: Duration-scoped
+/// instant-timing activation permissions generalize across leading/trailing
+/// durations, optional "the "/"on any player's turn" infixes, and tagged ability
+/// classes (equip). Synthetic class-pinning strings: no printed card currently
+/// exhibits trailing-duration, "Until your next turn", or duration-scoped Equip
+/// `ActivateAsInstant` (nearest printed cards: Jace's Machinations, Leonin
+/// Shikari, Forge Anew); pinned to guard the shared combinator class.
 #[test]
 fn parse_duration_scoped_activate_as_instant_class_axes() {
     let cases = [

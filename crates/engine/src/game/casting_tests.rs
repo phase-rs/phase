@@ -42982,30 +42982,20 @@ mod loyalty_gate {
         controller: PlayerId,
         duration: Duration,
         tce_affected: TargetFilter,
-        cost_category: CostCategory,
-        keyword: Option<AbilityTag>,
-        def_affected: TargetFilter,
-        def_condition: Option<StaticCondition>,
+        def: StaticDefinition,
     ) {
-        let mut def = StaticDefinition::new(StaticMode::ActivateAsInstant {
-            cost_category,
-            keyword,
-        })
-        .affected(def_affected)
-        .resolution_installed();
-        if let Some(cond) = def_condition {
-            def = def.condition(cond);
-        }
-        state.add_transient_continuous_effect(
-            source_id,
-            controller,
-            duration,
-            tce_affected,
-            vec![ContinuousModification::GrantStaticAbility {
-                definition: Box::new(def),
-            }],
-            None,
-        );
+        state
+            .add_transient_continuous_effect(
+                source_id,
+                controller,
+                duration,
+                tce_affected,
+                vec![ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(def.resolution_installed()),
+                }],
+                None,
+            )
+            .expect("transient ActivateAsInstant effect must be installed");
     }
 
     /// CR 606.3 + CR 304.5 + CR 611.2c: A transient player-scoped
@@ -43057,14 +43047,15 @@ mod loyalty_gate {
             PlayerId(0),
             Duration::UntilEndOfTurn,
             TargetFilter::SpecificPlayer { id: PlayerId(0) },
-            CostCategory::PaysLoyalty,
-            None,
-            TargetFilter::Typed(
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(TargetFilter::Typed(
                 TypedFilter::new(TypeFilter::Planeswalker)
                     .subtype("Jace".to_string())
                     .controller(ControllerRef::You),
-            ),
-            None,
+            )),
         );
         crate::game::layers::evaluate_layers(&mut state);
         crate::game::perf_counters::reset();
@@ -43105,8 +43096,9 @@ mod loyalty_gate {
     }
 
     /// CR 611.2b + CR 611.2c + CR 109.5: Hostile transient `ActivateAsInstant`
-    /// TCEs (wrong cost category, false `StaticCondition`, dead `ForAsLongAs`
-    /// duration, mismatched `affected` filter, wrong `SpecificPlayer`, and
+    /// TCEs (wrong cost category, false `StaticCondition`, dead
+    /// `UntilHostLeavesPlay` duration, lapsed `ForAsLongAs` duration,
+    /// mismatched `affected` filter, wrong `SpecificPlayer`, and
     /// object-scoped `SpecificObject`) must all fail closed.
     #[test]
     fn transient_activate_as_instant_hostile_tces_denied() {
@@ -43119,13 +43111,12 @@ mod loyalty_gate {
                 4,
                 vec![make_loyalty_ability(1)],
             );
-            state
-                .objects
-                .get_mut(&pw)
-                .unwrap()
-                .card_types
-                .subtypes
-                .push("Jace".to_string());
+            {
+                let obj = state.objects.get_mut(&pw).unwrap();
+                obj.card_types.subtypes.push("Jace".to_string());
+                obj.base_card_types = obj.card_types.clone();
+                obj.base_abilities = obj.abilities.clone();
+            }
             let source_card_id = CardId(state.next_object_id);
             let source = create_object(
                 &mut state,
@@ -43143,6 +43134,19 @@ mod loyalty_gate {
             (state, pw, source)
         };
 
+        let jace_filter = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker)
+                .subtype("Jace".to_string())
+                .controller(ControllerRef::You),
+        );
+        let jace_loyalty_def = || {
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            })
+            .affected(jace_filter.clone())
+        };
+
         // Positive reach-guard: valid matching transient grant returns true.
         {
             let (mut state, pw, source) = make_board();
@@ -43152,81 +43156,64 @@ mod loyalty_gate {
                 PlayerId(0),
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificPlayer { id: PlayerId(0) },
-                CostCategory::PaysLoyalty,
-                None,
-                TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Planeswalker)
-                        .subtype("Jace".to_string())
-                        .controller(ControllerRef::You),
-                ),
-                None,
+                jace_loyalty_def(),
             );
             crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: positive control TCE must be installed"
+            );
             assert!(
                 can_activate_ability_now(&state, PlayerId(0), pw, 0),
                 "reach-guard: matching positive control TCE must allow loyalty activation"
             );
         }
 
-        let jace_filter = TargetFilter::Typed(
-            TypedFilter::new(TypeFilter::Planeswalker)
-                .subtype("Jace".to_string())
-                .controller(ControllerRef::You),
-        );
-
-        let hostile_cases: Vec<(
-            &str,
-            Duration,
-            TargetFilter,
-            CostCategory,
-            TargetFilter,
-            Option<StaticCondition>,
-        )> = vec![
+        let hostile_cases: Vec<(&str, Duration, TargetFilter, StaticDefinition)> = vec![
             (
                 "wrong cost category (PaysLife)",
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificPlayer { id: PlayerId(0) },
-                CostCategory::PaysLife,
-                jace_filter.clone(),
-                None,
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLife,
+                    keyword: None,
+                })
+                .affected(jace_filter.clone()),
             ),
             (
                 "false StaticCondition (SourceEnteredThisTurn on non-entered source)",
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificPlayer { id: PlayerId(0) },
-                CostCategory::PaysLoyalty,
-                jace_filter.clone(),
-                Some(StaticCondition::SourceEnteredThisTurn),
+                jace_loyalty_def().condition(StaticCondition::SourceEnteredThisTurn),
             ),
             (
-                "dead ForAsLongAs duration (source not on battlefield)",
+                "dead UntilHostLeavesPlay duration (host not on battlefield)",
                 Duration::UntilHostLeavesPlay,
                 TargetFilter::SpecificPlayer { id: PlayerId(0) },
-                CostCategory::PaysLoyalty,
-                jace_filter.clone(),
-                None,
+                jace_loyalty_def(),
             ),
             (
                 "mismatched affected filter (creature you control)",
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificPlayer { id: PlayerId(0) },
-                CostCategory::PaysLoyalty,
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                None,
+                StaticDefinition::new(StaticMode::ActivateAsInstant {
+                    cost_category: CostCategory::PaysLoyalty,
+                    keyword: None,
+                })
+                .affected(TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::You),
+                )),
             ),
             (
                 "wrong SpecificPlayer (P1 instead of P0)",
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificPlayer { id: PlayerId(1) },
-                CostCategory::PaysLoyalty,
-                jace_filter.clone(),
-                None,
+                jace_loyalty_def(),
             ),
         ];
 
-        for (label, duration, tce_affected, cost_category, def_affected, def_condition) in
-            hostile_cases
-        {
+        for (label, duration, tce_affected, def) in hostile_cases {
             let (mut state, pw, source) = make_board();
             add_transient_activate_as_instant(
                 &mut state,
@@ -43234,15 +43221,65 @@ mod loyalty_gate {
                 PlayerId(0),
                 duration,
                 tce_affected,
-                cost_category,
-                None,
-                def_affected,
-                def_condition,
+                def,
             );
             crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "{label}: hostile TCE must remain stored so the negative check is non-vacuous"
+            );
             assert!(
                 !can_activate_ability_now(&state, PlayerId(0), pw, 0),
                 "{label}: hostile transient ActivateAsInstant must be denied"
+            );
+        }
+
+        // CR 611.2b: Lapsed `Duration::ForAsLongAs { condition }` must be rejected
+        // by `layers::transient_effect_is_live` -> `transient_duration_holds` even
+        // while the TCE is still stored in `state.transient_continuous_effects`.
+        {
+            let (mut state, pw, _) = make_board();
+            let host_card_id = CardId(state.next_object_id);
+            let host = create_object(
+                &mut state,
+                host_card_id,
+                PlayerId(0),
+                "ForAsLongAs Host".to_string(),
+                Zone::Battlefield,
+            );
+            state.objects.get_mut(&host).unwrap().tapped = true;
+            add_transient_activate_as_instant(
+                &mut state,
+                host,
+                PlayerId(0),
+                Duration::ForAsLongAs {
+                    condition: StaticCondition::SourceIsTapped,
+                },
+                TargetFilter::SpecificPlayer { id: PlayerId(0) },
+                jace_loyalty_def(),
+            );
+            crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "reach-guard: ForAsLongAs TCE must be installed while its condition holds"
+            );
+            assert!(
+                can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "reach-guard: live ForAsLongAs TCE must allow loyalty activation while condition holds"
+            );
+
+            // Flip condition to false WITHOUT pruning `transient_continuous_effects`.
+            state.objects.get_mut(&host).unwrap().tapped = false;
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "lapsed ForAsLongAs TCE must remain stored prior to pruning"
+            );
+            assert!(
+                !can_activate_ability_now(&state, PlayerId(0), pw, 0),
+                "lapsed ForAsLongAs duration must be denied by transient_effect_is_live -> transient_duration_holds"
             );
         }
 
@@ -43256,12 +43293,14 @@ mod loyalty_gate {
                 PlayerId(0),
                 Duration::UntilEndOfTurn,
                 TargetFilter::SpecificObject { id: source },
-                CostCategory::PaysLoyalty,
-                None,
-                jace_filter,
-                None,
+                jace_loyalty_def(),
             );
             crate::game::layers::evaluate_layers(&mut state);
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                1,
+                "SpecificObject TCE must remain stored so the negative check is non-vacuous"
+            );
             assert!(
                 !can_activate_ability_now(&state, PlayerId(0), pw, 0),
                 "SpecificObject TCE on a graveyard source must not be read by SpecificPlayer transient branch"
@@ -43269,10 +43308,14 @@ mod loyalty_gate {
         }
     }
 
-    /// CR 602.5e + CR 702.6a + CR 611.2c: A transient player-scoped
+    /// CR 602.5e + CR 304.5 + CR 702.6a + CR 611.2c: A transient player-scoped
     /// `ActivateAsInstant { ManaOnly, Some(Equip) }` allows Equip-tagged
     /// abilities at instant timing while refusing untagged sorcery-speed
-    /// abilities on the same board.
+    /// abilities on the same board. Synthetic transient grant: no printed card
+    /// currently grants transient Equip `ActivateAsInstant` (nearest printed cards:
+    /// Leonin Shikari, Forge Anew, Jace's Machinations); pinned because the shared
+    /// `activate_as_instant_def_matches` authority covers both loyalty and tagged
+    /// abilities on the transient path.
     #[test]
     fn transient_activate_as_instant_tagged_equip_allows_equip_and_rejects_untagged() {
         let mut state = setup_game_at_main_phase();
@@ -43327,10 +43370,11 @@ mod loyalty_gate {
             PlayerId(0),
             Duration::UntilEndOfTurn,
             TargetFilter::SpecificPlayer { id: PlayerId(0) },
-            CostCategory::ManaOnly,
-            Some(AbilityTag::Equip),
-            TargetFilter::Typed(TypedFilter::permanent()),
-            None,
+            StaticDefinition::new(StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::ManaOnly,
+                keyword: Some(AbilityTag::Equip),
+            })
+            .affected(TargetFilter::Typed(TypedFilter::permanent())),
         );
         set_opponent_combat_priority(&mut state);
         add_mana(&mut state, PlayerId(0), ManaType::Colorless, 2);
