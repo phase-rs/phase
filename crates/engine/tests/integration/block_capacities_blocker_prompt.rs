@@ -370,6 +370,9 @@ fn rooms_agree_with_the_declaration_validator() {
     }
 }
 
+/// One defender's prompt: the published capacities and, per offered blocker, the rooms.
+type SeatPrompt = (HashMap<ObjectId, Option<u32>>, Vec<(ObjectId, Vec<u32>)>);
+
 /// Three seats: P0 attacks P1 with two creatures and P2 with three. Each
 /// defender's own prompt publishes only its own blockers' capacities over
 /// only the attackers aimed at that seat, and the rooms follow.
@@ -405,8 +408,7 @@ fn each_defender_seat_is_offered_its_own_rooms() {
         })
         .expect("declaring attackers should succeed");
 
-    let mut seen: HashMap<PlayerId, (HashMap<ObjectId, Option<u32>>, Vec<(ObjectId, Vec<u32>)>)> =
-        HashMap::new();
+    let mut seen: HashMap<PlayerId, SeatPrompt> = HashMap::new();
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {
             WaitingFor::DeclareBlockers {
