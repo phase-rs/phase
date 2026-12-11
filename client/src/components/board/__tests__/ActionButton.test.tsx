@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
+import { resetBlockClickQueue } from "../../../game/choiceDraft.ts";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -99,6 +100,7 @@ const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisu
 
 describe("ActionButton", () => {
   beforeEach(() => {
+    resetBlockClickQueue();
     const waitingFor = blockerPrompt();
     useGameStore.setState({
       gameState: createGameState(waitingFor),

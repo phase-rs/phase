@@ -113,6 +113,8 @@ export function usePrepareBlockOffer(enabled: boolean) {
   const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer) : null;
   useEffect(() => {
     if (key === null) {
+      // Clicks held for a prompt that is over must never replay into a later, equal one (an undo back to it).
+      resetBlockClickQueue();
       if (useUiStore.getState().blockOffer) {
         useUiStore.setState({ blockOffer: null, blockerAssignments: new Map(), pendingBlocker: null });
       }
@@ -294,6 +296,11 @@ export function queueBlockClick(objectId: ObjectId): void {
   if (useGameStore.getState().pendingUndoId !== null || !getCanActForWaitingState()) return;
   queuedClicks = queuedClicks.filter((click) => click.key === key).slice(-(MAX_QUEUED_CLICKS - 1));
   queuedClicks.push({ key, objectId });
+}
+
+/** Drop every held click (the prompt they were made for is over; also between tests). */
+export function resetBlockClickQueue(): void {
+  queuedClicks = [];
 }
 
 function drainQueuedBlockClicks(offer: BlockOffer): void {

@@ -14,6 +14,7 @@ import {
   canSubmitBlockDraft,
   isLiveBlockOffer,
   queueBlockClick,
+  resetBlockClickQueue,
   replaceBlockGroup,
   toggleBlock,
   useBlockDraft,
@@ -72,6 +73,7 @@ function held(blocker: number): number[] {
 
 beforeEach(() => {
   queryMock.mockReset();
+  resetBlockClickQueue();
   act(() => {
     useUiStore.setState({
       combatMode: "blockers",
@@ -368,7 +370,7 @@ describe("usePrepareBlockOffer", () => {
     expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
   });
 
-  it("keeps the staged blocks when the seat momentarily cannot act, and drops them when the prompt ends", async () => {
+  it("the hook alone keeps the staged blocks when the seat momentarily cannot act (the component's own mode change still clears the selection)", async () => {
     queryMock.mockResolvedValue(answer);
     const { rerender } = renderHook(({ enabled }) => usePrepareBlockOffer(enabled), {
       initialProps: { enabled: true },
@@ -452,6 +454,30 @@ describe("a click before the engine has answered", () => {
     await act(async () => first.resolve(answer));
 
     expect(useUiStore.getState().blockOffer?.rooms).toEqual({ 101: Uint32Array.of(1) });
+    expect(held(101)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("is not replayed into a later, equal prompt once its own prompt has ended", async () => {
+    const first = deferred<typeof answer>();
+    queryMock.mockReturnValueOnce(first.promise);
+    queryMock.mockResolvedValueOnce(answer);
+    renderHook(() => usePrepareBlockOffer(true));
+    await act(async () => {});
+    act(() => {
+      queueBlockClick(101);
+      queueBlockClick(200);
+    });
+
+    // The prompt ends before the worker answers (Block with None), then the very same prompt returns (an undo).
+    act(() => {
+      useGameStore.setState({ waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }) });
+    });
+    setPrompt(prompt());
+    await act(async () => {});
+    await act(async () => first.resolve(answer));
+
+    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
     expect(held(101)).toEqual([]);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
