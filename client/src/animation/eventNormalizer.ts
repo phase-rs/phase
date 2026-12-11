@@ -527,8 +527,8 @@ type LifeChangeClaim = (damageSource: number | undefined) => boolean;
  *  engine names no damage source for (a gain turned into a loss). They stay with
  *  the collapsed run rather than playing ahead of it. A named loss is its hit's
  *  and pairs through `findLossOfHit`; a named gain (CR 120.3f) is the run's only
- *  if `claims` says its source is one the run presents, because one lifelink
- *  source's gain follows only its own hits (CR 702.15e). */
+ *  if `claims` says its source is one the run presents, because the engine
+ *  reports a gain after the hits of its source on the paths measured. */
 function findUnlinkedLifeChanges(
   events: GameEvent[],
   segmentStart: number,
@@ -929,6 +929,66 @@ function pausedSpellAnnouncements(events: GameEvent[], state: AnnouncementState 
   );
 }
 
+/** A named lifelink gain (CR 120.3f): the change a lifelink source's damage causes. */
+function isNamedGain({ event }: StepEffect): boolean {
+  return event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0;
+}
+
+/** The one ordering rule for every placement path: a named gain is never presented
+ *  before an earlier-reported life change that can share its displayed total, whether
+ *  that change was placed at once or held for a later flurry, fallback flurry or merge.
+ *  The HUD rejects a reading reported earlier but shown later (animationStore
+ *  `recordDisplayedLife`), so a gain placed ahead of one would be lost.
+ *
+ *  Changes that can share a total: the same seat; seats the engine's `shared_life`
+ *  puts on one side (CR 810.9, Two-Headed Giant); and, with no team data to say
+ *  otherwise, any other gain. A gain found ahead of such a change moves to the end of
+ *  that change's step. It only ever moves later, so it still follows its source's hits,
+ *  and nothing is dropped. Only named gains move, so every other effect keeps its place. */
+function holdNamedGainsInReportOrder(
+  steps: AnimationStep[],
+  preEventState: GameState | null | undefined,
+): AnimationStep[] {
+  const gains = steps
+    .flatMap((step) => step.effects.filter(isNamedGain))
+    .sort((a, b) => (a.sourceEventOrder ?? 0) - (b.sourceEventOrder ?? 0));
+  if (gains.length === 0) return steps;
+
+  const sides = preEventState?.derived?.shared_life ?? [];
+  const sameSide = (a: number, b: number) => sides.some((side) => side.members.includes(a) && side.members.includes(b));
+
+  let moved = false;
+  for (const gain of gains) {
+    const gainOrder = gain.sourceEventOrder;
+    if (gain.event.type !== "LifeChanged" || gainOrder === undefined) continue;
+    const gainSeat = gain.event.data.player_id;
+    let ownStep = -1;
+    let ownIndex = -1;
+    let floorStep = -1;
+    let floorIndex = -1;
+    steps.forEach((step, stepIndex) => step.effects.forEach((other, effectIndex) => {
+      if (other === gain) {
+        ownStep = stepIndex;
+        ownIndex = effectIndex;
+        return;
+      }
+      if (other.event.type !== "LifeChanged" || other.sourceEventOrder === undefined) return;
+      if (other.sourceEventOrder >= gainOrder) return;
+      const { player_id, amount } = other.event.data;
+      if (player_id !== gainSeat && !sameSide(player_id, gainSeat) && amount <= 0) return;
+      floorStep = stepIndex;
+      floorIndex = effectIndex;
+    }));
+    if (floorStep === -1 || ownStep > floorStep || (ownStep === floorStep && ownIndex > floorIndex)) continue;
+
+    steps[ownStep].effects.splice(ownIndex, 1);
+    steps[floorStep].effects.push(gain);
+    for (const step of [steps[ownStep], steps[floorStep]]) step.duration = stepDuration(step.effects);
+    moved = true;
+  }
+  return moved ? steps.filter((step) => step.effects.length > 0) : steps;
+}
+
 // ---------------------------------------------------------------------------
 // Main normalizer
 // ---------------------------------------------------------------------------
@@ -951,9 +1011,6 @@ export function normalizeEvents(
   let boundary = 0;
   const openStep = () => (steps.length > boundary ? steps[steps.length - 1] : undefined);
   let destructionTail: { step: AnimationStep; until: number } | null = null;
-  // The step the previous named lifelink gain of this batch went to (-1: none yet). A step
-  // before `boundary` is never searched, so a stale index below it never wins.
-  let lastNamedGainStep = -1;
   // Losses waiting for the step of the hit that causes them, by that hit's index.
   // Whatever consumes a hit takes its losses into the same step.
   const heldLosses = new Map<number, StepEffect[]>();
@@ -1024,25 +1081,21 @@ export function normalizeEvents(
       }
     }
 
-    // CR 120.3f + CR 702.15e: a named lifelink gain belongs with the hits of its
-    // own source, never with whichever hit happens to be last. The engine reports
-    // it after those hits, so it joins the latest step presenting one of them; its
-    // gaining seat is not the damaged seat, so the seat plays no part in the search.
+    // CR 120.3f: a named lifelink gain belongs with the hits of its own source,
+    // never with whichever hit happens to be last. On the paths measured the engine
+    // reports a gain after the hits of its source, so it joins the latest step
+    // presenting one of them; the search takes no account of seats, because a hit
+    // may land on any seat (a self-aimed lifelink hit gains and loses on one seat).
     // With no such step (a gain resumed after a choice, whose hits were reported by
     // an earlier action) it falls through to the merge below, nothing dropped.
-    // Placement is monotone: a gain never goes to a step before the previous named gain's.
-    // A blocker's return joins its attacker's earlier step, so two gains reported in order
-    // can find their sources' hits in the opposite order; the later reading must not be
-    // presented before the earlier one (animationStore rejects it as stale). Its source's
-    // hits are then in that step or earlier, so it still lands after them.
+    // Where it was placed is settled by `holdNamedGainsInReportOrder` after the loop.
     if (event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0) {
       let hitStepIndex = -1;
       for (let stepIndex = steps.length - 1; stepIndex >= boundary && hitStepIndex === -1; stepIndex--) {
         if (steps[stepIndex].effects.some(({ event: other }) => isGainOfSource(event, other))) hitStepIndex = stepIndex;
       }
       if (hitStepIndex !== -1) {
-        const hitStep = steps[Math.max(hitStepIndex, lastNamedGainStep)];
-        lastNamedGainStep = Math.max(hitStepIndex, lastNamedGainStep);
+        const hitStep = steps[hitStepIndex];
         hitStep.effects.push(effect);
         hitStep.duration = stepDuration(hitStep.effects);
         continue;
@@ -1109,5 +1162,5 @@ export function normalizeEvents(
     steps.push({ effects: [effect], duration: effect.duration });
   }
 
-  return steps;
+  return holdNamedGainsInReportOrder(steps, options?.preEventState);
 }

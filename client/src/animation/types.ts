@@ -175,7 +175,7 @@ export function isLossOfHit(life: AnimationEvent, hit: AnimationEvent): boolean 
 
 /** CR 120.3f + CR 702.15b: whether `life` is a lifelink gain (`amount > 0` with a
  *  named `damage_source`) and `hit` is damage that source dealt, to ANY recipient:
- *  one source's damage causes one gain however many things it hit (CR 702.15e). */
+ *  the engine reports one source's gain after that source's hits, whatever they hit. */
 export function isGainOfSource(life: AnimationEvent, hit: AnimationEvent): boolean {
   if (life.type !== "LifeChanged") return false;
   const { amount, damage_source } = life.data;

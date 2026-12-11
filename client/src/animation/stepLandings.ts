@@ -118,10 +118,12 @@ export class StepLandings {
     entry.paint = paint;
     const event = effect.event;
     if (event.type !== "LifeChanged") return;
-    // CR 702.15e: a named gain follows ALL of its source's hits, whoever they hit.
-    // The gaining seat is not the damaged seat, so it never takes the same-seat
-    // fallback below; with none of the source's hits in the step it takes the
-    // all-hits wait, as any change with no hit of its own.
+    // A named gain follows ALL of its source's hits, whoever they hit: the engine
+    // reports a gain after the hits of its source on the paths measured. A gain is
+    // paired by its source, never by seat (a self-aimed lifelink hit gains and
+    // loses on one seat), so it skips the same-seat fallback below; with none of
+    // the source's hits in the step it takes the all-hits wait, as any change with
+    // no hit of its own.
     const named = event.data.damage_source !== undefined && event.data.amount > 0;
     let own: StepEffect | undefined;
     let first: StepEffect | undefined;
