@@ -520,8 +520,8 @@ describe("ActionButton", () => {
     // The second click of the double click lands on the button that replaced it.
     fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 2 });
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
-    // A fresh click, or a keyboard activation (detail 0), confirms.
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 1 });
+    // A keyboard or assistive activation (detail 0) confirms.
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 0 });
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
       type: "DeclareAttackers",
       data: { attacks: [[100, { type: "Player", data: 1 }]] },
@@ -529,6 +529,37 @@ describe("ActionButton", () => {
     vi.mocked(dispatchAction).mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 0 });
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a pointer click on Confirm Attackers within a moment of Attack with All even without a click count", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    const now = vi.spyOn(performance, "now");
+    try {
+      now.mockReturnValue(30_000);
+      render(<ActionButton />);
+      fireEvent.click(screen.getByRole("button", { name: "Attack with All" }), { detail: 1 });
+      // iOS reports a fast second tap as another single click.
+      now.mockReturnValue(30_120);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 1 });
+      expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+      // A keyboard or assistive activation is never delayed.
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 0 });
+      expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
+      vi.mocked(dispatchAction).mockClear();
+      // A pointer click after the pause confirms.
+      now.mockReturnValue(30_600);
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }), { detail: 1 });
+      expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("keeps a selected attacker with empty engine support unsubmitted", () => {
