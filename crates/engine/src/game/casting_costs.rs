@@ -6139,13 +6139,15 @@ fn finish_cost_object_moves(
     //
     // TAGGED `Relocation`, and that is the ONLY correct tag here even though
     // this function is shared: its `destination` parameter is `Zone::Exile`
-    // (CR 701.13a) or `Zone::Hand` — never a discard (CR 701.9a moves a card
-    // from hand to graveyard; nothing routes that through here). CR 701.9c is
-    // discard-scoped, so it cannot reach either caller. That matters most for
-    // the HAND destination, which is hidden EVERY time: demoting there would
-    // destroy the captured `lki` that CR 608.2h makes the correct reading for a
-    // returned permanent, on every single return-to-hand cost payment. The
-    // `Relocation` arm instead leaves the entry `Captured` with a stale pin, so
+    // (CR 701.13a), `Zone::Hand`, or `Zone::Library` (a self-to-library
+    // activation cost resumed after a replacement-choice pause) — never a
+    // discard (CR 701.9a moves a card from hand to graveyard; nothing routes
+    // that through here). CR 701.9c is discard-scoped, so it cannot reach
+    // either caller. That matters most for the HAND destination, which is
+    // hidden EVERY time: demoting there would destroy the captured `lki` that
+    // CR 608.2h makes the correct reading for a returned permanent, on every
+    // single return-to-hand cost payment. The LIBRARY destination is hidden too
+    // and keeps the same `Relocation` reading. The `Relocation` arm instead leaves the entry `Captured` with a stale pin, so
     // the `lki` survives while `live_object_id` still refuses the hidden
     // referent (CR 400.7j licenses finding only a public-zone delivery).
     //
