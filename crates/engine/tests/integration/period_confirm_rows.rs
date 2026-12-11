@@ -10361,8 +10361,9 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
     // Now draw a card to empty the library, then attempt another draw.
     // CR 704.5b: only P0 loses (the drawing seat).
     // Drive one more cycle manually to deplete the last card and attempt the losing draw.
-    // The cycle: mill 2 (but only 1 available, so mills 1), draw 1 (takes last card),
-    // then next cycle's draw fails.
+    // The cycle: Liliana's mill takes the one remaining card (CR 701.17b: as many as
+    // possible), then Moldervine Reclamation's draw meets the empty pile and P0 loses in
+    // that same repetition (CR 704.5b).
     // For simplicity, just verify the cascade prediction and that P1 has no library crossing.
 }
 

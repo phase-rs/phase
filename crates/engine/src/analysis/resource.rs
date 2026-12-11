@@ -3392,13 +3392,14 @@ impl ResourceVector {
             (pool.to_threshold - 1, pool.moved_by(&self.poison))
         });
         // CR 104.3c + CR 121.4 (drawing from an empty library loses): for shared libraries,
-        // the headroom is the pile size, but the drain magnitude is this seat's draws per period
-        // plus mills (mills deplete the pile but don't cause a loss; only the drawing seat
-        // loses on the empty draw). For normal libraries, the drain is the library delta.
+        // the headroom is the pile size and this test-only helper's drain magnitude is the
+        // seat's draws per period alone; it counts no mills (the production crossing in
+        // `seat_crossing` adds measured mills). For normal libraries, the drain is the
+        // library delta.
         let library_axis = if state.shared_zone_holder(Zone::Library).is_some() {
             // Shared library (Dandân format override): headroom is pile size, magnitude is
-            // this seat's draws per period plus mills from the holder. Non-drawing seats
-            // have magnitude 0 (infinite headroom).
+            // this seat's draws per period only. Non-drawing seats have magnitude 0
+            // (infinite headroom).
             let draws = self.library_draws.get(&p.id).copied().unwrap_or(0);
             if draws > 0 {
                 let holder = state.shared_zone_holder(Zone::Library);
