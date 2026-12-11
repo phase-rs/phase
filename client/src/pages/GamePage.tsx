@@ -2364,7 +2364,7 @@ function GamePageContent({
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
-          <DiceRollOverlay boardRef={containerRef} />
+          <DiceRollOverlay />
           <ScryOutcomeOverlay />
           <UnActionsHost />
 

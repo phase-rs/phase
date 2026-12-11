@@ -112,17 +112,22 @@ export function TurnBanner() {
             transition={{ duration: 0.2 }}
           />
 
-          {/* Horizontal light ray burst from center */}
-          <motion.div
-            className="game-board-x absolute inset-y-0"
-            style={{
-              background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
-            }}
-            initial={{ opacity: 0, scaleX: 0.3 }}
-            animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.6, ease: "easeOut" }}
-          />
+          {/* Horizontal light ray burst from center. The burst scales past its
+              resting width, so it is clipped to the board column (the log docked
+              beside it sits under this layer); the dimming above still covers
+              the whole window. */}
+          <div className="game-board-x pointer-events-none absolute inset-y-0 overflow-hidden">
+            <motion.div
+              className="absolute inset-0"
+              style={{
+                background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
+              }}
+              initial={{ opacity: 0, scaleX: 0.3 }}
+              animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.6, ease: "easeOut" }}
+            />
+          </div>
 
           {/* Banner band: spans the board column (the whole window with no log docked) and is as tall as the title, so the
               strip, lines and subtitle frame a long name that wraps instead of
