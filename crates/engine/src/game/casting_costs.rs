@@ -20428,20 +20428,23 @@ pub(super) fn pending_cost_is_payable_from_pool(state: &GameState, player: Playe
 #[derive(Debug, Clone)]
 pub(super) struct AutoTapSourceCache {
     player: PlayerId,
+    snapshot: AutoTapSourceSnapshot,
+}
+
+#[derive(Debug, Clone)]
+struct AutoTapSourceSnapshot {
     sources: Vec<ManaSourceOption>,
+    mana_trigger_sources: Vec<ObjectId>,
 }
 
 impl AutoTapSourceCache {
-    fn sources(&self) -> &[ManaSourceOption] {
-        &self.sources
-    }
-
     fn is_for_player(&self, player: PlayerId) -> bool {
         self.player == player
     }
 
     pub(super) fn contains_source(&self, source_id: ObjectId) -> bool {
-        self.sources
+        self.snapshot
+            .sources
             .iter()
             .any(|option| option.object_id == source_id)
     }
@@ -20460,6 +20463,7 @@ pub(super) fn auto_tap_sources_beyond_mana(state: &GameState, player: PlayerId) 
     let every_tap_has_effects = mana_sources::taps_for_mana_trigger_has_non_mana_effect(state);
     let mut seen: HashSet<ObjectId> = HashSet::new();
     collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None)
+        .sources
         .iter()
         .filter(|option| {
             every_tap_has_effects || mana_sources::mana_source_option_has_drawback(state, option)
@@ -20475,7 +20479,13 @@ pub(super) fn build_auto_tap_source_cache(
     crate::game::perf_counters::record_auto_tap_source_cache_build();
     AutoTapSourceCache {
         player,
-        sources: collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None),
+        snapshot: collect_sorted_auto_tap_source_options(
+            state,
+            player,
+            None,
+            &HashSet::new(),
+            None,
+        ),
     }
 }
 
@@ -20513,13 +20523,13 @@ fn collect_sorted_auto_tap_source_options(
     deprioritize_source: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
     excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
-) -> Vec<ManaSourceOption> {
+) -> AutoTapSourceSnapshot {
     use crate::types::card_type::{CoreType, Supertype};
 
     // Loop-invariant hoist: the TapsForMana trigger-source list and the activation-prohibition
     // presence gates are identical for every permanent in this board-global sweep, so compute
     // them once instead of re-scanning the whole battlefield per source.
-    let aura_sources = mana_sources::taps_for_mana_trigger_sources(state);
+    let mana_trigger_sources = mana_sources::taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute(state);
 
     // Build list of activatable mana options for ALL permanents this player controls.
@@ -20562,7 +20572,7 @@ fn collect_sorted_auto_tap_source_options(
                     state,
                     oid,
                     player,
-                    &aura_sources,
+                    &mana_trigger_sources,
                     Some(&gates),
                 ))
             } else {
@@ -20650,7 +20660,10 @@ fn collect_sorted_auto_tap_source_options(
     };
     available.sort_by_key(source_sort_key);
 
-    available
+    AutoTapSourceSnapshot {
+        sources: available,
+        mana_trigger_sources,
+    }
 }
 
 fn cached_auto_tap_sources<'a>(
@@ -20660,7 +20673,7 @@ fn cached_auto_tap_sources<'a>(
     excluded_sources: &HashSet<ObjectId>,
     excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
     sub_cost_demand: Option<&crate::game::mana_payment::ColorDemand>,
-) -> Option<&'a [ManaSourceOption]> {
+) -> Option<&'a AutoTapSourceSnapshot> {
     let cache = source_cache?;
     if cache.is_for_player(player)
         && excluded_sources.is_empty()
@@ -20669,7 +20682,7 @@ fn cached_auto_tap_sources<'a>(
         && deprioritize_source.is_none_or(|source_id| !cache.contains_source(source_id))
     {
         crate::game::perf_counters::record_cached_auto_tap_source_reuse();
-        Some(cache.sources())
+        Some(&cache.snapshot)
     } else {
         crate::game::perf_counters::record_cached_auto_tap_source_reject();
         None
@@ -20781,8 +20794,8 @@ fn auto_tap_mana_sources_inner(
         ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => return,
         ManaCost::Cost { .. } => {}
     }
-    let available_buf;
-    let available: &[ManaSourceOption] = if let Some(cached) = cached_auto_tap_sources(
+    let snapshot_buf;
+    let snapshot = if let Some(cached) = cached_auto_tap_sources(
         source_cache,
         player,
         deprioritize_source,
@@ -20793,15 +20806,16 @@ fn auto_tap_mana_sources_inner(
         cached
     } else {
         crate::game::perf_counters::record_post_apply_uncached_source_collection();
-        available_buf = collect_sorted_auto_tap_source_options(
+        snapshot_buf = collect_sorted_auto_tap_source_options(
             state,
             player,
             deprioritize_source,
             excluded_sources,
             excluded_penalty,
         );
-        &available_buf
+        &snapshot_buf
     };
+    let available = snapshot.sources.as_slice();
     // CR 304.5 + CR 605.3a: Do not auto-activate instant-only mana while paying a cost.
     let allowed = |option: &ManaSourceOption| {
         option.ability_index.is_none_or(|index| {
@@ -20860,6 +20874,7 @@ fn auto_tap_mana_sources_inner(
         }
         let plan = choose_auto_tap_plan(
             state,
+            &snapshot.mana_trigger_sources,
             available,
             &requirements,
             effective_ctx,
@@ -20958,6 +20973,7 @@ fn auto_tap_mana_sources_inner(
         .unwrap_or_else(|| {
             let plan = choose_auto_tap_plan(
                 state,
+                &snapshot.mana_trigger_sources,
                 available,
                 &requirements,
                 effective_ctx,
@@ -21766,19 +21782,38 @@ fn mana_source_has_mana_sub_cost(state: &GameState, option: &ManaSourceOption) -
 /// supplies only the residual mana cost, with no additional life payments.
 fn fixed_auto_tap_plan_covers_cost(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     plan: &AutoTapPlan,
     requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
 ) -> Option<bool> {
-    // Fixed source rows describe complete, concrete output when no inline
-    // mana trigger or replacement can alter their production.
+    // Fixed source rows describe complete, concrete output when no
+    // replacement can alter their production and no tapped-for-mana trigger
+    // fires on one of the planned taps (CR 106.12a + CR 605.4a: such a trigger
+    // adds its mana right after the tap). A trigger that matches no planned
+    // tap, like Wild Growth on an opponent's Forest, leaves the output fixed.
     if plan.to_tap.is_empty()
         || plan
             .to_tap
             .iter()
             .any(|option| !fixed_free_auto_tap_source(state, option))
         || super::replacement::produced_mana_may_be_replaced(state)
-        || !mana_sources::taps_for_mana_trigger_sources(state).is_empty()
+        || mana_trigger_sources
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .any(|trigger_source| {
+                plan.to_tap.iter().any(|option| {
+                    let controller = state.objects[&option.object_id].controller;
+                    mana_sources::firing_taps_for_mana_triggers(
+                        state,
+                        trigger_source,
+                        option.object_id,
+                        controller,
+                    )
+                    .next()
+                    .is_some()
+                })
+            })
     {
         return None;
     }
@@ -21844,6 +21879,7 @@ fn fixed_free_auto_tap_source(state: &GameState, option: &ManaSourceOption) -> b
 /// sub-costs here: row-policy verification owns their funding/order separately.
 fn plan_auto_tap_rows(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
     requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
@@ -21856,6 +21892,7 @@ fn plan_auto_tap_rows(
     {
         let ordinary = plan_auto_tap_rows_in_order(
             state,
+            mana_trigger_sources,
             available,
             requirements,
             payment_context,
@@ -21878,6 +21915,7 @@ fn plan_auto_tap_rows(
     }
     plan_auto_tap_rows_in_order(
         state,
+        mana_trigger_sources,
         available,
         requirements,
         payment_context,
@@ -21893,6 +21931,7 @@ fn plan_auto_tap_rows(
 #[allow(clippy::too_many_arguments)]
 fn plan_auto_tap_rows_in_order(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
     requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
@@ -21918,18 +21957,28 @@ fn plan_auto_tap_rows_in_order(
         || !preferred.covers_cost
         || matches!(source_order, AutoTapSourceOrder::LeastFlexible)
     {
-        preferred.covers_cost =
-            fixed_auto_tap_plan_covers_cost(state, &preferred, requirements, payment_context)
-                .unwrap_or(preferred.covers_cost);
+        preferred.covers_cost = fixed_auto_tap_plan_covers_cost(
+            state,
+            mana_trigger_sources,
+            &preferred,
+            requirements,
+            payment_context,
+        )
+        .unwrap_or(preferred.covers_cost);
     }
     // CR 601.2g + CR 601.2h: Try another assignment before activating any
     // mana sources. A bundle can cover the same number of shards in either
     // order while leaving different shards for the rest of the board.
     if !preferred.covers_cost && reordered_bundle_needs {
         let (mut retry, _) = plan(BundleNeedOrder::Original);
-        retry.covers_cost =
-            fixed_auto_tap_plan_covers_cost(state, &retry, requirements, payment_context)
-                .unwrap_or(retry.covers_cost);
+        retry.covers_cost = fixed_auto_tap_plan_covers_cost(
+            state,
+            mana_trigger_sources,
+            &retry,
+            requirements,
+            payment_context,
+        )
+        .unwrap_or(retry.covers_cost);
         if retry.covers_cost {
             return retry;
         }
@@ -22295,6 +22344,7 @@ pub(crate) enum AutoTapRowPolicy {
 #[allow(clippy::too_many_arguments)]
 fn choose_auto_tap_plan(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
     requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
@@ -22306,6 +22356,7 @@ fn choose_auto_tap_plan(
         (
             plan_all_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 available,
                 requirements,
                 payment_context,
@@ -22325,6 +22376,7 @@ fn choose_auto_tap_plan(
             };
             let mut plan = plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &rows,
                 requirements,
                 payment_context,
@@ -22334,6 +22386,7 @@ fn choose_auto_tap_plan(
             if plan.covers_cost
                 && planned_mana_sub_costs_fundable(
                     state,
+                    mana_trigger_sources,
                     &rows,
                     &plan,
                     &mut plan.used_sources.clone(),
@@ -22357,6 +22410,7 @@ fn choose_auto_tap_plan(
                 rows_without_avoidable_drawback_combinations(state, available, output_projection);
             let mut plan = plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 rows.as_deref().unwrap_or(available),
                 requirements,
                 payment_context,
@@ -22381,6 +22435,7 @@ fn choose_auto_tap_plan(
 /// retain their existing accounting and activation order.
 fn plan_all_auto_tap_rows(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
     requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
@@ -22389,6 +22444,7 @@ fn plan_all_auto_tap_rows(
 ) -> AutoTapPlan {
     let plan = plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
         requirements,
         payment_context,
@@ -22408,6 +22464,7 @@ fn plan_all_auto_tap_rows(
     }
     let mut expanded = plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
         requirements,
         payment_context,
@@ -22417,6 +22474,7 @@ fn plan_all_auto_tap_rows(
     if expanded.covers_cost
         && planned_mana_sub_costs_fundable(
             state,
+            mana_trigger_sources,
             available,
             &expanded,
             &mut expanded.used_sources.clone(),
@@ -22437,6 +22495,7 @@ fn plan_all_auto_tap_rows(
     }
     plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
         requirements,
         payment_context,
@@ -22521,8 +22580,10 @@ fn rows_without_avoidable_drawback_combinations(
 /// activation order; fixed/filter-only nested payments keep their existing
 /// free-first order and cannot support this proof. A shape the planner cannot
 /// prove falls back to all rows with conservative counted-output estimates.
+#[allow(clippy::too_many_arguments)]
 fn planned_mana_sub_costs_fundable(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     rows: &[ManaSourceOption],
     plan: &AutoTapPlan,
     consumed: &mut HashSet<ObjectId>,
@@ -22606,6 +22667,7 @@ fn planned_mana_sub_costs_fundable(
         let nested = match policy {
             AutoTapRowPolicy::AllRows => plan_all_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &remaining,
                 &requirements,
                 Some(&activation_ctx),
@@ -22614,6 +22676,7 @@ fn planned_mana_sub_costs_fundable(
             ),
             AutoTapRowPolicy::WithoutAvoidableDrawbacks => plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &remaining,
                 &requirements,
                 Some(&activation_ctx),
@@ -22639,6 +22702,7 @@ fn planned_mana_sub_costs_fundable(
         consumed.extend(nested.used_sources.iter().copied());
         if !planned_mana_sub_costs_fundable(
             state,
+            mana_trigger_sources,
             rows,
             &nested,
             consumed,
@@ -25543,7 +25607,8 @@ mod tests {
                 None,
                 &HashSet::new(),
                 None,
-            );
+            )
+            .sources;
             let selected: Vec<_> = available
                 .into_iter()
                 .filter(|row| {
@@ -25641,7 +25706,8 @@ mod tests {
         let mut runner = scenario.build();
         runner.state_mut().objects.get_mut(&land).unwrap().tapped = false;
         let available =
-            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
+            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None)
+                .sources;
         let row = available
             .iter()
             .find(|row| row.object_id == land)
@@ -25752,8 +25818,10 @@ mod tests {
             Some(*experiment_index),
         );
         let context = activation.as_payment_context();
-        let available =
-            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
+        let AutoTapSourceSnapshot {
+            sources: available,
+            mana_trigger_sources,
+        } = collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
         let maze_rows: Vec<_> = available
             .iter()
             .filter(|row| row.object_id == maze)
@@ -25876,6 +25944,7 @@ mod tests {
         );
         let plan = plan_auto_tap_rows(
             runner.state(),
+            &mana_trigger_sources,
             &available,
             &AutoTapRequirements::new(cost, None).unwrap(),
             Some(&context),
@@ -25964,7 +26033,10 @@ mod tests {
                 Some(*index),
             );
             let context = activation.as_payment_context();
-            let available = collect_sorted_auto_tap_source_options(
+            let AutoTapSourceSnapshot {
+                sources: available,
+                mana_trigger_sources,
+            } = collect_sorted_auto_tap_source_options(
                 runner.state(),
                 P0,
                 None,
@@ -26072,6 +26144,7 @@ mod tests {
             );
             let plan = plan_auto_tap_rows(
                 runner.state(),
+                &mana_trigger_sources,
                 &available,
                 &AutoTapRequirements::new(cost, None).unwrap(),
                 Some(&context),

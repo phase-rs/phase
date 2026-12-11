@@ -5288,16 +5288,16 @@ pub(crate) fn taps_for_mana_trigger_sources(state: &GameState) -> Vec<ObjectId> 
 /// when `tapped_id` is tapped for mana by `controller`, through the card and
 /// player matcher authorities the trigger resolver uses, so planning and firing
 /// cannot drift.
-fn firing_taps_for_mana_triggers<'a>(
+pub(super) fn firing_taps_for_mana_triggers<'a>(
     state: &'a GameState,
     obj: &'a crate::game::game_object::GameObject,
     tapped_id: ObjectId,
     controller: PlayerId,
-) -> Vec<(TriggerDefinitionRef, &'a TriggerDefinition)> {
+) -> impl Iterator<Item = (TriggerDefinitionRef, &'a TriggerDefinition)> {
     let source_context = trigger_source_context_for_latch(state, obj);
     super::functioning_abilities::active_trigger_definitions(state, obj)
         .filter(|active| active.definition.mode == TriggerMode::TapsForMana)
-        .filter(|active| {
+        .filter(move |active| {
             super::trigger_matchers::taps_for_mana_card_matches(
                 active.definition,
                 state,
@@ -5311,7 +5311,6 @@ fn firing_taps_for_mana_triggers<'a>(
             )
         })
         .map(|active| (active.definition_ref, active.definition))
-        .collect()
 }
 
 fn is_repeated_type_mana_trigger(trigger: &TriggerDefinition) -> bool {

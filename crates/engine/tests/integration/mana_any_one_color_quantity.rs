@@ -2155,7 +2155,25 @@ fn printed_ulalek_auto_pays_with_karoo_and_dual_lands() {
 
 #[test]
 fn printed_ulalek_auto_pays_with_commons_basilica_and_triome() {
+    assert_ulalek_auto_pays_with_commons_basilica_and_triome(false);
+}
+
+#[test]
+fn printed_ulalek_auto_ignores_wild_growth_on_opponents_forest() {
+    assert_ulalek_auto_pays_with_commons_basilica_and_triome(true);
+}
+
+fn assert_ulalek_auto_pays_with_commons_basilica_and_triome(opponent_wild_growth: bool) {
     let mut s = board();
+    let enchanted_forest = opponent_wild_growth.then(|| {
+        let forest = s.add_basic_land(P1, ManaColor::Green);
+        let growth = s
+            .add_enchantment_from_oracle(P1, "Wild Growth", WILD_GROWTH)
+            .with_subtypes(vec!["Aura"])
+            .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+            .id();
+        (forest, growth)
+    });
     s.with_library_top(P0, &["Island"; 10]);
     s.with_library_top(P1, &["Island"; 10]);
     let island = s.add_basic_land(P0, ManaColor::Blue);
@@ -2177,6 +2195,9 @@ fn printed_ulalek_auto_pays_with_commons_basilica_and_triome() {
         .as_legendary().with_subtypes(vec!["Eldrazi"])
         .with_mana_cost(parse_mtgjson_mana_cost("{C/W}{C/U}{C/B}{C/R}{C/G}")).id();
     let mut r = s.build();
+    if let Some((forest, growth)) = enchanted_forest {
+        engine::game::effects::attach::attach_to(r.state_mut(), growth, forest);
+    }
     for land in [commons, island, basilica, island, triome] {
         r.act(GameAction::PlayLand {
             object_id: land,
@@ -2247,6 +2268,14 @@ fn printed_ulalek_auto_pays_with_commons_basilica_and_triome() {
         land.zone == Zone::Battlefield && !land.tapped
     }));
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
+
+    if let Some((forest, growth)) = enchanted_forest {
+        assert_eq!(r.state().objects[&growth].zone, Zone::Battlefield);
+        assert_eq!(
+            r.state().objects[&growth].attached_to,
+            Some(AttachTarget::Object(forest))
+        );
+    }
 
     // CR 107.4e + CR 601.2g + CR 601.2h: match Commons' two colorless
     // mana to the blue and green hybrids, with Basilica supplying W/B.
