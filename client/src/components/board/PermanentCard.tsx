@@ -615,8 +615,10 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
-    if (nextObjectId == null) leaveInspect(objectId);
-    else inspectObject(nextObjectId);
+    // Moving straight onto a neighbour still ends this card's own request: during a
+    // refusal the neighbour's hover is dropped, so nothing else would close it.
+    leaveInspect(objectId);
+    if (nextObjectId != null) inspectObject(nextObjectId);
   }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
 
   const controllerIdentity = useGameStore(
