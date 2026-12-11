@@ -944,7 +944,7 @@ fn sakashima_copy_board() -> Option<(GameRunner, ObjectId, usize)> {
         .expect("cast Sakashima from the command zone");
     for _ in 0..32 {
         match runner.state().waiting_for.clone() {
-            // CR 707.9a: Sakashima enters as a copy.
+            // CR 707.5: Sakashima enters as a copy.
             WaitingFor::ReplacementChoice { .. } => {
                 runner
                     .act(GameAction::ChooseReplacement { index: 0 })
