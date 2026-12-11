@@ -43376,9 +43376,22 @@ mod loyalty_gate {
             })
             .affected(TargetFilter::Typed(TypedFilter::permanent())),
         );
-        set_opponent_combat_priority(&mut state);
         add_mana(&mut state, PlayerId(0), ManaType::Colorless, 2);
         crate::game::layers::evaluate_layers(&mut state);
+
+        // Reach-guard: in the ordinary main-phase sorcery window both the tagged
+        // Equip ability and the untagged sorcery-speed ability are legal, so the
+        // denial below (not an unrelated illegality) carries the assertion.
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 0),
+            "reach-guard: tagged Equip ability must be legal in a main-phase sorcery window"
+        );
+        assert!(
+            can_activate_ability_now(&state, PlayerId(0), equipment, 1),
+            "reach-guard: untagged sorcery-speed ability must be legal in a main-phase sorcery window"
+        );
+
+        set_opponent_combat_priority(&mut state);
 
         assert!(
             can_activate_ability_now(&state, PlayerId(0), equipment, 0),

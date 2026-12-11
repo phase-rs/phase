@@ -34427,7 +34427,14 @@ fn manual_activation_life_retry_possible(
 }
 
 /// CR 702.61a: split second bars non-mana activations while the spell is on the stack.
-fn split_second_prevents_activation(state: &GameState, ability: &AbilityDefinition) -> bool {
+///
+/// Shared with the loyalty fast path in [`super::planeswalker`], which never
+/// reaches [`activation_verdict`] because it does not route through
+/// `handle_activate_ability`.
+pub(crate) fn split_second_prevents_activation(
+    state: &GameState,
+    ability: &AbilityDefinition,
+) -> bool {
     super::keywords::stack_has_split_second(state)
         && !super::mana_abilities::is_mana_ability(ability)
 }

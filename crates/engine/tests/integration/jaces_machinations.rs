@@ -22,6 +22,7 @@ use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
@@ -35,6 +36,9 @@ const JACE_THE_MIND_SCULPTOR: &str = "[+2]: Look at the top card of target playe
 
 /// Ajani Goldmane (verbatim MTGJSON Oracle text) — non-Jace planeswalker control.
 const AJANI_GOLDMANE: &str = "[+1]: You gain 2 life.\n[\u{2212}1]: Put a +1/+1 counter on each creature you control. Those creatures gain vigilance until end of turn.\n[\u{2212}6]: Create a white Avatar creature token. It has \"This token's power and toughness are each equal to your life total.\"";
+
+/// Sudden Shock (verbatim MTGJSON Oracle text) — split second's printed carrier.
+const SUDDEN_SHOCK: &str = "Split second (As long as this spell is on the stack, players can't cast spells or activate abilities that aren't mana abilities.)\nSudden Shock deals 2 damage to any target.";
 
 /// FRA Jace planeswalker token preset UUID (known-tokens.toml).
 const JACE_TOKEN_PRESET_ID: &str = "635f825d-d6fb-59ac-a807-af08713a3794";
@@ -489,88 +493,228 @@ fn jaces_machinations_survives_source_in_graveyard_and_exile() {
 }
 
 /// R6 (CR 514.2 + CR 611.2a): The transient permission expires at cleanup —
-/// offered before cleanup (P0 combat), pruned on turn rollover, refused on
-/// P1's main phase, while normal sorcery-speed activation on P0's next main
-/// phase still works.
+/// it stays legal through the last end-step priority window and is refused at
+/// cleanup's first priority window, before the turn changes. Observing the
+/// cleanup boundary (not merely P1's next turn) rules out a runtime
+/// registration that expires early, e.g. at end of combat.
 #[test]
 fn jaces_machinations_expires_at_cleanup() {
     let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
-    s.with_library_top(P0, &["P0 Draw 1", "P0 Draw 2", "P0 Draw 3"]);
-    s.with_library_top(P1, &["P1 Draw 1", "P1 Draw 2", "P1 Draw 3"]);
+    s.at_phase(Phase::PostCombatMain);
+    s.with_library_top(P0, &["P0 Card 1", "P0 Card 2"]);
+    s.with_library_top(P1, &["P1 Card 1", "P1 Card 2"]);
+    // P0 casts down to eight cards; the cleanup discard (CR 514.1) fires this
+    // trigger, which opens cleanup's first priority window (CR 514.3a).
+    s.with_cards_in_hand(
+        P0,
+        &[
+            "Filler 1", "Filler 2", "Filler 3", "Filler 4", "Filler 5", "Filler 6", "Filler 7",
+            "Filler 8",
+        ],
+    );
+    s.add_enchantment_from_oracle(
+        P0,
+        "Cleanup Discard Watcher",
+        "Whenever you discard a card, you gain 1 life.",
+    );
     let spell = s
         .add_spell_to_hand_from_oracle(P0, "Jace's Machinations", true, JACES_MACHINATIONS)
         .id();
     let mut r = s.build();
-    set_window(&mut r, P0, Phase::PreCombatMain, P0);
+    set_window(&mut r, P0, Phase::PostCombatMain, P0);
     r.cast(spell).resolve();
+    assert!(has_transient_activate_as_instant(r.state()));
 
     let jace_token = jace_tokens(r.state(), P0)[0];
     let m3 = loyalty_ability_index(&r, jace_token, -3);
 
-    // Reach-guard before cleanup: offered during P0's combat step.
-    set_window(&mut r, P0, Phase::DeclareAttackers, P0);
+    // Last end-step priority window: the permission is still live.
+    r.advance_to_end_step();
+    assert_eq!(r.state().phase, Phase::End);
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+        "the end step opens a priority window; got {:?}",
+        r.state().waiting_for
+    );
     assert!(
         offered(&r, jace_token, m3),
-        "reach-guard: Jace token [−3] must be offered on P0's combat before cleanup"
+        "reach-guard: the instant-timing permission must still allow [−3] in the end step"
     );
 
-    // Advance naturally across P0's cleanup step into P1's turn via PassPriority.
-    let start_turn = r.state().turn_number;
-    for _ in 0..80 {
-        if r.state().turn_number > start_turn
-            && r.state().active_player == P1
-            && r.state().phase == Phase::PreCombatMain
-        {
-            break;
+    // Cross the end-step → cleanup boundary. The driver stops at cleanup's
+    // CR 514.1 discard prompt, before any CR 514.2 expiry.
+    let turn = r.state().turn_number;
+    r.advance_to_phase(Phase::Cleanup);
+    assert_eq!(
+        (r.state().phase, r.state().turn_number),
+        (Phase::Cleanup, turn),
+        "the turn has not changed at cleanup's discard prompt"
+    );
+    let discarded = match r.state().waiting_for.clone() {
+        WaitingFor::DiscardToHandSize { player, cards, .. } => {
+            assert_eq!(player, P0, "P0 owns the cleanup discard");
+            *cards.first().expect("the discard prompt offers P0's hand")
         }
-        match r.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                r.act(GameAction::PassPriority)
-                    .expect("pass priority to advance turn");
-            }
-            WaitingFor::DeclareAttackers { .. } => {
-                r.act(GameAction::DeclareAttackers {
-                    attacks: vec![],
-                    bands: vec![],
-                })
-                .expect("declare zero attackers");
-            }
-            WaitingFor::DeclareBlockers { .. } => {
-                r.act(GameAction::DeclareBlockers {
-                    assignments: vec![],
-                })
-                .expect("declare zero blockers");
-            }
-            ref other => panic!("unexpected waiting_for while advancing turn: {other:?}"),
-        }
-    }
+        other => panic!("expected cleanup's discard prompt, got {other:?}"),
+    };
+    r.act(GameAction::SelectCards {
+        cards: vec![discarded],
+    })
+    .expect("discard down to hand size");
+
+    // CR 514.3a + CR 514.2: the discard trigger opens cleanup's first priority
+    // window, and the until-end-of-turn permission has already ended.
+    assert_eq!(
+        (r.state().phase, r.state().turn_number),
+        (Phase::Cleanup, turn),
+        "the cleanup priority window still belongs to the ending turn"
+    );
     assert!(
-        r.state().turn_number > start_turn && r.state().active_player == P1,
-        "must have advanced across cleanup to P1's turn"
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "the cleanup trigger must open a priority window for P0; got {:?}",
+        r.state().waiting_for
     );
-
-    // CR 514.2: the UntilEndOfTurn transient permission was pruned at cleanup.
     assert!(
         !has_transient_activate_as_instant(r.state()),
-        "CR 514.2: UntilEndOfTurn ActivateAsInstant grant must be pruned at cleanup"
+        "CR 514.2: the UntilEndOfTurn ActivateAsInstant grant must be pruned at cleanup"
     );
-
-    // Give P0 priority on P1's main phase: Jace token can NO LONGER activate.
-    set_window(&mut r, P1, Phase::PreCombatMain, P0);
     assert!(
         !offered(&r, jace_token, m3),
-        "CR 514.2: Jace token [−3] must NOT be offered on P1's turn after cleanup"
+        "CR 514.2: Jace token [−3] must NOT be offered at cleanup's first priority window"
     );
     assert!(
         r.act(activation(jace_token, m3)).is_err(),
-        "CR 514.2: direct activation of Jace token on P1's turn after cleanup must fail"
+        "CR 514.2: direct activation of Jace token must fail at cleanup's first priority window"
     );
 
-    // Reach-guard post-cleanup: normal sorcery-speed activation on P0's own main phase still works.
-    set_window(&mut r, P0, Phase::PreCombatMain, P0);
+    // Finish the cleanup (resolve the life-gain trigger and run the repeated
+    // cleanup) so the test also proves the turn does change afterwards.
+    for _ in 0..16 {
+        if r.state().turn_number != turn {
+            break;
+        }
+        r.act(GameAction::PassPriority)
+            .expect("pass priority to finish cleanup");
+    }
+    assert_eq!(r.state().turn_number, turn + 1, "cleanup ends the turn");
+    assert_eq!(r.state().active_player, P1);
+}
+
+/// R7 (CR 702.61a + CR 304.5 + CR 606.3): the instant-timing permission must
+/// not let a submitted loyalty activation bypass split second. While Sudden
+/// Shock is on the stack the activation is refused; after Shock resolves in the
+/// same turn the same activation is accepted.
+#[test]
+fn jaces_machinations_loyalty_activation_is_refused_under_split_second() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    s.with_library_top(P0, &["Card A", "Card B"]);
+    let machinations = s
+        .add_spell_to_hand_from_oracle(P0, "Jace's Machinations", true, JACES_MACHINATIONS)
+        .id();
+    let mut shock = s.add_spell_to_hand(P1, "Sudden Shock", true);
+    shock
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Red],
+        })
+        .from_oracle_text_with_keywords(&["Split second"], SUDDEN_SHOCK);
+    let sudden_shock = shock.id();
+    s.with_mana_pool(
+        P1,
+        [ManaType::Red, ManaType::Red]
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, Vec::new()))
+            .to_vec(),
+    );
+    let mut r = s.build();
+
+    // P1's main phase, P0 holds priority: Jace's Machinations resolves and
+    // installs the instant-timing permission on P0's Jace token.
+    set_window(&mut r, P1, Phase::PreCombatMain, P0);
+    r.cast(machinations).resolve();
+    assert!(has_transient_activate_as_instant(r.state()));
+    // P1's turn, P0 holding priority (as R1's window does).
+    set_window(&mut r, P1, Phase::PreCombatMain, P0);
+    let jace_token = jace_tokens(r.state(), P0)[0];
+    let m3 = loyalty_ability_index(&r, jace_token, -3);
     assert!(
         offered(&r, jace_token, m3),
-        "post-cleanup sorcery-speed activation on P0's own main phase must still be legal"
+        "reach-guard: the permission is live before split second"
     );
+
+    // P0 passes to P1, who casts Sudden Shock ({1}{R}) targeting P0.
+    r.act(GameAction::PassPriority)
+        .expect("pass priority to P1");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 must hold priority to cast Sudden Shock; got {:?}",
+        r.state().waiting_for
+    );
+    {
+        // CR 117.3c: the caster holds priority with the spell on the stack.
+        // Hand it back to P0 so the refused activation is attributable to split
+        // second, not to priority ownership.
+        let mut commit = r.cast(sudden_shock).target_player(P0).commit();
+        commit
+            .act(GameAction::PassPriority)
+            .expect("pass priority back to P0 under split second");
+    }
+    assert_eq!(r.state().stack.len(), 1, "Sudden Shock is on the stack");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority under split second; got {:?}",
+        r.state().waiting_for
+    );
+
+    // CR 702.61a: the submitted activation is rejected while Sudden Shock is on
+    // the stack — the loyalty fast path must consult the shared guard.
+    assert!(
+        !offered(&r, jace_token, m3),
+        "CR 702.61a: split second must suppress the offered loyalty activation"
+    );
+    let loyalty_before = loyalty(&r, jace_token);
+    assert!(
+        r.act(activation(jace_token, m3)).is_err(),
+        "CR 702.61a: a submitted loyalty activation must be rejected under split second"
+    );
+    assert_eq!(loyalty(&r, jace_token), loyalty_before, "loyalty unchanged");
+    assert_eq!(
+        r.state().stack.len(),
+        1,
+        "the rejected activation left the stack unchanged"
+    );
+
+    // Resolve Sudden Shock (2 damage to P0) and hand priority back to P0; the
+    // turn does not change.
+    let turn = r.state().turn_number;
+    let active = r.state().active_player;
+    for _ in 0..6 {
+        if r.state().stack.is_empty()
+            && matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+        {
+            break;
+        }
+        r.act(GameAction::PassPriority)
+            .expect("pass priority to resolve Sudden Shock");
+    }
+    assert!(r.state().stack.is_empty(), "Sudden Shock resolved");
+    assert_eq!(r.state().players[0].life, 18, "Sudden Shock dealt 2 to P0");
+    assert_eq!(r.state().turn_number, turn, "still the same turn");
+    assert_eq!(r.state().active_player, active, "still P1's turn");
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority once Shock is gone; got {:?}",
+        r.state().waiting_for
+    );
+
+    // Same turn, split second gone: the permission accepts the activation.
+    assert!(
+        offered(&r, jace_token, m3),
+        "reach-guard: [−3] is offered again once split second is gone"
+    );
+    r.act(activation(jace_token, m3))
+        .expect("activation accepted after Sudden Shock resolves");
+    assert_eq!(r.state().stack.len(), 1, "loyalty ability uses the stack");
+    pass_until_stack_empty(&mut r);
+    assert_eq!(loyalty(&r, jace_token), Some(5), "loyalty cost −3 paid");
 }
