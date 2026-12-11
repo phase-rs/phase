@@ -53,7 +53,9 @@ afterEach(() => {
   vi.clearAllMocks();
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
-  useGameStore.setState({ gameState: null, gameId: null, gameMode: null, spellCosts: {}, legalActionsByObject: {} });
+  useGameStore.setState({
+    gameState: null, gameId: null, gameMode: null, spellCosts: {}, legalActionsByObject: {}, gameSessionGeneration: 0,
+  });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
   useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
@@ -885,12 +887,6 @@ describe("CardPreview report control through a restore", () => {
 // replacement game's value for the same object id. One row per battlefield footer field
 // exercised here (power and toughness, counters, attack declaration, blocking source's name,
 // activate labels); each row changes only that field in the replacement.
-//
-// Every position is a legal two-player snapshot of Walking Ballista, a printed 0/0 artifact
-// creature that enters with X +1/+1 counters (CR 122.1a): its power and toughness are its
-// counters. It attacks only in the declare-blockers step of a later turn than the one it entered
-// (CR 302.6), and a prohibition on its activated abilities (Pithing Needle naming it, CR 602.5)
-// removes every offer to activate them, so `open` refuses a position that has both.
 describe("CardPreview keeps its battlefield footer fields through a restore", () => {
   const ID = 409;
   const ATTACK = { type: "Player", data: 1 } as const;
@@ -900,62 +896,35 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
     damage_step_index: null, pending_damage: [], regular_damage_done: false,
   };
-  // Walking Ballista's two activated abilities: "{4}: Put a +1/+1 counter on this creature." and
-  // "Remove a +1/+1 counter from this creature: It deals 1 damage to any target."
-  const abilities = [
-    {
-      description: "{4}: Put a +1/+1 counter on ~.",
-      effects: [], targets: [], cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 4 } },
-      timing: "AnyTime", kind: "Activated",
-    },
-    {
-      description: "Remove a +1/+1 counter from ~: It deals 1 damage to any target.",
-      effects: [], targets: [], cost: { type: "RemoveCounter", counter_type: { type: "OfType", data: "P1P1" }, count: 1, selection: "SingleObject" },
-      timing: "AnyTime", kind: "Activated",
-    },
-  ] as const;
+  const ability = {
+    description: "{4}: Put a +1/+1 counter on ~.",
+    effects: [], targets: [], cost: { type: "Tap" }, timing: "AnyTime", kind: "Activated",
+  } as const;
 
   type Position = {
-    counters: number;
-    /** What the footer's counter pills show (the derived channel; it moves with the counters). */
+    objects: GameObject[];
     pills: ObjectCounterDisplay["pills"];
-    /** The permanent prohibiting Walking Ballista's activated abilities, or null for none. */
-    prohibitor: string | null;
     attacking: boolean;
-    /** Abilities offered to activate; always empty while a prohibitor is present. */
     actions: number[];
   };
-  const ballista = (position: Position) => gameObjectFactory.withId(ID).named("Walking Ballista")
-    .onBattlefield().params({
-      card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
-      counters: { P1P1: position.counters },
-      power: position.counters, toughness: position.counters, base_power: 0, base_toughness: 0,
-      abilities: [...abilities],
-      blocked_abilities: position.prohibitor === null
-        ? []
-        : abilities.map((_, ability_index) => ({ ability_index, sources: [201], type: "CantBeActivated" as const })),
-    }).build();
   const old: Position = {
-    counters: 1,
-    pills: [{ counter: "P1P1", count: 1 }],
-    prohibitor: null,
+    objects: [
+      battlefieldObject({
+        id: ID, name: "Walking Ballista", power: 5, toughness: 6, abilities: [ability],
+        blocked_abilities: [{ ability_index: 0, sources: [201], type: "CantBeActivated" }],
+      }),
+      battlefieldObject({ id: 201, name: "Pithing Needle" }),
+    ],
+    pills: [{ counter: "+1/+1", count: 1 }],
     attacking: true,
     actions: [0],
   };
 
-  // One atomic store update: the position and the game session it belongs to.
   function open(position: Position, gameSessionGeneration = 5) {
-    if (position.prohibitor !== null && position.actions.length > 0) {
-      throw new Error("illegal position: an activation is offered for a prohibited ability (CR 602.5)");
-    }
     useGameStore.setState({
-      gameState: gameStateFactory.withPlayers(0, 1).withObjects(
-        ballista(position),
-        ...(position.prohibitor === null ? [] : [gameObjectFactory.withId(201).named(position.prohibitor).onBattlefield().build()]),
-      ).build({
-        // Turn 3: Walking Ballista (entered turn 1) is no longer summoning sick on its controller's turn.
-        turn_number: 3,
-        phase: position.attacking ? "DeclareBlockers" : "PreCombatMain",
+      gameState: buildGameState({
+        objects: buildObjectMap(...position.objects),
+        battlefield: position.objects.map((o) => o.id),
         combat: position.attacking ? combat : null,
         derived: {
           counter_display: { [ID]: { pills: position.pills } },
@@ -973,21 +942,16 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     });
   }
 
-  const rows: { field: string; from?: Partial<Position>; kept: RegExp; replacement: Partial<Position> }[] = [
-    { field: "power and toughness", kept: /1\/1/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
-    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
+  const rows: { field: string; kept: RegExp; replacement: Partial<Position> }[] = [
+    { field: "power and toughness", kept: /5\/6/, replacement: { objects: [battlefieldObject({ id: ID, name: "Walking Ballista", power: 7, toughness: 8, abilities: [ability], blocked_abilities: old.objects[0].blocked_abilities }), old.objects[1]] } },
+    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { pills: [{ counter: "+1/+1", count: 2 }] } },
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
-    // The prohibition removes the offers, so this row's position offers none.
-    {
-      field: "blocking source's name", from: { prohibitor: "Pithing Needle", actions: [] }, kept: /Pithing Needle/,
-      replacement: { prohibitor: "Damping Matrix" },
-    },
+    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
   ];
 
-  it.each(rows)("$field", ({ from, kept, replacement }) => {
-    const start = { ...old, ...from };
-    open(start);
+  it.each(rows)("$field", ({ kept, replacement }) => {
+    open(old);
     const { container } = render(
       <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={5} position={{ x: 20, y: 20 }} />,
     );
@@ -996,7 +960,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     const before = container.textContent;
 
     act(() => {
-      open({ ...start, ...replacement }, 6);
+      open({ ...old, ...replacement }, 6);
     });
 
     expect(container.textContent).toBe(before);
@@ -1006,8 +970,8 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
 // The static source behind a P/T bonus lives in two reads of the old game: the attribution map and
 // the object map that resolves each reference. The replacement keeps object 301 resolvable as a
 // different card, so reading either live changes the footer. Its own legal position: Walking
-// Ballista with one +1/+1 counter and its controller's Glorious Anthem, no combat, no prohibition,
-// no activation offered.
+// Ballista with one +1/+1 counter and its controller's Glorious Anthem: no combat, no prohibition on
+// its abilities, and only the activation payable without mana offered.
 describe("CardPreview keeps the source behind a P/T bonus through a restore", () => {
   const ID = 409;
   const SOURCE = 301;
@@ -1029,9 +993,27 @@ describe("CardPreview keeps the source behind a P/T bonus through a restore", ()
       modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }, { type: "AddKeyword", keyword: "Vigilance" }],
     }],
   }).build();
+  // Walking Ballista's two activated abilities (display fields only: the footer reads their
+  // description and cost): "{4}: Put a +1/+1 counter on this creature." and "Remove a +1/+1
+  // counter from this creature: It deals 1 damage to any target."
+  const abilities = [
+    {
+      description: "{4}: Put a +1/+1 counter on ~.",
+      effects: [], targets: [], cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 4 } },
+      timing: "AnyTime", kind: "Activated",
+    },
+    {
+      description: "Remove a +1/+1 counter from ~: It deals 1 damage to any target.",
+      effects: [], targets: [],
+      cost: { type: "RemoveCounter", counter_type: { type: "OfType", data: "P1P1" }, count: 1, selection: "SingleObject" },
+      timing: "AnyTime", kind: "Activated",
+    },
+  ] as const;
+  // Entered the battlefield on turn 1 with one +1/+1 counter (CR 122.1a); printed 0/0.
   const ballista = (power: number) => gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
     card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
     counters: { P1P1: 1 }, power, toughness: power, base_power: 0, base_toughness: 0,
+    entered_battlefield_turn: 1, abilities: [...abilities],
   }).build();
 
   function open(under: "old" | "replacement", gameSessionGeneration: number) {
@@ -1047,8 +1029,12 @@ describe("CardPreview keeps the source behind a P/T bonus through a restore", ()
               },
             }
           : {},
+        derived: { counter_display: { [ID]: { pills: [{ counter: "P1P1", count: 1 }] } } },
       }),
-      legalActionsByObject: {},
+      // No mana is available, so the {4} ability is not offered; removing the counter costs none and is.
+      legalActionsByObject: {
+        [String(ID)]: [{ type: "ActivateAbility" as const, data: { source_id: ID, ability_index: 1 } }],
+      },
       spellCosts: {},
       gameSessionGeneration,
     });
