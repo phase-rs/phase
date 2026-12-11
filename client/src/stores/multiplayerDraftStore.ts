@@ -1097,7 +1097,7 @@ const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
  */
 const leftHostAdapters = new WeakMap<DraftPodHostAdapter, string | null>();
 const disposedGuestAdapters = new WeakSet<DraftPodGuestAdapter>();
-type GuestLeave = { departed: boolean; wait?: Promise<void> };
+type GuestLeave = { generation: number; departed: boolean; wait?: Promise<void> };
 const pendingGuestLeaves = new WeakMap<InstalledGuestOwner, GuestLeave>();
 /** A native adapter is disposed once: a leave disposes it in its wait and a successor's retire again. */
 const disposedNativeAdapters = new WeakSet<ServerDraftAdapter>();
@@ -4958,9 +4958,12 @@ export const useMultiplayerDraftStore = create<
     // (`tearDownHostAdapter`).
     const owner = installedDraftOwner;
     const guestOwner = !preserveRecovery && owner?.role === "guest" ? owner : null;
-    const pending = guestOwner ? pendingGuestLeaves.get(guestOwner) ?? { departed: false } : undefined;
-    if (guestOwner && pending) pendingGuestLeaves.set(guestOwner, pending);
     const generation = draftOwnerGeneration;
+    const pending = guestOwner ? pendingGuestLeaves.get(guestOwner) ?? { generation, departed: false } : undefined;
+    if (guestOwner && pending) {
+      pending.generation = generation;
+      pendingGuestLeaves.set(guestOwner, pending);
+    }
     const isCurrent = () => generation === draftOwnerGeneration
       && (epoch === draftAdapterEpoch || pending?.departed === true);
     try {
@@ -5069,7 +5072,10 @@ export const useMultiplayerDraftStore = create<
       if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
       replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
     } finally {
-      if (guestOwner && pendingGuestLeaves.get(guestOwner) === pending) pendingGuestLeaves.delete(guestOwner);
+      // A repeat exit shares the acknowledgment and owns removal once it settles.
+      if (guestOwner && pending?.generation === generation && pendingGuestLeaves.get(guestOwner) === pending) {
+        pendingGuestLeaves.delete(guestOwner);
+      }
     }
   },
 

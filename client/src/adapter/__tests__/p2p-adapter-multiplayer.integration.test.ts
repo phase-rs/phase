@@ -1709,6 +1709,7 @@ it.each([
   "clears the departed room after acknowledged standings exit",
   "clears the departed room when host departure acknowledges standings exit",
   "clears the departed room on departure during the standings guest read",
+  "clears the departed room on departure during overlapping standings exits",
   "clears the departed room on departure during the standings room read",
   "keeps the recovered pod while its lazy route loads past responder expiry",
   "refuses the recovered seat after its original coordinator grace expires",
@@ -1784,7 +1785,8 @@ it.each([
     const holdsProof = hostLeftBeforeEntry || scenario === "expires after an on-time proof without a pod visit";
     const departureAcknowledgesLeave = scenario === "clears the departed room when host departure acknowledges standings exit";
     const leavesDuringGuestRead = scenario === "clears the departed room on departure during the standings guest read";
-    const leavesDuringRoomRead = scenario === "clears the departed room on departure during the standings room read";
+    const repeatsStandingsExit = scenario === "clears the departed room on departure during overlapping standings exits";
+    const leavesDuringRoomRead = repeatsStandingsExit || scenario === "clears the departed room on departure during the standings room read";
     const leavesStandings = leavesDuringGuestRead || leavesDuringRoomRead || departureAcknowledgesLeave || scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
     const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
@@ -2409,6 +2411,15 @@ it.each([
         const leaveReadGate = new Promise<void>((resolve) => { releaseLeaveRead = resolve; });
         const loadGuest = draftPersistence.loadDraftGuestSession;
         const loadRoom = draftPersistence.loadDraftRoomLaunch;
+        let releaseFirstRead: (() => void) | undefined;
+        let firstRead: Promise<Awaited<ReturnType<typeof loadRoom>>> | undefined;
+        if (repeatsStandingsExit) {
+          const firstGate = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+          vi.spyOn(draftPersistence, "loadDraftRoomLaunch").mockImplementationOnce((...args) => {
+            firstRead = firstGate.then(() => loadRoom(...args));
+            return firstRead;
+          });
+        }
         const leaveRead = leavesDuringGuestRead
           ? vi.spyOn(draftPersistence, "loadDraftGuestSession").mockImplementationOnce(async (...args) => {
             await leaveReadGate;
@@ -2424,10 +2435,21 @@ it.each([
         if (leaveRead) {
           try {
             await vi.waitFor(() => expect(leaveRead).toHaveBeenCalledOnce());
+            if (repeatsStandingsExit) {
+              expect(firstRead).toBeDefined();
+              await act(async () => { page?.getByRole("button", { name: "Return to Menu" }).click(); });
+              await vi.waitFor(() => expect(leaveRead).toHaveBeenCalledTimes(2));
+              await act(async () => {
+                releaseFirstRead?.();
+                await firstRead;
+              });
+              expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
+            }
             expect(await leaveFrame()).toHaveLength(1);
             await sendHostLeft(destinationLink);
             await vi.waitFor(() => expect(draftPersistence.loadActiveDraftGuest()).toBeNull());
           } catch (error) {
+            releaseFirstRead?.();
             releaseLeaveRead?.();
             throw error;
           }
