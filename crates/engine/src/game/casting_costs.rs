@@ -9,11 +9,11 @@ use crate::types::ability::{
     AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin, AggregateFunction,
     BeholdCostAction, CastTimingPermission, Comparator, CostMoveOutcome, CostObjectCount,
     CostPaidObjectRecord, CostPaidObjectSnapshot, CounterCostSelection, Duration, Effect,
-    KickerVariant, NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr,
-    QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
-    SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
-    StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TypeFilter,
-    TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    KickerVariant, ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost,
+    QuantityExpr, QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility,
+    SacrificeCost, SacrificeRequirement, SpellCastingOptionKind, SpellContext,
+    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TargetFilter,
+    TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -32,7 +32,10 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
-use crate::types::mana::{ManaCost, ManaCostShard, ManaSupertype, ManaType, PaymentContext};
+use crate::types::mana::{
+    CostPermissionContext, ManaCost, ManaCostShard, ManaPool, ManaSpendPolicy, ManaSupertype,
+    ManaType, ManaUnit, PaymentContext,
+};
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::OptionalEffectFrame;
@@ -20837,7 +20840,7 @@ fn auto_tap_mana_sources_inner(
     let residual_plans: std::cell::RefCell<Vec<(ManaCost, (AutoTapPlan, AutoTapRowPolicy))>> =
         std::cell::RefCell::new(Vec::new());
     let fundable = |candidate: &ManaCost| {
-        let ManaCost::Cost { shards, generic } = candidate else {
+        let Some(requirements) = AutoTapRequirements::new(candidate, mana_spend_permission) else {
             return matches!(candidate, ManaCost::NoCost);
         };
         #[cfg(test)]
@@ -20855,12 +20858,10 @@ fn auto_tap_mana_sources_inner(
         {
             return plan.covers_cost;
         }
-        let (needs, deferred) = auto_tap_needs(shards, mana_spend_permission);
         let plan = choose_auto_tap_plan(
             state,
             available,
-            &needs,
-            *generic as usize + deferred,
+            &requirements,
             effective_ctx,
             row_policy,
             floating_mana,
@@ -20919,17 +20920,12 @@ fn auto_tap_mana_sources_inner(
     } else {
         pool_residual
     };
-    let (shards, generic) = match &residual {
-        ManaCost::NoCost
-        | ManaCost::SelfManaCost
-        | ManaCost::SelfManaValue
-        | ManaCost::SelfManaCostReduced { .. } => return,
-        ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => return,
-        ManaCost::Cost { shards, generic } => (shards.as_slice(), *generic),
+    let Some(requirements) = AutoTapRequirements::new(&residual, mana_spend_permission) else {
+        return;
     };
-    // Build the typed shard-requirements list first — used by both the
-    // combination pre-pass and the main MCV/LCV loop.
-    let (needs, deferred_generic) = auto_tap_needs(shards, mana_spend_permission);
+    if requirements.needs.is_empty() && requirements.generic_units == 0 {
+        return;
+    }
     // The row policy is decided once for the whole payment and inherited by every
     // nested mana sub-cost payment, so sibling sub-costs are funded under the plan
     // that was verified for them together.
@@ -20963,8 +20959,7 @@ fn auto_tap_mana_sources_inner(
             let plan = choose_auto_tap_plan(
                 state,
                 available,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 effective_ctx,
                 row_policy,
                 floating_mana,
@@ -21609,6 +21604,30 @@ fn auto_tap_needs(
     (needs, deferred_generic)
 }
 
+/// The mana still owed after the floating pool's contribution, with the
+/// greedy planner's requirements derived from that same cost.
+struct AutoTapRequirements<'a> {
+    cost: &'a ManaCost,
+    mana_spend_permission: Option<ManaSpendPolicy>,
+    needs: Vec<AutoTapNeed>,
+    generic_units: usize,
+}
+
+impl<'a> AutoTapRequirements<'a> {
+    fn new(cost: &'a ManaCost, mana_spend_permission: Option<ManaSpendPolicy>) -> Option<Self> {
+        let ManaCost::Cost { shards, generic } = cost else {
+            return None;
+        };
+        let (needs, deferred_generic) = auto_tap_needs(shards, mana_spend_permission);
+        Some(Self {
+            cost,
+            mana_spend_permission,
+            needs,
+            generic_units: *generic as usize + deferred_generic,
+        })
+    }
+}
+
 /// The rows one auto-tap plan activates (Phases 0-2 of
 /// [`auto_tap_mana_sources_inner`]). Pure: nothing is tapped here.
 struct AutoTapPlan {
@@ -21682,23 +21701,45 @@ fn single_color_choice_source(state: &GameState, option: &ManaSourceOption) -> b
 /// with a fixed one-unit yield can use its already resolved scalar row. A
 /// conditional/subchain or live amount still needs the live-output authority.
 fn proven_scalar_single_color_choice(state: &GameState, option: &ManaSourceOption) -> bool {
-    option
-        .ability_index
-        .and_then(|index| state.objects.get(&option.object_id)?.abilities.get(index))
-        .is_some_and(|ability| {
-            matches!(&*ability.effect,
-                Effect::Mana { produced, target: None, .. }
-                    if matches!(mana_sources::single_color_production_count(produced),
-                        Some(QuantityExpr::Fixed { value: 1 })))
-                && ability.condition.is_none()
-                && ability.sub_ability.is_none()
-                && ability.else_ability.is_none()
-                && ability.repeat_for.is_none()
-                && ability.repeat_until.is_none()
-                && ability.modal.is_none()
-                && ability.mode_abilities.is_empty()
-                && !ability.optional
+    source_mana_ability(state, option)
+        .and_then(standalone_mana_production)
+        .is_some_and(|produced| {
+            matches!(
+                mana_sources::single_color_production_count(produced),
+                Some(QuantityExpr::Fixed { value: 1 })
+            )
         })
+}
+
+fn source_mana_ability<'a>(
+    state: &'a GameState,
+    option: &ManaSourceOption,
+) -> Option<&'a AbilityDefinition> {
+    state
+        .objects
+        .get(&option.object_id)?
+        .abilities
+        .get(option.ability_index?)
+}
+
+fn standalone_mana_production(ability: &AbilityDefinition) -> Option<&ManaProduction> {
+    let Effect::Mana {
+        produced,
+        target: None,
+        ..
+    } = &*ability.effect
+    else {
+        return None;
+    };
+    (ability.condition.is_none()
+        && ability.sub_ability.is_none()
+        && ability.else_ability.is_none()
+        && ability.repeat_for.is_none()
+        && ability.repeat_until.is_none()
+        && ability.modal.is_none()
+        && ability.mode_abilities.is_empty()
+        && !ability.optional)
+        .then_some(produced)
 }
 
 /// CR 118.1 + CR 118.10: output used to pay this activation cannot also
@@ -21720,6 +21761,82 @@ fn mana_source_has_mana_sub_cost(state: &GameState, option: &ManaSourceOption) -
     })
 }
 
+/// CR 601.2g + CR 601.2h: validate the chosen activations together so the
+/// selector can reassign a unit across sources and hybrid shards. This pool
+/// supplies only the residual mana cost, with no additional life payments.
+fn fixed_auto_tap_plan_covers_cost(
+    state: &GameState,
+    plan: &AutoTapPlan,
+    requirements: &AutoTapRequirements<'_>,
+    payment_context: Option<&PaymentContext<'_>>,
+) -> Option<bool> {
+    // Fixed source rows describe complete, concrete output when no inline
+    // mana trigger or replacement can alter their production.
+    if plan.to_tap.is_empty()
+        || plan
+            .to_tap
+            .iter()
+            .any(|option| !fixed_free_auto_tap_source(state, option))
+        || super::replacement::produced_mana_may_be_replaced(state)
+        || !mana_sources::taps_for_mana_trigger_sources(state).is_empty()
+    {
+        return None;
+    }
+    let pool: ManaPool = plan
+        .to_tap
+        .iter()
+        .flat_map(|option| {
+            let types = option
+                .atomic_combination
+                .as_deref()
+                .unwrap_or(std::slice::from_ref(&option.mana_type));
+            let snow = mana_sources::source_is_snow(state, option.object_id);
+            types.iter().map(move |&mana_type| {
+                let mut unit = ManaUnit::new(
+                    mana_type,
+                    option.object_id,
+                    snow,
+                    option.restrictions.clone(),
+                );
+                unit.source_could_produce_two_or_more_colors =
+                    option.source_could_produce_two_or_more_colors;
+                unit
+            })
+        })
+        .collect();
+    Some(mana_payment::can_pay_for_spell(
+        &pool,
+        requirements.cost,
+        payment_context,
+        CostPermissionContext {
+            mana_spend_permission: requirements.mana_spend_permission,
+            ..Default::default()
+        },
+    ))
+}
+
+fn fixed_free_auto_tap_source(state: &GameState, option: &ManaSourceOption) -> bool {
+    if mana_sources::mana_source_option_has_drawback(state, option) {
+        return false;
+    }
+    option.ability_index.is_none()
+        || matches!(
+            source_mana_ability(state, option).and_then(standalone_mana_production),
+            Some(
+                ManaProduction::Fixed { .. }
+                    | ManaProduction::Mixed { .. }
+                    | ManaProduction::Colorless {
+                        count: QuantityExpr::Fixed { .. }
+                    }
+                    | ManaProduction::AnyOneColor {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::ChoiceAmongCombinations { .. }
+            )
+        )
+}
+
 /// CR 601.2g + CR 106.4: retain ordinary source order when it pays the whole
 /// cost without a counted bundle. A partial ordinary plan must not consume
 /// sources before a required bundle (or its activation cost) is selected.
@@ -21728,8 +21845,7 @@ fn mana_source_has_mana_sub_cost(state: &GameState, option: &ManaSourceOption) -
 fn plan_auto_tap_rows(
     state: &GameState,
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     funding: AutoTapFunding,
     output_projection: Option<&AutoTapOutput>,
@@ -21741,8 +21857,7 @@ fn plan_auto_tap_rows(
         let ordinary = plan_auto_tap_rows_in_order(
             state,
             available,
-            needs,
-            generic_units,
+            requirements,
             payment_context,
             AutoTapSourceOrder::LeastFlexible,
             funding,
@@ -21764,8 +21879,7 @@ fn plan_auto_tap_rows(
     plan_auto_tap_rows_in_order(
         state,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapSourceOrder::FullOutput,
         funding,
@@ -21780,8 +21894,7 @@ fn plan_auto_tap_rows(
 fn plan_auto_tap_rows_in_order(
     state: &GameState,
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     source_order: AutoTapSourceOrder,
     funding: AutoTapFunding,
@@ -21791,8 +21904,8 @@ fn plan_auto_tap_rows_in_order(
         plan_auto_tap_rows_with_bundle_order(
             state,
             available,
-            needs,
-            generic_units,
+            &requirements.needs,
+            requirements.generic_units,
             payment_context,
             source_order,
             funding,
@@ -21800,12 +21913,23 @@ fn plan_auto_tap_rows_in_order(
             bundle_need_order,
         )
     };
-    let (preferred, reordered_bundle_needs) = plan(BundleNeedOrder::Scarcity);
+    let (mut preferred, reordered_bundle_needs) = plan(BundleNeedOrder::Scarcity);
+    if reordered_bundle_needs
+        || !preferred.covers_cost
+        || matches!(source_order, AutoTapSourceOrder::LeastFlexible)
+    {
+        preferred.covers_cost =
+            fixed_auto_tap_plan_covers_cost(state, &preferred, requirements, payment_context)
+                .unwrap_or(preferred.covers_cost);
+    }
     // CR 601.2g + CR 601.2h: Try another assignment before activating any
     // mana sources. A bundle can cover the same number of shards in either
     // order while leaving different shards for the rest of the board.
     if !preferred.covers_cost && reordered_bundle_needs {
-        let (retry, _) = plan(BundleNeedOrder::Original);
+        let (mut retry, _) = plan(BundleNeedOrder::Original);
+        retry.covers_cost =
+            fixed_auto_tap_plan_covers_cost(state, &retry, requirements, payment_context)
+                .unwrap_or(retry.covers_cost);
         if retry.covers_cost {
             return retry;
         }
@@ -21834,7 +21958,7 @@ fn plan_auto_tap_rows_with_bundle_order(
     // Phase 0: preserve the fixed-output/filter-land pre-pass. Any-one-color
     // rows use Phase 1's scarcity/source ranking: Lotus must supply green
     // when an Island can supply the other blue pip.
-    let (mut combination_surplus, reordered_bundle_needs) = assign_combination_sources(
+    let (mut combination_surplus, mut reordered_bundle_needs) = assign_combination_sources(
         state,
         available,
         needs,
@@ -21947,15 +22071,18 @@ fn plan_auto_tap_rows_with_bundle_order(
             let mut remaining: Vec<_> = (0..needs.len())
                 .filter(|&i| i != idx && !assigned[i])
                 .collect();
-            remaining.sort_by_key(|&i| {
-                auto_tap_need_priority(
-                    available,
-                    &used_sources,
-                    &needs[i],
-                    output_projection,
-                    payment_context,
-                )
-            });
+            if matches!(bundle_need_order, BundleNeedOrder::Scarcity) {
+                remaining.sort_by_cached_key(|&i| {
+                    auto_tap_need_priority(
+                        available,
+                        &used_sources,
+                        &needs[i],
+                        output_projection,
+                        payment_context,
+                    )
+                });
+                reordered_bundle_needs |= !remaining.is_sorted();
+            }
             let covered =
                 match_auto_tap_output(&units, needs, std::iter::once(idx).chain(remaining));
             combination_surplus += units.len() - covered.len();
@@ -22169,8 +22296,7 @@ pub(crate) enum AutoTapRowPolicy {
 fn choose_auto_tap_plan(
     state: &GameState,
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     policy: AutoTapRowPolicy,
     floating_mana: bool,
@@ -22181,8 +22307,7 @@ fn choose_auto_tap_plan(
             plan_all_auto_tap_rows(
                 state,
                 available,
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 floating_mana,
                 output_projection,
@@ -22201,8 +22326,7 @@ fn choose_auto_tap_plan(
             let mut plan = plan_auto_tap_rows(
                 state,
                 &rows,
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -22234,8 +22358,7 @@ fn choose_auto_tap_plan(
             let mut plan = plan_auto_tap_rows(
                 state,
                 rows.as_deref().unwrap_or(available),
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -22259,8 +22382,7 @@ fn choose_auto_tap_plan(
 fn plan_all_auto_tap_rows(
     state: &GameState,
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     floating_mana: bool,
     output_projection: Option<&AutoTapOutput>,
@@ -22268,8 +22390,7 @@ fn plan_all_auto_tap_rows(
     let plan = plan_auto_tap_rows(
         state,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::Conservative,
         output_projection,
@@ -22288,8 +22409,7 @@ fn plan_all_auto_tap_rows(
     let mut expanded = plan_auto_tap_rows(
         state,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::IndependentSubCosts,
         output_projection,
@@ -22318,8 +22438,7 @@ fn plan_all_auto_tap_rows(
     plan_auto_tap_rows(
         state,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::Conservative,
         Some(&scalar_output),
@@ -22452,13 +22571,9 @@ fn planned_mana_sub_costs_fundable(
         else {
             continue;
         };
-        let (shards, generic) = match sub_cost {
-            ManaCost::NoCost => continue,
-            ManaCost::Cost { shards, generic } => (shards.as_slice(), *generic),
-            ManaCost::SelfManaCost
-            | ManaCost::SelfManaValue
-            | ManaCost::SelfManaCostReduced { .. } => return false,
-        };
+        if matches!(sub_cost, ManaCost::NoCost) {
+            continue;
+        }
         let remaining: Vec<ManaSourceOption> = rows
             .iter()
             .filter(|row| !consumed.contains(&row.object_id))
@@ -22476,8 +22591,10 @@ fn planned_mana_sub_costs_fundable(
             Some(option.object_id),
             Some(&activation_ctx),
         );
-        let (needs, deferred_generic) = auto_tap_needs(shards, permission);
-        let required_supertype = needs.iter().find_map(|need| need.4);
+        let Some(requirements) = AutoTapRequirements::new(sub_cost, permission) else {
+            return false;
+        };
+        let required_supertype = requirements.needs.iter().find_map(|need| need.4);
         let needs_projection = required_supertype.is_some()
             && remaining
                 .iter()
@@ -22490,8 +22607,7 @@ fn planned_mana_sub_costs_fundable(
             AutoTapRowPolicy::AllRows => plan_all_auto_tap_rows(
                 state,
                 &remaining,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 Some(&activation_ctx),
                 false,
                 output_projection,
@@ -22499,8 +22615,7 @@ fn planned_mana_sub_costs_fundable(
             AutoTapRowPolicy::WithoutAvoidableDrawbacks => plan_auto_tap_rows(
                 state,
                 &remaining,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 Some(&activation_ctx),
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -25762,8 +25877,7 @@ mod tests {
         let plan = plan_auto_tap_rows(
             runner.state(),
             &available,
-            &needs,
-            *generic as usize,
+            &AutoTapRequirements::new(cost, None).unwrap(),
             Some(&context),
             AutoTapFunding::Conservative,
             Some(&output),
@@ -25959,8 +26073,7 @@ mod tests {
             let plan = plan_auto_tap_rows(
                 runner.state(),
                 &available,
-                &needs,
-                *generic as usize,
+                &AutoTapRequirements::new(cost, None).unwrap(),
                 Some(&context),
                 AutoTapFunding::Conservative,
                 Some(&output),

@@ -2154,6 +2154,129 @@ fn printed_ulalek_auto_pays_with_karoo_and_dual_lands() {
 }
 
 #[test]
+fn printed_ulalek_auto_pays_with_commons_basilica_and_triome() {
+    let mut s = board();
+    s.with_library_top(P0, &["Island"; 10]);
+    s.with_library_top(P1, &["Island"; 10]);
+    let island = s.add_basic_land(P0, ManaColor::Blue);
+    let commons = s
+        .add_land_to_hand(P0, "Guildless Commons")
+        .from_oracle_text("This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {C}{C}.")
+        .id();
+    let basilica = s
+        .add_land_to_hand(P0, "Orzhov Basilica")
+        .from_oracle_text("This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {W}{B}.")
+        .id();
+    let triome = s
+        .add_land_to_hand(P0, "Ketria Triome")
+        .with_subtypes(vec!["Forest", "Island", "Mountain"])
+        .from_oracle_text("({T}: Add {G}, {U}, or {R}.)\nThis land enters tapped.\nCycling {3} ({3}, Discard this card: Draw a card.)")
+        .id();
+    let ulalek = s.add_creature_to_hand_from_oracle(P0, "Ulalek, Fused Atrocity", 2, 5,
+        "Devoid (This card has no color.)\nWhenever you cast an Eldrazi spell, you may pay {C}{C}. If you do, copy all spells you control, then copy all other activated and triggered abilities you control. You may choose new targets for the copies. (Mana abilities can't be copied.)")
+        .as_legendary().with_subtypes(vec!["Eldrazi"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{C/W}{C/U}{C/B}{C/R}{C/G}")).id();
+    let mut r = s.build();
+    for land in [commons, island, basilica, island, triome] {
+        r.act(GameAction::PlayLand {
+            object_id: land,
+            card_id: r.state().objects[&land].card_id,
+        })
+        .unwrap();
+        assert_eq!(r.state().objects[&land].zone, Zone::Battlefield);
+        if [commons, basilica].contains(&land) {
+            assert!(r.state().objects[&land].tapped);
+            assert_eq!(r.state().stack.len(), 1);
+            r.advance_until_stack_empty();
+            let WaitingFor::EffectZoneChoice {
+                player: P0,
+                zone: Zone::Battlefield,
+                cards,
+                count: 1,
+                min_count: 1,
+                ..
+            } = &r.state().waiting_for
+            else {
+                panic!("expected a land to return, got {:?}", r.state().waiting_for);
+            };
+            assert!(cards.contains(&island));
+            r.act(GameAction::SelectCards {
+                cards: vec![island],
+            })
+            .unwrap();
+            assert_eq!(r.state().objects[&island].zone, Zone::Hand);
+        }
+        let next_turn = r.state().turn_number + 1;
+        let next_own_main = |r: &GameRunner| {
+            r.state().turn_number >= next_turn
+                && r.state().active_player == P0
+                && r.state().phase == Phase::PreCombatMain
+                && matches!(r.state().waiting_for, WaitingFor::Priority { player: P0 })
+        };
+        for _ in 0..100 {
+            if next_own_main(&r) {
+                break;
+            }
+            let action = match &r.state().waiting_for {
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: Vec::new(),
+                    bands: Vec::new(),
+                },
+                WaitingFor::DiscardToHandSize { count, cards, .. } => {
+                    let filler: Vec<_> = cards
+                        .iter()
+                        .copied()
+                        .filter(|id| ![commons, basilica, island, triome, ulalek].contains(id))
+                        .take(*count)
+                        .collect();
+                    assert_eq!(filler.len(), *count);
+                    GameAction::SelectCards { cards: filler }
+                }
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                other => {
+                    panic!("unexpected prompt while advancing to the next land play: {other:?}")
+                }
+            };
+            r.act(action).unwrap();
+        }
+        assert!(next_own_main(&r));
+    }
+    let lands = [commons, basilica, island, triome];
+    assert!(lands.iter().all(|id| {
+        let land = &r.state().objects[id];
+        land.zone == Zone::Battlefield && !land.tapped
+    }));
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+
+    // CR 107.4e + CR 601.2g + CR 601.2h: match Commons' two colorless
+    // mana to the blue and green hybrids, with Basilica supplying W/B.
+    let (_, _, grouped) = legal_actions_full(r.state());
+    let cast = grouped
+        .get(&ulalek)
+        .into_iter()
+        .flatten()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell {
+            object_id,
+            payment_mode: CastPaymentMode::Auto,
+            ..
+        } if *object_id == ulalek)
+        })
+        .expect("Auto should offer Ulalek using Commons, Basilica, and Triome");
+    r.act(cast.clone()).unwrap();
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Stack);
+    r.advance_until_stack_empty();
+
+    assert_eq!(r.state().objects[&ulalek].zone, Zone::Battlefield);
+    assert!([commons, basilica, triome]
+        .iter()
+        .all(|id| r.state().objects[id].tapped));
+    assert!(!r.state().objects[&island].tapped);
+    assert_eq!(r.state().objects[&ulalek].mana_spent_to_cast_amount, 5);
+    assert_complete(&r, 0);
+}
+
+#[test]
 fn colorless_hybrid_preview_preserves_life_choices_raw_indices_and_snow() {
     // Supplemental cost, not a claimed printing: Astrolabe supplies S, Ulalek
     // the five hybrids, K'rrik B/P, and Birthing Pod G/P.
