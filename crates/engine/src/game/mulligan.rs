@@ -1312,6 +1312,65 @@ mod tests {
         }
     }
 
+    /// House rule (`ShuffleMode::Balanced`): marks every third library card a land.
+    fn balanced_state_with_lands() -> GameState {
+        let mut state = setup_with_libraries(20);
+        state.match_config.shuffle_mode = crate::types::match_config::ShuffleMode::Balanced;
+        let ids: Vec<ObjectId> = state
+            .players
+            .iter()
+            .flat_map(|p| p.library.iter().copied())
+            .collect();
+        for (i, id) in ids.into_iter().enumerate() {
+            if i % 3 == 0 {
+                state
+                    .objects
+                    .get_mut(&id)
+                    .expect("library object")
+                    .card_types
+                    .core_types = vec![CoreType::Land];
+            }
+        }
+        state
+    }
+
+    fn lands_in_hand(state: &GameState, player: usize) -> usize {
+        state.players[player]
+            .hand
+            .iter()
+            .filter(|id| {
+                state.objects[*id]
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Land)
+            })
+            .count()
+    }
+
+    #[test]
+    fn balanced_shuffle_deals_five_spells_and_two_lands_including_after_a_mulligan() {
+        let mut state = balanced_state_with_lands();
+        let mut events = Vec::new();
+        let wf = start_mulligan(&mut state, &mut events);
+        state.waiting_for = wf;
+        assert_eq!(lands_in_hand(&state, 0), 2);
+        assert_eq!(lands_in_hand(&state, 1), 2);
+
+        // A mulligan reshuffles and redraws: the new seven are balanced too.
+        let wf = decide(&mut state, PlayerId(0), false, &mut events);
+        assert_eq!(state.players[0].hand.len(), 7, "{wf:?}");
+        assert_eq!(lands_in_hand(&state, 0), 2);
+    }
+
+    #[test]
+    fn random_shuffle_mode_is_the_default() {
+        let state = setup_with_libraries(20);
+        assert_eq!(
+            state.match_config.shuffle_mode,
+            crate::types::match_config::ShuffleMode::Random
+        );
+    }
+
     #[test]
     fn start_mulligan_draws_seven_for_each_player() {
         let mut state = setup_with_libraries(20);
