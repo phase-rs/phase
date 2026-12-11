@@ -1393,7 +1393,7 @@ fn assert_kept_granted_x_and_reuse(runner: &mut GameRunner, holder: ObjectId, co
     assert!(copy_ability_index(runner, holder).is_some());
 }
 
-/// Experiment Kraj has the {X} ability of the countered Likeness Looter
+/// Experiment Kraj has the {X} ability of the Likeness Looter with a +1/+1 counter
 /// (layer 6) and activates it (X = 2): Kraj becomes Grizzly Bears with flying
 /// and the {X} ability, then uses it again (X = 3) and keeps it (CR 707.9a,
 /// CR 602.2a, CR 613.1f, CR 201.5a).
@@ -1528,7 +1528,7 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_turns_into_a_f
 }
 
 /// Hostile (re-donation): Experiment Kraj A (P1's, with a +1/+1 counter) has
-/// the countered Likeness Looter's {X}; Experiment Kraj B (P0's) has every
+/// the {X} of the Likeness Looter with a +1/+1 counter; Experiment Kraj B (P0's) has every
 /// activated ability of Kraj A, so it holds that {X} re-donated through Kraj A
 /// (granter stamp Kraj A, lineage the Looter). The two Krajs have different
 /// controllers, so the legend rule does not apply. Kraj B activates the
