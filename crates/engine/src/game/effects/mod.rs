@@ -26446,6 +26446,22 @@ fn tail_reads_effect_count(tail: &ResolvedAbility) -> bool {
         .unwrap_or(false)
 }
 
+/// CR 608.2c + CR 608.2i: freezes the "that many" in `leg`'s first instruction to
+/// the amount the `EventContextAmount` cascade names for it now.
+fn freeze_first_instruction_event_context_amount(state: &GameState, leg: &mut ResolvedAbility) {
+    if !effect_consumes_event_context_amount(&leg.effect) {
+        return;
+    }
+    let Some(value) = crate::game::quantity::determined_event_context_amount(state, leg) else {
+        return;
+    };
+    leg.effect.for_each_quantity_expr_mut(&mut |expr| {
+        delayed_trigger::snapshot_quantity_leaves(expr, &|qty| {
+            matches!(qty, QuantityRef::EventContextAmount).then_some(value)
+        });
+    });
+}
+
 /// CR 607.2a: the linked-exile channel is live exactly when the detached tail
 /// holds a linked-exile consumer — the predicate that opened every linked
 /// sidecar, legacy saves included.
@@ -31802,6 +31818,9 @@ fn resolve_chain_body(
                     // false (it ran for a player who DID perform the action), so
                     // the per-opponent fan-out is not truncated after the first.
                     remaining_scoped.sub_link = SubAbilityLink::SequentialSibling;
+                    // CR 608.2c + CR 608.2i: the per-player counts do not outlive
+                    // the pause, so the leg carries the count its "that many" names now.
+                    freeze_first_instruction_event_context_amount(state, &mut remaining_scoped);
                     // CR 608.2c: a `NoReferent` leg replaces a seat that would
                     // otherwise be skipped (so what follows always ran); every
                     // route through it, the "otherwise" leg included, ends at the
