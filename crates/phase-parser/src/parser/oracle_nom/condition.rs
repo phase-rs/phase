@@ -10,7 +10,7 @@ use nom::character::complete::{multispace1, satisfy};
 use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, recognize, value, verify,
 };
-use nom::multi::many0;
+use nom::multi::{many0, many1};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -1438,20 +1438,36 @@ fn parse_created_this_way_count(input: &str) -> OracleResult<'_, StaticCondition
     ))
 }
 
-/// CR 603.4: Parse "you control a/an [type] and a/an [type]" as a compound
+/// CR 109.5 + CR 611.3a: Parse "you control a/an [type] and a/an [type]" as a compound
 /// presence check. This keeps two independent control predicates composable
 /// instead of hard-coding card text such as "artifact and enchantment".
 fn parse_compound_control_presence(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("you control ").parse(input)?;
-    let (rest, first) = parse_control_presence_tail(rest)?;
-    let (rest, _) = tag(" and ").parse(rest)?;
-    let (rest, second) = parse_control_presence_tail(rest)?;
-    Ok((
-        rest,
-        StaticCondition::And {
-            conditions: vec![first, second],
-        },
+    let (rest, first) = parse_control_presence_list_member(rest)?;
+    let (rest, following) = many1(preceded(
+        // CR 109.5 + CR 611.3a: serial control predicates use the same conjunction axis
+        // as the two-member form, with the Oxford-comma spelling added for
+        // three or more members. Try the longer separator first so ", and "
+        // cannot be consumed as the shorter ", " arm.
+        alt((tag(", and "), tag(", "), tag(" and "))),
+        parse_control_presence_list_member,
     ))
+    .parse(rest)?;
+    // A comma followed by `or` belongs to the existing disjunctive
+    // `parse_you_control_a` reader (Done for the Day), not this conjunction
+    // parser. `many1` may have already accepted the preceding comma members,
+    // so reject the partial conjunction before it can claim the condition and
+    // strand the final alternative in the trigger body.
+    if alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or ")))
+        .parse(rest)
+        .is_ok()
+    {
+        return Err(oracle_err(input));
+    }
+    let mut conditions = Vec::with_capacity(following.len() + 1);
+    conditions.push(first);
+    conditions.extend(following);
+    Ok((rest, StaticCondition::And { conditions }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1632,6 +1648,27 @@ fn parse_control_named_typed_member(
         rest,
         (with_named_property(filter_base, name), next_connector),
     ))
+}
+
+/// Parse one member of a serial control-presence list without allowing the
+/// shared type-phrase reader to fold the whole list into an `Or` filter. The
+/// delimiter-bearing arm isolates one member with nom before delegating the
+/// member itself to the existing typed filter authority; the fallback handles
+/// the final two-member tail, which has no following list delimiter.
+fn parse_control_presence_list_member(input: &str) -> OracleResult<'_, StaticCondition> {
+    if let Ok((rest, member)) = alt((
+        take_until::<_, _, OracleError<'_>>(", "),
+        take_until(" and "),
+    ))
+    .parse(input)
+    {
+        if let Ok((member_rest, condition)) = parse_control_presence_tail(member) {
+            if member_rest.is_empty() {
+                return Ok((rest, condition));
+            }
+        }
+    }
+    parse_control_presence_tail(input)
 }
 
 fn parse_shared_type_control_named_pair<'a>(
@@ -5220,6 +5257,7 @@ fn typed_slot_type_axis_matches(
         | TargetFilter::Neighbor { .. }
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::ParentTargetSlot { .. }
@@ -16566,6 +16604,12 @@ mod tests {
             }
             other => panic!("expected And(IsPresent, IsPresent), got {other:?}"),
         }
+
+        let (rest, _) = parse_inner_condition(
+            "you control an artifact and an enchantment as you cast this spell",
+        )
+        .unwrap();
+        assert_eq!(rest, " as you cast this spell");
     }
 
     /// CR 604.1 + CR 611.3a: Doctor Doom's conditional-static gate
@@ -28642,6 +28686,7 @@ mod tests {
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }

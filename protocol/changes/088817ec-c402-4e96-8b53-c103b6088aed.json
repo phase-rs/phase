@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Persist the binding zone of revealed cost objects across pending cast payments"
+}

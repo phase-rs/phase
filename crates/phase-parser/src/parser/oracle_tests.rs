@@ -26864,6 +26864,98 @@ fn b20_platinum_angel_both_statics() {
 }
 
 #[test]
+fn platinum_angel_avatar_leading_if_keeps_the_outcome_gate() {
+    let result = parse(
+        "If you control an artifact, a creature, an enchantment, and a land, you can't lose the game and your opponents can't win the game.",
+        "Platinum Angel Avatar",
+        &[],
+        &["Vanguard"],
+        &[],
+    );
+    assert_eq!(
+        result.statics.len(),
+        2,
+        "the compound static must emit both outcome locks: {:?}",
+        result.statics
+    );
+    assert!(result
+        .statics
+        .iter()
+        .any(|static_ability| static_ability.mode == StaticMode::CantLoseTheGame));
+    assert!(result
+        .statics
+        .iter()
+        .any(|static_ability| static_ability.mode == StaticMode::CantWinTheGame));
+    assert!(result.statics.iter().all(|static_ability| {
+        matches!(
+            static_ability.condition,
+            Some(StaticCondition::And { ref conditions }) if conditions.len() == 4
+        )
+    }));
+}
+
+#[test]
+fn done_for_the_day_keeps_disjunctive_control_gate_and_choice() {
+    let result = parse(
+        "At the beginning of your end step, if you control an Employee, a Performer, or a Robot, you may get {TK} or create a Treasure token. If you control all three, you may put a sticker on a nonland permanent you own.",
+        "Done for the Day",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    let [trigger] = result.triggers.as_slice() else {
+        panic!("expected one end-step trigger: {result:#?}");
+    };
+    let Some(TriggerCondition::ControlsType {
+        filter: TargetFilter::Or { filters },
+    }) = &trigger.condition
+    else {
+        panic!(
+            "the trigger must retain one disjunctive control condition: {:?}",
+            trigger.condition
+        );
+    };
+    assert_eq!(filters.len(), 3, "Employee/Performer/Robot alternatives");
+    for (filter, subtype) in filters.iter().zip(["Employee", "Performer", "Robot"]) {
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("each alternative must be a typed control filter: {filter:?}");
+        };
+        assert_eq!(filter.controller, Some(ControllerRef::You));
+        assert_eq!(
+            filter.type_filters,
+            vec![TypeFilter::Subtype(subtype.into())]
+        );
+        assert!(filter.properties.iter().any(|property| matches!(
+            property,
+            FilterProp::InZone {
+                zone: Zone::Battlefield
+            }
+        )));
+    }
+
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("the trigger must have an execute body");
+    assert!(
+        execute.optional,
+        "the ticket-or-Treasure choice must remain optional"
+    );
+    let Effect::ChooseOneOf { branches, .. } = execute.effect.as_ref() else {
+        panic!(
+            "expected ticket-or-Treasure choice, got {:?}",
+            execute.effect
+        );
+    };
+    assert_eq!(branches.len(), 2, "ticket or Treasure");
+    assert!(matches!(
+        branches[0].effect.as_ref(),
+        Effect::GivePlayerCounter { .. }
+    ));
+    assert!(matches!(branches[1].effect.as_ref(), Effect::Token { .. }));
+}
+
+#[test]
 fn discard_unless_creature_card() {
     let r = parse(
         "Draw three cards. Then discard two cards unless you discard a creature card.",
@@ -43173,6 +43265,83 @@ fn theorist_jace_beleren_parses_opponents_draw_step_trigger() {
         Some(Effect::Draw { target, .. }) => assert_eq!(target, &TargetFilter::Controller),
         other => panic!("expected a controller Draw, got {other:?}"),
     }
+}
+
+#[test]
+fn additional_cost_instead_dragon_fire_keeps_payment_amount_and_target() {
+    let text = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Dragon you control.\nDragon's Fire deals 3 damage to target creature or planeswalker. If you revealed a Dragon card or chose a Dragon as you cast this spell, Dragon's Fire deals damage equal to the power of that card or creature instead.";
+    let parsed = parse_oracle_text(text, "Dragon's Fire", &[], &["Instant".into()], &[]);
+    assert!(matches!(
+        parsed.additional_cost,
+        Some(AdditionalCost::Optional {
+            cost: AbilityCost::Behold {
+                count: 1,
+                action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
+                ..
+            },
+            printed_additional_cost_ordinal: Some(0),
+            ..
+        })
+    ));
+    let root = &parsed.abilities[0];
+    assert!(matches!(
+        root.effect.as_ref(),
+        Effect::DealDamage {
+            amount: QuantityExpr::Fixed { value: 3 },
+            ..
+        }
+    ));
+    let rider = root.sub_ability.as_ref().expect("instead rider");
+    assert!(
+        matches!(
+            rider.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTarget,
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::CostPaidObject,
+                        ..
+                    },
+                },
+                ..
+            }
+        ),
+        "{rider:?}"
+    );
+    let Some(AbilityCondition::ConditionInstead { inner }) = &rider.condition else {
+        panic!("expected an instead condition: {rider:?}");
+    };
+    assert!(matches!(
+        inner.as_ref(),
+        AbilityCondition::AdditionalCostPaid {
+            origin: Some(AdditionalCostOrigin::Printed),
+            origin_ordinal: Some(0),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn additional_cost_instead_nasty_end_checks_the_sacrificed_creature() {
+    let text = "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards. If the sacrificed creature was legendary, draw three cards instead.";
+    let parsed = parse_oracle_text(text, "Nasty End", &[], &["Instant".into()], &[]);
+    let rider = parsed.abilities[0]
+        .sub_ability
+        .as_ref()
+        .expect("instead rider");
+    let Some(AbilityCondition::ConditionInstead { inner }) = &rider.condition else {
+        panic!("expected an instead condition: {rider:?}");
+    };
+    let AbilityCondition::CostPaidObjectMatchesFilter {
+        filter: TargetFilter::Typed(filter),
+    } = inner.as_ref()
+    else {
+        panic!("expected a typed cost-paid object condition: {inner:?}");
+    };
+    assert!(filter.type_filters.contains(&TypeFilter::Creature));
+    assert!(filter.properties.contains(&FilterProp::HasSupertype {
+        value: crate::types::card_type::Supertype::Legendary,
+    }));
 }
 
 #[test]

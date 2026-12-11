@@ -57,6 +57,32 @@ pub(crate) fn redact_waiting_for_iteration_members(waiting_for: &mut WaitingFor)
     }
 }
 
+/// CR 400.2 + CR 603.3b: A recipient prompt is either live or parked behind
+/// trigger ordering (the `OrderTriggers` resume). Its paid activation and
+/// source snapshot are server authority in both places, even while that prompt
+/// is hidden behind another interaction.
+pub(crate) fn redact_mana_recipient_prompt_authority(state: &mut GameState) {
+    let redact = |waiting_for: &mut WaitingFor| {
+        if let WaitingFor::NamedChoice {
+            source: Some(source),
+            ..
+        } = waiting_for
+        {
+            if source.pending_mana_ability.take().is_some() {
+                source.context = None;
+            }
+        }
+    };
+    redact(&mut state.waiting_for);
+    if let Some(resume) = state
+        .pending_trigger_order
+        .as_mut()
+        .and_then(|order| order.resume_after_ordering.as_deref_mut())
+    {
+        redact(resume);
+    }
+}
+
 /// Produce a client-safe projection without changing the authoritative state.
 /// The public paid-cast prompt and permission remain intact; only the cleanup
 /// capability used to validate it is removed.  Both viewer filtering and the
@@ -4406,6 +4432,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         &held_entry_hidden_ids,
         &face_down_observed_ids,
     );
+    redact_mana_recipient_prompt_authority(&mut filtered);
     redact_paused_ability_payment(
         &mut filtered,
         &hidden_zone_change_ids,
@@ -10243,6 +10270,8 @@ mod tests {
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
+            object_cost_origin: Default::default(),
+            deferred_discard_origin: Default::default(),
             additional_cost_source: crate::types::game_state::SpellCostSource::Other,
             additional_cost_payment_mode: None,
             deferred_modal_choice: None,
@@ -15016,6 +15045,8 @@ mod tests {
         pending.chosen_discards = vec![hidden];
         pending.chosen_exiled = vec![hidden];
         pending.cost_paid_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: hidden,
             lki: state.objects[&hidden].snapshot_for_mana_spent(),
             incarnation: 0,

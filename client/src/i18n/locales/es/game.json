@@ -964,8 +964,9 @@
       "orPlayer": "{{noun}} o un jugador"
     },
     "confirmTap": "Confirmar giro ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Conservar objetivos actuales",
+    "keepRemainingCopyTargets": "Conservar todos los objetivos restantes",
     "keepCurrentTarget": "Conservar este objetivo",
+    "keepCurrentTargetAndContinue": "Conservar este objetivo y continuar",
     "skip": "Omitir",
     "opponentChoice": "(elección del oponente)",
     "chooseNewTarget": "Elige el nuevo objetivo del hechizo",

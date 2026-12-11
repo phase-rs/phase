@@ -988,22 +988,6 @@ fn resolve_mana_types_impl(
                 None => Vec::new(),
             }
         }
-        // CR 106.7 + CR 105.1: Produce mana of any color that a land an opponent
-        // controls could produce — never colorless (the Exotic Orchard ruling).
-        // Delegates to the one CR 106.7 authority, `could_produce::census`.
-        ManaProduction::OpponentLandColors { count } => {
-            let amount = resolve_count(count, state, ability, controller, source_id);
-            let color_options = could_produce::census(
-                state,
-                could_produce::CouldProducePopulation::OpponentLands { controller },
-                could_produce::CouldProduceMeasure::Colors,
-            );
-            // CR 106.5: If no color can be defined, produce no mana.
-            let Some(first) = color_options.first().copied() else {
-                return Vec::new();
-            };
-            vec![first; amount]
-        }
         // CR 106.1 + CR 106.5 + CR 202.2c: Omnath, Locus of All — "add three mana
         // in any combination of its colors." The color set is the scoped object's
         // colors (dynamic, mirroring AnyOneColorAmongPermanents), not a static
@@ -1022,23 +1006,36 @@ fn resolve_mana_types_impl(
                 .map(|index| mana_color_to_type(&color_options[index % color_options.len()]))
                 .collect()
         }
-        // CR 106.7 + CR 106.1b: Reflecting Pool class — produce N mana of any
-        // type (W/U/B/R/G/C) that a land matching `land_filter` could produce.
-        // Without an explicit choice override (auto-tap during cost payment, or
-        // direct activation without prompt), the first listed type is produced
-        // mirroring the `OpponentLandColors` / `AnyOneColor` precedent. The
-        // per-type choice prompt is surfaced by `mana_choice_prompt` when the
-        // option set has more than one type. CR 106.5: an empty option set
-        // (no matching lands, or an unanchored cycle of could-produce clauses)
-        // produces no mana. CR 608.2k: the cost-referent form ("the sacrificed
-        // land") reads the referent's could-produce set from `ability`'s
-        // cost-paid snapshot, so a one-type referent auto-picks and a land that
-        // could produce nothing yields no mana.
-        ManaProduction::AnyTypeProduceableBy { count, land_filter } => {
+        // CR 106.7 + CR 106.1b / CR 105.1: produce N mana of any type
+        // (Reflecting Pool, Plaza of Harmony — W/U/B/R/G/C) or any color
+        // (Exotic Orchard, Gond Gate — never colorless) that a land matching
+        // `land_filter` could produce, through the one CR 106.7 authority,
+        // `could_produce::options_for_clause`. Without an explicit choice
+        // override (auto-tap during cost payment, or direct activation without
+        // prompt), the first listed option is produced, mirroring the
+        // `AnyOneColor` precedent. The per-option choice prompt is surfaced by
+        // `mana_choice_prompt` when the option set has more than one member.
+        // CR 106.5: an empty option set (no matching lands, or an unanchored
+        // cycle of could-produce clauses) produces no mana. CR 608.2k: the
+        // cost-referent form ("the sacrificed land") reads the referent's
+        // could-produce set from `ability`'s cost-paid snapshot, so a one-type
+        // referent auto-picks and a land that could produce nothing yields no
+        // mana.
+        ManaProduction::AnyProduceableBy {
+            count,
+            measure,
+            land_filter,
+        } => {
             let amount = resolve_count(count, state, ability, controller, source_id);
-            let type_options =
-                could_produce::types_for_clause(state, land_filter, controller, source_id, ability);
-            let Some(first) = type_options.first().copied() else {
+            let options = could_produce::options_for_clause(
+                state,
+                *measure,
+                land_filter,
+                controller,
+                source_id,
+                ability,
+            );
+            let Some(first) = options.first().copied() else {
                 return Vec::new();
             };
             vec![first; amount]
@@ -1476,8 +1473,21 @@ mod tests {
     };
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
+    use crate::types::mana::CouldProduceMeasure;
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    /// Exotic Orchard's "Add one mana of any color that a land an opponent
+    /// controls could produce."
+    fn opponent_land_colors() -> ManaProduction {
+        ManaProduction::AnyProduceableBy {
+            count: QuantityExpr::Fixed { value: 1 },
+            measure: CouldProduceMeasure::Colors,
+            land_filter: TargetFilter::Typed(
+                TypedFilter::land().controller(ControllerRef::Opponent),
+            ),
+        }
+    }
 
     #[test]
     fn distinct_color_reduction_is_bounded_ordered_and_borrowed() {
@@ -2798,9 +2808,7 @@ mod tests {
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::OpponentLandColors {
-                count: QuantityExpr::Fixed { value: 1 },
-            }),
+            &make_mana_ability(opponent_land_colors()),
             &mut events,
         )
         .unwrap();
@@ -2813,8 +2821,8 @@ mod tests {
     /// CR 106.7 (issue #1556): Exotic Orchard — "Add one mana of any color that a
     /// land an opponent controls could produce." When the opponent's lands could
     /// produce more than one color, the activator must be prompted to choose,
-    /// not silently handed the first color. Mirrors `AnyTypeProduceableBy`
-    /// (Reflecting Pool) prompt behavior.
+    /// not silently handed the first color. Mirrors the Reflecting Pool (types
+    /// measure) prompt behavior.
     #[test]
     fn opponent_land_colors_prompts_choice_when_multiple_colors_available() {
         let mut state = GameState::new_two_player(42);
@@ -2870,9 +2878,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::Mana {
-                produced: ManaProduction::OpponentLandColors {
-                    count: QuantityExpr::Fixed { value: 1 },
-                },
+                produced: opponent_land_colors(),
                 restrictions: vec![],
                 grants: vec![],
                 expiry: None,
@@ -2913,9 +2919,7 @@ mod tests {
 
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::OpponentLandColors {
-                count: QuantityExpr::Fixed { value: 1 },
-            }),
+            &make_mana_ability(opponent_land_colors()),
             &mut events,
         )
         .unwrap();
@@ -2935,7 +2939,7 @@ mod tests {
 
         let mut state = GameState::new_two_player(42);
 
-        // Opponent (PlayerId(1)) has an Exotic Orchard (OpponentLandColors ability).
+        // Opponent (PlayerId(1)) has an Exotic Orchard (colors could-produce ability).
         let opp_orchard = create_object(
             &mut state,
             CardId(301),
@@ -2949,9 +2953,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::Mana {
-                    produced: ManaProduction::OpponentLandColors {
-                        count: QuantityExpr::Fixed { value: 1 },
-                    },
+                    produced: opponent_land_colors(),
                     restrictions: vec![],
                     grants: vec![],
                     expiry: None,
@@ -2961,13 +2963,11 @@ mod tests {
             .cost(AbilityCost::Tap),
         );
 
-        // Player 0 activates their own OpponentLandColors ability.
+        // Player 0 activates their own Exotic Orchard ability.
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::OpponentLandColors {
-                count: QuantityExpr::Fixed { value: 1 },
-            }),
+            &make_mana_ability(opponent_land_colors()),
             &mut events,
         )
         .unwrap();
@@ -3173,8 +3173,9 @@ mod tests {
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::AnyTypeProduceableBy {
+            &make_mana_ability(ManaProduction::AnyProduceableBy {
                 count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
                 land_filter,
             }),
             &mut events,
@@ -3195,8 +3196,9 @@ mod tests {
         );
 
         // The full type union (helper-level) must include both colors.
-        let options = crate::game::could_produce::types_for_clause(
+        let options = crate::game::could_produce::options_for_clause(
             &state,
+            CouldProduceMeasure::Types,
             &TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
             PlayerId(0),
             ObjectId(100),
@@ -3218,8 +3220,9 @@ mod tests {
 
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::AnyTypeProduceableBy {
+            &make_mana_ability(ManaProduction::AnyProduceableBy {
                 count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
                 land_filter,
             }),
             &mut events,
@@ -3260,8 +3263,9 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::Mana {
-                    produced: ManaProduction::AnyTypeProduceableBy {
+                    produced: ManaProduction::AnyProduceableBy {
                         count: QuantityExpr::Fixed { value: 1 },
+                        measure: CouldProduceMeasure::Types,
                         land_filter: recursive_filter.clone(),
                     },
                     restrictions: vec![],
@@ -3276,8 +3280,9 @@ mod tests {
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::AnyTypeProduceableBy {
+            &make_mana_ability(ManaProduction::AnyProduceableBy {
                 count: QuantityExpr::Fixed { value: 1 },
+                measure: CouldProduceMeasure::Types,
                 land_filter: recursive_filter,
             }),
             &mut events,
@@ -3330,8 +3335,9 @@ mod tests {
         );
 
         let land_filter = TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You));
-        let options = crate::game::could_produce::types_for_clause(
+        let options = crate::game::could_produce::options_for_clause(
             &state,
+            CouldProduceMeasure::Types,
             &land_filter,
             PlayerId(0),
             ObjectId(9999),
@@ -3343,8 +3349,8 @@ mod tests {
         );
     }
 
-    /// CR 106.7 + CR 106.5: P0 controls Exotic Orchard (`OpponentLandColors`),
-    /// P1 controls Reflecting Pool (`AnyTypeProduceableBy`), and neither
+    /// CR 106.7 + CR 106.5: P0 controls Exotic Orchard (`AnyProduceableBy`, colors),
+    /// P1 controls Reflecting Pool (`AnyProduceableBy`, types), and neither
     /// player controls any other land. No anchor ⇒ the least fixed point is
     /// empty: the solve terminates with the empty set rather than re-anchoring
     /// `ControllerRef::You` to the wrong player or looping. Activating either
@@ -3375,9 +3381,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::Mana {
-                    produced: ManaProduction::OpponentLandColors {
-                        count: QuantityExpr::Fixed { value: 1 },
-                    },
+                    produced: opponent_land_colors(),
                     restrictions: vec![],
                     grants: vec![],
                     expiry: None,
@@ -3401,8 +3405,9 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::Mana {
-                    produced: ManaProduction::AnyTypeProduceableBy {
+                    produced: ManaProduction::AnyProduceableBy {
                         count: QuantityExpr::Fixed { value: 1 },
+                        measure: CouldProduceMeasure::Types,
                         land_filter: TargetFilter::Typed(
                             TypedFilter::land().controller(ControllerRef::You),
                         ),
@@ -3420,10 +3425,14 @@ mod tests {
         // whose own census reaches no anchor → empty set.
         let orchard_opts = crate::game::could_produce::census(
             &state,
-            crate::game::could_produce::CouldProducePopulation::OpponentLands {
+            crate::game::could_produce::CouldProducePopulation::Matching {
+                land_filter: &TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent),
+                ),
                 controller: PlayerId(0),
+                source: ObjectId(100),
             },
-            crate::game::could_produce::CouldProduceMeasure::Colors,
+            CouldProduceMeasure::Colors,
         );
         assert!(
             orchard_opts.is_empty(),
@@ -3432,8 +3441,9 @@ mod tests {
 
         // P1's Reflecting Pool surveys P1's lands → only itself, no anchor →
         // empty set. (Cross-controller cycle terminates cleanly.)
-        let pool_opts = crate::game::could_produce::types_for_clause(
+        let pool_opts = crate::game::could_produce::options_for_clause(
             &state,
+            CouldProduceMeasure::Types,
             &TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
             PlayerId(1),
             pool,
@@ -3448,9 +3458,7 @@ mod tests {
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::OpponentLandColors {
-                count: QuantityExpr::Fixed { value: 1 },
-            }),
+            &make_mana_ability(opponent_land_colors()),
             &mut events,
         )
         .unwrap();
@@ -3527,19 +3535,21 @@ mod tests {
 
         let options = crate::game::could_produce::census(
             &state,
-            crate::game::could_produce::CouldProducePopulation::OpponentLands {
+            crate::game::could_produce::CouldProducePopulation::Matching {
+                land_filter: &TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent),
+                ),
                 controller: PlayerId(0),
+                source: ObjectId(100),
             },
-            crate::game::could_produce::CouldProduceMeasure::Colors,
+            CouldProduceMeasure::Colors,
         );
         assert_eq!(options, vec![ManaType::Blue]);
 
         let mut events = Vec::new();
         resolve(
             &mut state,
-            &make_mana_ability(ManaProduction::OpponentLandColors {
-                count: QuantityExpr::Fixed { value: 1 },
-            }),
+            &make_mana_ability(opponent_land_colors()),
             &mut events,
         )
         .unwrap();
@@ -3548,15 +3558,16 @@ mod tests {
     }
 
     /// CR 106.7 + CR 109.5 (issue #9525): the filter-scoped survey
-    /// (`AnyTypeProduceableBy`) evaluates each admitted land for its own
+    /// (`AnyProduceableBy`) evaluates each admitted land for its own
     /// controller too, so an opponent-scoped filter over a Command Tower
     /// yields that opponent's commander colors, not the activator's.
     #[test]
     fn produceable_types_by_opponent_filter_reads_command_tower_for_its_controller() {
         let state = commander_board_with_opponent_command_tower();
 
-        let options = crate::game::could_produce::types_for_clause(
+        let options = crate::game::could_produce::options_for_clause(
             &state,
+            CouldProduceMeasure::Types,
             &TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::Opponent)),
             PlayerId(0),
             ObjectId(100),

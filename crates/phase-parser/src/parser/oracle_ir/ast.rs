@@ -624,6 +624,10 @@ pub(crate) enum ContinuationAst {
         /// fails closed unless its put partition went to `zone`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         complement_of_put: Option<Zone>,
+        /// CR 401.4: the library position the rest clause names; Top lowers to
+        /// the Dig's all-top remainder split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_library_position: Option<Box<LibraryPosition>>,
     },
     /// CR 701.20e + CR 608.2c: "Put up to N [filter] from among them onto the battlefield/into
     /// your hand" after Dig — patches the Dig's keep_count, filter, destination, and rest_destination.
@@ -4097,11 +4101,13 @@ mod duration_distribution_tests_7923 {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
             single_use_group: None,
             single_use: false,
+            graveyard_replacement: None,
             cast_cost_modifier: None,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             // #7948: a self-standing play permission with full cast authority,

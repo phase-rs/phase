@@ -734,7 +734,7 @@ fn parse_behold_cost(lower: &str) -> Option<AbilityCost> {
     })
 }
 
-/// CR 701.4a (behold) + CR 601.2b/f (additional cost) + CR 400.7j: Parse the
+/// CR 701.4a (behold) + CR 601.2b/f (additional cost): Parse the
 /// SPELLED-OUT choose-or-reveal behold cost printed without the "behold" keyword.
 ///
 /// CR 701.4a: "Behold a [quality]" means "Reveal a [quality] card from your hand
@@ -758,29 +758,36 @@ fn parse_behold_cost(lower: &str) -> Option<AbilityCost> {
 /// here.
 fn parse_choose_or_reveal_behold_cost(lower: &str) -> Option<AbilityCost> {
     type E<'a> = super::oracle_nom::error::OracleError<'a>;
-    let (input, _) = tag::<_, _, E<'_>>("choose ").parse(lower).ok()?;
-    let (input, _) = alt((tag::<_, _, E<'_>>("a "), tag("an ")))
+    fn choose(input: &str) -> super::oracle_nom::error::OracleResult<'_, &str> {
+        preceded(
+            (tag("choose "), alt((tag("a "), tag("an ")))),
+            terminated(take_until(" you control"), tag(" you control")),
+        )
         .parse(input)
-        .ok()?;
-    // First leg type phrase, bounded by " you control or reveal ".
-    let (_, choose_type_text) = take_until::<_, _, E<'_>>(" you control or reveal ")
+    }
+
+    fn reveal(input: &str) -> super::oracle_nom::error::OracleResult<'_, &str> {
+        preceded(
+            (tag("reveal "), alt((tag("a "), tag("an ")))),
+            terminated(
+                take_until(" card from your hand"),
+                tag(" card from your hand"),
+            ),
+        )
         .parse(input)
-        .ok()?;
-    let (after_choose, _) = terminated(
-        take_until::<_, _, E<'_>>(" you control or reveal "),
-        tag(" you control or reveal "),
-    )
-    .parse(input)
-    .ok()?;
-    // Second leg: "a/an <type> card from your hand".
-    let (after_article, _) = alt((tag::<_, _, E<'_>>("a "), tag("an ")))
-        .parse(after_choose)
-        .ok()?;
-    let (_, reveal_type_text) = all_consuming(terminated(
-        take_until::<_, _, E<'_>>(" card from your hand"),
-        tag(" card from your hand"),
+    }
+
+    let (_, (choose_type_text, reveal_type_text)) = all_consuming(terminated(
+        alt((
+            separated_pair(choose, tag(" or "), reveal),
+            map(
+                separated_pair(reveal, tag(" or "), choose),
+                |(reveal, choose)| (choose, reveal),
+            ),
+        )),
+        opt(tag::<_, _, E<'_>>(".")),
     ))
-    .parse(after_article)
+    .parse(lower)
     .ok()?;
 
     let (choose_filter, choose_rem) = parse_type_phrase_folding(choose_type_text.trim());

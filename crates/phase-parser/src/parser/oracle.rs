@@ -3388,6 +3388,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     single_use_group: None,
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
+                    graveyard_replacement: _,
                     cast_cost_modifier: None,
                     // CR 611.2a: the grant's own window carries over unchanged;
                     // `granted_to` is the parse-time placeholder
@@ -3395,6 +3396,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     duration: _,
                     granted_to: _,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     // CR 609.4b: a spend permission scopes only how a spell
                     // cast this way is paid (Elder Brain); a land play pays
@@ -7433,6 +7435,27 @@ fn parse_normalized_oracle_ir(
                 split_additional_cost_when_you_do(cost_line, &cost_line.to_lowercase());
             let cost_lower = cost_line.to_lowercase();
             result.additional_cost = parse_additional_cost_line(&cost_lower, cost_line);
+            ctx.printed_optional_behold_filter = match &mut result.additional_cost {
+                Some(AdditionalCost::Optional {
+                    cost:
+                        AbilityCost::Behold {
+                            filter,
+                            action: crate::types::ability::BeholdCostAction::ChooseOrReveal,
+                            ..
+                        },
+                    printed_additional_cost_ordinal,
+                    ..
+                }) => {
+                    // The spell face exports one printed additional-cost slot.
+                    *printed_additional_cost_ordinal = Some(0);
+                    Some(filter.clone())
+                }
+                Some(AdditionalCost::Optional { .. })
+                | Some(AdditionalCost::Kicker { .. })
+                | Some(AdditionalCost::Choice(_))
+                | Some(AdditionalCost::Required(_))
+                | None => None,
+            };
             if let Some(tail) = trailing_trigger {
                 let trigger = match &mut result.additional_cost {
                     Some(AdditionalCost::Optional {
