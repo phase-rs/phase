@@ -8,7 +8,7 @@ import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
@@ -424,7 +424,7 @@ const DrawerCard = memo(function DrawerCard({
         onPlay(objectId);
       } else {
         nudge(cardRef.current);
-        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
       }
     },
     [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge],
