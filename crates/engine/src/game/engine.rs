@@ -20327,6 +20327,21 @@ fn apply_non_priority_pass_action(
     // When triggers were already processed inline (e.g., DeclareAttackers, combat damage),
     // pass the flag to skip the trigger scan but still run SBAs, delayed triggers, and layers.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
+        // CR 103.6 + CR 103.8: No player has priority while the begin-game queue
+        // is active. A follow-up answer that settles to this sentinel (e.g.
+        // Gemstone Caverns' exile choice) finishes that ability; resume the
+        // queue for the next ability or start the first turn.
+        // CR 117.5 + CR 603.3: SBAs and trigger placement wait for first upkeep,
+        // where turns::auto_advance handles them.
+        // Mirrors the optional-effect seam in engine_payment_choices.rs; this
+        // does not recover saves already parked on the old stalled priority.
+        if state.resolving_begin_game_abilities {
+            state.waiting_for = waiting_for;
+            let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
+            sync_waiting_for(state, &wf);
+            return Ok(ActionResult::applied(events, wf));
+        }
+
         // Sync state.waiting_for before the pipeline so SBA/trigger checks see
         // the action's result, not the pre-action state (fixes stale TargetSelection
         // after CancelCast).
