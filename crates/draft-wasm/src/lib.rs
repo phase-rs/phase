@@ -5204,13 +5204,12 @@ mod create_multiplayer_draft_tests {
     /// is playable here it is playable with the database too.
     ///
     /// DELIBERATELY NOT ASSERTED HERE: that the deck is focused on two colours.
-    /// `rarity_prior` scores a common at 0.0, so without a card database every
-    /// colour holding no rare or uncommon ties at exactly 0.0 in
-    /// `find_best_colors`. Those ties resolve by colour key, so the same pool
-    /// builds the same deck every time (see `suggest.rs`'s
-    /// `repeated_suggestions_break_equal_color_scores_by_color_key`), but the
-    /// chosen pair need not be the colours this bot drafted most. The three
-    /// claims below are the ones this test asserts, measured green over 13 runs.
+    /// Without a card database every card scores a uniform 1.0 plus
+    /// `rarity_prior` (0.0 for a common), so `find_best_colors` ranks colours
+    /// by card count, weighted toward rarer cards. Equal totals resolve by
+    /// colour key, so the same pool builds the same deck every time (see
+    /// `suggest.rs`'s `repeated_suggestions_break_equal_color_scores_by_color_key`).
+    /// The three claims below are the ones this test asserts.
     #[test]
     fn a_bot_that_drafted_a_whole_winston_pod_can_build_a_playable_deck() {
         let session = winston_drafted_by_bots(None);
