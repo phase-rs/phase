@@ -1132,8 +1132,10 @@ pub enum ServerMessage {
         /// Viewer-scoped interactive opportunities derived from the same
         /// authoritative state as this filtered snapshot.
         viewer_interaction: engine::types::interaction::ViewerInteraction,
-        /// Included for joiners so they can persist the token for reconnection.
-        /// Omitted (None) for hosts (who get it via GameCreated) and reconnects.
+        /// Included for joiners so they can persist the token for reconnection,
+        /// and for a draft seat attached to its match game, as that seat's own
+        /// Full credential. Omitted (None) for hosts (who get it via
+        /// GameCreated) and other reconnects.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         player_token: Option<String>,
         /// The exact Full identity associated with this state stream. It is
@@ -1442,7 +1444,8 @@ pub enum ServerMessage {
         /// following `GameStarted` only when it carries this same key.
         full_key: FullSessionKey,
         /// Stable draft-seat credential used to reattach this socket. The Full
-        /// game token remains server-side and is derived from the pairing.
+        /// game token is derived from the pairing and reaches the seat only in
+        /// its own following `GameStarted`.
         player_token: String,
         your_player: PlayerId,
         opponent_name: String,

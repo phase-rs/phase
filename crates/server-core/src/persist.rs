@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use engine::types::game_state::{PersistedGameState, PlayerDeckPool};
-use engine::types::player::PlayerId;
 use engine::types::resolution::PersistedEntryOnsetRecord;
 use phase_ai::config::AiDifficulty;
 use serde::{Deserialize, Serialize};
@@ -139,6 +138,11 @@ fn default_next_ai_driver_fault_id() -> u64 {
 /// Fields excluded (reconstructed at restore time):
 /// - `connected` — all players are disconnected on restore
 /// - the schedule — process-local: a legacy pod restored mid-draft arms a new pick timer for the full pick window, and the saved `timer_remaining_ms` is not read to set it; a FIFO session registers a new wake from its core deadlines
+///
+/// A key this struct does not name is ignored on read, so a row an earlier
+/// build of this server saved with a pairing's lapse field reads without it,
+/// and its next save omits it: a pairing settles only from the terminal its
+/// match game committed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedDraftSession {
     pub draft_code: String,
@@ -154,12 +158,6 @@ pub struct PersistedDraftSession {
     /// restores with every seat ungranted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_streams: Option<Vec<SeatCommandStream>>,
-    /// Each pairing's lapsed match seats, by match id: saved before the Full
-    /// terminal of the lapsed lifetime, so a restart settles the pairing as
-    /// the process that saw the lapse would have. Absent on a row an earlier
-    /// build wrote, which loads with none.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub full_lapses: HashMap<String, FullSeatLapse>,
 }
 
 /// A pairing's game binding: the Full lifetime it was made for, or, in a row
@@ -196,22 +194,6 @@ impl MatchBinding {
             MatchBinding::GameCode(code) => *code == key.game_code,
         }
     }
-}
-
-/// How a draft match game's seats stood when its Full reconnect grace lapsed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FullLapseOutcome {
-    /// One seat lapsed while `present` had not: a no-show forfeit.
-    Forfeit { present: PlayerId },
-    /// Both seats lapsed in the same observation.
-    BothAbsent,
-}
-
-/// One draft match lifetime's lapse, noted before its Full terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FullSeatLapse {
-    pub lifetime: FullSessionKey,
-    pub outcome: FullLapseOutcome,
 }
 
 /// How many committed commands' results each seat keeps. A correct client

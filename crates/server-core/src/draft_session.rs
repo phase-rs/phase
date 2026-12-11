@@ -18,8 +18,8 @@ use seat_reducer::types::DeckChoice;
 use crate::deck_resolve;
 use crate::deck_resolve::deck_data_from_payload;
 use crate::persist::{
-    CommandReceipt, FullSeatLapse, MatchBinding, PersistedDraftSession, PersistedLobbyMeta,
-    SeatCommandStatus, SeatCommandStream,
+    CommandReceipt, MatchBinding, PersistedDraftSession, PersistedLobbyMeta, SeatCommandStatus,
+    SeatCommandStream,
 };
 use crate::protocol::{
     answered_draft_prompt, DeckData, DraftCommandKey, DraftStreamGeneration, HostOffers,
@@ -44,9 +44,6 @@ pub struct DraftSession {
     /// Active game sessions spawned at GeneratePairings: match_id -> the
     /// Full lifetime its game was made for.
     pub active_matches: HashMap<String, MatchBinding>,
-    /// Each pairing's lapsed match seats, by match id, noted before the
-    /// lapsed lifetime's Full terminal.
-    pub full_lapses: HashMap<String, FullSeatLapse>,
     /// Lobby metadata -- set at creation, cleared when draft starts.
     pub lobby_meta: Option<PersistedLobbyMeta>,
     /// What drives this session between operations. Chosen once, at
@@ -165,10 +162,6 @@ struct PendingResult {
     /// The candidate record of spawned games, committed together with
     /// `candidate`: the row that records a game's result drops its entry.
     active_matches: HashMap<String, MatchBinding>,
-    /// The candidate lapse notes, committed together with `candidate`.
-    full_lapses: HashMap<String, FullSeatLapse>,
-    /// Whether the commit is published.
-    publication: CommitPublication,
     /// The seat command whose result this is; `None` for a result with no
     /// keyed actor.
     held: Option<HeldSeatCommand>,
@@ -224,17 +217,6 @@ pub enum ServerChange {
 pub struct CommittedResult {
     pub held: Option<HeldSeatCommand>,
     pub pick_timer: PickTimerFollowUp,
-    pub publication: CommitPublication,
-}
-
-/// Whether a committed result moves anything a seat is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitPublication {
-    /// The commit is published to every seat and spectator.
-    Publish,
-    /// The commit changes no view and no reading (a lapse note's), so nothing
-    /// is published.
-    Silent,
 }
 
 /// A change with no actor and no other retry, kept while an earlier result is
@@ -257,15 +239,6 @@ pub enum OwedChange {
     ReleaseBinding {
         match_id: String,
         binding: MatchBinding,
-    },
-    /// A lapse of a draft match game's seats, noted before its Full terminal.
-    NoteFullLapse {
-        match_id: String,
-        lapse: FullSeatLapse,
-    },
-    /// A pairing's lapse note dropped: its lifetime is active again.
-    ClearFullLapse {
-        match_id: String,
     },
 }
 
@@ -451,27 +424,22 @@ pub fn native_create_policy(
     intent: Option<&NativeFifoPolicyIntent>,
 ) -> Result<NativeCreatePolicy, String> {
     let procedure = kind.procedure();
-    match procedure.launch_capability() {
-        draft_core::types::DraftLaunchCapability::None => {}
-        draft_core::types::DraftLaunchCapability::CommanderMultiplayer => {
-            return Err(NATIVE_LAUNCH_UNSERVED.to_string());
-        }
-    }
+    native_launch_admission(procedure).map_err(String::from)?;
     match procedure.distribution {
-        PackDistribution::PickAndPass
-            if intent.is_some_and(|intent| intent.selection.burns_per_pick > 0) =>
-        {
-            Err(NATIVE_BURNS_UNSUBMITTABLE.to_string())
+        PackDistribution::PickAndPass => {
+            if let Some(intent) = intent {
+                native_selection_admission(&intent.selection).map_err(String::from)?;
+            }
+            Ok(NativeCreatePolicy {
+                flow: DraftFlow::FifoAsync,
+                selection_policy: intent.map(|intent| intent.selection).unwrap_or_default(),
+                clock_policy: DraftClockPolicy::native(
+                    timer_seconds,
+                    intent.map_or(0, |intent| intent.review_seconds),
+                )
+                .map_err(|error| format!("Draft error: {error}"))?,
+            })
         }
-        PackDistribution::PickAndPass => Ok(NativeCreatePolicy {
-            flow: DraftFlow::FifoAsync,
-            selection_policy: intent.map(|intent| intent.selection).unwrap_or_default(),
-            clock_policy: DraftClockPolicy::native(
-                timer_seconds,
-                intent.map_or(0, |intent| intent.review_seconds),
-            )
-            .map_err(|error| format!("Draft error: {error}"))?,
-        }),
         PackDistribution::AllAtOnce | PackDistribution::SharedStackPiles { .. } => match intent {
             Some(_) => Err(FIFO_POLICY_NOT_PICK_AND_PASS.to_string()),
             None => Ok(NativeCreatePolicy {
@@ -481,6 +449,32 @@ pub fn native_create_policy(
             }),
         },
     }
+}
+
+/// The one launch check of a native pod, read from core's typed launch
+/// capability: a procedure whose post-draft launch the native server does not
+/// serve is refused. The create and the native restore both call it, so a
+/// saved row of such a procedure, whoever wrote it, is refused as its create
+/// is.
+pub fn native_launch_admission(
+    procedure: draft_core::types::DraftProcedure,
+) -> Result<(), &'static str> {
+    match procedure.launch_capability() {
+        draft_core::types::DraftLaunchCapability::None => Ok(()),
+        draft_core::types::DraftLaunchCapability::CommanderMultiplayer => {
+            Err(NATIVE_LAUNCH_UNSERVED)
+        }
+    }
+}
+
+/// The one selection check of a native FIFO pod: a policy that burns cards
+/// with each pick is refused, since a native seat submits no burns. The create
+/// and the native restore of a FIFO row both call it.
+pub fn native_selection_admission(selection: &DraftSelectionPolicy) -> Result<(), &'static str> {
+    if selection.burns_per_pick > 0 {
+        return Err(NATIVE_BURNS_UNSUBMITTABLE);
+    }
+    Ok(())
 }
 
 /// Who submits a FIFO operation: a seat, resolved from its token, or the
@@ -1152,21 +1146,18 @@ impl DraftSession {
             core,
             self.lobby_meta.as_ref(),
             &self.active_matches,
-            &self.full_lapses,
             streams,
         )
     }
 
-    /// [`Self::persisted_with_core`] with `lobby_meta` as its lobby metadata,
-    /// `active_matches` as its record of spawned games and `full_lapses` as
-    /// its lapse notes, so a row always carries the record its result
-    /// commits.
+    /// [`Self::persisted_with_core`] with `lobby_meta` as its lobby metadata
+    /// and `active_matches` as its record of spawned games, so a row always
+    /// carries the record its result commits.
     fn persisted_with(
         &self,
         core: &draft_core::types::DraftSession,
         lobby_meta: Option<&PersistedLobbyMeta>,
         active_matches: &HashMap<String, MatchBinding>,
-        full_lapses: &HashMap<String, FullSeatLapse>,
         streams: &[SeatCommandStream],
     ) -> PersistedDraftSession {
         PersistedDraftSession {
@@ -1181,7 +1172,6 @@ impl DraftSession {
                 .legacy_schedule()
                 .and_then(|legacy| legacy.timer_remaining_ms),
             command_streams: Some(streams.to_vec()),
-            full_lapses: full_lapses.clone(),
         }
     }
 
@@ -1257,7 +1247,6 @@ impl DraftSession {
             display_names: ps.display_names,
             config: ps.config,
             active_matches: ps.active_matches,
-            full_lapses: ps.full_lapses,
             lobby_meta: ps.lobby_meta,
             schedule,
             command_streams,
@@ -1461,6 +1450,20 @@ pub struct DraftSessionManager {
     /// (refused or unreadable): their row is the recovery source, so no new
     /// pod is given their code.
     retained_codes: HashSet<String>,
+    /// Saved rows the native restore refused because the native server does
+    /// not serve their procedure's launch or their selection, by code: what
+    /// each of the row's seats is answered when it returns. Process-local and
+    /// never saved: each startup restore and each retried restore derives it
+    /// again from the row.
+    refused_restores: HashMap<String, RefusedRestore>,
+}
+
+/// A saved row the native restore refused for what the native server does not
+/// serve: the create's own refusal text and the row's seat tokens.
+#[derive(Debug, Clone)]
+struct RefusedRestore {
+    reason: &'static str,
+    seat_tokens: HashSet<String>,
 }
 
 impl DraftSessionManager {
@@ -1472,6 +1475,7 @@ impl DraftSessionManager {
             card_db: None,
             next_serial: 0,
             retained_codes: HashSet::new(),
+            refused_restores: HashMap::new(),
         }
     }
 
@@ -1479,6 +1483,33 @@ impl DraftSessionManager {
     /// new pod is created under it.
     pub fn retain_code(&mut self, code: &str) {
         self.retained_codes.insert(code.to_string());
+    }
+
+    /// The refusal a seat of a row the native restore refused is answered
+    /// with when it returns: the create's own text for that row, for one of
+    /// the row's seat tokens only.
+    pub fn refused_restore_answer(&self, draft_code: &str, token: &str) -> Option<&'static str> {
+        self.refused_restores
+            .get(draft_code)
+            .filter(|refused| refused.seat_tokens.contains(token))
+            .map(|refused| refused.reason)
+    }
+
+    /// Records a row the native restore refused for what the native server
+    /// does not serve, and reserves its code.
+    fn refuse_restore(&mut self, draft_code: &str, player_tokens: &[String], reason: &'static str) {
+        self.retain_code(draft_code);
+        self.refused_restores.insert(
+            draft_code.to_string(),
+            RefusedRestore {
+                reason,
+                seat_tokens: player_tokens
+                    .iter()
+                    .filter(|token| !token.is_empty())
+                    .cloned()
+                    .collect(),
+            },
+        );
     }
 
     /// Whether a resident pod or a retained row holds `code`.
@@ -1591,7 +1622,6 @@ impl DraftSessionManager {
             display_names,
             config,
             active_matches: HashMap::new(),
-            full_lapses: HashMap::new(),
             lobby_meta: None,
             schedule: DraftSchedule::Legacy(LegacySchedule::default()),
             command_streams,
@@ -2228,9 +2258,7 @@ impl DraftSessionManager {
         let owed = session.owed.iter().any(|change| match change {
             OwedChange::MatchResult { match_id: owed, .. }
             | OwedChange::ReleaseBinding { match_id: owed, .. } => owed == match_id,
-            OwedChange::ConnectionMark { .. }
-            | OwedChange::NoteFullLapse { .. }
-            | OwedChange::ClearFullLapse { .. } => false,
+            OwedChange::ConnectionMark { .. } => false,
         });
         let held = session.pending.as_deref().is_some_and(|pending| {
             pending.active_matches.get(match_id) != session.active_matches.get(match_id)
@@ -2302,11 +2330,6 @@ impl DraftSessionManager {
         }
     }
 
-    /// The committed lapse note of `match_id` on the pod, if any.
-    pub fn full_lapse(&self, draft_code: &str, match_id: &str) -> Option<&FullSeatLapse> {
-        self.sessions.get(draft_code)?.full_lapses.get(match_id)
-    }
-
     /// Remove a draft session entirely, cleaning up the token_to_draft index.
     /// Returns the removed session if it existed.
     /// A removed FIFO owner's wake task is aborted.
@@ -2371,13 +2394,32 @@ impl DraftSessionManager {
     /// seat keeps no mark), and the row is serialized with its marks, so they
     /// are saved before any view or listing reads them. The manager's maps
     /// are untouched.
+    ///
+    /// A row whose procedure's launch the native server does not serve is
+    /// refused first, on either flow and in any status, as its create is; a
+    /// FIFO row whose selection burns cards with each pick is refused once
+    /// the FIFO restore admits it, as its create is. Either refusal keeps the
+    /// row's code reserved and records the create's text for the row's seats.
     pub fn stage_native_restore(
         &mut self,
         ps: PersistedDraftSession,
     ) -> Result<StagedFifoSession, String> {
+        if let Err(reason) = native_launch_admission(ps.session.config.kind.procedure()) {
+            self.refuse_restore(&ps.draft_code, &ps.player_tokens, reason);
+            return Err(reason.to_string());
+        }
         let mut session = match native_flow(&ps.session) {
             NativeRowFlow::Legacy => DraftSession::try_from_persisted(ps)?,
-            NativeRowFlow::Fifo => self.stage_restored_fifo(ps)?.session,
+            NativeRowFlow::Fifo => {
+                let session = self.stage_restored_fifo(ps)?.session;
+                if let Err(reason) =
+                    native_selection_admission(&session.session.config.selection_policy)
+                {
+                    self.refuse_restore(&session.draft_code, &session.player_tokens, reason);
+                    return Err(reason.to_string());
+                }
+                session
+            }
         };
         for seat in 0..session.session.seats.len() {
             mark_seat_connected(&mut session.session, seat, false);
@@ -2424,7 +2466,6 @@ impl DraftSessionManager {
             display_names,
             config,
             active_matches: HashMap::new(),
-            full_lapses: HashMap::new(),
             lobby_meta: None,
             schedule: self.new_fifo_schedule(),
             command_streams: vec![SeatCommandStream::default(); pod_size],
@@ -2727,15 +2768,8 @@ impl DraftSessionManager {
             now_ms,
         )?;
         let lobby_meta = session.lobby_meta.clone();
-        let (active_matches, full_lapses) =
-            retiring_record(&session.active_matches, &session.full_lapses, retiring);
-        if leaves_pod_unchanged(
-            session,
-            &candidate,
-            lobby_meta.as_ref(),
-            &active_matches,
-            &full_lapses,
-        ) {
+        let active_matches = retiring_record(&session.active_matches, retiring);
+        if leaves_pod_unchanged(session, &candidate, lobby_meta.as_ref(), &active_matches) {
             return Ok(FifoStaged::Unchanged);
         }
         let streams = session.command_streams.clone();
@@ -2743,7 +2777,6 @@ impl DraftSessionManager {
             &candidate,
             lobby_meta.as_ref(),
             &active_matches,
-            &full_lapses,
             &streams,
         ))
         .map_err(|error| format!("failed to serialize draft session: {error}"))?;
@@ -2751,8 +2784,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication: CommitPublication::Publish,
             streams,
             held: None,
             pick_timer: PickTimerFollowUp::Keep,
@@ -2833,15 +2864,8 @@ impl DraftSessionManager {
                 (candidate, session.lobby_meta.clone(), pick_timer)
             }
         };
-        let (active_matches, full_lapses) =
-            retiring_record(&session.active_matches, &session.full_lapses, retiring);
-        if leaves_pod_unchanged(
-            session,
-            &candidate,
-            lobby_meta.as_ref(),
-            &active_matches,
-            &full_lapses,
-        ) {
+        let active_matches = retiring_record(&session.active_matches, retiring);
+        if leaves_pod_unchanged(session, &candidate, lobby_meta.as_ref(), &active_matches) {
             return Ok(FifoStaged::Unchanged);
         }
         let pick_timer = pick_timer_follow_up(rule, &session.session, &candidate);
@@ -2850,7 +2874,6 @@ impl DraftSessionManager {
             &candidate,
             lobby_meta.as_ref(),
             &active_matches,
-            &full_lapses,
             &streams,
         ))
         .map_err(|error| format!("failed to serialize draft session: {error}"))?;
@@ -2858,8 +2881,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication: CommitPublication::Publish,
             streams,
             held: None,
             pick_timer,
@@ -2868,7 +2889,7 @@ impl DraftSessionManager {
         Ok(FifoStaged::Pending)
     }
 
-    /// Stages a change to the pod's record of games and lapse notes alone, on
+    /// Stages a change to the pod's record of games alone, on
     /// either flow: the candidate core is the committed core. A record equal
     /// to the committed one is `Unchanged` and stages nothing; otherwise it is
     /// held, with the committed streams and no seat command, until
@@ -2877,8 +2898,6 @@ impl DraftSessionManager {
         &mut self,
         draft_code: &str,
         active_matches: HashMap<String, MatchBinding>,
-        full_lapses: HashMap<String, FullSeatLapse>,
-        publication: CommitPublication,
     ) -> Result<FifoStaged, String> {
         let session = self
             .sessions
@@ -2887,7 +2906,7 @@ impl DraftSessionManager {
         if session.pending.is_some() {
             return Err(FIFO_RESULT_UNSAVED.to_string());
         }
-        if active_matches == session.active_matches && full_lapses == session.full_lapses {
+        if active_matches == session.active_matches {
             return Ok(FifoStaged::Unchanged);
         }
         let candidate = session.session.clone();
@@ -2897,7 +2916,6 @@ impl DraftSessionManager {
             &candidate,
             lobby_meta.as_ref(),
             &active_matches,
-            &full_lapses,
             &streams,
         ))
         .map_err(|error| format!("failed to serialize draft session: {error}"))?;
@@ -2905,8 +2923,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication,
             streams,
             held: None,
             pick_timer: PickTimerFollowUp::Keep,
@@ -2916,8 +2932,8 @@ impl DraftSessionManager {
     }
 
     /// Stages the release of `match_id`'s binding, whose lifetime ended with
-    /// no result: the committed record less that binding (and its lapse note)
-    /// while the binding is still `binding`; otherwise `Unchanged`. Its commit
+    /// no result: the committed record less that binding while the binding is
+    /// still `binding`; otherwise `Unchanged`. Its commit
     /// is published: the readings change.
     pub fn stage_binding_release(
         &mut self,
@@ -2929,71 +2945,8 @@ impl DraftSessionManager {
             .sessions
             .get(draft_code)
             .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
-        let (active_matches, full_lapses) = retiring_record(
-            &session.active_matches,
-            &session.full_lapses,
-            Some((match_id, binding)),
-        );
-        self.stage_record_change(
-            draft_code,
-            active_matches,
-            full_lapses,
-            CommitPublication::Publish,
-        )
-    }
-
-    /// Stages `lapse` as `match_id`'s lapse note, while the pairing's binding
-    /// still names the lapsed lifetime; otherwise (or when the same note is
-    /// already committed) `Unchanged`. Its commit changes no view or reading,
-    /// so it is not published.
-    pub fn stage_lapse_note(
-        &mut self,
-        draft_code: &str,
-        match_id: &str,
-        lapse: FullSeatLapse,
-    ) -> Result<FifoStaged, String> {
-        let session = self
-            .sessions
-            .get(draft_code)
-            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
-        if !session
-            .active_matches
-            .get(match_id)
-            .is_some_and(|binding| binding.names(&lapse.lifetime))
-        {
-            return Ok(FifoStaged::Unchanged);
-        }
-        let active_matches = session.active_matches.clone();
-        let mut full_lapses = session.full_lapses.clone();
-        full_lapses.insert(match_id.to_string(), lapse);
-        self.stage_record_change(
-            draft_code,
-            active_matches,
-            full_lapses,
-            CommitPublication::Silent,
-        )
-    }
-
-    /// Stages the drop of `match_id`'s lapse note; `Unchanged` when it has
-    /// none. Not published.
-    pub fn stage_lapse_clear(
-        &mut self,
-        draft_code: &str,
-        match_id: &str,
-    ) -> Result<FifoStaged, String> {
-        let session = self
-            .sessions
-            .get(draft_code)
-            .ok_or_else(|| format!("Draft not found: {draft_code}"))?;
-        let active_matches = session.active_matches.clone();
-        let mut full_lapses = session.full_lapses.clone();
-        full_lapses.remove(match_id);
-        self.stage_record_change(
-            draft_code,
-            active_matches,
-            full_lapses,
-            CommitPublication::Silent,
-        )
+        let active_matches = retiring_record(&session.active_matches, Some((match_id, binding)));
+        self.stage_record_change(draft_code, active_matches)
     }
 
     /// Appends a change with no actor to the pod's owed queue. `false` when
@@ -3078,14 +3031,6 @@ impl DraftSessionManager {
                 DraftSchedule::Legacy(_) | DraftSchedule::Fifo(_),
                 OwedChange::ReleaseBinding { match_id, binding },
             ) => self.stage_binding_release(draft_code, &match_id, &binding),
-            (
-                DraftSchedule::Legacy(_) | DraftSchedule::Fifo(_),
-                OwedChange::NoteFullLapse { match_id, lapse },
-            ) => self.stage_lapse_note(draft_code, &match_id, lapse),
-            (
-                DraftSchedule::Legacy(_) | DraftSchedule::Fifo(_),
-                OwedChange::ClearFullLapse { match_id },
-            ) => self.stage_lapse_clear(draft_code, &match_id),
         };
         staged.map(Some)
     }
@@ -3117,13 +3062,11 @@ impl DraftSessionManager {
         }
         let lobby_meta = session.lobby_meta.clone();
         let active_matches = session.active_matches.clone();
-        let full_lapses = session.full_lapses.clone();
         let streams = session.command_streams.clone();
         let row = serde_json::to_string(&session.persisted_with(
             &candidate,
             lobby_meta.as_ref(),
             &active_matches,
-            &full_lapses,
             &streams,
         ))
         .map_err(|error| format!("failed to serialize draft session: {error}"))?;
@@ -3131,8 +3074,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication: CommitPublication::Publish,
             streams,
             held: None,
             pick_timer: PickTimerFollowUp::Keep,
@@ -3215,8 +3156,8 @@ impl DraftSessionManager {
     /// streams only, and the result is held as that seat command's, with a
     /// FIFO owner's wake cleared, until [`Self::commit_pending_result`].
     /// A host's result for a pairing whose binding is recorded unserved
-    /// releases that binding and the pairing's lapse note in the same row,
-    /// as an owed result drops the binding it settles.
+    /// releases that binding in the same row, as an owed result drops the
+    /// binding it settles.
     ///
     /// The candidate streams always differ from the
     /// committed ones (they hold the new receipt), so an accepted command is
@@ -3278,9 +3219,8 @@ impl DraftSessionManager {
             .table()
             .binding_released_by(&action)
             .map(|(match_id, binding)| (match_id.to_string(), binding.clone()));
-        let (active_matches, full_lapses) = retiring_record(
+        let active_matches = retiring_record(
             &session.active_matches,
-            &session.full_lapses,
             retiring
                 .as_ref()
                 .map(|(match_id, binding)| (match_id.as_str(), binding)),
@@ -3302,7 +3242,6 @@ impl DraftSessionManager {
             &candidate,
             lobby_meta.as_ref(),
             &active_matches,
-            &full_lapses,
             &streams,
         ))
         .map_err(|error| format!("failed to serialize draft session: {error}"))?;
@@ -3310,8 +3249,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication: CommitPublication::Publish,
             streams,
             held,
             pick_timer,
@@ -3561,8 +3498,6 @@ impl DraftSessionManager {
             candidate,
             lobby_meta,
             active_matches,
-            full_lapses,
-            publication,
             streams,
             held,
             pick_timer,
@@ -3585,57 +3520,44 @@ impl DraftSessionManager {
         session.session = candidate;
         session.lobby_meta = lobby_meta;
         session.active_matches = active_matches;
-        session.full_lapses = full_lapses;
         session.command_streams = streams;
         session
             .unserved_bindings
             .retain(|match_id, binding| session.active_matches.get(match_id) == Some(binding));
-        Ok(CommittedResult {
-            held,
-            pick_timer,
-            publication,
-        })
+        Ok(CommittedResult { held, pick_timer })
     }
 }
 
-/// The record of spawned games and lapse notes a staged result commits: the
-/// committed ones, less the binding of the game whose own result (or release)
-/// it records, and that pairing's lapse note, but only while the binding is
-/// still the one the result was settled from: a newer lifetime bound to the
-/// same pairing is never dropped by an older lifetime's result.
+/// The record of spawned games a staged result commits: the committed one,
+/// less the binding of the game whose own result (or release) it records, but
+/// only while the binding is still the one the result was settled from: a
+/// newer lifetime bound to the same pairing is never dropped by an older
+/// lifetime's result.
 fn retiring_record(
     committed: &HashMap<String, MatchBinding>,
-    lapses: &HashMap<String, FullSeatLapse>,
     retiring: Option<(&str, &MatchBinding)>,
-) -> (
-    HashMap<String, MatchBinding>,
-    HashMap<String, FullSeatLapse>,
-) {
+) -> HashMap<String, MatchBinding> {
     let mut record = committed.clone();
-    let mut notes = lapses.clone();
     if let Some((match_id, binding)) = retiring {
         if record.get(match_id) == Some(binding) {
             record.remove(match_id);
-            notes.remove(match_id);
         }
     }
-    (record, notes)
+    record
 }
 
 /// Whether a staged candidate leaves the committed pod as it was: its core,
-/// its lobby metadata (only a start clears it), its record of spawned games
-/// and its lapse notes all equal the committed ones.
+/// its lobby metadata (only a start clears it) and its record of spawned
+/// games all equal the committed ones.
 fn leaves_pod_unchanged(
     session: &DraftSession,
     candidate: &draft_core::types::DraftSession,
     lobby_meta: Option<&PersistedLobbyMeta>,
     active_matches: &HashMap<String, MatchBinding>,
-    full_lapses: &HashMap<String, FullSeatLapse>,
 ) -> bool {
     *candidate == session.session
         && lobby_meta.is_some() == session.lobby_meta.is_some()
         && *active_matches == session.active_matches
-        && *full_lapses == session.full_lapses
 }
 
 /// One server auto-pick for `seat` on `core`, through draft-core's reducer:
@@ -3896,7 +3818,6 @@ impl HostClaimedSeats {
             display_names: self.display_names,
             config,
             active_matches: HashMap::new(),
-            full_lapses: HashMap::new(),
             lobby_meta: Some(lobby_meta),
             schedule,
             command_streams: self.command_streams,
@@ -6356,6 +6277,155 @@ mod tests {
         draft_core::session::apply_at(&mut core, DraftAction::StartDraft, Some(&source), 1000)
             .unwrap();
         (config, core)
+    }
+
+    /// The lobby row of a fresh `kind` pod at its procedure's own pod size,
+    /// every seat claimed, as every writer's create saves it.
+    fn lobby_row_of(kind: DraftKind) -> PersistedDraftSession {
+        let procedure = kind.procedure();
+        let config = DraftConfig {
+            kind,
+            pod_size: procedure.pod_size,
+            pack_count: procedure.packs_per_player,
+            min_deck_size: procedure.min_deck_size,
+            ..test_config()
+        };
+        let mut mgr = DraftSessionManager::new();
+        let (code, _, _) = mgr.create_draft(config, "Host".to_string());
+        for seat in 1..procedure.pod_size {
+            mgr.join_draft(&code, format!("Player {seat}"), None)
+                .unwrap();
+        }
+        mgr.sessions[&code].to_persisted()
+    }
+
+    /// The native restore refuses, before anything is staged, every row whose
+    /// procedure's post-draft launch the native server does not serve, on
+    /// either flow and in every status, with the create's own text: nothing
+    /// is installed, the code stays reserved, and only the row's seats are
+    /// answered with that text. A lobby row of every kind whose launch it
+    /// serves restores.
+    #[test]
+    fn a_native_restore_refuses_a_procedure_whose_launch_it_does_not_serve() {
+        use draft_core::types::DraftLaunchCapability;
+        let mut source = DraftSessionManager::new();
+        let started = start_pod(&mut source, test_config());
+        let legacy = source.sessions[&started].to_persisted();
+        let (fifo_config, fifo_core) = started_fifo_core(&legacy);
+        let assert_refused = |row: PersistedDraftSession, case: &str| {
+            let code = row.draft_code.clone();
+            let seats: Vec<String> = row
+                .player_tokens
+                .iter()
+                .filter(|token| !token.is_empty())
+                .cloned()
+                .collect();
+            assert!(!seats.is_empty(), "{case}: reach");
+            let mut manager = DraftSessionManager::new();
+            assert_eq!(
+                manager.stage_native_restore(row).err(),
+                Some(NATIVE_LAUNCH_UNSERVED.to_string()),
+                "{case}"
+            );
+            assert!(manager.sessions.is_empty(), "{case}");
+            assert!(manager.token_to_draft.is_empty(), "{case}");
+            assert!(manager.holds_code(&code), "{case}");
+            for token in &seats {
+                assert_eq!(
+                    manager.refused_restore_answer(&code, token),
+                    Some(NATIVE_LAUNCH_UNSERVED),
+                    "{case}"
+                );
+            }
+            assert_eq!(manager.refused_restore_answer(&code, "not-a-seat"), None);
+            assert_eq!(manager.refused_restore_answer("OTHER1", &seats[0]), None);
+        };
+        let mut refused = 0;
+        for kind in DraftKind::ALL {
+            let lobby = lobby_row_of(kind);
+            match kind.procedure().launch_capability() {
+                DraftLaunchCapability::None => {
+                    let mut manager = DraftSessionManager::new();
+                    assert!(
+                        manager.stage_native_restore(lobby).is_ok(),
+                        "{kind:?}: a lobby row restores"
+                    );
+                }
+                DraftLaunchCapability::CommanderMultiplayer => {
+                    assert_refused(lobby, &format!("{kind:?} lobby row"));
+                    refused += 1;
+                    for (flow, config, core) in [
+                        ("legacy", &legacy.config, &legacy.session),
+                        ("FIFO", &fifo_config, &fifo_core),
+                    ] {
+                        for status in DraftStatus::ALL {
+                            let mut row = legacy.clone();
+                            row.config = config.clone();
+                            row.config.kind = kind;
+                            row.session = core.clone();
+                            row.session.config.kind = kind;
+                            row.session.status = status;
+                            assert_refused(row, &format!("{kind:?} {flow} {status:?}"));
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refused > 0, "reach: a refused procedure");
+    }
+
+    /// A started FIFO row whose selection burns cards with each pick, which
+    /// no native seat can submit, is refused once the FIFO restore admits it,
+    /// with the create's own text, and recorded for its seats; the same row
+    /// with no burns restores.
+    #[test]
+    fn a_native_restore_refuses_a_fifo_row_whose_seats_cannot_submit_its_burns() {
+        let row_with = |burns_per_pick: u8| {
+            let mut mgr = DraftSessionManager::new();
+            let config = DraftConfig {
+                cards_per_pack: 4,
+                selection_policy: draft_core::types::DraftSelectionPolicy {
+                    burns_per_pick,
+                    discard_threshold: 2,
+                },
+                ..private_fifo_config()
+            };
+            let code = install_private_pod(&mut mgr, config);
+            let source = draft_core::pack_source::FixturePackSource {
+                set_code: "TST".into(),
+                cards_per_pack: 4,
+            };
+            let staged = mgr
+                .stage_fifo_operation(
+                    &code,
+                    DraftActor::Server,
+                    DraftAction::StartDraft,
+                    Some(&source),
+                    1000,
+                )
+                .unwrap();
+            assert_eq!(staged, FifoStaged::Pending);
+            mgr.commit_pending_result(&code).unwrap();
+            mgr.sessions[&code].to_persisted()
+        };
+        let burning = row_with(1);
+        assert_eq!(burning.session.status, DraftStatus::Drafting, "reach");
+        let code = burning.draft_code.clone();
+        let token = burning.player_tokens[0].clone();
+        let mut manager = DraftSessionManager::new();
+        assert_eq!(
+            manager.stage_native_restore(burning).err(),
+            Some(NATIVE_BURNS_UNSUBMITTABLE.to_string())
+        );
+        assert!(manager.sessions.is_empty());
+        assert!(manager.holds_code(&code));
+        assert_eq!(
+            manager.refused_restore_answer(&code, &token),
+            Some(NATIVE_BURNS_UNSUBMITTABLE)
+        );
+        let mut manager = DraftSessionManager::new();
+        assert!(manager.stage_native_restore(row_with(0)).is_ok());
     }
 
     /// Restoring `payload` fails with `expected` through both native entry
@@ -9368,12 +9438,11 @@ mod tests {
         offers_match_admission(&mgr, &code);
     }
 
-    /// A Casual legacy Sealed pod whose one human pairing's game was spawned,
-    /// with that pairing's lapse note: the pod, the pairing and its binding.
+    /// A Casual legacy Sealed pod whose one human pairing's game was spawned:
+    /// the pod, the pairing and its binding.
     fn sealed_pod_with_a_bound_pairing(
         mgr: &mut DraftSessionManager,
     ) -> (String, DraftPairing, MatchBinding) {
-        use crate::persist::{FullLapseOutcome, FullSeatLapse};
         let code = sealed_lobby_with_a_bot(mgr, PodPolicy::Casual);
         start_sealed(mgr, &code);
         submit_human_decks(mgr, &code);
@@ -9389,7 +9458,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(spawns.len(), 1, "only the human pairing plays a game");
-        let session = mgr.sessions.get_mut(&code).unwrap();
+        let session = &mgr.sessions[&code];
         let match_id = spawns[0].match_id.clone();
         let binding = session.active_matches[&match_id].clone();
         let pairing = session
@@ -9399,20 +9468,11 @@ mod tests {
             .find(|pairing| pairing.match_id == match_id)
             .cloned()
             .expect("the spawned pairing");
-        session.full_lapses.insert(
-            match_id,
-            FullSeatLapse {
-                lifetime: binding.lifetime().expect("a spawned lifetime").clone(),
-                outcome: FullLapseOutcome::Forfeit {
-                    present: PlayerId(1),
-                },
-            },
-        );
         (code, pairing, binding)
     }
 
     /// The host's result for a pairing whose binding is recorded unserved
-    /// releases that binding and its lapse note in the result's own row, and
+    /// releases that binding in the result's own row, and
     /// the commit drops the record; with no record, or with a record of an
     /// older binding beside a newer one, the result waits for the game.
     #[test]
@@ -9467,7 +9527,7 @@ mod tests {
         assert_eq!(mgr.sessions[&code].active_matches[&match_id], newer);
 
         // The recorded binding is the committed one again: the result stages
-        // with the binding and the note released in its own row.
+        // with the binding released in its own row.
         mgr.sessions
             .get_mut(&code)
             .unwrap()
@@ -9487,11 +9547,9 @@ mod tests {
         let row: serde_json::Value =
             serde_json::from_str(mgr.pending_row(&code).expect("the result is held")).unwrap();
         assert_eq!(row["active_matches"].get(&match_id), None, "{row}");
-        assert_eq!(row["full_lapses"].get(&match_id), None, "{row}");
         mgr.commit_pending_result(&code).unwrap();
         let session = &mgr.sessions[&code];
         assert!(!session.active_matches.contains_key(&match_id));
-        assert!(!session.full_lapses.contains_key(&match_id));
         assert!(
             session.unserved_bindings.is_empty(),
             "the record leaves with its binding"
@@ -9766,75 +9824,40 @@ mod tests {
 
     /// A change settled from one lifetime of a game code never drops a
     /// binding to another lifetime of that code: a release or a result for
-    /// generation 1 leaves a binding naming generation 2, with its note, in
-    /// place; the same change for generation 2 drops both.
+    /// generation 1 leaves a binding naming generation 2 in place; the same
+    /// change for generation 2 drops it.
     #[test]
     fn a_change_for_an_earlier_lifetime_keeps_the_newer_binding() {
-        use crate::persist::{FullLapseOutcome, FullSeatLapse};
         let mut mgr = DraftSessionManager::new();
         let (code, _, _) = mgr.create_draft(test_config(), "Host".into());
         let older = MatchBinding::Lifetime(lifetime("GAME01", 1));
         let newer = MatchBinding::Lifetime(lifetime("GAME01", 2));
         let session = mgr.sessions.get_mut(&code).unwrap();
         session.active_matches.insert("r1-t0".into(), newer.clone());
-        session.full_lapses.insert(
-            "r1-t0".into(),
-            FullSeatLapse {
-                lifetime: lifetime("GAME01", 2),
-                outcome: FullLapseOutcome::BothAbsent,
-            },
-        );
         assert_eq!(
             mgr.stage_binding_release(&code, "r1-t0", &older),
-            Ok(FifoStaged::Unchanged)
-        );
-        // A note for an earlier lifetime is not taken either.
-        assert_eq!(
-            mgr.stage_lapse_note(
-                &code,
-                "r1-t0",
-                FullSeatLapse {
-                    lifetime: lifetime("GAME01", 1),
-                    outcome: FullLapseOutcome::BothAbsent,
-                },
-            ),
             Ok(FifoStaged::Unchanged)
         );
         assert_eq!(
             mgr.stage_binding_release(&code, "r1-t0", &newer),
             Ok(FifoStaged::Pending)
         );
-        let committed = mgr.commit_pending_result(&code).unwrap();
-        assert_eq!(committed.publication, CommitPublication::Publish);
-        let session = &mgr.sessions[&code];
-        assert!(session.active_matches.is_empty());
-        assert!(
-            session.full_lapses.is_empty(),
-            "the note leaves with its binding"
-        );
+        mgr.commit_pending_result(&code).unwrap();
+        assert!(mgr.sessions[&code].active_matches.is_empty());
     }
 
     /// A pairing's binding names the Full lifetime it was made for; a row an
-    /// earlier build wrote names only a game code and no lapse notes, and
-    /// loads with both; each round trips.
+    /// earlier build wrote names only a game code, and loads with it; a row an
+    /// earlier build wrote with a pairing's lapse field reads with that field
+    /// ignored and is saved again without it; each round trips.
     #[test]
     fn match_bindings_name_their_full_lifetime_and_read_rows_written_without_one() {
-        use crate::persist::{FullLapseOutcome, FullSeatLapse};
         let mut mgr = DraftSessionManager::new();
         let (code, _, _) = mgr.create_draft(test_config(), "Host".into());
         let session = mgr.sessions.get_mut(&code).unwrap();
         session.active_matches.insert(
             "r1-t0".into(),
             MatchBinding::Lifetime(lifetime("GAME01", 3)),
-        );
-        session.full_lapses.insert(
-            "r1-t0".into(),
-            FullSeatLapse {
-                lifetime: lifetime("GAME01", 3),
-                outcome: FullLapseOutcome::Forfeit {
-                    present: PlayerId(1),
-                },
-            },
         );
         let row = serde_json::to_value(session.to_persisted()).unwrap();
         assert_eq!(
@@ -9843,33 +9866,27 @@ mod tests {
         );
         let read: PersistedDraftSession = serde_json::from_value(row.clone()).unwrap();
         assert_eq!(read.active_matches, session.active_matches);
-        assert_eq!(read.full_lapses, session.full_lapses);
-        let mut noted = DraftSessionManager::new();
-        noted.restore_session(read).unwrap();
-        assert_eq!(
-            noted.sessions[&code].full_lapses, mgr.sessions[&code].full_lapses,
-            "the restore reads the notes back"
-        );
 
-        // The earlier shape: a bare game code, and no lapse notes at all.
+        // The earlier shape: a bare game code, and the lapse field an earlier
+        // build saved for the pairing.
         let mut earlier = row;
         earlier["active_matches"] = serde_json::json!({"r1-t0": "GAME01"});
-        earlier
-            .as_object_mut()
-            .unwrap()
-            .remove("full_lapses")
-            .expect("the note was saved");
+        earlier["full_lapses"] = serde_json::json!({
+            "r1-t0": {
+                "lifetime": {"game_code": "GAME01", "generation": 3},
+                "outcome": {"Forfeit": {"present": 1}}
+            }
+        });
         let read: PersistedDraftSession = serde_json::from_value(earlier).unwrap();
         assert_eq!(
             read.active_matches["r1-t0"],
             MatchBinding::GameCode("GAME01".into())
         );
-        assert!(read.full_lapses.is_empty());
         let again = serde_json::to_value(&read).unwrap();
         assert_eq!(again["active_matches"]["r1-t0"], "GAME01");
         assert!(
             again.get("full_lapses").is_none(),
-            "an empty note map is not written"
+            "the lapse field is not saved again: {again}"
         );
         // The restore reads both back into the pod.
         let mut fresh = DraftSessionManager::new();
