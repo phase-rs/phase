@@ -27,11 +27,16 @@ import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
 import { getGroupRenderMode } from "../groupRenderMode.ts";
 import { GroupedPermanentDisplay } from "../GroupedPermanent.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
 }));
 
+// Blocker offers are bound by `seedBlockRooms`; nothing here loads a real engine.
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
+}));
 vi.mock("../../card/CardImage.tsx", () => ({
   CardImage: ({ cardName }: { cardName: string }) => (
     <div aria-label={cardName} style={{ height: "var(--card-h)", width: "var(--card-w)" }} />
@@ -660,7 +665,15 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     };
   }
 
-  function renderBoard(waitingFor: WaitingFor, attackers: AttackerInfo[] = DEFAULT_ATTACKERS) {
+  // The engine's block-draft rooms for the default prompt: Grizzly Bears (100)
+  // may block one attacker, Runeclaw Bear (101) two, indexed by held direct edges.
+  const DEFAULT_ROOMS = { 100: [1], 101: [2, 1] };
+
+  function renderBoard(
+    waitingFor: WaitingFor,
+    attackers: AttackerInfo[] = DEFAULT_ATTACKERS,
+    rooms: Record<string, number[]> = DEFAULT_ROOMS,
+  ) {
     const objects = buildObjectMap(
       ...PILE_IDS.map(attackerObject),
       blockerObject(100, "Grizzly Bears"),
@@ -685,6 +698,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       },
     });
     useGameStore.setState({ gameState, waitingFor, legalActions: [] });
+    seedBlockRooms(rooms);
 
     return render(
       <BoardInteractionContext.Provider
@@ -725,6 +739,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
       selectedAttackers: [],
       pendingBlocker: null,
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
     });
     vi.mocked(dispatchAction).mockClear();
@@ -1008,6 +1023,8 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
   it("clamps 'All' to an ordinary blocker's published capacity", () => {
     const { container } = renderBoard(
       blockersPrompt({ block_capacities: { 100: 1, 101: 1 } }),
+      DEFAULT_ATTACKERS,
+      { 100: [1], 101: [1] },
     );
     clickPermanent(container, 101);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));

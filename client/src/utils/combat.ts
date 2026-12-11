@@ -329,11 +329,31 @@ export interface BlockTargetStack {
    *  shrinking the count can find them. */
   assignedIds: ObjectId[];
   /** The most of this stack's members the pending blocker may hold directly,
-   *  from its published block capacity minus its direct assignments outside
-   *  this stack (`partitionBlockTargets`'s `blockCapacities` option); `ids.length`
-   *  when its capacity is absent or `null` (any number). Bounds the stepper's
-   *  `max`. No band-specific ceiling. */
+   *  read from the engine's block-draft rooms for the pending blocker at its
+   *  direct assignments outside this stack (`partitionBlockTargets`'s
+   *  `blockRooms` option); 0 when the blocker has no published row. Bounds the
+   *  stepper's `max`. No band-specific ceiling. */
   maxAssignable: number;
+}
+
+/**
+ * The engine's block-draft rooms (`blockDraftRooms` query): per blocker id,
+ * the slots still free indexed by how many of that blocker's direct
+ * assignments are already held. A blocker with no row has no published
+ * capacity and no room.
+ */
+export type BlockRooms = Record<string, ArrayLike<number>>;
+
+/** How many of `size` interchangeable candidates a blocker may add while
+ *  `outside` of its other direct assignments stay. A missing row means no
+ *  additions, never an unlimited grant. */
+export function blockGroupLimit(
+  rooms: BlockRooms | undefined,
+  blocker: ObjectId,
+  outside: number,
+  size: number,
+): number {
+  return Math.min(size, rooms?.[blocker]?.[outside] ?? 0);
 }
 
 /**
@@ -376,14 +396,14 @@ export function partitionBlockTargets(
     blockRequirements,
     blockerConstraints,
     mustBeBlockedTargets,
-    blockCapacities,
+    blockRooms,
   }: {
     attackers: AttackerInfo[] | undefined;
     blockerAssignments: ReadonlyMap<ObjectId, ReadonlySet<ObjectId>>;
     blockRequirements: Record<string, BlockRequirementInfo> | undefined;
     blockerConstraints: Record<string, CombatRequirement> | undefined;
     mustBeBlockedTargets: Record<string, ObjectId[]> | undefined;
-    blockCapacities: Record<string, number | null> | undefined;
+    blockRooms: BlockRooms | undefined;
   },
 ): BlockTargetStack[] {
   const attackTargetById = new Map<ObjectId, AttackTarget>();
@@ -399,7 +419,6 @@ export function partitionBlockTargets(
   );
   const mustBeBlockedIds = new Set(mustBeBlockedTargets?.[pendingBlocker] ?? []);
   const pendingAssignments = blockerAssignments.get(pendingBlocker);
-  const capacity = blockCapacities?.[pendingBlocker];
 
   interface Bucket {
     ids: ObjectId[];
@@ -458,12 +477,11 @@ export function partitionBlockTargets(
 
   return Array.from(buckets.values())
     .map((bucket) => {
-      // The most of this stack the pending blocker may hold directly: its
-      // published capacity (`null`/absent = any number) minus its direct
-      // assignments OUTSIDE this stack. No band-specific ceiling.
+      // The most of this stack the pending blocker may hold directly: the
+      // engine's room for it at its direct assignments OUTSIDE this stack.
+      // No band-specific ceiling, and no client arithmetic.
       const outside = (pendingAssignments?.size ?? 0) - bucket.assignedIds.length;
-      const maxAssignable =
-        capacity == null ? bucket.ids.length : Math.min(bucket.ids.length, Math.max(0, capacity - outside));
+      const maxAssignable = blockGroupLimit(blockRooms, pendingBlocker, outside, bucket.ids.length);
       return {
         key: String(bucket.ids[0]),
         ids: bucket.ids,

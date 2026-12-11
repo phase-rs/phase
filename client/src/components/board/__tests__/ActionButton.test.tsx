@@ -16,11 +16,18 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
   dispatchResolveAll: vi.fn(),
+}));
+
+// Blocker offers are bound by `seedBlockRooms`; a prompt nobody seeded waits for
+// a worker answer that never comes, so no draft opens and no real engine loads.
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
 }));
 
 function blockerPrompt(): WaitingFor {
@@ -30,6 +37,7 @@ function blockerPrompt(): WaitingFor {
       player: 0,
       valid_blocker_ids: [100],
       valid_block_targets: { "100": [200] },
+      block_capacities: { "100": 1 },
     },
   };
 }
@@ -101,8 +109,10 @@ describe("ActionButton", () => {
       selectedAttackers: [],
       pendingBlocker: null,
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
     });
+    seedBlockRooms({ 100: [1] });
     useMultiplayerStore.setState({ actionPending: false });
     useMultiplayerDraftStore.setState({ matchPairing: null });
   });
@@ -556,6 +566,7 @@ describe("ActionButton", () => {
         player: 0,
         valid_blocker_ids: [100],
         valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 2 },
         blocker_constraints: { "100": { kind: "MustBlock" } },
       },
     };
@@ -564,6 +575,7 @@ describe("ActionButton", () => {
       selectedAttackers: [],
       blockerAssignments: new Map([[100, new Set([200, 201])]]),
     });
+    seedBlockRooms({ 100: [2, 1] });
 
     render(<ActionButton />);
     const confirm = screen.getByRole("button", { name: "Confirm Blockers (2)" });
@@ -607,6 +619,57 @@ describe("ActionButton", () => {
     expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+  });
+
+  it("stages a second block only where the engine's rooms allow it, by click", () => {
+    // Grizzly Bears (100) blocks one creature; Foriysian Brigade (101) blocks two.
+    // Three Grizzly Bears (200-202) attack.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100, 101],
+        valid_block_targets: { "100": [200, 201, 202], "101": [200, 201, 202] },
+        block_capacities: { "100": 1, "101": 2 },
+      },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1], 101: [2, 1] });
+    render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
+    const staged = () => [...useUiStore.getState().blockerAssignments.entries()]
+      .map(([blocker, attackers]) => [blocker, [...attackers].sort()]);
+
+    click(100);
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [200]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeInTheDocument();
+
+    // Removing the held edge frees the slot for another attacker.
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [201]]]);
+
+    click(101);
+    click(200);
+    click(202);
+    click(201);
+    expect(staged()).toEqual([[100, [201]], [101, [200, 202]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (3)" })).toBeInTheDocument();
+  });
+
+  it("opens no draft for a prompt the engine has not answered yet", () => {
+    const wf = blockerPrompt();
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map([[100, new Set([200])]]) });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Block with None" })).toBeEnabled();
   });
 
   it("shows blocker controls when turn decision controller differs from blocking player (issue #1199)", () => {

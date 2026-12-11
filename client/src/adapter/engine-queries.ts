@@ -52,6 +52,28 @@ interface EngineQuery {
 }
 
 export const ENGINE_QUERIES = {
+  /**
+   * The engine's room for a blocker draft: per blocker, the slots still free
+   * indexed by the direct assignments it already holds (CR 509.1a + CR 101.1).
+   * `capacities` is the prompt's published `block_capacities`; `candidates` is
+   * how many attackers each blocker is offered. A blocker with no published
+   * row gets no entry, so the draft grants it no additions.
+   */
+  blockDraftRooms: {
+    needsCardDb: false,
+    run: (
+      engine: EngineModule,
+      capacities: Record<string, number | null | undefined>,
+      candidates: Record<string, number>,
+    ) => {
+      const rows: Record<string, Uint32Array> = {};
+      for (const [id, count] of Object.entries(candidates)) {
+        const capacity = capacities[id];
+        if (capacity !== undefined) rows[id] = engine.blockDraftRooms(capacity, count);
+      }
+      return rows;
+    },
+  },
   searchCards: {
     needsCardDb: true,
     run: (engine: EngineModule, query: unknown) => engine.search_cards_js(query),
