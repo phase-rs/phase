@@ -10,10 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::database::CardDatabase;
-use engine::game::combat::{AttackTarget, AttackerInfo, CombatParticipation};
+use engine::game::combat::{self, AttackTarget, AttackerInfo, CombatParticipation};
+use engine::game::derived_views::{
+    derive_views, DerivedViews, StackEntryDisplay, StackPaidFactView,
+};
 use engine::game::game_object::GameObject;
 use engine::game::{casting, commander, mana_sources, players};
-use engine::types::game_state::{GameState, StackEntry};
+use engine::types::ability::{StackAbilityKind, TargetRef};
+use engine::types::card_type::{CardType, LAND_SUBTYPES};
+use engine::types::game_state::{GameState, StackEntry, StackObjectClass};
 use engine::types::identifiers::ObjectId;
 use engine::types::log::GameLogEntry;
 use engine::types::mana::ManaType;
@@ -67,14 +72,19 @@ pub fn render_board(
     history: &[GameLogEntry],
     options: &GameRenderOptions,
 ) -> String {
+    // The engine's display projections of the seat's filtered state: stack
+    // entry details and which permanents are copies. Seat-specific views
+    // (priority bindings, pass submissions) are not read here.
+    let views = derive_views(state, None);
     let mut out = String::new();
     push_header(&mut out, state, viewer);
     push_players(&mut out, state, viewer);
     push_commanders(&mut out, state, viewer, db, options);
-    push_stack(&mut out, state, viewer);
+    push_stack(&mut out, state, &views, viewer);
     push_delayed_triggers(&mut out, state, viewer);
     push_combat(&mut out, state, viewer);
-    push_battlefield(&mut out, state, viewer, db, options);
+    push_battlefield(&mut out, state, &views, viewer, db, options);
+    push_command_zone(&mut out, state, viewer);
     push_hand(&mut out, state, viewer, db, options);
     push_available_mana(&mut out, state, viewer);
     push_known_other_hands(&mut out, state, viewer);
@@ -115,6 +125,14 @@ fn push_header(out: &mut String, state: &GameState, viewer: PlayerId) {
 fn push_players(out: &mut String, state: &GameState, viewer: PlayerId) {
     out.push_str("\n--- PLAYERS ---\n");
     for player in &state.players {
+        // CR 800.4 + CR 800.4a: a player who has lost has left the game. Their
+        // life total and empty zones are not a position to reason about, and
+        // reading them as one ("-49 life") is how a seat mistakes a departed
+        // player for a live one.
+        if !players::is_alive(state, player.id) {
+            out.push_str(&format!("{}: eliminated\n", seat_label(player.id, viewer)));
+            continue;
+        }
         let mut facts = vec![
             format!("{} life", player.life),
             format!("{} cards in hand", player.hand.len()),
@@ -337,16 +355,24 @@ fn commander_damage_lines(
         .collect()
 }
 
-fn push_stack(out: &mut String, state: &GameState, viewer: PlayerId) {
+fn push_stack(out: &mut String, state: &GameState, views: &DerivedViews, viewer: PlayerId) {
     if state.stack.is_empty() {
         out.push_str("\n--- STACK ---\n(empty)\n");
         return;
     }
     out.push_str("\n--- STACK (top resolves first) ---\n");
-    for (number, entry, name) in stack_items(state) {
+    // `stack_entry_details` is the engine's display projection of each stack
+    // entry: what kind of object it is, its source, its ability text and its
+    // live controller.
+    for (number, entry, _) in stack_items(state) {
         out.push_str(&format!(
-            "{number}. {name} (controlled by {})\n",
-            seat_label(entry.controller, viewer)
+            "{number}. {}\n",
+            stack_entry_line(
+                state,
+                entry,
+                views.stack_entry_details.get(&entry.id),
+                viewer
+            )
         ));
     }
 }
@@ -368,6 +394,143 @@ fn stack_items(state: &GameState) -> impl Iterator<Item = (usize, &StackEntry, S
     })
 }
 
+/// Characters of ability text kept for one stack entry.
+const STACK_TEXT_BUDGET: usize = 320;
+
+/// One stack entry. A spell reads as its name. An ability says it is one and
+/// whose it is — CR 113.3b + CR 113.3c, an activated or triggered ability is not the
+/// permanent it came from, which is usually still on the battlefield — and
+/// quotes the ability's text, so a seat can tell an enters trigger or a ward
+/// trigger from the spell or permanent it shares a name with.
+fn stack_entry_line(
+    state: &GameState,
+    entry: &StackEntry,
+    detail: Option<&StackEntryDisplay>,
+    viewer: PlayerId,
+) -> String {
+    let controller = seat_label(
+        detail.map_or(entry.controller, |detail| detail.controller),
+        viewer,
+    );
+    let source = || {
+        detail
+            .map(|detail| one_line(&detail.source_name))
+            .filter(|name| !name.is_empty())
+            .or_else(|| known_name(state, entry.source_id))
+            .unwrap_or_else(|| "unknown".to_string())
+    };
+    let kind = match entry.kind.class() {
+        StackObjectClass::Spell => {
+            let name = known_name(state, entry.id)
+                .or_else(|| known_name(state, entry.source_id))
+                .unwrap_or_else(|| "unknown".to_string());
+            return format!(
+                "{name} (controlled by {controller}){}",
+                stack_facts(state, detail, viewer)
+            );
+        }
+        StackObjectClass::Ability(StackAbilityKind::Activated) => "Activated ability",
+        StackObjectClass::Ability(StackAbilityKind::Triggered) => "Triggered ability",
+        StackObjectClass::CombatDamage => {
+            let label = detail.map_or_else(
+                || "Combat damage".to_string(),
+                |detail| one_line(&detail.kind_label),
+            );
+            return format!("{label} (controlled by {controller})");
+        }
+    };
+    // Keyword actions (Equip, Crew, ...) carry no ability text; their keyword
+    // is what the ability is.
+    let text = detail.and_then(|detail| {
+        detail.ability_description.clone().or_else(|| {
+            detail
+                .ability_kind
+                .is_none()
+                .then(|| detail.kind_label.clone())
+        })
+    });
+    let head = format!(
+        "{kind} of {} (controlled by {controller}){}",
+        source(),
+        stack_facts(state, detail, viewer)
+    );
+    match text
+        .map(|text| one_line(&text))
+        .filter(|text| !text.is_empty())
+    {
+        Some(text) => format!("{head}: {}", clamp_text(&text, STACK_TEXT_BUDGET)),
+        None => head,
+    }
+}
+
+/// What the stack entry has already locked in: its chosen modes, its targets
+/// (CR 601.2c, by seat or by object number as the options name them) and the
+/// facts of how it was cast (X, kicked, mana spent), from the engine's stack
+/// display projection. Empty when there is none.
+fn stack_facts(state: &GameState, detail: Option<&StackEntryDisplay>, viewer: PlayerId) -> String {
+    let Some(detail) = detail else {
+        return String::new();
+    };
+    let mut facts: Vec<String> = Vec::new();
+    if !detail.selected_mode_labels.is_empty() {
+        let modes: Vec<String> = detail
+            .selected_mode_labels
+            .iter()
+            .map(|mode| one_line(mode))
+            .collect();
+        facts.push(format!("modes: {}", modes.join("; ")));
+    }
+    if !detail.targets.is_empty() {
+        let targets: Vec<String> = detail
+            .targets
+            .iter()
+            .map(|target| match target.target {
+                TargetRef::Player(player) => seat_label(player, viewer),
+                TargetRef::Object(id) => {
+                    object_label(state, viewer, id).unwrap_or_else(|| one_line(&target.label))
+                }
+            })
+            .collect();
+        facts.push(format!("targeting {}", targets.join(", ")));
+    }
+    for paid in &detail.paid {
+        facts.push(match paid {
+            StackPaidFactView::XValue { value } => format!("X = {value}"),
+            StackPaidFactView::ManaSpent { amount } => format!("{amount} mana spent"),
+            StackPaidFactView::ColorsSpent { distinct } => {
+                format!("{distinct} colors of mana spent")
+            }
+            StackPaidFactView::Kicked { count: 1 } => "kicked".to_string(),
+            StackPaidFactView::Kicked { count } => format!("kicked {count} times"),
+            StackPaidFactView::AdditionalCostPaid => "additional cost paid".to_string(),
+            StackPaidFactView::CastVariant { variant } => {
+                format!(
+                    "cast {}",
+                    super::action::humanize_identifier(variant).to_lowercase()
+                )
+            }
+            StackPaidFactView::Convoked { count } => format!("convoked with {count}"),
+        });
+    }
+    if facts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", facts.join("; "))
+    }
+}
+
+/// An object's name, or its last known name once it has left the zone it was
+/// in (CR 400.7): a sacrificed source still names its ability on the stack.
+fn known_name(state: &GameState, id: ObjectId) -> Option<String> {
+    object_name(state, id).or_else(|| {
+        state
+            .lki_cache
+            .get(&id)
+            .map(|lki| one_line(&lki.name))
+            .filter(|name| !name.is_empty())
+    })
+}
+
 /// Effects already set to happen later: CR 603.7a delayed triggered abilities
 /// created by resolved spells and abilities ("at the beginning of the next end
 /// step, sacrifice it"). They are not on the stack yet and not on any card on
@@ -378,13 +541,28 @@ fn push_delayed_triggers(out: &mut String, state: &GameState, viewer: PlayerId) 
     }
     out.push_str("\n--- PENDING DELAYED TRIGGERS ---\n");
     for trigger in &state.delayed_triggers {
-        let source = object_name(state, trigger.source_id).unwrap_or_else(|| "unknown".to_string());
+        let source = known_name(state, trigger.source_id).unwrap_or_else(|| "unknown".to_string());
         let when = serde_json::to_value(&trigger.condition)
             .map(|value| describe_tagged(state, &value))
             .unwrap_or_else(|_| "later".to_string());
+        // What it will do: the ability's own text, else its effect described
+        // from its fields, so two delayed triggers from one source at one
+        // time ("gain 1 life" and "sacrifice it") read differently.
+        let what = trigger
+            .ability
+            .description
+            .as_deref()
+            .map(one_line)
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| {
+                serde_json::to_value(&trigger.ability.effect)
+                    .map(|value| describe_tagged(state, &value))
+                    .unwrap_or_default()
+            });
         out.push_str(&format!(
-            "- from {source} (controlled by {}): {when}\n",
-            seat_label(trigger.controller, viewer)
+            "- from {source} (controlled by {}): {when} — {}\n",
+            seat_label(trigger.controller, viewer),
+            clamp_text(&what, STACK_TEXT_BUDGET)
         ));
     }
 }
@@ -442,6 +620,7 @@ fn attack_target_name(state: &GameState, viewer: PlayerId, target: AttackTarget)
 fn push_battlefield(
     out: &mut String,
     state: &GameState,
+    views: &DerivedViews,
     viewer: PlayerId,
     db: Option<&CardDatabase>,
     options: &GameRenderOptions,
@@ -475,7 +654,7 @@ fn push_battlefield(
         out.push_str(&format!("{}:\n", seat_label(PlayerId(controller), viewer)));
         let lines = ids
             .into_iter()
-            .map(|id| permanent_line(state, id, db, options));
+            .map(|id| permanent_line(state, views, id, db, options));
         for line in grouped_lines(lines) {
             out.push_str(&format!("  - {line}\n"));
         }
@@ -625,7 +804,11 @@ pub(crate) fn mana_symbols(types: impl Iterator<Item = ManaType>) -> String {
 /// revealed card, or a teammate's hand where the format shares it.
 fn push_known_other_hands(out: &mut String, state: &GameState, viewer: PlayerId) {
     let mut lines: Vec<String> = Vec::new();
-    for player in state.players.iter().filter(|player| player.id != viewer) {
+    for player in state
+        .players
+        .iter()
+        .filter(|player| player.id != viewer && players::is_alive(state, player.id))
+    {
         let known: Vec<String> = player
             .hand
             .iter()
@@ -654,7 +837,12 @@ fn push_known_other_hands(out: &mut String, state: &GameState, viewer: PlayerId)
 
 fn push_graveyards(out: &mut String, state: &GameState, viewer: PlayerId) {
     out.push_str("\n--- GRAVEYARDS ---\n");
-    for player in &state.players {
+    // CR 800.4a: an eliminated player's cards left the game with them.
+    for player in state
+        .players
+        .iter()
+        .filter(|player| players::is_alive(state, player.id))
+    {
         let names = grouped_lines(
             state
                 .graveyard_of(player.id)
@@ -677,11 +865,18 @@ fn push_exile(out: &mut String, state: &GameState, viewer: PlayerId) {
     // CR 406.1: exile is a public zone, but face-down exiled cards are not
     // public. The filtered state has already replaced any name this seat may not
     // read, so rendering names here cannot leak.
+    //
+    // CR 800.4a: when a player leaves the game, every object they own leaves
+    // with them. The engine parks those objects in exile; they are not exiled
+    // cards anyone can interact with, so they are not listed as such.
     let names: Vec<String> = state
         .exile
         .iter()
         .filter_map(|id| {
             let object = state.objects.get(id)?;
+            if !players::is_alive(state, object.owner) {
+                return None;
+            }
             Some(format!(
                 "{} (owned by {})",
                 one_line(&object.name),
@@ -700,6 +895,7 @@ fn push_exile(out: &mut String, state: &GameState, viewer: PlayerId) {
 /// A battlefield permanent: identity plus the state that changes how it plays.
 fn permanent_line(
     state: &GameState,
+    views: &DerivedViews,
     id: ObjectId,
     db: Option<&CardDatabase>,
     options: &GameRenderOptions,
@@ -707,13 +903,41 @@ fn permanent_line(
     let Some(object) = state.objects.get(&id) else {
         return format!("object #{}", id.0);
     };
-    let mut parts = vec![one_line(&object.name)];
+    // CR 707.2: a copy takes the copied object's name and text, so on its
+    // own it reads exactly like what it copies. The engine's copy
+    // classification (`copied_permanents`, which already leaves face-down
+    // permanents out) marks it, with the permanent's own name when that
+    // differs: "Aurora Shifter, copying Construct".
+    let is_copy = views.copied_permanents.binary_search(&id).is_ok();
+    let own_name = one_line(&object.base_name);
+    let mut parts = vec![
+        if is_copy && !own_name.is_empty() && own_name != one_line(&object.name) {
+            format!("{own_name}, copying {}", one_line(&object.name))
+        } else {
+            one_line(&object.name)
+        },
+    ];
+    parts.extend(identity_marks(object, is_copy).into_iter().flatten());
     parts.extend(permanent_facts(state, object).into_iter().flatten());
     let mut line = parts.join(" | ");
     if let Some(text) = oracle_text(object.name.as_str(), db, options) {
         line.push_str(&format!(" | \"{text}\""));
     }
     line
+}
+
+/// What a battlefield line says a permanent is, right after its name: a token
+/// and a copy, one slot each, `None` where it is not. `is_copy` is the engine's
+/// copy classification (`DerivedViews::copied_permanents`).
+///
+/// CR 111.1: a token is not a card, which "nontoken" and "token" effects and
+/// the rules for leaving the battlefield (CR 111.7) turn on. CR 707.2: a copy
+/// takes the copied object's name, so on its own it reads like the original.
+fn identity_marks(object: &GameObject, is_copy: bool) -> [Option<String>; 2] {
+    [
+        object.is_token.then(|| "token".to_string()),
+        is_copy.then(|| "copy".to_string()),
+    ]
 }
 
 /// How many facts a battlefield line can state between a permanent's name and
@@ -731,7 +955,7 @@ fn permanent_facts(
     state: &GameState,
     object: &GameObject,
 ) -> [Option<String>; PERMANENT_FACT_SLOTS] {
-    let type_line = type_line_text(&object.card_types);
+    let type_line = board_type_line(state, &object.card_types, &object.base_card_types);
     let counters = counter_text(object);
     let attached: Vec<String> = object
         .attachments
@@ -747,9 +971,13 @@ fn permanent_facts(
             .map(|(power, toughness)| format!("{power}/{toughness}")),
         object.loyalty.map(|loyalty| format!("loyalty {loyalty}")),
         Some(if object.tapped { "tapped" } else { "untapped" }.to_string()),
-        // CR 302.6: only matters for attacking and {T} abilities, but it is the
-        // single most common reason a plausible play is illegal.
-        object.summoning_sick.then(|| "summoning sick".to_string()),
+        // CR 302.6: summoning sickness restricts creatures only — a land or a
+        // Treasure that entered this turn can tap at once — and haste lifts it
+        // (CR 702.10b + CR 702.10c). The engine's combat authority answers exactly that
+        // question; `summoning_sick` alone is set on every newly arrived
+        // permanent. It only matters for attacking and {T} abilities, but it is
+        // the single most common reason a plausible play is illegal.
+        combat::has_summoning_sickness(object).then(|| "summoning sick".to_string()),
         object.face_down.then(|| "face down".to_string()),
         (object.damage_marked > 0).then(|| format!("{} damage marked", object.damage_marked)),
         (!counters.is_empty()).then_some(counters),
@@ -829,18 +1057,26 @@ fn distinguishing_facts(
     object: &GameObject,
     name: &str,
 ) -> Vec<String> {
-    let label_facts = |permanent: &GameObject| {
-        let mut facts = permanent_facts(state, permanent).to_vec();
-        facts.push(combat_role(state, viewer, permanent.id));
-        facts
-    };
-    let namesakes: Vec<Vec<Option<String>>> = state
+    let namesakes: Vec<&GameObject> = state
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
         .filter(|other| other.controller == object.controller && one_line(&other.name) == name)
-        .map(label_facts)
         .collect();
+    // A permanent with no namesake needs no distinguishing fact, and the
+    // engine's copy projection is only worth computing when one is needed.
+    if namesakes.len() < 2 {
+        return Vec::new();
+    }
+    let copies = derive_views(state, None).copied_permanents;
+    let label_facts = |permanent: &GameObject| {
+        let is_copy = copies.binary_search(&permanent.id).is_ok();
+        let mut facts = identity_marks(permanent, is_copy).to_vec();
+        facts.extend(permanent_facts(state, permanent));
+        facts.push(combat_role(state, viewer, permanent.id));
+        facts
+    };
+    let namesakes: Vec<Vec<Option<String>>> = namesakes.into_iter().map(label_facts).collect();
     label_facts(object)
         .into_iter()
         .enumerate()
@@ -882,6 +1118,38 @@ fn combat_role(state: &GameState, viewer: PlayerId, id: ObjectId) -> Option<Stri
     Some(format!("blocking {}", blocked.join(", ")))
 }
 
+/// Each player's emblems in the command zone.
+///
+/// CR 114.1 + CR 114.4: an emblem lives in the command zone and its abilities
+/// work from there for the rest of the game, so a seat must see it to plan
+/// around it. Commanders are listed in their own section (`push_commanders`).
+fn push_command_zone(out: &mut String, state: &GameState, viewer: PlayerId) {
+    let mut by_owner: BTreeMap<u8, Vec<String>> = BTreeMap::new();
+    for id in state.command_zone.iter() {
+        let Some(object) = state.objects.get(id) else {
+            continue;
+        };
+        if !object.is_emblem || !players::is_alive(state, object.owner) {
+            continue;
+        }
+        by_owner
+            .entry(object.owner.0)
+            .or_default()
+            .push(format!("{} (emblem)", one_line(&object.name)));
+    }
+    if by_owner.is_empty() {
+        return;
+    }
+    out.push_str("\n--- COMMAND ZONE ---\n");
+    for (owner, lines) in by_owner {
+        out.push_str(&format!(
+            "{}: {}\n",
+            seat_label(PlayerId(owner), viewer),
+            lines.join(", ")
+        ));
+    }
+}
+
 /// A card in hand: what it is and what it costs, which is the pair that decides
 /// whether it is castable this turn.
 fn card_line(
@@ -898,6 +1166,64 @@ fn card_line(
         line.push_str(&format!(" | \"{text}\""));
     }
     line
+}
+
+/// The type line as the board shows it, with an object that has every
+/// creature type, or every land type, saying so in two words instead of
+/// listing hundreds.
+///
+/// CR 205.3m + CR 702.73a: "every creature type" (Changeling, Omo's
+/// everything counter) gives the object all creature types; the engine
+/// grants them as the explicit list `GameState::all_creature_types`, so the
+/// rendered type line of such a creature runs to hundreds of words. CR
+/// 205.3i likewise for land types (`LAND_SUBTYPES`).
+///
+/// The compact form is used only when the types were GRANTED, i.e. the
+/// permanent's printed subtypes (`base_card_types`) do not already hold the
+/// whole list. Without a card database the engine fills
+/// `all_creature_types` from the loaded decks alone, so a short list could
+/// otherwise match an ordinary printed "Elf Warrior" and call it every
+/// creature type.
+fn board_type_line(state: &GameState, card_type: &CardType, printed: &CardType) -> String {
+    let granted_every = |all: &[&str]| {
+        has_every(&card_type.subtypes, all.iter().copied())
+            && !has_every(&printed.subtypes, all.iter().copied())
+    };
+    let creature_types: Vec<&str> = state
+        .all_creature_types
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let every_creature = granted_every(&creature_types);
+    let every_land = granted_every(LAND_SUBTYPES);
+    if !every_creature && !every_land {
+        return type_line_text(card_type);
+    }
+    let mut compact = card_type.clone();
+    compact.subtypes.retain(|subtype| {
+        !(every_creature && state.all_creature_types.contains(subtype)
+            || every_land && LAND_SUBTYPES.contains(&subtype.as_str()))
+    });
+    let mut line = type_line_text(&compact);
+    let mut every = Vec::new();
+    if every_creature {
+        every.push("every creature type");
+    }
+    if every_land {
+        every.push("every land type");
+    }
+    line.push_str(if compact.subtypes.is_empty() {
+        " — "
+    } else {
+        " "
+    });
+    line.push_str(&every.join(" and "));
+    line
+}
+
+fn has_every<'a>(subtypes: &[String], wanted: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut wanted = wanted.into_iter().peekable();
+    wanted.peek().is_some() && wanted.all(|wanted| subtypes.iter().any(|subtype| subtype == wanted))
 }
 
 /// What a card off the battlefield is: its name, and its mana cost, type line,
@@ -1151,12 +1477,47 @@ mod tests {
             board.contains("--- PENDING DELAYED TRIGGERS ---"),
             "{board}"
         );
+        let lines: Vec<&str> = board
+            .lines()
+            .filter(|line| {
+                line.starts_with(
+                    "- from Sneak Attack (controlled by Player 0): At Next Phase (Phase: End) — ",
+                )
+            })
+            .collect();
+        assert_eq!(lines.len(), 1, "{board}");
+        // The effect is part of the line.
+        assert!(lines[0].contains("Gain Life"), "{board}");
+
+        // A second delayed trigger from the same source at the same time,
+        // doing something else, reads differently, and an ability with its
+        // own text is quoted.
+        let mut sacrifice = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        sacrifice.description =
+            Some("Sacrifice the creature at the beginning of the next end step.".to_string());
+        state.delayed_triggers.push(DelayedTrigger::new(
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            Box::new(sacrifice),
+            PlayerId(0),
+            source,
+            true,
+        ));
+        let board = rendered(&state, PlayerId(1));
         assert!(
             board.contains(
-                "- from Sneak Attack (controlled by Player 0): At Next Phase (Phase: End)"
+                "- from Sneak Attack (controlled by Player 0): At Next Phase (Phase: End) — Sacrifice the creature at the beginning of the next end step.\n"
             ),
             "{board}"
         );
+        assert!(board.contains("Gain Life"), "{board}");
         assert!(
             !rendered(&GameState::new(FormatConfig::standard(), 2, 3), PlayerId(1))
                 .contains("PENDING DELAYED TRIGGERS")
@@ -1502,6 +1863,581 @@ mod tests {
         let empty = rendered(&GameState::new(FormatConfig::standard(), 2, 3), PlayerId(0));
         assert!(empty.contains("--- BATTLEFIELD ---\n(empty)\n"), "{empty}");
         assert!(!empty.contains("Power/toughness"), "{empty}");
+    }
+
+    /// CR 800.4 + CR 800.4a: a seat that has lost reads as eliminated, with
+    /// no life total, zones or left-the-game cards presented as live state.
+    #[test]
+    fn an_eliminated_seat_reads_as_eliminated_and_nothing_else() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 3);
+        for zone in [Zone::Graveyard, Zone::Exile] {
+            create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(2),
+                format!("Departed {zone:?}"),
+                zone,
+            );
+        }
+        create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Swords to Plowshares".to_string(),
+            Zone::Exile,
+        );
+        let revealed = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(2),
+            "Departed Hand".to_string(),
+            Zone::Hand,
+        );
+        state.revealed_cards.insert(revealed);
+        let emblem = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(2),
+            "Departed Emblem".to_string(),
+            Zone::Command,
+        );
+        state.objects.get_mut(&emblem).expect("created").is_emblem = true;
+        if !state.command_zone.contains(&emblem) {
+            state.command_zone.push_back(emblem);
+        }
+        let live = rendered(&state, PlayerId(0));
+        // Reach guard: while seat 2 is alive, its zones are on the board.
+        assert!(live.contains("Departed Graveyard"), "{live}");
+        assert!(live.contains("Departed Hand"), "{live}");
+        assert!(live.contains("Departed Emblem (emblem)"), "{live}");
+        assert!(
+            live.contains("Departed Exile (owned by Player 2)"),
+            "{live}"
+        );
+
+        state.players[2].life = -49;
+        state.players[2].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(2));
+        let board = rendered(&state, PlayerId(0));
+        assert!(board.contains("Player 2: eliminated\n"), "{board}");
+        assert!(!board.contains("-49"), "{board}");
+        assert_eq!(board.matches("Player 2").count(), 1, "{board}");
+        assert!(!board.contains("Departed"), "{board}");
+        // The living seats are rendered as before.
+        assert!(board.contains("Player 1: 20 life"), "{board}");
+        assert!(
+            board.contains("Swords to Plowshares (owned by Player 1)"),
+            "{board}"
+        );
+    }
+
+    /// CR 113.3b + CR 113.3c: an ability on the stack reads as an ability of its
+    /// source, with its text, and never as the bare name of the permanent it
+    /// came from (which is still on the battlefield). A spell reads as before.
+    #[test]
+    fn stack_abilities_say_what_they_are_and_quote_their_text() {
+        use engine::types::ability::{Effect, ResolvedAbility};
+        use engine::types::game_state::{StackEntry, StackEntryKind};
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let racer = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Filigree Racer".to_string(),
+            Zone::Battlefield,
+        );
+        let pyromancer = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Prodigal Pyromancer".to_string(),
+            Zone::Battlefield,
+        );
+        let bolt = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Lightning Bolt".to_string(),
+            Zone::Stack,
+        );
+        let inert = |source| {
+            Box::new(ResolvedAbility::new(
+                Effect::Unimplemented {
+                    name: "test".to_string(),
+                    description: None,
+                },
+                Vec::new(),
+                source,
+                PlayerId(1),
+            ))
+        };
+        state.stack.push_back(StackEntry {
+            id: bolt,
+            source_id: bolt,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(2),
+                ability: Some(Box::new(ResolvedAbility::new(
+                    Effect::Unimplemented {
+                        name: "test".to_string(),
+                        description: None,
+                    },
+                    vec![engine::types::ability::TargetRef::Player(PlayerId(1))],
+                    bolt,
+                    PlayerId(0),
+                ))),
+                casting_variant: Default::default(),
+                actual_mana_spent: 0,
+            },
+        });
+        state.stack.push_back(StackEntry {
+            id: ObjectId(9000),
+            source_id: racer,
+            controller: PlayerId(1),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: racer,
+                ability: inert(racer),
+                condition: None,
+                trigger_event: None,
+                description: Some("When this Vehicle enters, you get {E}{E}{E}{E}.".to_string()),
+                source_name: "Filigree Racer".to_string(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        let mut activated = inert(pyromancer);
+        activated.description =
+            Some("{T}: This creature deals 1 damage to any target.".to_string());
+        state.stack.push_back(StackEntry {
+            id: ObjectId(9001),
+            source_id: pyromancer,
+            controller: PlayerId(1),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: pyromancer,
+                ability: activated,
+            },
+        });
+
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains(
+                "1. Activated ability of Prodigal Pyromancer (controlled by You): {T}: This creature deals 1 damage to any target.\n"
+            ),
+            "{board}"
+        );
+        assert!(
+            board.contains(
+                "2. Triggered ability of Filigree Racer (controlled by You): When this Vehicle enters, you get {E}{E}{E}{E}.\n"
+            ),
+            "{board}"
+        );
+        assert!(
+            board.contains("3. Lightning Bolt (controlled by Player 0) [targeting You]\n"),
+            "{board}"
+        );
+        assert!(!board.contains(". Filigree Racer (controlled"), "{board}");
+        assert!(
+            !board.contains(". Prodigal Pyromancer (controlled"),
+            "{board}"
+        );
+    }
+
+    /// What a stack entry has locked in reads beside it: its chosen modes,
+    /// its targets and how it was cast, from the engine's stack projection.
+    #[test]
+    fn a_stack_entry_states_its_modes_targets_and_paid_facts() {
+        use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+        use engine::types::game_state::{StackEntry, StackEntryKind};
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let mut cast = |name: &str, targets: Vec<TargetRef>| {
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Stack,
+            );
+            let entry = StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(0),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: Some(Box::new(ResolvedAbility::new(
+                        Effect::Unimplemented {
+                            name: "test".to_string(),
+                            description: None,
+                        },
+                        targets,
+                        id,
+                        PlayerId(0),
+                    ))),
+                    casting_variant: Default::default(),
+                    actual_mana_spent: 0,
+                },
+            };
+            state.stack.push_back(entry.clone());
+            entry
+        };
+        let command = cast(
+            "Kolaghan's Command",
+            vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(bears)],
+        );
+        let chord = cast("Chord of Calling", Vec::new());
+        let chalice = cast("Everflowing Chalice", Vec::new());
+        let mut details = derive_views(&state, None).stack_entry_details;
+        let mut detail = |entry: &StackEntry| {
+            details
+                .remove(&entry.id)
+                .expect("the engine projects every stack entry")
+        };
+        let line = |entry: &StackEntry, detail: &StackEntryDisplay| {
+            stack_entry_line(&state, entry, Some(detail), PlayerId(1))
+        };
+
+        let mut modal = detail(&command);
+        modal.selected_mode_labels = vec![
+            "Target player discards a card.".to_string(),
+            "Kolaghan's Command deals 2 damage to any target.".to_string(),
+        ];
+        assert_eq!(
+            line(&command, &modal),
+            "Kolaghan's Command (controlled by Player 0) [modes: Target player discards a \
+             card.; Kolaghan's Command deals 2 damage to any target.; targeting You, Grizzly Bears (controlled by You)]"
+        );
+        let mut convoked = detail(&chord);
+        convoked.paid = vec![
+            StackPaidFactView::XValue { value: 3 },
+            StackPaidFactView::Convoked { count: 1 },
+        ];
+        assert_eq!(
+            line(&chord, &convoked),
+            "Chord of Calling (controlled by Player 0) [X = 3; convoked with 1]"
+        );
+        let mut kicked = detail(&chalice);
+        kicked.paid = vec![StackPaidFactView::Kicked { count: 2 }];
+        assert_eq!(
+            line(&chalice, &kicked),
+            "Everflowing Chalice (controlled by Player 0) [kicked 2 times]"
+        );
+        // With no projection the entry still reads by name and controller.
+        assert_eq!(
+            stack_entry_line(&state, &command, None, PlayerId(1)),
+            "Kolaghan's Command (controlled by Player 0)"
+        );
+    }
+
+    /// CR 400.7: an ability whose source has left its zone names the source
+    /// by its last known name.
+    #[test]
+    fn a_departed_source_is_named_by_its_last_known_name() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Mogg Fanatic".to_string(),
+            Zone::Battlefield,
+        );
+        let snapshot = state.objects[&id].snapshot_public_characteristics();
+        state.objects.remove(&id);
+        assert_eq!(known_name(&state, id), None);
+        state.lki_cache.insert(id, snapshot);
+        assert_eq!(known_name(&state, id).as_deref(), Some("Mogg Fanatic"));
+    }
+
+    /// CR 302.6: only a creature can be summoning sick. A land that entered
+    /// this turn is not; a creature that did is, unless it has haste.
+    #[test]
+    fn summoning_sickness_is_shown_only_on_creatures_it_restricts() {
+        use engine::types::card_type::CoreType;
+        use engine::types::keywords::Keyword;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let mut arrive = |name: &str, core: CoreType| {
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let object = state.objects.get_mut(&id).expect("created");
+            object.card_types.core_types = vec![core];
+            object.summoning_sick = true;
+            id
+        };
+        arrive("Adarkar Wastes", CoreType::Land);
+        arrive("Treasure", CoreType::Artifact);
+        arrive("Grizzly Bears", CoreType::Creature);
+        let hasty = arrive("Goblin Guide", CoreType::Creature);
+        state
+            .objects
+            .get_mut(&hasty)
+            .expect("created")
+            .keywords
+            .push(Keyword::Haste);
+
+        let board = rendered(&state, PlayerId(0));
+        let line = |name: &str| {
+            board
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("no {name} in {board}"))
+                .to_string()
+        };
+        assert!(line("Grizzly Bears").contains("summoning sick"), "{board}");
+        assert!(
+            !line("Adarkar Wastes").contains("summoning sick"),
+            "{board}"
+        );
+        assert!(!line("Treasure").contains("summoning sick"), "{board}");
+        assert!(!line("Goblin Guide").contains("summoning sick"), "{board}");
+    }
+
+    /// CR 111.1: a token reads as a token, so it is never confused with a
+    /// same-named card.
+    #[test]
+    fn a_token_is_marked_as_a_token() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        for is_token in [true, false] {
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Aetherstorm Roc".to_string(),
+                Zone::Battlefield,
+            );
+            state.objects.get_mut(&id).expect("created").is_token = is_token;
+        }
+        let board = rendered(&state, PlayerId(1));
+        assert!(board.contains("  - Aetherstorm Roc | token | "), "{board}");
+        assert!(board.contains("  - Aetherstorm Roc | untapped"), "{board}");
+    }
+
+    /// CR 707.2: a nontoken permanent copying a token reads as a copy, under
+    /// its own name, and differently from the token it copies.
+    #[test]
+    fn a_copy_reads_as_a_copy_of_what_it_copies() {
+        use engine::game::printed_cards::intrinsic_copiable_values;
+        use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let construct = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Construct".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&construct).expect("created").is_token = true;
+        let shifter = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Aurora Shifter".to_string(),
+            Zone::Battlefield,
+        );
+        let values = intrinsic_copiable_values(state.objects.get(&construct).expect("created"));
+        state.add_transient_continuous_effect(
+            shifter,
+            PlayerId(0),
+            Duration::Permanent,
+            TargetFilter::SpecificObject { id: shifter },
+            vec![ContinuousModification::CopyValues {
+                values: Box::new(values),
+                display: Default::default(),
+            }],
+            None,
+        );
+        // The layer engine's result: the copy wears the copied name.
+        state.objects.get_mut(&shifter).expect("created").name = "Construct".to_string();
+
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains("  - Aurora Shifter, copying Construct | copy | "),
+            "{board}"
+        );
+        assert!(board.contains("  - Construct | token | "), "{board}");
+    }
+
+    /// CR 111.1 + CR 707.2: an option names a token and a copy apart from the
+    /// card they share a name with, by the marks their battlefield lines carry.
+    #[test]
+    fn a_label_tells_a_token_and_a_copy_from_the_card_they_share_a_name_with() {
+        use engine::game::printed_cards::intrinsic_copiable_values;
+        use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let bears = |state: &mut GameState| {
+            create_object(
+                state,
+                CardId(1),
+                PlayerId(0),
+                "Grizzly Bears".to_string(),
+                Zone::Battlefield,
+            )
+        };
+        let card = bears(&mut state);
+        let token = bears(&mut state);
+        state.objects.get_mut(&token).expect("created").is_token = true;
+        let copy = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Clone".to_string(),
+            Zone::Battlefield,
+        );
+        let values = intrinsic_copiable_values(state.objects.get(&card).expect("created"));
+        state.add_transient_continuous_effect(
+            copy,
+            PlayerId(0),
+            Duration::Permanent,
+            TargetFilter::SpecificObject { id: copy },
+            vec![ContinuousModification::CopyValues {
+                values: Box::new(values),
+                display: Default::default(),
+            }],
+            None,
+        );
+        // The layer engine's result: the copy wears the copied name.
+        state.objects.get_mut(&copy).expect("created").name = "Grizzly Bears".to_string();
+
+        let viewer = PlayerId(0);
+        let visible = filter_state_for_viewer(&state, viewer);
+        let label = |id| object_label(&visible, viewer, id).unwrap();
+        assert_eq!(label(card), "Grizzly Bears (controlled by You)");
+        assert_eq!(label(token), "Grizzly Bears (controlled by You, token)");
+        assert_eq!(label(copy), "Grizzly Bears (controlled by You, copy)");
+    }
+
+    /// CR 114.1 + CR 114.4: an emblem in the command zone is listed there; a
+    /// commander is not, as the COMMANDERS section lists it.
+    #[test]
+    fn emblems_in_the_command_zone_are_listed() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        let emblem = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Emblem - Nissa".to_string(),
+            Zone::Command,
+        );
+        state.objects.get_mut(&emblem).expect("created").is_emblem = true;
+        let commander = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Satya, Aetherflux Genius".to_string(),
+            Zone::Command,
+        );
+        state
+            .objects
+            .get_mut(&commander)
+            .expect("created")
+            .is_commander = true;
+        for id in [emblem, commander] {
+            if !state.command_zone.contains(&id) {
+                state.command_zone.push_back(id);
+            }
+        }
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains("--- COMMAND ZONE ---\nPlayer 0: Emblem - Nissa (emblem)\n"),
+            "{board}"
+        );
+        // No emblem, no section.
+        assert!(
+            !rendered(&GameState::new(FormatConfig::standard(), 2, 3), PlayerId(0))
+                .contains("COMMAND ZONE")
+        );
+    }
+
+    /// CR 205.3m + CR 205.3i: an object granted every creature type, or every
+    /// land type, says so in one phrase instead of listing them all.
+    #[test]
+    fn granted_every_creature_or_land_type_reads_as_one_phrase() {
+        use engine::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        state.all_creature_types = ["Advisor", "Elf", "Noble", "Shapeshifter", "Zubera"]
+            .map(str::to_string)
+            .to_vec();
+        let omo = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Omo, Queen of Vesuva".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let object = state.objects.get_mut(&omo).expect("created");
+            object.card_types.core_types = vec![CoreType::Creature];
+            object.card_types.subtypes = state.all_creature_types.clone();
+        }
+        let land = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Simic Guildgate".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let object = state.objects.get_mut(&land).expect("created");
+            object.card_types.core_types = vec![CoreType::Land];
+            object.card_types.subtypes = LAND_SUBTYPES.iter().map(|t| t.to_string()).collect();
+        }
+
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains("Omo, Queen of Vesuva | Creature — every creature type | "),
+            "{board}"
+        );
+        assert!(
+            board.contains("Simic Guildgate | Land — every land type | "),
+            "{board}"
+        );
+    }
+
+    /// Without a card database the engine's creature-type list holds only
+    /// the loaded decks' types, so a creature printed with all of them still
+    /// reads its printed type line.
+    #[test]
+    fn a_printed_type_line_is_not_read_as_every_creature_type() {
+        use engine::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        state.all_creature_types = ["Elf", "Warrior"].map(str::to_string).to_vec();
+        let warrior = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Elvish Warrior".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let object = state.objects.get_mut(&warrior).expect("created");
+            object.card_types.core_types = vec![CoreType::Creature];
+            object.card_types.subtypes = state.all_creature_types.clone();
+            object.base_card_types = object.card_types.clone();
+        }
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains("Elvish Warrior | Creature — Elf Warrior | "),
+            "{board}"
+        );
+        assert!(!board.contains("every creature type"), "{board}");
     }
 
     #[test]
