@@ -11826,9 +11826,10 @@ pub(crate) fn stack_resolution_session_authorized_limit(state: &GameState) -> Op
 /// the session passes its window over the top of `board`, the board as it stands
 /// at that window, after the entries above it resolved. Only a batch executor
 /// sees those boards, so it asks this before each entry after the first. Such a
-/// seat passes on its live window's terms (`inspect_stack_resolution_session`):
-/// a standing `AutoPass`, or no meaningful action. A representative's teammate
-/// is asked too; the session never passes its live window (CR 805.5b).
+/// seat passes on the terms `inspect_stack_resolution_session` gives a
+/// non-representative's live window: a standing `AutoPass`, or no meaningful
+/// action. Every living member of a participant's team is asked, a
+/// representative's teammate included (CR 805.5b).
 pub(crate) fn stack_resolution_session_passes_window(board: &GameState) -> bool {
     // Without a session `stack::authorized_batch_limit` caps both executors at one
     // entry, so neither asks.

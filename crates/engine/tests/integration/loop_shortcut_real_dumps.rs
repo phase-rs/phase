@@ -7,7 +7,8 @@
 //! Exactly:100`, Magda also with `--additional-phase` set to the Seize the Day value
 //! [`seize_the_day_phase`] parses); regenerating either means re-running that script, which gzips
 //! its output. The Sprout Swarm and mill fixtures are current authoritative game-state exports
-//! wrapped and gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`.
+//! wrapped and gzipped as `jq -c '{gameState: .}' <export> | gzip -9 -n`; the mill fixture's
+//! state then had `pending_unbounded_materialization` and `pending_materialization_count` removed.
 
 use std::path::{Path, PathBuf};
 
@@ -2588,10 +2589,7 @@ fn drain_casting_boomerang_at_the_30th(
         *state = runner.state().clone();
         Some((P1, GameAction::PassPriority))
     });
-    let returned = state.objects.values().any(|object| {
-        object.zone == Zone::Hand && object.owner == P0 && object.name == "Deceiver Exarch"
-    });
-    (cast_at, returned, waits)
+    (cast_at, deceiver_exarch_in_hand(state), waits)
 }
 
 /// CR 732.2c + CR 117.4 + CR 117.1a: P0's take of 60 Kiki-Jiki, Mirror Breaker repetitions ("{T}:
