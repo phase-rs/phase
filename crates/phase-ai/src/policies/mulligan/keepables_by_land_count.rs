@@ -88,23 +88,13 @@ fn keep_retains_whole_hand(state: &GameState, hand_size: usize, mulligans_taken:
 /// The mana a hand's own land sources can produce. Each land source contributes
 /// one unit of any one of its colors, so the budget is a count, not a set:
 /// `{R}{R}` needs two red sources, and one any-color source cannot pay `{U}{B}`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct LandMana {
     /// How many land sources in the hand can produce each color.
     color_sources: [u32; 5],
     /// How many land sources the hand holds.
     source_total: u32,
     has_two_or_more_color_source: bool,
-}
-
-impl Default for LandMana {
-    fn default() -> Self {
-        Self {
-            color_sources: [0; 5],
-            source_total: 0,
-            has_two_or_more_color_source: false,
-        }
-    }
 }
 
 impl LandMana {
