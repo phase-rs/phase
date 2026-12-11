@@ -505,6 +505,62 @@ describe("hand card surface", () => {
     }
   });
 
+  it("keeps a log card clicked during a refusal when a card hovered meanwhile is left after the return", async () => {
+    const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
+    const { logPanelOpen } = useUiStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    const card = setup({
+      battlefield: [permanent],
+      besideHand: <><GameLogPanel /><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
+    });
+    act(() => useGameStore.setState({
+      logHistory: [{
+        seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack",
+        segments: [
+          { type: "Text", value: "Cast " },
+          { type: "CardName", value: { object_id: 42, name: "Lightning Bolt" } },
+        ],
+        presentation: { importance: "Essential", tone: "Informational", boundary: "None", visibility: "Public" },
+      }],
+    }));
+    adapter.submitAction.mockRejectedValueOnce(new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected", true));
+    const finishGlide = suspendRefusalGlide(card);
+    const battlefieldCard = document.querySelector(`[data-permanent-card="${permanent.id}"]`)!;
+    try {
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
+      // The refusal's suppression swallows this hover.
+      fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
+      fireEvent.mouseEnter(battlefieldCard);
+      finishGlide();
+      await settle();
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+
+      fireEvent.pointerLeave(battlefieldCard, { pointerType: "mouse" });
+      fireEvent.mouseLeave(battlefieldCard);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+
+      // A later hover replaces it and its leave clears it as usual.
+      fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(permanent.id);
+      fireEvent.pointerLeave(battlefieldCard, { pointerType: "mouse" });
+      fireEvent.mouseLeave(battlefieldCard);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      finishGlide();
+      await settle();
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        useUiStore.setState({ logPanelOpen });
+        usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice });
+      });
+    }
+  });
+
   it("opens a hand card's long press that completes during the static refusal once the hold ends", async () => {
     vi.useFakeTimers();
     const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();

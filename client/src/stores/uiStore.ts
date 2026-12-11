@@ -150,6 +150,7 @@ const CLEARED_PREVIEW = {
   previewSource: null,
   previewSticky: false,
   altHeld: false,
+  restoredInspection: false,
 } as const;
 
 function cancelPreviewTimers(): void {
@@ -323,6 +324,10 @@ interface UiStoreState {
   /** The last explicit request for a preview (tap, click, long press), kept apart
    *  from hover so a hover cannot take its place across a pending refusal. */
   deliberateInspection: DeliberateInspection | null;
+  /** True while the preview on screen is a deliberate request restored after a
+   *  refusal: the first hover leave that follows (of a card whose enter the
+   *  suppression swallowed) must not take it away. */
+  restoredInspection: boolean;
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
    *  that card's face (its zoom replaces it) while neighbours stay visible.
@@ -630,6 +635,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   combatClickHandler: null,
   previewSticky: false,
   deliberateInspection: null,
+  restoredInspection: false,
   handZoomSourceId: null,
   handZoomOwner: null,
   handZoomGeneration: null,
@@ -700,6 +706,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           // object (e.g. a face flip or a re-hover) preserves the pin so the
           // reader isn't kicked out mid-scroll.
           altHeld: s.inspectedObjectId === id ? s.altHeld : false,
+          restoredInspection: false,
         }));
       // Configurable hover latency (cardPreviewHoverDelayMs). The delay gates only
       // the FIRST appearance on a hover-capable device: while a preview is already
@@ -755,6 +762,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // traverse the gap from the card to the panel and click "Report a Problem"
         // or scroll rulings. Toggling Alt off (or a click outside) still dismisses.
         if (get().altHeld) return;
+        // A request restored after a refusal outlasts the leave of a card whose
+        // enter the suppression swallowed; any later hover or request replaces it.
+        if (get().restoredInspection) {
+          set({ restoredInspection: false });
+          return;
+        }
         // Keep the preview (and finish a delay that already elapsed) when the
         // pointer is still over an inspectable card. Ask the browser for its own
         // `:hover` element rather than sampling elementFromPoint() against a
@@ -789,6 +802,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       previewPlacement: placement,
       previewSource: source ?? null,
       previewSticky: true,
+      restoredInspection: false,
       // Re-inspecting the same card keeps an Alt pin, as the hover path does.
       altHeld: get().inspectedObjectId === id ? get().altHeld : false,
       deliberateInspection: {
@@ -995,6 +1009,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           previewSource: request.source,
           previewSticky: true,
           altHeld: state.inspectedObjectId === request.id ? state.altHeld : false,
+          restoredInspection: true,
           cardReturnPreviewOwners: owners,
         };
       }
