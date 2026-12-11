@@ -8,6 +8,7 @@ import type {
   LoopDetectionMode,
   MatchType,
   PhaseStop,
+  ShuffleMode,
   PriorityPassingMode,
 } from "../adapter/types";
 import { DEFAULT_CHALLENGE_DECK } from "../data/challengeDeckRegistry";
@@ -300,6 +301,7 @@ function buildDefaultPreferences(): PreferencesState {
   return {
     language: detectInitialLanguage(),
     cardSize: "medium",
+    shuffleMode: "Random",
     hudLayout: "inline",
     followActiveOpponent: true,
     logPanelLastChoice: "open",
@@ -384,6 +386,9 @@ interface PreferencesState {
    *  the open `(string & {})` pattern, since the supported set is fixed. */
   language: SupportedLng;
   cardSize: CardSizePreference;
+  /** House rule (not a CR mechanic): `Balanced` = 5 spells + 2 lands opening hand and no
+   *  3 lands / 3 non-lands in a row. Sent as `MatchConfig.shuffle_mode` at game creation. */
+  shuffleMode: ShuffleMode;
   hudLayout: HudLayout;
   followActiveOpponent: boolean;
   logPanelLastChoice: LogPanelVisibility;
@@ -538,6 +543,7 @@ interface PreferencesState {
 interface PreferencesActions {
   setLanguage: (lng: SupportedLng) => void;
   setCardSize: (size: CardSizePreference) => void;
+  setShuffleMode: (mode: ShuffleMode) => void;
   setHudLayout: (layout: HudLayout) => void;
   setFollowActiveOpponent: (enabled: boolean) => void;
   setStackDockSide: (side: StackDockSide) => void;
@@ -701,6 +707,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
       setLanguage: (lng) =>
         set((state) => ({ language: normalizeSupportedLng(lng, state.language) })),
       setCardSize: (size) => set({ cardSize: size }),
+      setShuffleMode: (mode) => set({ shuffleMode: mode }),
       setHudLayout: (layout) => set({ hudLayout: layout }),
       setFollowActiveOpponent: (enabled) => set({ followActiveOpponent: enabled }),
       setStackDockSide: (side) => set({ stackDockSide: side }),

@@ -76,12 +76,6 @@
     "off": "Disattivato",
     "interactive": "Interattivo"
   },
-  "shuffleMode": {
-    "label": "House-rule shuffle",
-    "title": "Random is the normal shuffle. Balanced: opening hand of 5 spells + 2 lands, and never 3 lands or 3 non-lands in a row while the other kind is left in the library (not part of the official rules)",
-    "random": "Random",
-    "balanced": "Balanced"
-  },
   "gameMenu": {
     "sections": {
       "view": "Vista",

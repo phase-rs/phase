@@ -68,7 +68,6 @@ import { UnActionsHost } from "../components/unactions/UnActionsHost.tsx";
 import { ScryOutcomeOverlay } from "../components/animation/ScryOutcomeOverlay.tsx";
 import { flashStartingPlayerContest } from "../game/diceContest.ts";
 import { loopDetectionModeFromQuery } from "../game/loopDetectionMode.ts";
-import { shuffleModeFromQuery } from "../game/shuffleMode.ts";
 import { BattlefieldBackground } from "../components/board/BattlefieldBackground.tsx";
 import { BoardContextMenu } from "../components/board/BoardContextMenu.tsx";
 import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.tsx";
@@ -333,7 +332,6 @@ export function GamePage() {
   const playersParam = searchParams.get("players");
   const matchParam = searchParams.get("match");
   const loopParam = searchParams.get("loop");
-  const shuffleParam = searchParams.get("shuffle");
   const firstParam = searchParams.get("first");
   const roomNameParam = searchParams.get("roomName");
   const draftIdParam = searchParams.get("draftId") ?? undefined;
@@ -386,17 +384,17 @@ export function GamePage() {
   }, [formatParam, rawMode, savedFormatConfig, setupFormatConfig, hordeDeckParam]);
   // CR 103.1: 0 = play first, 1 = draw first, undefined = random
   const firstPlayer = firstParam === "play" ? 0 : firstParam === "draw" ? 1 : undefined;
+  const shuffleMode = usePreferencesStore((s) => s.shuffleMode);
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
       // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
-      // House-rule balanced shuffle, chosen on the local game-setup screen
-      // (engine default Random).
-      shuffle_mode: shuffleModeFromQuery(shuffleParam),
+      // House-rule balanced shuffle, chosen in Settings > Gameplay (engine default Random).
+      shuffle_mode: shuffleMode,
     }),
-    [matchParam, loopParam, shuffleParam],
+    [matchParam, loopParam, shuffleMode],
   );
 
   // Map URL modes to GameProvider modes
