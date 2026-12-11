@@ -7416,38 +7416,45 @@ fn parse_delayed_subject_filter(condition_text: &str, ctx: &mut ParseContext) ->
     }
 }
 
-/// CR 601.2f: Parse "the next spell you cast this turn costs {N} less to cast".
-///
-/// Also handles "for each counter removed this way" variants by falling back to fixed {1}.
-fn try_parse_reduce_next_spell_cost(tp: TextPair) -> Option<ParsedEffectClause> {
-    use nom::sequence::delimited;
-
-    // Match prefix: "the next spell you cast this turn costs "
-    let (rest, _) = tag::<_, _, OracleError<'_>>("the next spell you cast this turn costs ")
-        .parse(tp.lower)
-        .ok()?;
-
-    // Extract the mana amount: "{1}", "{2}", etc.
-    let (after_amount, amount) = delimited(
-        tag::<_, _, OracleError<'_>>("{"),
-        nom::character::complete::u32,
-        tag("}"),
+/// CR 601.2f: Generic mana reduction for the next qualifying spell.
+fn parse_next_spell_reduction_amount(input: &str) -> OracleResult<'_, QuantityExpr> {
+    nom::combinator::map_opt(
+        (
+            preceded(
+                tag("costs "),
+                nom::sequence::delimited(
+                    tag("{"),
+                    alt((
+                        value(
+                            QuantityExpr::Ref {
+                                qty: QuantityRef::Variable {
+                                    name: "X".to_string(),
+                                },
+                            },
+                            tag("x"),
+                        ),
+                        nom::combinator::map_res(nom::character::complete::u32, |amount| {
+                            i32::try_from(amount).map(|value| QuantityExpr::Fixed { value })
+                        }),
+                    )),
+                    tag("}"),
+                ),
+            ),
+            tag(" less to cast"),
+            opt(preceded(
+                tag(" for each "),
+                super::oracle_quantity::parse_counters_removed_this_way,
+            )),
+        ),
+        |(amount, _, per_counter)| match (amount, per_counter) {
+            (amount, None) => Some(amount),
+            (QuantityExpr::Fixed { value }, Some(qty)) => {
+                Some(QuantityExpr::Ref { qty }.scaled_by(value as u32))
+            }
+            (_, Some(_)) => None,
+        },
     )
-    .parse(rest)
-    .ok()?;
-
-    // Match suffix: " less to cast" with optional trailing clause
-    alt((
-        tag::<_, _, OracleError<'_>>(" less to cast for each counter removed this way"),
-        tag(" less to cast"),
-    ))
-    .parse(after_amount)
-    .ok()?;
-
-    Some(parsed_clause(Effect::ReduceNextSpellCost {
-        amount,
-        spell_filter: None,
-    }))
+    .parse(input)
 }
 
 /// CR 601.2f + CR 115.1: subject of a next-spell limiter — whose next spell is
@@ -7543,16 +7550,29 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
     .ok()?;
 
     let filter_text = filter_text.trim();
-    let type_prefix = if filter_text.is_empty() {
-        None
-    } else {
-        let (filter, _) = parse_type_phrase_folding(filter_text);
-        if matches!(filter, TargetFilter::Any) {
-            None
-        } else {
-            Some(filter)
+    let (filter, type_remainder) = parse_type_phrase_folding(filter_text);
+    // The chunk's where-X binder owns the definition. Parse the reduction
+    // head here, even when the router retains the full clause for diagnostics.
+    let reduction_text = strip_terminal_where_x(TextPair::new(ability_text, ability_text))
+        .map_or(ability_text, |(head, _)| head.lower);
+    if let Ok((_, amount)) = all_consuming(parse_next_spell_reduction_amount)
+        .parse(reduction_text.trim_end_matches('.').trim_end())
+    {
+        if scope != PlayerScope::Controller
+            || chosen_type_subject
+            || !type_remainder.trim().is_empty()
+            || (!filter_text.is_empty() && matches!(filter, TargetFilter::Any))
+        {
+            return None;
         }
-    };
+        return Some(parsed_clause(Effect::ReduceNextSpellCost {
+            amount,
+            spell_filter: (!filter_text.is_empty()).then_some(filter),
+        }));
+    }
+
+    let type_prefix =
+        (!filter_text.is_empty() && !matches!(filter, TargetFilter::Any)).then_some(filter);
     let spell_filter = compose_chosen_type_next_spell_filter(type_prefix, chosen_type_subject);
 
     // Now parse the ability: "can't be countered", "has convoke", "can be cast as though it had flash"
@@ -7615,28 +7635,6 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
                 player: scope,
                 spell_filter,
             }));
-        }
-    }
-
-    // "costs {N} less to cast" — delegate to the existing ReduceNextSpellCost for filtered variants
-    // e.g., "the next face-down creature spell you cast this turn costs {3} less to cast"
-    if let Ok((amount_rest, _)) = tag::<_, _, OracleError<'_>>("costs ").parse(ability_text) {
-        if let Ok((after_amount, amount)) = nom::sequence::delimited(
-            tag::<_, _, OracleError<'_>>("{"),
-            nom::character::complete::u32,
-            tag("}"),
-        )
-        .parse(amount_rest)
-        {
-            if tag::<_, _, OracleError<'_>>(" less to cast")
-                .parse(after_amount)
-                .is_ok()
-            {
-                return Some(parsed_clause(Effect::ReduceNextSpellCost {
-                    amount,
-                    spell_filter,
-                }));
-            }
         }
     }
 
@@ -15049,12 +15047,8 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
-    // CR 601.2f: "the next spell you cast this turn costs {N} less to cast"
-    if let Some(clause) = try_parse_reduce_next_spell_cost(tp) {
-        return clause;
-    }
-
-    // CR 601.2f: "the next [type] spell you cast this turn [has keyword/can't be countered/etc.]"
+    // CR 601.2f: "the next [type] spell you cast this turn [costs {N|X} less
+    // to cast / has keyword / can't be countered / etc.]"
     if let Some(clause) = try_parse_grant_next_spell_ability(tp) {
         return clause;
     }

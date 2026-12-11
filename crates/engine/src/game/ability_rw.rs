@@ -3815,8 +3815,10 @@ fn legacy_effect(x: &Effect) -> bool {
             .is_some_and(|role| role.declared_filters().any(|(_, f)| legacy_target_filter(f))),
         Effect::LoseTheGame { target } | Effect::WinTheGame { target } => otf(target),
         Effect::ChooseFromZone { filter, .. } => otf(filter),
-        Effect::ReduceNextSpellCost { spell_filter, .. }
-        | Effect::GrantNextSpellAbility { spell_filter, .. } => otf(spell_filter),
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            legacy_quantity_expr(amount) || otf(spell_filter)
+        }
+        Effect::GrantNextSpellAbility { spell_filter, .. } => otf(spell_filter),
         Effect::PreventDamage {
             amount_dynamic,
             target,
@@ -6743,9 +6745,13 @@ fn rw_effect(
             }
             (p, None)
         }
+        Effect::ReduceNextSpellCost { amount, .. } => {
+            let mut profile = ext_write(StateKind::Other);
+            profile.merge(rw_quantity_expr(amount));
+            (profile, None)
+        }
         Effect::AddTargetReplacement { .. }
         | Effect::AddRestriction { .. }
-        | Effect::ReduceNextSpellCost { .. }
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::CreateDamageReplacement { .. }

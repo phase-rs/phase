@@ -2164,9 +2164,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::ReduceNextSpellCost {
             spell_filter,
-            amount: _,
+            amount,
         } => {
-            let mut acc = Axes::NONE;
+            let mut acc = scan_quantity_expr(amount, mode);
             if let Some(x) = spell_filter {
                 acc = acc.or(scan_target_filter(x, target_ctx, mode));
             }

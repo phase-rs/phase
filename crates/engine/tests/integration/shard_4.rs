@@ -494,6 +494,7 @@ mod necrodominance_pay_any_life_draw;
 mod negated_turn_spell_cost_reduction;
 mod nettling_imp_continuity_target;
 mod new_master_of_arms_tapped_blocker_prevention;
+mod next_spell_dynamic_cost_reduction;
 mod niko_light_of_hope;
 mod ninjutsu_cluster;
 mod nissa_ascended_animist_loyalty_token_6012;
