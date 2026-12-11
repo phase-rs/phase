@@ -12939,6 +12939,235 @@ mod cycling_synthesis_tests {
             "selected Nevinyrral must remain in P0's library"
         );
     }
+
+    /// CR 122.1b + Kathril, Aspect Warper ruling (2020-06-23): Knight of Malice
+    /// ("Hexproof from white") in the graveyard must NOT trigger Kathril's bare
+    /// hexproof-counter branch or grant Kathril unrestricted `Keyword::Hexproof`.
+    /// Proven end to end across two players: Knight of Malice's First Strike still
+    /// puts a first strike counter (and one +1/+1 counter) on Kathril, no hexproof
+    /// counter is placed, and an opposing Lightning Bolt still legally targets and
+    /// damages Kathril.
+    #[test]
+    fn synthesis_kathril_does_not_grant_unrestricted_hexproof_from_knight_of_malice() {
+        use crate::game::printed_cards::apply_card_face_to_object;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::TargetRef;
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::identifiers::ObjectId;
+        use crate::types::keywords::KeywordKind;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut kathril_card = counter_phrase_card(
+            "Kathril, Aspect Warper",
+            "When Kathril enters, put a flying counter on any creature you control if a creature card in your graveyard has flying. Repeat this process for first strike, double strike, deathtouch, hexproof, indestructible, lifelink, menace, reach, trample, and vigilance. Then put a +1/+1 counter on Kathril for each counter put on a creature this way.",
+            &[],
+        );
+        kathril_card.mana_cost = Some("{2}{W}{B}{G}".to_string());
+        kathril_card.power = Some("3".to_string());
+        kathril_card.toughness = Some("3".to_string());
+        let kathril_face = build_oracle_face(&kathril_card, None);
+
+        let mut knight_card = counter_phrase_card(
+            "Knight of Malice",
+            "First strike (This creature deals combat damage before creatures without first strike.)\nHexproof from white (This creature can't be the target of white spells or abilities your opponents control.)\nThis creature gets +1/+0 as long as any player controls a white permanent.",
+            &["First strike", "Hexproof", "Hexproof from"],
+        );
+        knight_card.mana_cost = Some("{1}{B}".to_string());
+        knight_card.power = Some("2".to_string());
+        knight_card.toughness = Some("2".to_string());
+        let knight_face = build_oracle_face(&knight_card, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !knight_face.keywords.contains(&Keyword::Hexproof),
+            "Knight of Malice must not carry bare Hexproof, got {:?}",
+            knight_face.keywords
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+                ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ],
+        );
+        scenario.with_mana_pool(
+            P1,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let knight_id = scenario
+            .add_creature_to_graveyard(P0, "Knight of Malice", 2, 2)
+            .id();
+        // Second creature controlled by P0 so Kathril's "any creature you control"
+        // counter placement always prompts `ChooseFromZoneChoice` rather than
+        // auto-selecting a sole candidate.
+        let _bears_id = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let kathril_id = scenario
+            .add_creature_to_hand(P0, "Kathril, Aspect Warper", 3, 3)
+            .id();
+        let bolt_id = scenario.add_bolt_to_hand(P1);
+
+        let mut runner = scenario.build();
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&knight_id)
+                .expect("Knight of Malice exists in graveyard"),
+            &knight_face,
+        );
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&kathril_id)
+                .expect("Kathril exists in hand"),
+            &kathril_face,
+        );
+
+        let kathril_card_id = runner.state().objects[&kathril_id].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: kathril_id,
+                card_id: kathril_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("casting Kathril must succeed");
+
+        let mut recipient_prompts = 0;
+        for _ in 0..16 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ChooseFromZoneChoice { .. } => {
+                    recipient_prompts += 1;
+                    runner
+                        .act(GameAction::SelectCards {
+                            cards: vec![kathril_id],
+                        })
+                        .expect("choosing Kathril for keyword counter must succeed");
+                }
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("passing priority must succeed");
+                }
+                other => panic!("unexpected prompt while resolving Kathril ETB: {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            recipient_prompts, 1,
+            "reach-guard: only Knight of Malice's First Strike branch (not bare Hexproof) may prompt"
+        );
+        let kathril_obj = &runner.state().objects[&kathril_id];
+        assert_eq!(
+            kathril_obj
+                .counters
+                .get(&CounterType::Keyword(KeywordKind::FirstStrike))
+                .copied()
+                .unwrap_or(0),
+            1,
+            "reach-guard: Kathril must receive the First Strike counter from Knight of Malice"
+        );
+        assert_eq!(
+            kathril_obj
+                .counters
+                .get(&CounterType::Keyword(KeywordKind::Hexproof))
+                .copied()
+                .unwrap_or(0),
+            0,
+            "Kathril must not receive a bare hexproof counter from Knight of Malice's Hexproof from white"
+        );
+        assert_eq!(
+            kathril_obj
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0),
+            1,
+            "Kathril must receive exactly one +1/+1 counter"
+        );
+        assert!(
+            !kathril_obj.has_keyword(&Keyword::Hexproof),
+            "Kathril must not gain unrestricted Keyword::Hexproof"
+        );
+
+        // Pass P0's priority so P1 can cast an opposing Lightning Bolt and verify
+        // Kathril is offered as a legal target and takes 3 damage.
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passing priority to P1 must succeed");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        );
+
+        let bolt_card_id = runner.state().objects[&bolt_id].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bolt_id,
+                card_id: bolt_card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P1 starting to cast Lightning Bolt must succeed");
+
+        let mut saw_bolt_target_prompt = false;
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::TargetSelection {
+                    target_slots,
+                    selection,
+                    ..
+                } => {
+                    let legal = &target_slots[selection.current_slot].legal_targets;
+                    assert!(
+                        legal.contains(&TargetRef::Object(kathril_id)),
+                        "opposing Lightning Bolt must legally target Kathril, got {legal:?}"
+                    );
+                    saw_bolt_target_prompt = true;
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(kathril_id)),
+                        })
+                        .expect("targeting Kathril with Lightning Bolt must succeed");
+                }
+                WaitingFor::Priority { .. }
+                    if runner.state().stack.is_empty() && saw_bolt_target_prompt =>
+                {
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("passing priority must succeed");
+                }
+                other => {
+                    panic!("unexpected prompt while casting/resolving Lightning Bolt: {other:?}")
+                }
+            }
+        }
+        assert!(
+            saw_bolt_target_prompt,
+            "Lightning Bolt must prompt TargetSelection"
+        );
+        assert_eq!(
+            runner.state().objects[&kathril_id].damage_marked,
+            3,
+            "opposing red Lightning Bolt must deal 3 damage to Kathril"
+        );
+    }
 }
 
 #[cfg(test)]

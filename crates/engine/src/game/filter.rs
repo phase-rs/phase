@@ -5626,24 +5626,10 @@ pub fn context_free_prop_matches_face(face: &CardFace, prop: &FilterProp) -> Opt
         // to consult — the printed line IS the complete truth here. A caller
         // holding an `ObjectId` must use the object-based `matches_target_filter`
         // family instead, as the module doc says.
-        FilterProp::WithKeyword { value } => {
-            // allow-raw-authority: bare CardFace has no object, so no keyword grant can exist to miss
-            let face_kws = &face.keywords;
-            Some(
-                face_kws
-                    .iter()
-                    .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
-            )
-        }
-        FilterProp::WithoutKeyword { value } => {
-            // allow-raw-authority: bare CardFace has no object, so no keyword grant can exist to miss
-            let face_kws = &face.keywords;
-            Some(
-                !face_kws
-                    .iter()
-                    .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
-            )
-        }
+        // allow-raw-authority: bare CardFace has no object, so no keyword grant can exist to miss
+        FilterProp::WithKeyword { value } => Some(face.keywords.contains(value)),
+        // allow-raw-authority: bare CardFace has no object, so no keyword grant can exist to miss
+        FilterProp::WithoutKeyword { value } => Some(!face.keywords.contains(value)),
         // The kind-level siblings (`HasKeywordKind` / `WithoutKeywordKind`) are
         // intentionally ABSENT and fall to the `None` arm below. They exist to
         // consult off-zone Layer-6 grants, which a bare face by definition cannot
@@ -10955,15 +10941,9 @@ fn spell_record_matches_type_filter(
 
 fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) -> bool {
     match prop {
-        FilterProp::WithKeyword { value } => record
-            .keywords
-            .iter()
-            .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
+        FilterProp::WithKeyword { value } => record.keywords.iter().any(|k| k == value),
         FilterProp::HasKeywordKind { value } => record.keywords.iter().any(|k| k.kind() == *value),
-        FilterProp::WithoutKeyword { value } => !record
-            .keywords
-            .iter()
-            .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
+        FilterProp::WithoutKeyword { value } => !record.keywords.iter().any(|k| k == value),
         FilterProp::WithoutKeywordKind { value } => {
             !record.keywords.iter().any(|k| k.kind() == *value)
         }
@@ -12607,20 +12587,7 @@ fn matches_filter_prop(
             obj.card_types.core_types.contains(&CoreType::Creature)
                 && !combat::has_summoning_sickness(obj)
         }
-        FilterProp::WithKeyword { value } => match value {
-            // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
-            // hexproof ability, and any effect looking for a card with hexproof
-            // finds a card with a "hexproof from [quality]" ability.
-            crate::types::keywords::Keyword::Hexproof => {
-                crate::game::keywords::effective_keyword_kind_of(
-                    state,
-                    obj,
-                    held,
-                    crate::types::keywords::KeywordKind::Hexproof,
-                )
-            }
-            _ => obj.has_keyword(value),
-        },
+        FilterProp::WithKeyword { value } => obj.has_keyword(value),
         // CR 115.1 + CR 707.10: Zada — "creature you control that the spell could target".
         FilterProp::CouldBeTargetedByTriggeringSpell => {
             crate::game::targeting::object_could_be_targeted_by_triggering_spell(state, object_id)
@@ -12649,18 +12616,7 @@ fn matches_filter_prop(
             crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
         // CR 702: "without [keyword]" — negated keyword filter.
-        FilterProp::WithoutKeyword { value } => match value {
-            // CR 702.11d + CR 702.11e: symmetric negated check for "without hexproof".
-            crate::types::keywords::Keyword::Hexproof => {
-                !crate::game::keywords::effective_keyword_kind_of(
-                    state,
-                    obj,
-                    held,
-                    crate::types::keywords::KeywordKind::Hexproof,
-                )
-            }
-            _ => !obj.has_keyword(value),
-        },
+        FilterProp::WithoutKeyword { value } => !obj.has_keyword(value),
         FilterProp::WithoutKeywordKind { value } => {
             !crate::game::keywords::effective_keyword_kind_of(state, obj, held, *value)
         }
@@ -13693,15 +13649,9 @@ fn zone_change_record_matches_property(
     match prop {
         // -------- Group 1: snapshot-derivable --------
         // CR 702: Keyword presence on the event-time object.
-        FilterProp::WithKeyword { value } => record
-            .keywords
-            .iter()
-            .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
+        FilterProp::WithKeyword { value } => record.keywords.iter().any(|k| k == value),
         FilterProp::HasKeywordKind { value } => record.keywords.iter().any(|k| k.kind() == *value),
-        FilterProp::WithoutKeyword { value } => !record
-            .keywords
-            .iter()
-            .any(|k| crate::game::keywords::keyword_matches_filter_exact(k, value)),
+        FilterProp::WithoutKeyword { value } => !record.keywords.iter().any(|k| k == value),
         FilterProp::WithoutKeywordKind { value } => {
             !record.keywords.iter().any(|k| k.kind() == *value)
         }
