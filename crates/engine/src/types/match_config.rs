@@ -54,6 +54,10 @@ pub enum MatchForfeitCause {
     MatchConcede,
     HostKick,
     DisconnectedForfeit,
+    /// The organized event settled the match outside the game, for example
+    /// because a player dropped before its result was recorded. Applied by
+    /// [`crate::game::match_flow::apply_trusted_match_settlement`].
+    EventSettlement,
 }
 
 /// Immutable result of a trusted match-level forfeit.

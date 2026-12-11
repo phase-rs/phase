@@ -4702,6 +4702,15 @@ pub(super) fn retire_finished_game_resolution(state: &mut GameState) {
     {
         return;
     }
+    retire_game_resolution(state);
+}
+
+/// The retirement itself, for a terminal boundary that is its own authority:
+/// [`retire_finished_game_resolution`] after its check, and
+/// `match_flow::apply_trusted_match_settlement`, whose admitted settlement ends
+/// the match outside any active resolver even when it names no winner (and so
+/// records no `match_forfeit_result`).
+pub(super) fn retire_game_resolution(state: &mut GameState) {
     // CR 104.1: cleanup is turn-based work, not necessarily a resolving spell.
     // Retire its collection/settlement authority even without a resolution frame.
     // The admitted match-forfeit policy abandons that same work without delivery.

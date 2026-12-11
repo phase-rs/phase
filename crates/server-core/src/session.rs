@@ -15,7 +15,7 @@ use engine::game::engine::{
     EngineError, RestoredStackAutomationOutcome, RestoredStackAutomationPresentation,
 };
 use engine::game::interaction::{bind_interaction_authority, submit_interaction_with_rejection};
-use engine::game::match_flow::apply_trusted_match_forfeit;
+use engine::game::match_flow::{apply_trusted_match_forfeit, apply_trusted_match_settlement};
 use engine::game::public_state::{
     bump_state_revision, finalize_public_state, mark_public_state_all_dirty,
 };
@@ -180,6 +180,32 @@ pub struct AiTransition {
 }
 
 impl AiTransition {
+    /// A transition carrying one handled result, with its decision, for a
+    /// publisher of transitions.
+    pub fn from_action_result(state_revision: u64, result: ActionResult) -> Self {
+        let (
+            state,
+            events,
+            legal_actions,
+            log_entries,
+            auto_pass_recommended,
+            spell_costs,
+            by_object,
+        ) = result;
+        Self {
+            state_revision,
+            state,
+            events,
+            log_entries,
+            decision: Some(DecisionSnapshot {
+                legal_actions,
+                auto_pass_recommended,
+                spell_costs,
+                legal_actions_by_object: by_object,
+            }),
+        }
+    }
+
     /// Extract a decision-bearing transition for a single-snapshot recipient.
     pub fn into_action_result(self) -> Option<RevisionedActionResult> {
         let decision = self.decision?;
@@ -2310,6 +2336,28 @@ impl GameSession {
 
         let events = apply_trusted_match_forfeit(&mut self.state, player, cause)
             .map_err(SessionActionError::RequestRejected)?;
+        Ok(self.finish_trusted_match_end(events))
+    }
+
+    /// End this session's match with the outcome its organized event settled:
+    /// `winner`, or no result. The caller is the transport boundary holding
+    /// the event's settlement. Unlike [`Self::forfeit_match`] it also replaces
+    /// the outcome of a match the games already completed. `None` when the
+    /// match already shows this outcome, so there is nothing new to publish.
+    pub fn settle_match(
+        &mut self,
+        winner: Option<PlayerId>,
+    ) -> Result<Option<(u64, HandledAction)>, String> {
+        let events = apply_trusted_match_settlement(&mut self.state, winner)?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(self.finish_trusted_match_end(events)))
+    }
+
+    /// The session half of a match ended outside `apply`: withdraw any
+    /// takeback, advance the revision and build the result to publish.
+    fn finish_trusted_match_end(&mut self, events: Vec<GameEvent>) -> (u64, HandledAction) {
         let takeback = self.takeback.observe_match_forfeit();
         let (legal_actions, spell_costs, by_object) = engine_legal_actions_full(&self.state);
         let auto_pass = auto_pass_recommended(&self.state, &legal_actions);
@@ -2318,7 +2366,7 @@ impl GameSession {
         // "can conceding a match start a turn?" never has to be proved.
         let post_state = self.state.clone();
         self.observe_transition(&events, &post_state);
-        Ok((
+        (
             revision,
             HandledAction {
                 result: (
@@ -2332,7 +2380,7 @@ impl GameSession {
                 ),
                 takeback,
             },
-        ))
+        )
     }
 
     /// Mark a seat disconnected. The registry half — recording the grace-period

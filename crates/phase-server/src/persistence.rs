@@ -49,6 +49,9 @@ pub struct GameDb {
     full_save_io_hook: Mutex<Option<FullSaveIoHook>>,
     #[cfg(test)]
     terminal_prepare_hook: Mutex<Option<TerminalPrepareHook>>,
+    /// Fails the next terminal delivery read once, as a transient I/O error.
+    #[cfg(test)]
+    fail_next_delivery_read: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
@@ -168,6 +171,8 @@ impl GameDb {
             #[cfg(test)]
             terminal_prepare_hook: Mutex::new(None),
             #[cfg(test)]
+            fail_next_delivery_read: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
             full_currency_entry: Mutex::new(None),
         })
     }
@@ -185,6 +190,12 @@ impl GameDb {
     #[cfg(test)]
     pub(crate) fn set_terminal_prepare_hook(&self, hook: TerminalPrepareHook) {
         *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fail_next_delivery_read(&self) {
+        self.fail_next_delivery_read
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -1012,6 +1023,13 @@ impl GameDb {
         player_id: PlayerId,
         pre_terminal_player_token: &str,
     ) -> rusqlite::Result<Option<CurrentTerminalDelivery>> {
+        #[cfg(test)]
+        if self
+            .fail_next_delivery_read
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
         let conn = self.conn.lock().unwrap();
         current_terminal_delivery(&conn, key, player_id, pre_terminal_player_token)
     }

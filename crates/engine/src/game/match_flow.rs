@@ -375,6 +375,76 @@ pub fn apply_trusted_match_forfeit(
     }])
 }
 
+/// Games a seat must win to take a two-seat match of `match_type`.
+fn wins_to_take_match(match_type: MatchType) -> u8 {
+    match match_type {
+        MatchType::Bo1 => 1,
+        MatchType::Bo3 => 2,
+    }
+}
+
+/// Ends a two-seat match with an outcome the organized event decided outside
+/// the game, such as a drop that settled the pairing before the match's own
+/// result was recorded. The event's outcome supersedes the games', so unlike
+/// [`apply_trusted_match_forfeit`] it also applies to a match the games already
+/// completed, and it may name no winner (an event that ended with the match
+/// unresolved). Games already won stay in the score as the match's history; a
+/// named winner is credited with the games needed to take the match.
+///
+/// Like a forfeit this is not a `GameAction`: only a transport that holds the
+/// event's settlement may apply it. Returns no events when the state already
+/// shows this outcome.
+pub fn apply_trusted_match_settlement(
+    state: &mut GameState,
+    winner: Option<PlayerId>,
+) -> Result<Vec<GameEvent>, String> {
+    if state.players.len() != 2 {
+        return Err("Match settlements require exactly two players".to_string());
+    }
+    let forfeiting_player = match winner {
+        Some(PlayerId(0)) => Some(PlayerId(1)),
+        Some(PlayerId(1)) => Some(PlayerId(0)),
+        Some(_) => return Err("Settled winner is not a match seat".to_string()),
+        None => None,
+    };
+    if state.match_phase == MatchPhase::Completed
+        && state.waiting_for == (WaitingFor::GameOver { winner })
+    {
+        return Ok(Vec::new());
+    }
+
+    let needed = wins_to_take_match(state.match_config.match_type);
+    match winner {
+        Some(PlayerId(0)) => state.match_score.p0_wins = state.match_score.p0_wins.max(needed),
+        Some(_) => state.match_score.p1_wins = state.match_score.p1_wins.max(needed),
+        None => {}
+    }
+    state.match_phase = MatchPhase::Completed;
+    state.match_forfeit_result =
+        winner
+            .zip(forfeiting_player)
+            .map(|(winner, forfeiting_player)| MatchForfeitResult {
+                winner,
+                forfeiting_player,
+                cause: MatchForfeitCause::EventSettlement,
+            });
+    state.sideboard_submitted.clear();
+    state.next_game_chooser = None;
+    state.waiting_for = WaitingFor::GameOver { winner };
+
+    // The settlement is a terminal authority of its own, entered outside any
+    // active resolver, as `apply_trusted_match_forfeit` is.
+    super::elimination::retire_game_resolution(state);
+    // CR 104.1 + CR 723.1: the match is over, so player control ends with it.
+    crate::game::turn_control::end_all_player_control(state);
+    // Outside the action boundary: advance the clients' staleness key and
+    // reconcile the prompts here, as the forfeit does.
+    crate::game::public_state::bump_state_revision(state);
+    crate::game::interaction::ensure_interaction_authority(state);
+
+    Ok(vec![GameEvent::GameOver { winner }])
+}
+
 /// CR 100.2a / CR 100.4a / CR 100.5: the size bounds a between-games
 /// submission must satisfy for `player`.
 ///
@@ -1000,6 +1070,103 @@ mod tests {
             MatchForfeitCause::MatchConcede,
         )
         .is_err());
+        assert_eq!(state, before);
+    }
+
+    /// A completed Bo3 the games gave seat 0, as the engine leaves it.
+    fn bo3_won_by_seat_zero() -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_phase = MatchPhase::Completed;
+        state.match_score.p0_wins = 2;
+        state.match_score.p1_wins = 1;
+        state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        state
+    }
+
+    #[test]
+    fn a_settlement_replaces_the_outcome_of_a_completed_match() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.state_revision;
+
+        let events = apply_trusted_match_settlement(&mut state, Some(PlayerId(1)))
+            .expect("a two-seat match can be settled");
+
+        assert_eq!(
+            events,
+            vec![GameEvent::GameOver {
+                winner: Some(PlayerId(1))
+            }]
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        );
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        // The games won stay as history; the settled winner takes the match.
+        assert_eq!(state.match_score.p0_wins, 2);
+        assert_eq!(state.match_score.p1_wins, 2);
+        assert_eq!(
+            state.match_forfeit_result,
+            Some(MatchForfeitResult {
+                winner: PlayerId(1),
+                forfeiting_player: PlayerId(0),
+                cause: MatchForfeitCause::EventSettlement,
+            })
+        );
+        assert!(state.state_revision > before);
+    }
+
+    #[test]
+    fn a_settlement_credits_the_games_a_bo1_needs() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo1;
+
+        apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert_eq!(state.match_score.p0_wins, 1);
+        assert_eq!(state.match_score.p1_wins, 0);
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+    }
+
+    #[test]
+    fn a_settlement_without_a_winner_ends_a_game_in_progress() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_score.p0_wins = 1;
+        let score = state.match_score;
+
+        let events = apply_trusted_match_settlement(&mut state, None).expect("settled");
+
+        assert_eq!(events, vec![GameEvent::GameOver { winner: None }]);
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        assert_eq!(state.match_score, score);
+        assert_eq!(state.match_forfeit_result, None);
+    }
+
+    #[test]
+    fn a_settlement_matching_the_outcome_changes_nothing() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        let events =
+            apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert!(events.is_empty());
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_settlement_rejects_a_winner_outside_the_match_without_mutation() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        assert!(apply_trusted_match_settlement(&mut state, Some(PlayerId(2))).is_err());
         assert_eq!(state, before);
     }
 
