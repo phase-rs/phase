@@ -1004,7 +1004,7 @@ test.describe("eight-seat tablet pile ownership", () => {
           const target = document.elementFromPoint(point.x, point.y);
           return element.contains(target);
         }, { x: zone === "exile" ? box.x - 4 : box.x + box.width + 4, y: point.y });
-        expect(outside, `${zone} pile of seat ${seat} owns a point 4px outside its face`).toBe(false);
+        expect({ seat, zone, ownsPointOutsideFace: outside }).toEqual({ seat, zone, ownsPointOutsideFace: false });
         await page.touchscreen.tap(point.x, point.y);
         const dialog = page.getByRole("dialog", { name: new RegExp(zone, "i") });
         await expect(dialog).toBeVisible();
