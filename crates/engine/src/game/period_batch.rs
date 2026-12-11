@@ -442,15 +442,45 @@ pub(crate) fn apply_slice_settling(
 /// applying their advanced journal slices, from the frame its last measured repetition ended at,
 /// settling as the delta's [`CertifiedDelta::settles`] says.
 pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<(), BatchRefusal> {
+    apply_each(state, delta, k, |_, _| {})
+}
+
+/// [`apply`], each repetition committed as it is applied ([`commit_applied`]).
+pub(crate) fn commit(
+    state: &mut GameState,
+    delta: &CertifiedDelta,
+    k: u32,
+) -> Result<(), BatchRefusal> {
+    apply_each(state, delta, k, commit_applied)
+}
+
+fn apply_each(
+    state: &mut GameState,
+    delta: &CertifiedDelta,
+    k: u32,
+    mut applied: impl FnMut(&mut GameState, usize),
+) -> Result<(), BatchRefusal> {
     if !delta.starts_at(state) {
         return Err(BatchRefusal::StaleFrame);
     }
     let mut advancing = delta.advancing();
     for _ in 0..k {
+        let journal_start = state.resolved_rules_journal.entries().len();
         apply_one(state, &mut advancing, delta.settles(), |_, _| {})?;
+        applied(state, journal_start);
     }
     recompute_derived(state);
     Ok(())
+}
+
+/// CR 732.1b: an applied repetition that recorded from journal position `journal_start` keeps only
+/// the entries read after it, as a take keeps of each repetition it commits.
+pub(crate) fn commit_applied(state: &mut GameState, journal_start: usize) {
+    state.retire_repetition_journal(journal_start);
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_batched_journal_length(
+        state.resolved_rules_journal.entries().len(),
+    );
 }
 
 /// Applies the next repetition `advancing` advances to, its marks restored; `observe` sees each

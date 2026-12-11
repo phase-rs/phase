@@ -177,7 +177,13 @@ fn treasures(state: &GameState, controller: PlayerId) -> usize {
 #[test]
 fn niv_board_offers_p0_the_derived_count_and_the_take_wins() {
     let mut state = niv();
+    let walks = engine::game::perf_counters::defender_walk_runs();
     assert!(niv_offer(&mut state), "no offer at {:?}", state.waiting_for);
+    assert_eq!(
+        engine::game::perf_counters::defender_walk_runs() - walks,
+        0,
+        "a kept run that wins is not walked"
+    );
     let WaitingFor::LoopShortcut {
         proposer,
         predicted_winner,
@@ -284,6 +290,40 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
     assert_eq!(treasures(&performed, P0), before + 24);
     assert_eq!(repetition_state_diff(&batched, &performed), vec![]);
     assert_eq!(batched_events, performed_events);
+}
+
+/// CR 732.1b: a Magda take applies repetitions it does not perform, and each one it applies keeps
+/// only the journal read after it, so what the take holds beyond what it keeps does not grow with
+/// the count.
+#[test]
+fn a_magda_take_holds_no_more_unkept_journal_at_50_repetitions_than_at_25() {
+    let mut offer = magda();
+    assert!(
+        drive_to_offer(&mut offer, magda_beat),
+        "no offer at {:?}",
+        offer.waiting_for
+    );
+    let before = treasures(&offer, P0);
+    let excess = |count: u32| {
+        engine::game::perf_counters::reset();
+        let (taken, _, record) = recorded_take(&offer, count);
+        assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(treasures(&taken, P0), before + 4 * count as usize);
+        let high = engine::game::perf_counters::batched_journal_high_water();
+        assert!(high > 0, "{count}: a batched repetition committed");
+        let kept = taken.resolved_rules_journal.entries().len();
+        (high as i64 - kept as i64, record.applied)
+    };
+    let (at_25, applied_25) = excess(25);
+    let (at_50, applied_50) = excess(50);
+    assert!(
+        applied_50 > applied_25 && applied_25 > 0,
+        "applied {applied_25} then {applied_50}"
+    );
+    assert!(
+        at_50 <= at_25,
+        "held beyond kept: {at_25} at 25, {at_50} at 50"
+    );
 }
 
 /// CR 732.2a + CR 732.2b: from `offer`, the proposer declares `count` and every other player

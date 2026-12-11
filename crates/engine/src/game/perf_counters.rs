@@ -54,6 +54,58 @@ pub fn preferred_blocker_search_nodes() -> u64 {
     PREFERRED_BLOCKER_SEARCH_NODES.with(Cell::get)
 }
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static DEFENDER_WALK_RUNS: Cell<u64> = const { Cell::new(0) };
+    static DECLARED_PERFORMANCE_REQUESTS: Cell<u64> = const { Cell::new(0) };
+    static DECLARED_PERFORMANCES: Cell<u64> = const { Cell::new(0) };
+    static BATCHED_JOURNAL_HIGH_WATER: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One run of the defender walk an offer makes.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_defender_run() {
+    DEFENDER_WALK_RUNS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn defender_walk_runs() -> u64 {
+    DEFENDER_WALK_RUNS.with(Cell::get)
+}
+
+/// One declaration an offer asks to have performed from its frame, held or not.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_declared_performance_request() {
+    DECLARED_PERFORMANCE_REQUESTS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn declared_performance_requests() -> u64 {
+    DECLARED_PERFORMANCE_REQUESTS.with(Cell::get)
+}
+
+/// One declaration an offer performs from its frame.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_declared_performance() {
+    DECLARED_PERFORMANCES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn declared_performances() -> u64 {
+    DECLARED_PERFORMANCES.with(Cell::get)
+}
+
+/// The journal's entry count after a batched repetition committed; the largest is kept.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_batched_journal_length(entries: usize) {
+    BATCHED_JOURNAL_HIGH_WATER.with(|high| high.set(high.get().max(entries)));
+}
+
+#[cfg(feature = "test-support")]
+pub fn batched_journal_high_water() -> usize {
+    BATCHED_JOURNAL_HIGH_WATER.with(Cell::get)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerfCounterSnapshot {
     pub state_clone_for_legality: u64,
@@ -1905,6 +1957,14 @@ pub fn reset() {
     BLOCKER_REQUIREMENT_SEARCH_NODES.with(|count| count.set(0));
     #[cfg(feature = "test-support")]
     PREFERRED_BLOCKER_SEARCH_NODES.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    DEFENDER_WALK_RUNS.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    DECLARED_PERFORMANCE_REQUESTS.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    DECLARED_PERFORMANCES.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    BATCHED_JOURNAL_HIGH_WATER.with(|high| high.set(0));
     #[cfg(feature = "test-support")]
     HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS
         .with(|counters| counters.set(HomogeneousTargetWalkCacheCounters::default()));

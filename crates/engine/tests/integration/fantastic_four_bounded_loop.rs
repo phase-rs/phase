@@ -684,10 +684,16 @@ fn r1_the_bounded_offer_fires_on_the_real_f4_dump() {
     let life_before: Vec<i64> = state.players.iter().map(|p| p.life as i64).collect();
     let libs_before: Vec<usize> = state.players.iter().map(|p| p.library.len()).collect();
 
+    let walks = engine::game::perf_counters::defender_walk_runs();
     let beat = drive_f4_to_offer(&mut state, 400).expect(
         "CR 732.2a: the bounded offer must FIRE on this real 4p board. A failure here is the \
          offer never being raised, not a fixture accident — the pre-5d baseline drove 400 \
          beats on this same dump and reached zero LoopShortcut beats",
+    );
+    // CR 104.1: the kept run reaches its count without a win, so the defender walk still runs.
+    assert!(
+        engine::game::perf_counters::defender_walk_runs() > walks,
+        "a kept run that does not win is walked"
     );
     let (proposer, certificate, schema) = offer_parts(&state);
 

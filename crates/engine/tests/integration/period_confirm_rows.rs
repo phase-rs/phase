@@ -22,7 +22,7 @@ use engine::game::keywords::effective_foretell_cost;
 use engine::game::log::resolve_log_entries;
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::mana_sources::activatable_mana_source_selections;
-use engine::game::perf_counters::play_trace_counters;
+use engine::game::perf_counters::{self, play_trace_counters};
 use engine::game::period_confirm::{
     confirm_for_tests, performed_for_tests, OfferRefusal, PeriodPerformance,
 };
@@ -2722,10 +2722,17 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             [49, 0, 0, 0],
         ),
     ] {
+        let label = format!("{payoffs:?} {placements:?} {aim:?}");
+        let walks = perf_counters::defender_walk_runs();
         let mut runner = four_seat_altar_offer(db, payoffs, placements, None, &[], aim);
+        assert_eq!(
+            perf_counters::defender_walk_runs() - walks,
+            0,
+            "{label}: a kept run that wins is not walked"
+        );
         assert_suggestion_wins(
             &mut runner,
-            &format!("{payoffs:?} {placements:?} {aim:?}"),
+            &label,
             payoffs.len(),
             frame,
             count,
@@ -2734,7 +2741,8 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             end,
         );
     }
-    for (placements, starting, aim, frame, count, own, end) in [
+    // `walked`: the kept run stops at a departed seat with no win (CR 800.4a), so the walk runs.
+    for (placements, starting, aim, frame, count, own, end, walked) in [
         (
             &[(P3, "Palisade Giant")][..],
             &[][..],
@@ -2743,6 +2751,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             9,
             [53, 0, 0, 0],
+            false,
         ),
         (
             &[(P1, "Palisade Giant")][..],
@@ -2752,6 +2761,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             32,
             [53, 0, 0, 0],
+            true,
         ),
         (
             &[(P2, "Palisade Giant")][..],
@@ -2761,6 +2771,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             32,
             [53, 0, 0, 0],
+            true,
         ),
         (
             &[(P3, "Palisade Giant"), (P1, "Fiendish Duo")][..],
@@ -2770,6 +2781,7 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             32,
             9,
             [53, 0, 0, 0],
+            false,
         ),
         (
             &[(P3, "Palisade Giant")][..],
@@ -2779,11 +2791,27 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
             28,
             5,
             [49, 0, 0, 0],
+            false,
         ),
     ] {
         let label = format!("{placements:?} {starting:?}, aim {aim:?}");
+        let (walks, requests, performances) = (
+            perf_counters::defender_walk_runs(),
+            perf_counters::declared_performance_requests(),
+            perf_counters::declared_performances(),
+        );
         let mut runner =
             four_seat_altar_offer(db, prankster_artist, placements, None, starting, aim);
+        let walks = perf_counters::defender_walk_runs() - walks;
+        assert_eq!(walks > 0, walked, "{label}: {walks} defender runs");
+        if walked {
+            let requests = perf_counters::declared_performance_requests() - requests;
+            let performances = perf_counters::declared_performances() - performances;
+            assert!(
+                performances < requests,
+                "{label}: an equal declaration is performed once: {performances} of {requests}"
+            );
+        }
         let WaitingFor::LoopShortcut {
             schema,
             declaration,

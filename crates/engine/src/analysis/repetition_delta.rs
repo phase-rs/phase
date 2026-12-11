@@ -12783,7 +12783,7 @@ pub(crate) fn apply_to_breakpoint(
     let k = breakpoint.map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
     if k >= 1 {
         let restore = state.clone();
-        if crate::game::period_batch::apply(state, delta, k).is_err() {
+        if crate::game::period_batch::commit(state, delta, k).is_err() {
             *state = restore;
             return Batched::Refused;
         }
@@ -12887,6 +12887,10 @@ fn grouped_walk(
             *state = start;
             return stop;
         }
+        crate::game::period_batch::commit_applied(
+            state,
+            start.resolved_rules_journal.entries().len(),
+        );
     }
     Ok(None)
 }

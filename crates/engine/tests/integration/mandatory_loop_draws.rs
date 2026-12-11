@@ -21,7 +21,7 @@ use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
 use engine::game::perf_counters::{
-    arm_repetition_capture, play_trace_counters, take_repetition_captures, RepetitionCapture,
+    self, arm_repetition_capture, play_trace_counters, take_repetition_captures, RepetitionCapture,
 };
 use engine::game::period_batch::BatchRefusal;
 use engine::game::period_confirm::{confirm_for_tests, mandatory_reading_for_tests, OfferRefusal};
@@ -5928,9 +5928,14 @@ fn a_swarming_goblins_take_batches_by_roll() {
         },
         leg,
     );
+    perf_counters::reset();
     let take = random_take(&offered, 100, leg);
     assert_eq!(take.outcome_draws(), 100, "reach: one d20 a repetition");
     assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+    assert!(
+        perf_counters::batched_journal_high_water() > 0,
+        "{leg}: each repetition the take applies from a group is committed"
+    );
 }
 
 /// CR 706.2 + CR 732.1b: with P1's Soul Warden ("Whenever another creature enters, you gain 1
