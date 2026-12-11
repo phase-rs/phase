@@ -380,11 +380,25 @@ for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
       sample();
     });
     // Passing the turn starts the opponent's, and the engine flashes the banner.
-    const sampled = () => page.evaluate(() => (window as unknown as { __rayFrames: unknown[] }).__rayFrames.length);
+    // A slow runner can drop the frames at the ray's widest, so keep passing (each turn starts a banner) until
+    // some sampled frame has the ray past the board: that is the frame only its clip keeps on the board.
+    let seen = 0;
     await expect.poll(async () => {
-      if ((await sampled()) === 0) await page.getByRole("button", { name: /pass turn/i }).first().click({ timeout: 2_000 }).catch(() => {});
-      return sampled();
-    }, { timeout: 45_000, intervals: [1_000] }).toBeGreaterThan(10);
+      const state = await page.evaluate(() => {
+        const sampledFrames = (window as unknown as { __rayFrames: Record<string, number>[] }).__rayFrames;
+        return {
+          count: sampledFrames.length,
+          overshoots: sampledFrames.some((frame) => frame.rayRight > frame.boardRight + 1 || frame.rayLeft < frame.boardLeft - 1),
+        };
+      });
+      // No new frames since the last look means no banner is playing: done once the ray was seen past the board
+      // (the whole animation has then been sampled), otherwise pass again.
+      const idle = state.count === seen;
+      seen = state.count;
+      if (idle && state.overshoots && state.count > 10) return true;
+      if (idle) await page.getByRole("button", { name: /pass turn/i }).first().click({ timeout: 2_000 }).catch(() => {});
+      return false;
+    }, { timeout: 60_000, intervals: [1_000] }).toBe(true);
     const frames = await page.evaluate(() => (window as unknown as { __rayFrames: Record<string, number>[] }).__rayFrames);
     // The ray really does overshoot the board while it plays, so only its clip keeps it there.
     expect(frames.some((frame) => frame.rayRight > frame.boardRight + 1 || frame.rayLeft < frame.boardLeft - 1)).toBe(true);
