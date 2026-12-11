@@ -17092,6 +17092,12 @@ mod teammate_browser_ai_tests {
                 .collect(),
             ..Default::default()
         };
+        let mut player = deck.clone();
+        if format_config.format.is_archenemy_family() {
+            // An ongoing scheme that affects only creatures keeps this replay
+            // focused on Bolt and avoids the fixture-dependent default deck.
+            player.scheme_deck = vec!["The Very Soil Shall Shake".into()];
+        }
         let header = ReplayHeader {
             format_config,
             match_config: MatchConfig::default(),
@@ -17099,7 +17105,7 @@ mod teammate_browser_ai_tests {
             first_player: Some(P0.0),
             seed: 42,
             deck_data: Some(DeckList {
-                player: deck.clone(),
+                player,
                 opponent: deck.clone(),
                 ai_decks: vec![deck; usize::from(player_count - 2)],
                 ..Default::default()
