@@ -4971,9 +4971,14 @@ pub fn resolve_next_with_limit(
             let run_len = run_len.min(max_consumed);
             if run_len >= 2 {
                 crate::game::perf_counters::record_stack_batch_candidate();
-                if let Some(consumed) =
-                    resolve_proven_inert_trigger_batch(state, events, run_len, None)
-                {
+                if let Some(consumed) = resolve_proven_inert_trigger_batch_with_proof_hook(
+                    state,
+                    events,
+                    run_len,
+                    None,
+                    MemberWindows::EachMemberBoard,
+                    |_| {},
+                ) {
                     return consumed;
                 }
             }
@@ -5481,8 +5486,19 @@ fn resolve_proven_inert_trigger_batch(
         events,
         run_len,
         pipeline_invariant,
+        MemberWindows::SessionLimit,
         |_| {},
     )
+}
+
+/// The windows a sequential proof asks about between its members.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemberWindows {
+    /// Only the session's consent authority, which already set the run length.
+    SessionLimit,
+    /// Also each non-consenting seat's window on the board that member sees
+    /// (`engine::stack_resolution_session_passes_delayed_member_window`).
+    EachMemberBoard,
 }
 
 /// Members proved between snapshots of the proof, so a refusal resolves at most this many again.
@@ -5493,6 +5509,7 @@ fn resolve_proven_inert_trigger_batch_with_proof_hook<F>(
     events: &mut Vec<GameEvent>,
     run_len: u32,
     pipeline_invariant: Option<InertTriggerBatchPipelineInvariant>,
+    member_windows: MemberWindows,
     proof_hook: F,
 ) -> Option<u32>
 where
@@ -5518,6 +5535,21 @@ where
     let mut snapshot = (proof.clone(), 0, 0);
 
     for (index, member) in members.iter().enumerate() {
+        // CR 117.3b + CR 117.4: a window a seat holds on the board after the members above
+        // it resolved commits those members.
+        if index > 0
+            && member_windows == MemberWindows::EachMemberBoard
+            && !super::engine::stack_resolution_session_passes_delayed_member_window(&proof)
+        {
+            let proved_members = u32::try_from(index).expect("a batch fits a u32 run length");
+            return Some(commit_proven_batch(
+                state,
+                events,
+                proof,
+                proof_events,
+                proved_members,
+            ));
+        }
         if index > 0 && index % PROOF_SNAPSHOT_STRIDE == 0 {
             snapshot = (proof.clone(), proof_events.len(), index);
         }
@@ -11810,7 +11842,7 @@ mod tests {
             fixed_controller_gain_life_run_len, fixed_opponent_effect_run_len,
             priority_checkpoint_is_settled, resolve_next, resolve_next_with_limit,
             resolve_proven_inert_trigger_batch_with_proof_hook, resolve_top, run_member_abilities,
-            self_counter_run_len, PROOF_SNAPSHOT_STRIDE,
+            self_counter_run_len, MemberWindows, PROOF_SNAPSHOT_STRIDE,
         };
         use crate::game::game_object::ObjectIncarnationRefExt;
         // Test fixtures from the parent `tests` module.
@@ -12749,6 +12781,7 @@ mod tests {
                     &mut events,
                     2,
                     None,
+                    MemberWindows::SessionLimit,
                     |proof| mutation(proof, entry_id),
                 )
                 .is_none());
@@ -12851,6 +12884,7 @@ mod tests {
                         &mut batched_events,
                         50,
                         None,
+                        MemberWindows::SessionLimit,
                         refuse,
                     ),
                     Some(k as u32)

@@ -11086,17 +11086,24 @@ pub(crate) fn no_living_player_has_meaningful_priority_action(state: &GameState)
     let _timed = crate::analysis::resource::CostTimer::start(|cost| {
         (&mut cost.mandatory_ns, &mut cost.mandatory_calls)
     });
-    state.players.iter().filter(|p| !p.is_eliminated).all(|p| {
-        let mut probe_state = state.clone();
-        priority::clear_pass_automation_for_probe(&mut probe_state);
-        probe_state.priority_player = p.id;
-        probe_state.waiting_for = WaitingFor::Priority { player: p.id };
-        super::layers::flush_layers(&mut probe_state);
-        let probe = super::casting::PriorityCastProbe::from_flushed_state(probe_state, p.id);
-        let actions =
-            crate::ai_support::flat_priority_actions_with_probe(probe.state(), Some(&probe));
-        !crate::ai_support::has_meaningful_priority_action(probe.state(), &actions)
-    })
+    state
+        .players
+        .iter()
+        .filter(|p| !p.is_eliminated)
+        .all(|p| !player_has_meaningful_priority_action(state, p.id))
+}
+
+/// Whether `player` has a meaningful priority action on this board, probed as
+/// the priority holder (`has_meaningful_priority_action` keys off `waiting_for`).
+fn player_has_meaningful_priority_action(state: &GameState, player: PlayerId) -> bool {
+    let mut probe_state = state.clone();
+    priority::clear_pass_automation_for_probe(&mut probe_state);
+    probe_state.priority_player = player;
+    probe_state.waiting_for = WaitingFor::Priority { player };
+    super::layers::flush_layers(&mut probe_state);
+    let probe = super::casting::PriorityCastProbe::from_flushed_state(probe_state, player);
+    let actions = crate::ai_support::flat_priority_actions_with_probe(probe.state(), Some(&probe));
+    crate::ai_support::has_meaningful_priority_action(probe.state(), &actions)
 }
 
 /// CR 805.5b: scrub one seat's standing preference from both the live map
@@ -11808,6 +11815,28 @@ pub(crate) fn stack_resolution_session_authorized_limit(state: &GameState) -> Op
         .count();
     let limit = u32::try_from(1 + authorized_skipped_windows).unwrap_or(u32::MAX);
     Some(limit.min(remaining_budget))
+}
+
+/// CR 117.3b + CR 117.4: whether every participant that did not consent to the
+/// session passes its window over the top of `board`, the board that window sees.
+/// Asked only between members of a run of delayed triggers (CR 603.7c), which
+/// one-at-a-time resolution would separate with a window apiece: a standing
+/// `AutoPass`, or no meaningful action, as a non-representative's live window.
+pub(crate) fn stack_resolution_session_passes_delayed_member_window(board: &GameState) -> bool {
+    // Without a session `stack::authorized_batch_limit` caps the batch at one entry.
+    board
+        .stack_resolution_session
+        .as_ref()
+        .filter(|session| session.policy == StackResolutionPolicy::Committed)
+        .is_none_or(|session| {
+            super::topology::priority_pass_participants(board)
+                .into_iter()
+                .filter(|seat| !session.representatives.contains(seat))
+                .all(|seat| {
+                    standing_auto_pass_passes(board, seat)
+                        || !player_has_meaningful_priority_action(board, seat)
+                })
+        })
 }
 
 fn advance_stack_resolution_session_after_priority_pass(
@@ -20216,7 +20245,7 @@ fn apply_non_priority_pass_action(
         // Mirrors the optional-effect seam in engine_payment_choices.rs; this
         // does not recover saves already parked on the old stalled priority.
         if state.resolving_begin_game_abilities {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
             sync_waiting_for(state, &wf);
             return Ok(ActionResult::applied(events, wf));

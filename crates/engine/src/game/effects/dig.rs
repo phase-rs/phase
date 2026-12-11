@@ -918,7 +918,7 @@ pub(crate) mod constrained_dig_fixture {
         state.phase = Phase::PreCombatMain;
         state.active_player = P0;
         state.priority_player = P0;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
         let source_card = CardId(state.next_object_id);
         let source = create_object(
             &mut state,
