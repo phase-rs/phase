@@ -1610,9 +1610,28 @@ function GamePageContent({
       const cap = Math.min(fanCap, barCap);
       if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
       else page.style.removeProperty("--corner-grow-cap");
+      // Cards size and slide to their places after a change, and each card's own
+      // size is part of the fan's edge: watch them, and look again once settled.
+      for (const card of document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")) {
+        if (!watchedCards.has(card)) {
+          watchedCards.add(card);
+          observer.observe(card);
+        }
+      }
+      window.clearTimeout(settle);
+      settle = window.setTimeout(publishSettled, 500);
     };
-    publish();
+    // One more look after the fan has settled; it schedules no further look.
+    let settle = 0;
+    const watchedCards = new WeakSet<Element>();
+    const publishSettled = () => {
+      const before = page.style.getPropertyValue("--corner-grow-cap");
+      publish();
+      window.clearTimeout(settle);
+      if (page.style.getPropertyValue("--corner-grow-cap") !== before) settle = window.setTimeout(publishSettled, 500);
+    };
     const observer = new ResizeObserver(publish);
+    publish();
     observer.observe(rail);
     if (slot) observer.observe(slot);
     // The fan's right edge moves with its cards and the row's width.
@@ -1630,6 +1649,7 @@ function GamePageContent({
       observer.disconnect();
       styleObserver.disconnect();
       handObserver.disconnect();
+      window.clearTimeout(settle);
       page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
