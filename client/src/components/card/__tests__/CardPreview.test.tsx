@@ -22,7 +22,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
-  useCardParseDetails: () => null,
+  useCardParseDetails: (name: string | null) => (name == null ? null : []),
   useCardRulings: () => [],
 }));
 
