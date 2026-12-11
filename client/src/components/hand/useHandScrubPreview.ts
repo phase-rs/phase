@@ -5,11 +5,9 @@ import { UNPLAYABLE_GLIDE_MS } from "../../animation/unplayableCard.ts";
 import type { DispatchOutcome } from "../../game/dispatch.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
 
 const HOLD_DELAY_MS = 400;
-/** How often a hold held back by a refusal's preview suppression looks again. */
-const HOLD_RETRY_MS = 100;
 const PRE_HOLD_MOVE_THRESHOLD_PX = 12;
 // A held finger naturally drifts a few CSS pixels. Require a deliberate lift
 // before replacing the large inspection preview with the movable hand card.
@@ -177,7 +175,13 @@ export function useHandScrubPreview(
         width: card.offsetWidth || rect.width,
       };
       cardGrabOffsetXRef.current = x - centerX;
-      inspectObject(objectId, undefined, "immediate", "cursor", "playerHand");
+      // A refusal on another surface holds previews back: the held card is still acquired (a
+      // release plays it), and its preview is a request that is shown once the refusal ends.
+      if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
+        useUiStore.getState().inspectObjectSticky(objectId, 0, "cursor", undefined, "playerHand", hoverOwner(objectId));
+      } else {
+        inspectObject(objectId, undefined, "immediate", "cursor", "playerHand");
+      }
       setPreviewSticky(true);
       return objectId;
     },
@@ -426,12 +430,8 @@ export function useHandScrubPreview(
       const { x, y } = startRef.current;
       const fireHold = () => {
         timerRef.current = null;
-        // Previews are held back by a refusal that is still returning (a desktop cue that
-        // outlasted a breakpoint crossing): the hold waits for it instead of opening nothing.
-        if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
-          timerRef.current = setTimeout(fireHold, HOLD_RETRY_MS);
-          return;
-        }
+        // The card is acquired at the normal hold boundary even while a refusal holds previews
+        // back; only the preview's visibility waits (see inspectAtPoint).
         const objectId = inspectAtPoint(x, y);
         scrubbingRef.current = objectId != null;
         if (objectId != null) {

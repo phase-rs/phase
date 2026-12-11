@@ -6,7 +6,7 @@ import { UNPLAYABLE_GLIDE_MS } from "../../../animation/unplayableCard.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { useUiStore, isCardGestureHeld } from "../../../stores/uiStore.ts";
+import { hoverOwner, useUiStore, isCardGestureHeld } from "../../../stores/uiStore.ts";
 import { useHandScrubPreview } from "../useHandScrubPreview.ts";
 
 function rect(left: number, right: number): DOMRect {
@@ -873,12 +873,11 @@ describe("useHandScrubPreview", () => {
     release();
   });
 
-  it("waits for a refusal's preview suppression before a hold opens its preview", () => {
+  it("acquires the held card at the hold boundary while a refusal holds previews back, and shows its preview when the refusal ends", () => {
     vi.useFakeTimers();
     render(<ScrubHarness onOpen={vi.fn()} />);
-    act(() => useUiStore.getState().suppressCardReturnPreview("desktop-refusal"));
+    act(() => useUiStore.getState().suppressCardReturnPreview("other-surface-refusal"));
 
-    // A finger that stays down: moving away before the hold fires cancels it, as it always did.
     const hand = screen.getByTestId("hand");
     hand.getBoundingClientRect = () => rect(0, 200);
     screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
@@ -886,14 +885,30 @@ describe("useHandScrubPreview", () => {
     const contact = { button: 0, clientX: 40, clientY: 100, isPrimary: true, pointerId: 8, pointerType: "touch" };
     fireEvent.pointerDown(hand, contact);
     act(() => vi.advanceTimersByTime(400));
-    expect(useUiStore.getState().inspectedObjectId).toBeNull();
-    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    // The card is held at the normal boundary; only its preview waits.
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11, phase: "preview" });
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
+    expect(useUiStore.getState().previewOwner).toBe(hoverOwner(11));
+    expect(useUiStore.getState().restoredInspection).toBe(true);
 
-    act(() => useUiStore.getState().releaseCardReturnPreview("desktop-refusal"));
-    act(() => vi.advanceTimersByTime(150));
+    act(() => useUiStore.getState().releaseCardReturnPreview("other-surface-refusal"));
     expect(useUiStore.getState().inspectedObjectId).toBe(11);
-    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11 });
+    expect(useUiStore.getState().restoredInspection).toBe(false);
     fireEvent.pointerUp(hand, contact);
+  });
+
+  it("plays the held card released above the line while another surface's refusal is still active", () => {
+    vi.useFakeTimers();
+    const onReleaseToCast = vi.fn();
+    render(<ScrubHarness onOpen={vi.fn()} isPlayable={() => true} canReleaseToCast={() => true} onReleaseToCast={onReleaseToCast} />);
+    act(() => useUiStore.getState().suppressCardReturnPreview("other-surface-refusal"));
+
+    const release = liftHeldCard(40, 8);
+    release();
+    expect(onReleaseToCast).toHaveBeenCalledWith(11);
+    act(() => useUiStore.getState().releaseCardReturnPreview("other-surface-refusal"));
+    // Released: the held card's request is gone, and does not come back with the refusal's end.
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
   it("clears a hover-only preview when a deferred cast refusal starts the glide", async () => {

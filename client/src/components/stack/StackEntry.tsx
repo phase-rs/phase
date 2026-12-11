@@ -199,9 +199,13 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   // Every other close this entry makes (the pointer leaving its card, focus leaving it, a menu
   // of its bubble opening) closes only a preview it still owns: the stack's latest request,
   // shown or still waiting out the hover delay, and not since replaced by another surface's.
-  const closeOwnPreview = useCallback(() => {
+  const closeOwnPreview = useCallback((passive = false) => {
     if (!ownsStackPreview(previewOwner)) return false;
     const ui = useUiStore.getState();
+    // Alt pins the shown preview: the pointer or focus merely leaving the card must not dismiss
+    // it, so the reader can cross into the preview and scroll its rulings (the store's own
+    // guard for hover leaves). Explicit closes (menu opening, the entry leaving) still close it.
+    if (passive && ui.altHeld && ui.previewOwner === previewOwner && ui.inspectedObjectId !== null) return true;
     // A request (long press, click while a release is pending) closes at once and by
     // owner; a hover goes through the leave's short grace period.
     if (ui.previewSticky || ui.deliberateInspection?.owner === previewOwner || ui.cardReturnPreviewOwners.size > 0) {
@@ -268,7 +272,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       onSurface = on;
       cancelPending();
       if (!on) {
-        closeOwnPreview();
+        closeOwnPreview(true);
         return;
       }
       askCalloutRef.current?.();
@@ -646,7 +650,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     if (event.relatedTarget instanceof Node && (
       event.currentTarget.contains(event.relatedTarget) || calloutRef.current?.contains(event.relatedTarget)
     )) return;
-    closeOwnPreview();
+    closeOwnPreview(true);
     onFocusChange?.(false);
   };
 
