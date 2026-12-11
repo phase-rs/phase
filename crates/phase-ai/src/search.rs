@@ -25546,8 +25546,9 @@ one on the bottom of your library.";
         /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
         /// ("({T}: Add {R}.)") is now issued the Shorten (CR 732.1: taking a mana ability is an
         /// action, CR 605.3a), and still answers Accept: the AI never lists a standalone mana tap
-        /// as a priority candidate, so its own place choice is the pass and it is never stranded
-        /// behind its own Shorten.
+        /// as a priority candidate and the pass is withheld at the shortened boundary, so its
+        /// priority domain there is empty, `acts_at_place` is false and it accepts instead of
+        /// shortening: it is never stranded behind its own Shorten.
         #[test]
         fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
             let mut scenario = GameScenario::new_n_player(3, 42);

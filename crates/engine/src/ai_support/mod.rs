@@ -1796,9 +1796,10 @@ pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, StandaloneMana::Ignored)
 }
 
-/// The pre-cast family's reading of CR 732.2b: any legal action other than the pass is a different
-/// game choice (CR 732.1: "either taking an action or passing priority"), including a mana ability
-/// (CR 605.3a and CR 117.1d: a player may activate one whenever they have priority). The pre-cast
+/// The pre-cast family's reading of CR 732.2b: any validated priority action other than the pass,
+/// or any activatable mana ability on the board map, is a different game choice (CR 732.1: "either
+/// taking an action or passing priority"; CR 605.3a and CR 117.1d: a player may activate a mana
+/// ability whenever they have priority). Undoing a mana tap is a takeback, not counted here. The pre-cast
 /// path's `names_a_different_choice` asks this.
 pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, StandaloneMana::Counted)
