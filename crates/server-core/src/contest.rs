@@ -204,6 +204,12 @@ impl GameSession {
         self.contest.last_progress = None;
     }
 
+    /// Whether this session's contest driver holds its claim: from a claim
+    /// until its release, through the driver's terminal retries.
+    pub fn contest_driver_claimed(&self) -> bool {
+        self.contest.driver_running
+    }
+
     /// Submit a click from the seat that owns `player_token`. The sender is
     /// resolved from the authenticated token and the instant from the server
     /// clock — nothing about timing or identity is taken from the payload.
@@ -1681,7 +1687,9 @@ mod tests {
         let session = only_session(&mut mgr);
         session.ai_seats.insert(PlayerId(1));
 
+        assert!(!session.contest_driver_claimed(), "no claim before one");
         assert!(session.claim_contest_driver());
+        assert!(session.contest_driver_claimed(), "the claim is held");
         assert!(!session.claim_contest_driver(), "one driver per contest");
 
         start_active_contest(session);
@@ -1696,6 +1704,10 @@ mod tests {
         );
 
         session.release_contest_driver();
+        assert!(
+            !session.contest_driver_claimed(),
+            "the release ends the claim"
+        );
         assert!(
             session.claim_contest_driver(),
             "released claims can be retaken"
