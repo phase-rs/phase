@@ -949,10 +949,10 @@ impl GameScenario {
         builder
     }
 
-    /// CR 310.4: Add a battle card to hand with abilities parsed from
+    /// CR 310.1: Add a battle card to hand with abilities parsed from
     /// Oracle text. Battle-typed from the start, so a cast Siege enters
     /// as a Siege with its ETB ability — never a converted creature.
-    /// Subtypes (e.g. Siege, CR 310.11) are the caller's concern —
+    /// Subtypes (e.g. Siege, CR 310.12) are the caller's concern —
     /// chain `.with_subtypes(..)` on the returned builder, and set
     /// printed defense plus counters on the battlefield object after
     /// the cast: ETB rebuilds type-line metadata from the card
@@ -974,7 +974,6 @@ impl GameScenario {
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Battle);
         obj.base_card_types = obj.card_types.clone();
-        // CR 310.1: battles have no power/toughness (unlike creatures)
 
         let mut builder = CardBuilder {
             state: &mut self.state,
@@ -1498,9 +1497,8 @@ impl<'a> CardBuilder<'a> {
         self
     }
 
-    /// Add the Basic supertype (CR 205.4a: a card's supertypes are printed
-    /// before card types; CR 205.4d: a basic land's subtype matches its
-    /// name — chain `.with_subtypes(..)` for that half).
+    /// Add the Basic supertype (CR 205.4c). Set any land subtypes separately
+    /// with `.with_subtypes(..)`.
     pub fn as_basic(&mut self) -> &mut Self {
         let obj = self.obj();
         if !obj.card_types.supertypes.contains(&Supertype::Basic) {
