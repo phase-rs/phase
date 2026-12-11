@@ -3775,7 +3775,7 @@ describe("WebSocketAdapter", () => {
       deliverOwnershipStateUpdate(socket, "own-stale-completion", 4, commandId);
       await expect(outcome()).resolves.toEqual({
         // The cached board (5) is newer than this frame's (4): not this command's own pair.
-        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced" },
+        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced", stale: true },
       });
       expect(subject.lastSettledRevision).toBe(4);
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
@@ -5022,7 +5022,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect((await adapter.getSnapshot()).state.turn_number).toBe(1);
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
     if (own) {
-      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced" });
+      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced", stale: true });
       expect(settled).toHaveBeenCalledOnce();
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
     } else {

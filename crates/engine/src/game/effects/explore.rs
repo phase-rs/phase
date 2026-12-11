@@ -465,6 +465,7 @@ pub(crate) fn resolve_explore_effect(
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         };
 
         events.push(GameEvent::EffectResolved {

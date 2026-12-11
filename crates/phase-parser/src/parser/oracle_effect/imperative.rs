@@ -2289,24 +2289,17 @@ fn strip_fixed_return_mana_value_budget(
     text: &str,
 ) -> Option<(String, crate::types::ability::ChooseFromZoneConstraint)> {
     let lower = text.to_ascii_lowercase();
-    let (before, (comparator, value), rest) =
-        nom_primitives::scan_preceded(lower.as_str(), |input| {
-            preceded(
-                tag::<_, _, OracleError<'_>>("with total mana value "),
-                preceded(
-                    peek(nom_primitives::parse_number),
-                    super::search::parse_total_mana_value_comparator,
-                ),
-            )
-            .parse(input)
-        })?;
+    let (before, constraint, rest) = nom_primitives::scan_preceded(
+        lower.as_str(),
+        super::search::parse_fixed_total_mana_value_budget,
+    )?;
     let before_original = text[..before.len()].trim_end();
     let after_original = text[lower.len() - rest.len()..].trim_start();
     Some((
         format!("{before_original} {after_original}")
             .trim()
             .to_string(),
-        crate::types::ability::ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+        constraint,
     ))
 }
 
@@ -5275,6 +5268,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         SearchCreationImperativeAst::ExileTopLookedAt {
             player,

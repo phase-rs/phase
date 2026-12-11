@@ -9101,6 +9101,7 @@ mod tests {
                 source,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             }
         }
         fn change_zone(origin: Option<Zone>, destination: Zone, target: TargetFilter) -> Effect {

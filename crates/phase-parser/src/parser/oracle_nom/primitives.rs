@@ -1434,11 +1434,21 @@ pub fn split_once_on<'a>(
     Ok(("", (before, after)))
 }
 
+/// The closing conjunction of a templated Oracle list: "or" or "and/or", with or
+/// without the Oxford comma. Not a CR construct.
+pub fn parse_or_list_closer(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((tag(", and/or "), tag(" and/or "), tag(", or "), tag(" or "))),
+    )
+    .parse(input)
+}
+
 /// Templated Oracle list grammar, not a CR construct: a single leg, a two-leg
 /// "X or Y", or an Oxford-comma list "X, Y, ..., or Z" (the comma before the
 /// closing "or" is optional). Each leg is parsed by `leg`.
 ///
-/// A list is closed only by an "or" leg, so an unclosed comma run ("a Demon,
+/// A list is closed only by an "or" or "and/or" leg, so an unclosed comma run ("a Demon,
 /// Zombies you control ...") is not read as a list: the result rolls back to
 /// the legs up to the last closing leg, or to the first leg, and the remainder
 /// starts at that point (the following ", " is left for the caller).
@@ -1450,14 +1460,8 @@ where
         let (mut rest, first) = leg(input)?;
         let mut legs = vec![first];
         let mut closed = (1usize, rest);
-        while let Ok((after_separator, closes)) = alt((
-            value(
-                true,
-                alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or "))),
-            ),
-            value(false, tag(", ")),
-        ))
-        .parse(rest)
+        while let Ok((after_separator, closes)) =
+            alt((value(true, parse_or_list_closer), value(false, tag(", ")))).parse(rest)
         {
             let Ok((after_leg, next)) = leg(after_separator) else {
                 break;
@@ -2580,6 +2584,15 @@ mod tests {
             Ok((", 4 tokens", vec![1, 2, 3]))
         );
         assert!(list("tokens").is_err());
+    }
+
+    /// An "and/or" leg closes the list the same way an "or" leg does, with or
+    /// without the Oxford comma.
+    #[test]
+    fn or_closed_list_closes_on_and_or() {
+        let mut list = parse_or_closed_list(parse_number);
+        assert_eq!(list("1, 2, and/or 3"), Ok(("", vec![1, 2, 3])));
+        assert_eq!(list("1 and/or 2 tokens"), Ok((" tokens", vec![1, 2])));
     }
 
     /// Everything that is not a signed nonzero digit count stays declined: `[0]`

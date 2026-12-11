@@ -2493,7 +2493,7 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
     assert!(
         matches!(
             watcher.condition,
-            DelayedTriggerCondition::WhenDies { filter: TargetFilter::SpecificObject { id } }
+            DelayedTriggerCondition::WhenDies { filter: TargetFilter::SpecificObject { id }, .. }
                 if id == goblin
         ),
         "the installed watcher must name the selected Goblin"

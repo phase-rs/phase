@@ -18,8 +18,9 @@ use engine::database::{CardDatabase, CardSearchQuery, ComboTable};
 #[cfg(test)]
 use engine::game::engine::apply;
 use engine::game::engine::{
-    apply_with_rejection, preflight_debug_action_with_rejection, resume_restored_stack_automation,
-    RestoredStackAutomationOutcome, RestoredStackAutomationPresentation,
+    apply_with_rejection, preflight_debug_action_with_rejection, priority_window_holder,
+    resume_restored_stack_automation, RestoredStackAutomationOutcome,
+    RestoredStackAutomationPresentation,
 };
 use engine::game::interaction::{
     bind_interaction_authority, preview_interaction, submit_interaction_with_rejection,
@@ -3504,10 +3505,15 @@ fn submit_interaction_inner(
 ) -> Result<Result<ActionResult, ActionRejection>, String> {
     with_installed_state_mut(|state| {
         let capture = hosted_capture(state, None)?;
+        let in_priority_window = priority_window_holder(state).is_some();
         let applied = submit_interaction_with_rejection(state, actor, submission)?;
         // No vote is open here (refused above), so no resolution can arise.
         let (result, _) = hosted_record(state, actor, capture, &applied.action, applied.result);
-        record_replay_action(false, actor, applied.action);
+        record_owned_action(
+            actor,
+            in_priority_window.then_some(applied.semantic_owner),
+            applied.action,
+        );
         invalidate_ai_proposals();
         Ok(result)
     })
@@ -3575,6 +3581,23 @@ fn record_replay_action(is_debug_action: bool, actor: PlayerId, action_for_repla
             cell.set(log);
         }
     });
+}
+
+/// Record an owner only for an actual priority pass. The same action also
+/// confirms payment, so the caller supplies an owner only from a pre-action
+/// Priority prompt as classified by the engine before applying the action.
+fn record_owned_action(actor: PlayerId, priority_owner: Option<PlayerId>, action: GameAction) {
+    if let (Some(semantic_owner), GameAction::PassPriority) = (priority_owner, &action) {
+        REPLAY_LOG.with(|cell| {
+            let mut log = cell.take();
+            if let Some(log) = log.as_mut() {
+                log.push_owned_priority_pass(actor, semantic_owner);
+            }
+            cell.set(log);
+        });
+    } else {
+        record_replay_action(false, actor, action);
+    }
 }
 
 /// Record the AI-only verified-pass seam. This has a distinct typed replay
@@ -11231,6 +11254,9 @@ fn submit_ai_action_proposal_inner(
     };
 
     match with_installed_state_mut(|state| {
+        let priority_owner = priority_window_holder(state)
+            .is_some()
+            .then_some(proposal.contract.semantic_owner);
         let application =
             apply_ai_action_proposal(state, &proposal.contract, actor, action.clone());
         if let AiProposalApplication::AppliedStackPass { result }
@@ -11238,26 +11264,26 @@ fn submit_ai_action_proposal_inner(
         {
             with_hosted_takeback(|hosted| hosted.ledger.observe_transition(&result.events, state));
         }
-        application
+        (application, priority_owner)
     }) {
-        Ok(AiProposalApplication::AppliedStackPass { result }) => {
+        Ok((AiProposalApplication::AppliedStackPass { result }, _)) => {
             record_verified_ai_priority_pass(actor, proposal.contract.semantic_owner);
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
             }
         }
-        Ok(AiProposalApplication::AppliedAction { result }) => {
-            record_replay_action(false, actor, action);
+        Ok((AiProposalApplication::AppliedAction { result }, priority_owner)) => {
+            record_owned_action(actor, priority_owner, action);
             invalidate_ai_proposals();
             AiProposalSubmission::Applied {
                 result: Box::new(result),
             }
         }
-        Ok(AiProposalApplication::Stale) => AiProposalSubmission::Stale {
+        Ok((AiProposalApplication::Stale, _)) => AiProposalSubmission::Stale {
             reason: "decision_changed_or_action_outside_issued_bounds",
         },
-        Ok(AiProposalApplication::Rejected { rejection }) => {
+        Ok((AiProposalApplication::Rejected { rejection }, _)) => {
             AiProposalSubmission::Rejected { rejection }
         }
         Err(_) => AiProposalSubmission::Stale {
@@ -16730,6 +16756,9 @@ mod teammate_browser_ai_tests {
     use engine::types::format::FormatConfig;
     use engine::types::game_state::CastPaymentMode;
     use engine::types::identifiers::ObjectId;
+    use engine::types::interaction::{
+        InteractionActionCode, InteractionPresentationSurface, InteractionRoleCode,
+    };
     use engine::types::mana::{ManaType, ManaUnit};
     use engine::types::phase::Phase;
     use engine::types::zones::Zone;
@@ -16827,6 +16856,553 @@ mod teammate_browser_ai_tests {
         let actor = contract.authorized_actor;
         let token = issue_ai_proposal_token(contract).expect("a proposal token");
         submit_ai_action_proposal_inner(&token, actor, action)
+    }
+
+    // A replay header reconstructs the start, so record the prefix that gets
+    // to the controlled window rather than setting the controller on the board.
+    fn controlled_team_replay_prefix(db: &std::sync::Arc<CardDatabase>) -> (GameState, ReplayLog) {
+        use engine::game::replay::reconstruct_initial_state;
+        use engine::game::turn_control::{authorized_submitter, authorized_submitters};
+        use engine::types::ability::ChoiceType;
+        use engine::types::actions::MulliganChoice;
+
+        fn record(state: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
+            let result =
+                apply(state, actor, action.clone()).expect("replay fixture action applies");
+            assert!(result.disposition.is_applied());
+            log.push_action(actor, action);
+        }
+
+        fn drive(state: &mut GameState, log: &mut ReplayLog, reached: impl Fn(&GameState) -> bool) {
+            for _ in 0..200 {
+                if reached(state) {
+                    return;
+                }
+                let action = match &state.waiting_for {
+                    WaitingFor::MulliganDecision { .. } => GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    },
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                        attacks: vec![],
+                        bands: vec![],
+                    },
+                    WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                        assignments: vec![],
+                    },
+                    WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                        GameAction::ChooseDrawStepPlayer {
+                            player: candidates[0],
+                        }
+                    }
+                    WaitingFor::NamedChoice {
+                        choice_type: ChoiceType::Player { .. },
+                        options,
+                        source: None,
+                        ..
+                    } => GameAction::ChooseOption {
+                        choice: options[0].clone(),
+                    },
+                    WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                        cards: cards.iter().take(*count).copied().collect(),
+                    },
+                    other => panic!("unexpected fixture prompt: {other:?}"),
+                };
+                let actor =
+                    authorized_submitter(state).unwrap_or_else(|| authorized_submitters(state)[0]);
+                record(state, log, actor, action);
+            }
+            panic!(
+                "never reached the replay fixture window: {:?}",
+                state.waiting_for
+            );
+        }
+
+        let swamp_deck = PlayerDeckList {
+            main_deck: vec!["Swamp".into(); 12],
+            ..Default::default()
+        };
+        let mut format_config = FormatConfig::two_headed_giant();
+        format_config.allow_debug_actions = true;
+        let header = ReplayHeader {
+            format_config,
+            match_config: MatchConfig::default(),
+            player_count: 4,
+            first_player: Some(P0.0),
+            seed: 42,
+            deck_data: Some(DeckList {
+                player: swamp_deck.clone(),
+                // At most six lands guarantees a spell in the opener.
+                opponent: PlayerDeckList {
+                    main_deck: std::iter::repeat_n("Worst Fears".into(), 4)
+                        .chain(std::iter::repeat_n("Swamp".into(), 6))
+                        .collect(),
+                    ..Default::default()
+                },
+                ai_decks: vec![swamp_deck.clone(), swamp_deck],
+                ..Default::default()
+            }),
+        };
+        let mut state = reconstruct_initial_state(&header, Some(db), &ComboTable::default())
+            .expect("the replay fixture starts from its own header");
+        let mut log = ReplayLog::new(header);
+        let at_p0_main = |state: &GameState| {
+            state.active_player == P0
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+                && state.stack.is_empty()
+        };
+        drive(&mut state, &mut log, at_p0_main);
+        let object_id = state.players[1]
+            .hand
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].name == "Worst Fears")
+            .expect("P1 drew Worst Fears");
+        let card_id = state.objects[&object_id].card_id;
+        // Grant the printed spell's mana cost as sandbox setup. Only the
+        // prefix is seeded; the tested pass takes a real WASM submit route.
+        record(
+            &mut state,
+            &mut log,
+            P1,
+            GameAction::Debug(DebugAction::AddMana {
+                player_id: P1,
+                mana: vec![ManaType::Black; 8],
+            }),
+        );
+        record(
+            &mut state,
+            &mut log,
+            P1,
+            GameAction::CastSpell {
+                object_id,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        record(
+            &mut state,
+            &mut log,
+            P1,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P0)],
+            },
+        );
+        drive(&mut state, &mut log, |state| {
+            at_p0_main(state) && state.turn_decision_controller == Some(P1)
+        });
+        assert!(state.priority_passes.is_empty());
+        (state, log)
+    }
+
+    fn submit_opaque_choice(
+        owner: PlayerId,
+        code: InteractionActionCode,
+        accepts: impl Fn(&[InteractionPresentationSurface]) -> bool,
+    ) {
+        use engine::game::interaction::derive_viewer_interaction;
+        use engine::game::turn_control::authorized_submitter_for_player;
+        use engine::types::interaction::{InteractionOpportunityResponse, InteractionResponse};
+
+        let state = installed();
+        let slot = state
+            .active_interaction_slots
+            .iter()
+            .find(|slot| slot.semantic_owner == owner.0)
+            .expect("the owner has an interaction slot");
+        let actor = authorized_submitter_for_player(&state, owner);
+        let filtered = filter_state_for_viewer(&state, actor);
+        let view = derive_viewer_interaction(&state, &filtered, actor);
+        let opportunity = view
+            .opportunities
+            .into_iter()
+            .find(|opportunity| opportunity.interaction_id == slot.interaction_id)
+            .expect("the actor is offered the owner's slot");
+        let InteractionOpportunityResponse::ExactChoices { choices } = opportunity.response else {
+            panic!("expected exact choices for {code:?}");
+        };
+        let choice = choices
+            .into_iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(surface, InteractionPresentationSurface::Action {
+                        code: offered, ..
+                    } if *offered == code)
+                }) && accepts(&choice.surfaces)
+            })
+            .unwrap_or_else(|| panic!("{owner:?} is not offered {code:?}"));
+        let result = submit_interaction_inner(
+            actor,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id,
+                response: InteractionResponse::Choose {
+                    choice_id: choice.id,
+                },
+            },
+        )
+        .expect("state is installed")
+        .expect("the opaque choice is accepted");
+        assert!(result.disposition.is_applied());
+    }
+
+    fn submit_opaque_pass(owner: PlayerId) {
+        submit_opaque_choice(owner, InteractionActionCode::PassPriority, |_| true);
+    }
+
+    fn playback_at(index: u32) -> GameState {
+        REPLAY_PLAYER.with(|cell| {
+            let mut player = cell.take().expect("replay is loaded");
+            let state = player
+                .seek(index)
+                .expect("the recording replays without desync")
+                .clone();
+            cell.set(Some(player));
+            state
+        })
+    }
+
+    fn assert_browser_owned_pass_replays(submit: impl FnOnce()) {
+        use engine::game::engine::verified_ai_stack_pass_player;
+        use engine::types::RecordedActionKind;
+        use std::collections::BTreeSet;
+
+        clear_game_state();
+        clear_replay_playback();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        let (mut initial, prefix) = controlled_team_replay_prefix(&db);
+        let prior_db = CARD_DB.with(|cell| cell.borrow_mut().replace(db));
+        bind_interaction_session(&mut initial);
+        assert_eq!(
+            verified_ai_stack_pass_player(&initial, &GameAction::PassPriority),
+            None,
+            "R8b must take AppliedAction rather than AppliedStackPass"
+        );
+        assert_eq!(ai_semantic_owner(&initial, P1), Some(P1));
+        install_game_state(Some(initial));
+        let pass_index = prefix.actions.len();
+        REPLAY_LOG.with(|cell| cell.set(Some(prefix.clone())));
+        submit();
+
+        let exported = export_replay_log().expect("the WASM recorder exports the pass");
+        let log: ReplayLog = serde_json::from_str(&exported).expect("exported recording is typed");
+        assert_eq!(log.actions.len(), pass_index + 1);
+        let recorded = &log.actions[pass_index];
+        assert_eq!(recorded.actor, P1);
+        assert_eq!(recorded.action, GameAction::PassPriority);
+        assert_eq!(
+            recorded.kind,
+            RecordedActionKind::OwnedPriorityPass { semantic_owner: P1 }
+        );
+        let live = installed();
+        assert_eq!(live.priority_passes, BTreeSet::from([P1]));
+        let length = load_replay_for_playback_inner(&exported).expect("exported recording loads");
+        assert_eq!(
+            playback_at(length),
+            live,
+            "the named pass must replay as played"
+        );
+
+        REPLAY_LOG.with(|cell| cell.set(Some(prefix)));
+        record_replay_action(false, P1, GameAction::PassPriority);
+        let bare = export_replay_log().expect("the bare control exports");
+        let length = load_replay_for_playback_inner(&bare).expect("the bare control loads");
+        assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
+
+        let mode = engine::types::game_state::PriorityPassingMode::FullControl;
+        let preference = GameAction::SetPriorityPassingMode { mode };
+        record_owned_action(P1, Some(P1), preference.clone());
+        let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
+        let recorded = &json["actions"][pass_index + 1];
+        assert_eq!(
+            recorded["action"],
+            serde_json::to_value(preference).unwrap()
+        );
+        assert!(
+            recorded.get("kind").is_none(),
+            "non-passes retain the bare spelling"
+        );
+
+        CARD_DB.with(|cell| *cell.borrow_mut() = prior_db);
+        clear_game_state();
+        clear_replay_playback();
+    }
+
+    #[test]
+    fn opaque_own_slot_pass_exports_and_replays_its_owner() {
+        assert_browser_owned_pass_replays(|| submit_opaque_pass(P1));
+    }
+
+    #[test]
+    fn non_stack_ai_own_slot_pass_exports_and_replays_its_owner() {
+        assert_browser_owned_pass_replays(|| {
+            assert!(matches!(
+                submit_own(P1, GameAction::PassPriority),
+                AiProposalSubmission::Applied { .. }
+            ));
+        });
+    }
+
+    fn with_bolt_replay_game(format_config: FormatConfig, player_count: u8, play: impl FnOnce()) {
+        use engine::game::replay::reconstruct_initial_state;
+
+        clear_game_state();
+        clear_replay_playback();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        // Short libraries guarantee both cards in each opener and let the game
+        // finish on a draw from an empty library without any unrecorded setup.
+        let deck = PlayerDeckList {
+            main_deck: std::iter::repeat_n("Mountain".into(), 6)
+                .chain(std::iter::repeat_n("Lightning Bolt".into(), 4))
+                .collect(),
+            ..Default::default()
+        };
+        let header = ReplayHeader {
+            format_config,
+            match_config: MatchConfig::default(),
+            player_count,
+            first_player: Some(P0.0),
+            seed: 42,
+            deck_data: Some(DeckList {
+                player: deck.clone(),
+                opponent: deck.clone(),
+                ai_decks: vec![deck; usize::from(player_count - 2)],
+                ..Default::default()
+            }),
+        };
+        let mut state =
+            with_combo_table(|combos| reconstruct_initial_state(&header, Some(&db), combos))
+                .expect("the replay header reconstructs the opening state");
+        let prior_db = CARD_DB.with(|cell| cell.borrow_mut().replace(db));
+        bind_interaction_session(&mut state);
+        install_game_state(Some(state));
+        REPLAY_LOG.with(|cell| cell.set(Some(ReplayLog::new(header))));
+
+        play();
+
+        CARD_DB.with(|cell| *cell.borrow_mut() = prior_db);
+        clear_game_state();
+        clear_replay_playback();
+    }
+
+    fn apply_ai(owner: PlayerId, action: GameAction) {
+        let submission = submit_own(owner, action);
+        let AiProposalSubmission::Applied { result } = submission else {
+            panic!("{owner:?}'s proposal did not apply: {submission:?}");
+        };
+        assert!(result.disposition.is_applied());
+    }
+
+    fn advance_bolt_replay_game(reached: impl Fn(&GameState) -> bool) {
+        use engine::game::turn_control::pending_decision_bindings;
+        use engine::types::actions::MulliganChoice;
+
+        for _ in 0..512 {
+            let state = installed();
+            if reached(&state) {
+                return;
+            }
+            let owner = pending_decision_bindings(&state)
+                .first()
+                .unwrap_or_else(|| panic!("no pending owner for {:?}", state.waiting_for))
+                .semantic_owner;
+            let action = match &state.waiting_for {
+                WaitingFor::Priority { .. } => {
+                    submit_opaque_pass(owner);
+                    continue;
+                }
+                WaitingFor::MulliganDecision { .. } => GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+                WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+                WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                    assignments: vec![],
+                },
+                WaitingFor::ChooseDrawStepOrder { candidates, .. } => {
+                    GameAction::ChooseDrawStepPlayer {
+                        player: candidates[0],
+                    }
+                }
+                WaitingFor::NamedChoice { options, .. } => GameAction::ChooseOption {
+                    choice: options[0].clone(),
+                },
+                WaitingFor::DiscardToHandSize { cards, count, .. } => GameAction::SelectCards {
+                    cards: cards.iter().take(*count).copied().collect(),
+                },
+                other => panic!("unexpected game prompt: {other:?}"),
+            };
+            apply_ai(owner, action);
+        }
+        panic!(
+            "did not reach the expected window: {:?}",
+            installed().waiting_for
+        );
+    }
+
+    fn play_mountain_on_first_main(owner: PlayerId) {
+        advance_bolt_replay_game(|state| {
+            state.active_player == owner
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == owner)
+        });
+        submit_opaque_choice(owner, InteractionActionCode::PlayLand, |_| true);
+    }
+
+    fn prepare_manual_bolt(owner: PlayerId, target: PlayerId) {
+        submit_opaque_choice(owner, InteractionActionCode::CastSpell, |surfaces| {
+            surfaces.iter().any(|surface| {
+                matches!(surface, InteractionPresentationSurface::Value {
+                    role: InteractionRoleCode::PaymentMode,
+                    value, ..
+                } if value == "manual")
+            })
+        });
+        apply_ai(
+            owner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(target)),
+            },
+        );
+        submit_opaque_choice(owner, InteractionActionCode::TapLandForMana, |_| true);
+        let state = installed();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::ManaPayment { player, .. } if player == owner)
+        );
+        let pending = state
+            .pending_cast
+            .as_ref()
+            .expect("Bolt is still being cast");
+        assert_eq!(pending.payment_mode, CastPaymentMode::Manual);
+    }
+
+    fn assert_recorded_mana_confirmation(
+        confirmation: &engine::types::replay::RecordedAction,
+        owner: PlayerId,
+    ) {
+        assert_eq!(confirmation.actor, owner);
+        assert_eq!(confirmation.action, GameAction::PassPriority);
+        assert_eq!(
+            confirmation.kind,
+            engine::types::RecordedActionKind::Submitted,
+            "mana confirmation at replay index {}",
+            confirmation.seq
+        );
+    }
+
+    fn assert_mana_confirmation_replays(confirm: impl FnOnce(PlayerId)) {
+        with_bolt_replay_game(FormatConfig::modern(), 2, || {
+            play_mountain_on_first_main(P0);
+            prepare_manual_bolt(P0, P1);
+            confirm(P0);
+
+            let live = installed();
+            assert!(live.pending_cast.is_none());
+            assert_eq!(live.stack.back().expect("Bolt was cast").controller, P0);
+
+            let exported = export_replay_log().expect("the recording exports");
+            let log: ReplayLog = serde_json::from_str(&exported).unwrap();
+            let confirmation = log
+                .actions
+                .last()
+                .expect("the mana confirmation was recorded");
+            assert_recorded_mana_confirmation(confirmation, P0);
+            let length = load_replay_for_playback_inner(&exported).expect("the recording loads");
+            assert_eq!(playback_at(length), live);
+        });
+    }
+
+    #[test]
+    fn opaque_mana_confirmation_exports_as_submitted_and_replays() {
+        assert_mana_confirmation_replays(submit_opaque_pass);
+    }
+
+    #[test]
+    fn ai_mana_confirmation_exports_as_submitted_and_replays() {
+        assert_mana_confirmation_replays(|owner| apply_ai(owner, GameAction::PassPriority));
+    }
+
+    #[test]
+    fn recorded_games_replay_through_payment_responses_and_every_seats_pass() {
+        use engine::game::turn_control::pending_decision_bindings;
+        use std::collections::BTreeSet;
+
+        for (format, player_count, responder) in [
+            (FormatConfig::modern(), 2, P1),
+            (FormatConfig::two_headed_giant(), 4, P2),
+            (FormatConfig::archenemy(), 4, P1),
+        ] {
+            with_bolt_replay_game(format, player_count, || {
+                play_mountain_on_first_main(P0);
+                play_mountain_on_first_main(responder);
+                advance_bolt_replay_game(
+                    |state| matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+                );
+                prepare_manual_bolt(P0, responder);
+                submit_opaque_pass(P0);
+
+                advance_bolt_replay_game(|state| {
+                    matches!(state.waiting_for, WaitingFor::Priority { .. })
+                        && pending_decision_bindings(state)
+                            .iter()
+                            .any(|binding| binding.semantic_owner == responder)
+                });
+                assert_eq!(
+                    installed()
+                        .stack
+                        .back()
+                        .expect("Bolt is on the stack")
+                        .controller,
+                    P0
+                );
+                prepare_manual_bolt(responder, P0);
+                apply_ai(responder, GameAction::PassPriority);
+                let live = installed();
+                assert_eq!(live.stack.len(), 2);
+                assert_eq!(live.stack.back().unwrap().controller, responder);
+
+                let mut passers = BTreeSet::new();
+                for _ in 0..player_count {
+                    let state = installed();
+                    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                    assert_eq!(state.stack.len(), 2, "the response has not yet resolved");
+                    let owner = pending_decision_bindings(&state)[0].semantic_owner;
+                    submit_opaque_pass(owner);
+                    passers.insert(owner);
+                }
+                assert_eq!(
+                    passers,
+                    (0..player_count).map(PlayerId).collect::<BTreeSet<_>>()
+                );
+                assert_eq!(installed().stack.len(), 1, "the response resolved first");
+
+                advance_bolt_replay_game(|state| {
+                    matches!(state.waiting_for, WaitingFor::GameOver { .. })
+                });
+                let live = installed();
+                let exported = export_replay_log().expect("the complete game exports");
+                let log: ReplayLog = serde_json::from_str(&exported).unwrap();
+                for owner in [P0, responder] {
+                    let pair = log
+                        .actions
+                        .windows(2)
+                        .find(|pair| {
+                            pair[0].actor == owner
+                                && matches!(pair[0].action, GameAction::TapLandForMana { .. })
+                        })
+                        .expect("tapping the Mountain is followed by the mana confirmation");
+                    assert_recorded_mana_confirmation(&pair[1], owner);
+                }
+                let length =
+                    load_replay_for_playback_inner(&exported).expect("the game recording loads");
+                assert_eq!(playback_at(length), live);
+            });
+        }
     }
 
     /// The browser path drives P1's own land play, action, and pass while

@@ -366,12 +366,19 @@ pub(crate) fn parse_exiled_card_anaphor(input: &str) -> OracleResult<'_, Anaphor
     .parse(input)
 }
 
-/// CR 607.2a: the members the linked exile instruction put into exile — the
-/// chain's tracked set narrowed to the `Exiled`-caused subset.
+/// CR 608.2c + CR 400.7j: the members an earlier exile instruction in the same
+/// resolution put into exile — the chain's tracked set narrowed to the
+/// `Exiled`-caused subset.
 pub(crate) fn exiled_caused_tracked_set() -> TargetFilter {
+    exiled_caused_tracked_set_matching(TargetFilter::Any)
+}
+
+/// CR 608.2c + CR 400.7j: the Exiled-caused members of the chain's tracked set
+/// that also match `filter` — a qualified "the exiled <qualifier> card" referent.
+pub(crate) fn exiled_caused_tracked_set_matching(filter: TargetFilter) -> TargetFilter {
     TargetFilter::TrackedSetFiltered {
         id: TrackedSetId(0),
-        filter: Box::new(TargetFilter::Any),
+        filter: Box::new(filter),
         caused_by: Some(ThisWayCause::Exiled),
     }
 }
@@ -4921,13 +4928,15 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    // CR 205.3 (#2905): positive "that's a/an <Subtype> [or a/an <Subtype>]"
-    // relative-clause restriction ("creature you control that's an Ape or a
-    // Monkey"). Append the subtype constraint as an adjective type filter so it
-    // AND-merges with the core type (Creature) rather than being dropped — the
-    // clause previously fell through, leaving every creature eligible. Checked
-    // before `parse_that_clause_suffix` (mirrors the `that isn't` arm); it only
-    // fires for real subtypes, so color/supertype "that's" clauses are unaffected.
+    // CR 205.2a + CR 205.3 (#2905, #11992): positive "that's a/an <leg> [or a/an
+    // <leg>]" relative-clause restriction whose legs name at least one subtype and
+    // may mix in core card types ("creature you control that's an Ape or a
+    // Monkey", "permanent you control that's a creature or Vehicle"). Append the
+    // disjunction as an adjective type filter so it AND-merges with the head noun
+    // rather than being dropped. Checked before `parse_that_clause_suffix`
+    // (mirrors the `that isn't` arm); it only fires when a leg is a real subtype,
+    // so color/supertype "that's" clauses are unaffected, and lists of core types
+    // only fall through to the next block.
     if let Some((subtype_filter, consumed)) = parse_that_is_subtype_suffix(&lower[pos..]) {
         adjective_type_filters.push(subtype_filter);
         pos += consumed;
@@ -12665,7 +12674,7 @@ pub(crate) fn parse_relative_subtype_list(input: &str) -> Option<(Vec<String>, u
 /// the legs and the bytes consumed.
 ///
 /// Adapter over the shared [`nom_primitives::parse_or_closed_list`] grammar: a
-/// list is closed only by an "or" leg, so a comma run that never closes ("a
+/// list is closed only by an "or" / "and/or" leg, so a comma run that never closes ("a
 /// Demon, Zombies you control ...") rolls back to the legs up to the last
 /// closing conjunction, or to the first leg.
 fn parse_relative_list<T>(
@@ -12822,28 +12831,23 @@ fn parse_that_is_token_or_subtype_suffix(text: &str) -> Option<(Vec<RelativeToke
         return None;
     }
     // An "or" / "and/or" leg the list could not read ("a token or an artifact") widens the
-    // clause; claiming only the read legs would narrow it, so leave it unparsed.
-    if alt((
-        tag::<_, _, OracleError<'_>>(", or "),
-        tag(" or "),
-        tag(" and/or "),
-    ))
-    .parse(&after_intro[list_len..])
-    .is_ok()
-    {
+    // clause; claiming only the read legs would narrow it, so leave it unparsed
+    // (the same closers the list grammar accepts).
+    if nom_primitives::parse_or_list_closer(&after_intro[list_len..]).is_ok() {
         return None;
     }
     Some((legs, leading_ws + intro_len + list_len))
 }
 
-/// CR 205.3 (#2905): the positive counterpart of `parse_that_isnt_subtype_suffix`.
-/// Parses a "that's a/an <Subtype> [or a/an <Subtype>]*" relative clause into a
-/// single `Subtype` (one subtype) or an `AnyOf` of `Subtype`s (disjunction).
-/// "creature you control that's an Ape or a Monkey" →
-/// `AnyOf([Subtype("Ape"), Subtype("Monkey")])`, which AND-merges with the
-/// Creature core type. Returns the bytes consumed (including leading whitespace).
-/// Returns `None` unless the clause names at least one recognized subtype, so
-/// color/supertype "that's …" relative clauses are left to their own parsers.
+/// CR 205.2a + CR 205.3 (#2905, #11992): a positive "that's / that is / that are"
+/// relative clause whose legs name at least one subtype; the other legs may be
+/// core card types ("that's a creature or Vehicle", "that's an artifact or Human",
+/// "that are Otters and/or enchantments"). Any leg satisfies the clause, so the
+/// legs become one `TypeFilter::AnyOf` (a single leg stays bare) that AND-merges
+/// with the head noun. Lists of core types only are left to
+/// `parse_that_is_core_type_suffix`. A list followed by a closing leg it cannot
+/// read is refused (`None`), because claiming only the read legs would narrow
+/// the clause. Returns the bytes consumed (including leading whitespace).
 pub(crate) fn parse_that_is_subtype_suffix(text: &str) -> Option<(TypeFilter, usize)> {
     let trimmed = text.trim_start();
     let leading_ws = text.len() - trimmed.len();
@@ -12860,15 +12864,29 @@ pub(crate) fn parse_that_is_subtype_suffix(text: &str) -> Option<(TypeFilter, us
         return None;
     };
 
-    // CR 205.3: one subtype, "X or Y", or an Oxford-comma list ("that's a Demon,
+    // CR 205.3: one leg, "X or Y", or an Oxford-comma list ("that's a Demon,
     // Horror, or Nightmare" — Ancient Cellarspawn); any leg satisfies the clause.
-    let (subtypes, list_len) = parse_relative_subtype_list(after_intro)?;
+    // A leg is a core card type or a subtype; the two leg parsers are disjoint.
+    let (mut legs, list_len) = parse_relative_list(after_intro, |i| {
+        parse_relative_core_type_leg(i)
+            .ok()
+            .map(|(rest, type_filter)| (type_filter, rest))
+            .or_else(|| {
+                parse_relative_subtype_leg(i)
+                    .map(|(subtype, rest)| (TypeFilter::Subtype(subtype), rest))
+            })
+    })?;
+    if !legs.iter().any(|leg| matches!(leg, TypeFilter::Subtype(_))) {
+        return None;
+    }
+    if nom_primitives::parse_or_list_closer(&after_intro[list_len..]).is_ok() {
+        return None;
+    }
     let consumed = leading_ws + (trimmed.len() - after_intro.len()) + list_len;
-    let mut subtypes: Vec<TypeFilter> = subtypes.into_iter().map(TypeFilter::Subtype).collect();
-    let filter = if subtypes.len() == 1 {
-        subtypes.pop().expect("non-empty")
+    let filter = if legs.len() == 1 {
+        legs.pop().expect("non-empty")
     } else {
-        TypeFilter::AnyOf(subtypes)
+        TypeFilter::AnyOf(legs)
     };
     Some((filter, consumed))
 }
@@ -24540,6 +24558,7 @@ mod tests {
         for unread in [
             " that's a token or an artifact",
             " that are tokens and/or have the word \"Maro\" in the name",
+            " that's a token, and/or an artifact",
         ] {
             assert_eq!(
                 parse_that_is_token_or_subtype_suffix(unread),
@@ -24547,6 +24566,210 @@ mod tests {
                 "an unread leg must not shrink the clause to its token leg: {unread}"
             );
         }
+    }
+
+    /// CR 205.2a + CR 205.3m (#11992): a positive relative clause whose legs mix
+    /// a card type and a subtype is one disjunction that AND-merges with the head
+    /// noun. CR 205.3g + CR 301.7: Vehicle is an artifact subtype, so "a creature
+    /// or Vehicle" is a card type or a subtype (Ao, the Dawn Sky; Paladin Danse,
+    /// Steel Maverick; Enduring Friendship).
+    #[test]
+    fn parse_type_phrase_mixed_type_subtype_relative_clause() {
+        let typed = |type_filters: Vec<TypeFilter>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: Some(ControllerRef::You),
+                properties: vec![],
+            })
+        };
+        let subtype = |name: &str| TypeFilter::Subtype(name.to_string());
+        for (text, expected) in [
+            (
+                "each permanent you control that's a creature or Vehicle",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![TypeFilter::Creature, subtype("Vehicle")]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            (
+                "each creature you control that's an artifact or Human",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![TypeFilter::Artifact, subtype("Human")]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+            (
+                "creatures you control that are Otters and/or enchantments",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Otter"), TypeFilter::Enchantment]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+            (
+                "each permanent you control that's a Vehicle or creature",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Vehicle"), TypeFilter::Creature]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            (
+                "each permanent you control that's a creature, an artifact, or a Vehicle",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Artifact,
+                        subtype("Vehicle"),
+                    ]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            // Homogeneous lists keep their existing readings: core types only
+            // fall through to the core-type reader's `Or` branches.
+            (
+                "each permanent you control that's an artifact or creature",
+                TargetFilter::Or {
+                    filters: vec![
+                        typed(vec![TypeFilter::Permanent, TypeFilter::Artifact]),
+                        typed(vec![TypeFilter::Permanent, TypeFilter::Creature]),
+                    ],
+                },
+            ),
+            (
+                "each creature you control that's an Ape or a Monkey",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Ape"), subtype("Monkey")]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(filter, expected, "{text}");
+        }
+
+        // A token leg mixed with a core type, and a negated mixed list, are not
+        // claimed by this reader: the clause stays in the remainder.
+        for (text, unread) in [
+            (
+                "each creature you control that's a token or an artifact",
+                " that's a token or an artifact",
+            ),
+            (
+                "each creature that isn't a creature or Vehicle",
+                " that isn't a creature or Vehicle",
+            ),
+        ] {
+            let (_, rest) = parse_target(text);
+            assert_eq!(rest, unread, "{text}");
+        }
+
+        // The superlative population ranks the same disjunction the candidate
+        // carries.
+        let (ranked, rest) = parse_target(
+            "each creature you control with the greatest power that's an artifact or Human",
+        );
+        assert_eq!(rest, "");
+        let artifact_or_human = TypeFilter::AnyOf(vec![TypeFilter::Artifact, subtype("Human")]);
+        let tf = typed_leg(&ranked).expect("superlative phrase is Typed");
+        assert_eq!(
+            tf.type_filters,
+            vec![artifact_or_human.clone(), TypeFilter::Creature]
+        );
+        let population = tf.properties.iter().find_map(|prop| match prop {
+            FilterProp::PtComparison {
+                value:
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::PropertyAggregate(aggregate),
+                    },
+                ..
+            } => match aggregate.source() {
+                CardTypeSetSource::Objects { filter } => typed_leg(filter),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(
+            population.map(|population| population.type_filters.clone()),
+            Some(vec![artifact_or_human, TypeFilter::Creature]),
+            "the ranked population must carry the mixed disjunction, got {ranked:?}"
+        );
+    }
+
+    /// A mixed relative list followed by a closing leg the reader cannot read is
+    /// refused rather than narrowed to the legs it did read.
+    #[test]
+    fn that_is_subtype_suffix_refuses_unread_closing_leg() {
+        let input = " that's a creature or Vehicle";
+        assert_eq!(
+            parse_that_is_subtype_suffix(input),
+            Some((
+                TypeFilter::AnyOf(vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Subtype("Vehicle".to_string()),
+                ]),
+                input.len(),
+            )),
+            "reach-guard: the read list is claimed whole"
+        );
+        for unread in [
+            " that's a Vehicle or blah",
+            " that's a creature or Vehicle or blah",
+        ] {
+            assert_eq!(parse_that_is_subtype_suffix(unread), None, "{unread}");
+        }
+    }
+
+    /// An "and/or" leg closes a relative list, and the token reader's widening
+    /// guard reads the same closers.
+    #[test]
+    fn relative_list_closes_on_and_or() {
+        let (filter, rest) =
+            parse_target("each creature you control that's an Ape and/or a Monkey");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::AnyOf(vec![
+                        TypeFilter::Subtype("Ape".to_string()),
+                        TypeFilter::Subtype("Monkey".to_string()),
+                    ]),
+                    TypeFilter::Creature,
+                ],
+                controller: Some(ControllerRef::You),
+                properties: vec![],
+            })
+        );
+
+        let (filter, rest) =
+            parse_target("each creature you control that's a token and/or a Rabbit");
+        assert_eq!(rest, "", "reach-guard: a closed token list is claimed");
+        let leg = |type_filters: Vec<TypeFilter>, properties: Vec<FilterProp>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: Some(ControllerRef::You),
+                properties,
+            })
+        };
+        assert_eq!(
+            filter,
+            TargetFilter::Or {
+                filters: vec![
+                    leg(vec![TypeFilter::Creature], vec![FilterProp::Token]),
+                    leg(
+                        vec![
+                            TypeFilter::Creature,
+                            TypeFilter::Subtype("Rabbit".to_string())
+                        ],
+                        vec![],
+                    ),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_that_is_token_or_subtype_suffix(" that's a token, and/or an artifact"),
+            None
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
@@ -121,6 +122,11 @@ export function DialogShell({
   const titleId = useId();
   const peek = useOptionalDialogPeek();
   const isNarrow = useIsNarrowViewport();
+  const reduceMotion = useReducedMotion();
+  const effectPace = usePreferencesStore(
+    (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects,
+  );
+  const entranceDuration = reduceMotion ? 0 : 0.2 * effectPace;
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -196,8 +202,8 @@ export function DialogShell({
         ref={constraintsRef}
         className={OVERLAY_CLASS}
         data-card-preview-dock="side"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
+        initial={entranceDuration > 0 ? { opacity: 0 } : false}
+        animate={{ opacity: 1, transition: { duration: entranceDuration } }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.2 }}
         onKeyDown={onKeyDown}
@@ -216,8 +222,8 @@ export function DialogShell({
           // tell it from any other dialog (Preferences) on the page.
           data-trapped-dialog={trapFocus ? "" : undefined}
           aria-labelledby={titleId}
-          initial={{ scale: 0.95, opacity: 0, y: 10 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
+          initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
+          animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
           exit={{ scale: 0.95, opacity: 0, y: 10 }}
           transition={{ duration: 0.2, ease: "easeOut" }}
           drag

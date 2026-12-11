@@ -817,11 +817,24 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         ? t("cardChoice.dig.destinationBattlefield")
         : t("cardChoice.dig.destinationHand");
 
+  // The engine validates the kept set's total mana value on submission; the
+  // modal only shows the printed budget.
+  const budget =
+    data.constraint?.type === "TotalManaValue" && data.constraint.comparator === "LE"
+      ? data.constraint.value
+      : null;
+
   const title = isReorderOnly ? t("cardChoice.dig.titleReorder") : t("cardChoice.dig.title");
   const subtitle = isReorderOnly
     ? t("cardChoice.dig.subtitleReorder", { count: data.cards.length })
     : isUpTo
-      ? t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+      ? budget != null
+        ? t("cardChoice.dig.subtitleManaValueUpTo", {
+          count: data.keep_count,
+          value: budget,
+          destination: destLabel,
+        })
+        : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
       : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = isReorderOnly
     ? t("cardChoice.buttons.confirmOrder", { selected: selected.size, count: data.keep_count })

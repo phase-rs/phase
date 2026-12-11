@@ -8,6 +8,7 @@ import {
   CombatPhaseIndicator,
   PhaseIndicatorLeft,
   PhaseIndicatorRight,
+  PhaseTick,
 } from "../PhaseStopBar.tsx";
 
 describe("PhaseStopBar", () => {
@@ -400,3 +401,44 @@ describe("PhaseStopBar", () => {
     expect(outer).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("PhaseTick", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("stays where the player sees the phase while the seat is measured at another size", () => {
+    useGameStore.setState({ gameState: buildGameState() });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const { container } = render(
+      <div data-testid="seat"><div data-phase-current="true" data-rect="100,50,40,30" /><PhaseTick /></div>,
+    );
+    const tile = container.querySelector<HTMLElement>("[data-phase-current]")!;
+    let rect = new DOMRect(100, 50, 40, 30);
+    vi.spyOn(tile, "getBoundingClientRect").mockImplementation(() => rect);
+    vi.useFakeTimers();
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    const tick = () => container.querySelector<HTMLElement>(".phase-tick");
+    expect(tick()?.style.left).toBe("120px");
+    expect(tick()?.style.top).toBe("45px");
+    // The seat is laid out at a trial zoom behind its copy: the live tile moves, the picture does not.
+    container.firstElementChild!.setAttribute("data-seat-held", "");
+    rect = new DOMRect(300, 200, 20, 15);
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+      vi.advanceTimersByTime(600);
+    });
+    expect(tick()?.style.left, "the tick did not follow the hidden tile").toBe("120px");
+    expect(tick()?.style.top).toBe("45px");
+    container.firstElementChild!.removeAttribute("data-seat-held");
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(tick()?.style.left).toBe("310px");
+    vi.useRealTimers();
+  });
+});
+
