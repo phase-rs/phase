@@ -9147,8 +9147,7 @@ mod legacy_pending_shortcut_take_restore_tests {
             decode_and_rehydrate_restored_game_state(&v143!("sprout_swarm_take_pending"), |_| {
                 Ok(())
             })
-            .err()
-            .expect("the save owing the take is refused");
+            .expect_err("the save owing the take is refused");
         assert!(
             error.contains(LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR),
             "{error}"

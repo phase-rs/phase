@@ -6263,6 +6263,14 @@ fn walk_defenders<T, F: FnMut(Vec<PinnedDecision>) -> Option<DefenderRun<T>>>(
     ControlFlow::Continue(best)
 }
 
+/// One performed declaration: its pins, its bound, its record and its defender stop.
+type Performance = (
+    Option<Vec<PinnedDecision>>,
+    crate::game::period_batch::Until,
+    PerformedReach,
+    Option<DefenderStop>,
+);
+
 /// The declarations performed from one offer frame, each kept with its record and defender stop:
 /// a performance is a function of the frame, the period, the declaration's pins and its bound
 /// (CR 732.2a), so an equal declaration is not performed again.
@@ -6271,12 +6279,7 @@ struct Performances<'a> {
     items: &'a [PeriodItem],
     reach: PeriodReach,
     holder: PlayerId,
-    performed: Vec<(
-        Option<Vec<PinnedDecision>>,
-        crate::game::period_batch::Until,
-        PerformedReach,
-        Option<DefenderStop>,
-    )>,
+    performed: Vec<Performance>,
 }
 
 impl<'a> Performances<'a> {

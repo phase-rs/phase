@@ -19906,7 +19906,12 @@ mod tests {
             crate::game::functioning_abilities::active_trigger_definitions(state, source).any(
                 |active| {
                     pick(active.definition)
-                        && trigger_fires_on(state, source, active.definition, &[event.clone()])
+                        && trigger_fires_on(
+                            state,
+                            source,
+                            active.definition,
+                            std::slice::from_ref(&event),
+                        )
                 },
             )
         };
