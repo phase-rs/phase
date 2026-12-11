@@ -13105,6 +13105,61 @@ fn strip_constraint_does_not_affect_effect() {
     assert_eq!(result, "draw a card");
 }
 
+/// CR 603.2: the per-turn count combinator. No printed card reads "triggers only
+/// <N> times each turn" or "triggers only the first <N> time(s) each turn"; those
+/// cases exercise the combinator's number handling (Oracle writes 2 as "twice"
+/// and 3+ as "<N> times"), not a card. Nadu, Winged Wisdom prints "twice".
+#[test]
+fn triggers_only_times_each_turn_parses_count_forms() {
+    for (input, expected) in [
+        ("triggers only twice each turn", 2),
+        ("triggers only the first two times each turn", 2),
+        ("triggers only three times each turn", 3),
+        ("triggers only the first 1 time each turn", 1),
+    ] {
+        assert_eq!(
+            parse_triggers_only_times_each_turn(input).ok(),
+            Some(("", expected)),
+            "{input}"
+        );
+    }
+    for input in [
+        "triggers only once each turn",
+        "triggers only once",
+        "triggers only if sahir is in the command zone or on the battlefield",
+        "triggers only from the battlefield",
+    ] {
+        assert!(
+            parse_triggers_only_times_each_turn(input).is_err(),
+            "{input} must not parse as a count limit"
+        );
+    }
+    // The once forms keep their own constraints.
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once each turn."),
+        Some(TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        })
+    );
+    assert_eq!(
+        parse_trigger_constraint("this ability triggers only once."),
+        Some(TriggerConstraint::OncePerGame)
+    );
+}
+
+#[test]
+fn strip_constraint_strips_count_limit_and_leaves_quoted_one() {
+    assert_eq!(
+        strip_constraint_sentences(
+            "reveal the top card of your library. this ability triggers only twice each turn."
+        ),
+        "reveal the top card of your library"
+    );
+    // CR 113.1a: Nadu's quoted limit belongs to the granted trigger.
+    let nadu = "creatures you control have \"whenever this creature becomes the target of a spell or ability, reveal the top card of your library. if it's a land card, put it onto the battlefield. otherwise, put it into your hand. this ability triggers only twice each turn.\"";
+    assert_eq!(strip_constraint_sentences(nadu), nadu);
+}
+
 #[test]
 fn strip_constraint_leaves_a_quoted_granted_restriction_in_place() {
     // CR 113.1a + CR 603.1: the quoted sentence belongs to the granted ability.
@@ -48564,6 +48619,74 @@ fn niambi_quoted_once_each_turn_restricts_only_the_granted_trigger() {
             .is_some_and(|e| e.sub_ability.is_none()),
         "the restriction must not leak into the granted body"
     );
+}
+
+/// Nadu, Winged Wisdom (verbatim MTGJSON Oracle text). CR 603.2 + CR 113.1a: the
+/// quoted "This ability triggers only twice each turn." is the granted trigger's
+/// own per-turn limit, not a clause of its body.
+#[test]
+fn nadu_granted_trigger_limits_to_twice_each_turn() {
+    let text = "Flying\nCreatures you control have \"Whenever this creature becomes the target of a spell or ability, reveal the top card of your library. If it's a land card, put it onto the battlefield. Otherwise, put it into your hand. This ability triggers only twice each turn.\"";
+    let owned = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let parsed = parse_oracle_text(
+        text,
+        "Nadu, Winged Wisdom",
+        &owned(&["Flying"]),
+        &owned(&["Legendary", "Creature"]),
+        &owned(&["Bird", "Wizard"]),
+    );
+    assert!(parsed.triggers.is_empty(), "{:?}", parsed.triggers);
+    let granted = parsed
+        .statics
+        .iter()
+        .flat_map(|def| def.modifications.iter())
+        .find_map(|modification| match modification {
+            ContinuousModification::GrantTrigger { trigger } => Some(trigger),
+            _ => None,
+        })
+        .expect("granted trigger");
+    assert_eq!(granted.mode, TriggerMode::BecomesTarget);
+    assert_eq!(
+        granted.constraint,
+        Some(TriggerConstraint::MaxTimesPerTurn { max: 2 })
+    );
+    let execute = granted.execute.as_deref().expect("granted trigger body");
+    assert!(
+        !has_unimplemented(execute),
+        "the limit sentence must not become an unimplemented clause: {execute:?}"
+    );
+    // Reach-guard: the reveal and both land / nonland branches parsed.
+    assert!(
+        matches!(&*execute.effect, Effect::RevealTop { .. }),
+        "{:?}",
+        execute.effect
+    );
+    let land_branch = execute.sub_ability.as_deref().expect("land branch");
+    assert!(
+        matches!(
+            &*land_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "{:?}",
+        land_branch.effect
+    );
+    let nonland_branch = land_branch.else_ability.as_deref().expect("nonland branch");
+    assert!(
+        matches!(
+            &*nonland_branch.effect,
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "{:?}",
+        nonland_branch.effect
+    );
+    assert!(land_branch.sub_ability.is_none(), "{land_branch:?}");
+    assert!(nonland_branch.sub_ability.is_none(), "{nonland_branch:?}");
 }
 
 /// CR 201.5 + CR 608.2c + CR 122.1: a counter-threshold continuation whose

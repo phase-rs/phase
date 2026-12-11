@@ -80,9 +80,9 @@ use super::oracle_target::{
 use super::oracle_trigger_cause::classify_trigger_cause;
 use super::oracle_util::{
     canonicalize_subtype_name, is_core_type_name, is_non_subtype_subject_name, merge_or_filters,
-    normalize_card_name_refs, parse_number, parse_ordinal, parse_ordinal_list, parse_subtype,
-    strip_after, strip_reminder_text, TextPair, GRANTING_SELF_PLACEHOLDER,
-    SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
+    normalize_card_name_refs, parse_count_multiplier, parse_number, parse_ordinal,
+    parse_ordinal_list, parse_subtype, strip_after, strip_reminder_text, TextPair,
+    GRANTING_SELF_PLACEHOLDER, SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
 };
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::AttackRelationReading;
@@ -5482,14 +5482,9 @@ fn parse_trigger_constraint(lower: &str) -> Option<TriggerConstraint> {
     if scan_contains(lower, "during your main phase") {
         return Some(TriggerConstraint::OnlyDuringYourMainPhase);
     }
-    // CR 603.4: "this ability triggers only the first N times each turn"
-    // Delegates to nom_primitives::parse_number for the count (input already lowercase).
-    if let Some(rest) = strip_after(lower, "triggers only the first ") {
-        if let Ok((_, (n_text, _))) = nom_primitives::split_once_on(rest, " time") {
-            if let Ok((_rem, n)) = nom_primitives::parse_number.parse(n_text) {
-                return Some(TriggerConstraint::MaxTimesPerTurn { max: n });
-            }
-        }
+    // CR 603.2: "this ability triggers only <count> each turn" caps firings per turn.
+    if let Some((_, max, _)) = scan_preceded(lower, parse_triggers_only_times_each_turn) {
+        return Some(TriggerConstraint::MaxTimesPerTurn { max });
     }
     if let Some((_, constraint, _)) = scan_preceded(lower, parse_nth_spell_this_turn_intervening_if)
     {
@@ -5513,6 +5508,33 @@ fn parse_once_each_turn_limit(input: &str) -> OracleResult<'_, TriggerConstraint
         ),
     ))
     .map(|spent_by| TriggerConstraint::OncePerTurn { spent_by })
+    .parse(input)
+}
+
+/// CR 603.2: a per-turn count limit on how often a triggered ability triggers —
+/// "triggers only twice each turn" (Nadu, Winged Wisdom), "triggers only <N> times
+/// each turn", and "triggers only the first <N> time(s) each turn". CR 113.1a: a
+/// granted ability carries this limit as part of its own text, so each granted
+/// instance counts its own firings. "Once" forms are `parse_once_each_turn_limit`'s
+/// (once is not a `parse_number` input), and "triggers only if/from …" never match.
+fn parse_triggers_only_times_each_turn(input: &str) -> OracleResult<'_, u32> {
+    delimited(
+        tag::<_, _, OracleError<'_>>("triggers only "),
+        preceded(
+            opt(tag("the first ")),
+            alt((
+                // `twice` / `<N> times`: shared lexical recognition via the
+                // existing count multiplier (factor > 1, plural "times").
+                map(parse_count_multiplier, |factor| {
+                    u32::try_from(factor).expect("count multiplier is positive")
+                }),
+                // Singular degenerate "1 time": the multiplier rejects factor 1
+                // and requires plural "times", so this degenerate form is local.
+                value(1u32, terminated(tag("1 time"), space1)),
+            )),
+        ),
+        tag("each turn"),
+    )
     .parse(input)
 }
 
@@ -5939,8 +5961,8 @@ fn strip_constraint_sentences(text: &str) -> String {
     if let Some(span) = unquoted_phrase_span(&result, parse_fixed_constraint_sentence) {
         result.replace_range(span, "");
     }
-    // Dynamic form: "this ability triggers only the first N time(s) each turn."
-    if let Some(span) = unquoted_phrase_span(&result, parse_first_n_times_constraint_sentence) {
+    // Count form: "[this ability] triggers only twice / N times / the first N time(s) each turn."
+    if let Some(span) = unquoted_phrase_span(&result, parse_times_each_turn_constraint_sentence) {
         result.replace_range(span, "");
     }
     let result = result.trim().to_string();
@@ -5986,15 +6008,14 @@ fn parse_fixed_constraint_sentence(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// "this ability triggers only the first N time(s) each turn", with its
-/// terminal period if present.
-fn parse_first_n_times_constraint_sentence(input: &str) -> OracleResult<'_, ()> {
+/// "[this ability] triggers only twice / N times / the first N time(s) each turn",
+/// with its terminal period if present.
+fn parse_times_each_turn_constraint_sentence(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         (
-            tag("this ability triggers only the first "),
-            take_until("each turn"),
-            tag("each turn"),
+            opt(tag("this ability ")),
+            parse_triggers_only_times_each_turn,
             opt(tag(".")),
         ),
     )
