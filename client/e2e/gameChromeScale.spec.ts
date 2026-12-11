@@ -911,12 +911,20 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
   const count = host.getByLabel("+1 more exiled", { exact: true });
   await expect(count).toBeVisible();
   await expect(host.locator("[data-exile-ghost]")).toHaveCount(1);
-  // The fitted row settles its decoration scale after the first paint, so the badge and its ghost are judged together once settled.
-  await expect.poll(async () => {
-    const ghost = (await host.locator("[data-exile-ghost]").boundingBox())!;
-    const badge = (await count.boundingBox())!;
-    return { touchesGhost: badge.y <= ghost.y + ghost.height, reachesPast: badge.y + badge.height > ghost.y + ghost.height };
-  }).toEqual({ touchesGhost: true, reachesPast: true });
+  // The host is a tilted land (rotate(8deg) once its tilt settles), so viewport boxes of the badge and ghost are their rotated
+  // axis-aligned bounds, whose lowest corner depends on the tilt. Judge them in the card's own frame: wait until the card's
+  // tilt and the row's decoration scale have settled, then read both boxes with the host's rotation lifted for one
+  // synchronous read (no frame is painted between lifting and restoring it).
+  await expect.poll(() => host.evaluate((el) => (el as HTMLElement).getAnimations({ subtree: true }).length)).toBe(0);
+  await expect.poll(() => host.evaluate((el) => {
+    const card = el as HTMLElement;
+    const transform = card.style.transform;
+    card.style.transform = "none";
+    const ghost = card.querySelector("[data-exile-ghost]")!.getBoundingClientRect();
+    const badge = card.querySelector("[aria-label='+1 more exiled']")!.getBoundingClientRect();
+    card.style.transform = transform;
+    return { touchesGhost: badge.top <= ghost.bottom, reachesPast: badge.bottom > ghost.bottom };
+  })).toEqual({ touchesGhost: true, reachesPast: true });
   const rows = area.locator("[data-opponent-rows-scroller]");
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
