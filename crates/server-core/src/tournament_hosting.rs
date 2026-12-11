@@ -397,7 +397,9 @@ impl TournamentHostingManager {
 
     /// How many more tables may be hosted. Tournaments share the server with
     /// ordinary rooms, and one event can ready many pairings at once, so hosted
-    /// tables take at most half of the game ceiling (but always at least one).
+    /// tables take at most half of the game ceiling. The floor of one lets a
+    /// server capped at a single game still run an event, at the cost of its
+    /// only slot.
     pub fn open_table_slots(&self, max_games: usize) -> usize {
         (max_games / 2)
             .max(1)

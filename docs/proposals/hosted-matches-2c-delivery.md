@@ -107,13 +107,13 @@ Every decision took the doc's lean:
 
 D2's substance is unchanged: the secret travels only in a point reply, and the Full-game join path stays identity-agnostic.
 
-**D1 as built.** `overlay_hosted_game_codes` runs on every outbound of a broker dispatch (`dispatch_broker_msg`) and fills every `TournamentView`-bearing frame (`TournamentCreated`, `TournamentJoined`, `TournamentUpdate`, `TournamentActionAck`), only for pairings the core still treats as live on a hosted table (`TournamentMeta::is_live_hosted`). The hosting lock is taken (lobby → hosting) only when such a frame or a claim is present. Paths that are not dispatches send no hosted code: the expiry sweep forgets its bindings anyway, and spawn and game-over send no view.
+**D1 as built.** `overlay_hosted_game_codes` runs on every outbound of a broker dispatch (`dispatch_broker_msg`) and fills every `TournamentView`-bearing frame (`TournamentCreated`, `TournamentJoined`, `TournamentUpdate`, `TournamentActionAck`), only for pairings the core still treats as live on a hosted table (`TournamentMeta::is_live_hosted`). The hosting lock is taken (lobby → hosting) only when such a frame or a claim is present. Paths that are not dispatches send no hosted code: the expiry sweep forgets its bindings anyway, and spawn and game-over send no view. (Superseded by 2c-ii, *Live views*.)
 
 **Not in 2c-i.** Frontend UI that calls `claimHostedSeatOver` and attaches (the RPC and types are in place). A `TournamentUpdate` broadcast after a spawn, so subscribers learn the code without polling. Everything in 2c-ii.
 
 ## 2c-ii as built: hosting on, with unattended tables bounded
 
-`hosted_match_spawning` is `true` in the production `ServerContext`; the flag stays as the kill switch. A maintenance sweep (`sweep_hosted_tables`, on the existing 10-second reaper tick) owns the end of every hosted table that cannot finish by being played. The ordinary disconnect sweep skips hosted tables.
+`hosted_match_spawning` is on for a Full server shared by several players; the flag stays as the kill switch. It is off under `--single-user` (the desktop shell), whose store keeps one active game: a table there would replace the player's saved game. A maintenance sweep (`sweep_hosted_tables`, on the existing 10-second reaper tick) owns the end of every hosted table that cannot finish by being played. The ordinary disconnect sweep skips hosted tables.
 
 **Disconnect rules (2026-12-10, Rajah).** `TableDisposition` in `server-core` decides from both seats' presence, read under the session and registry guards:
 
@@ -128,11 +128,15 @@ D2's substance is unchanged: the secret travels only in a point reply, and the F
 
 The sweep waits five seconds past a grace before acting on it, because a return that arrived in time may still be waiting for the game.
 
-**Share of the server.** Hosted tables take at most half of the game ceiling, so one large event cannot keep ordinary rooms from opening. A round is dealt four tables at a time, releasing the lobby between batches.
+**Share of the server.** Hosted tables take at most half of the game ceiling, so one large event cannot keep ordinary rooms from opening. The exception is a server capped at one game, where a table may take the only slot. A round is dealt four tables at a time, releasing the lobby between batches.
 
 "Never attached" needs no stored bit: a seat that leaves always has a disconnect record, so a disconnected seat without one was never held.
 
-**Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action hosts it again, and so does either entrant's `ClaimHostedSeat`, which is answered with the grant for the new table. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
+**Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action hosts it again if a slot is free, and so does either entrant's `ClaimHostedSeat`, which is answered with the grant for the new table. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
+
+**Live views.** Subscribers get a `TournamentUpdate` when a table appears (with its `game_code`), when one closes without a result, and when the server records a hosted result, as they do for a player's own report.
+
+**Idle tables.** The 24-hour cleanup of saved sessions renews the rows of live hosted tables first, so an entrant still waiting for their opponent does not lose the table's identity.
 
 **Settled pairings.** A table whose pairing the tournament settled by a drop's forfeit is closed by the same sweep, and its seated entrants are shown that result. An event cannot be completed while a pairing is unresolved, so a live table meets the end of its event only through the inactivity expiry, which already releases it.
 
@@ -141,6 +145,6 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 **Known limits.**
 - A table stands for as long as either entrant stays connected, even if nobody plays. The organizer ends it by dropping a player.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
-- A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. Nothing tells the players when the table appears, and from then on only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
-- Waiting pairings have no order between events, so one event can take a freed slot ahead of another that has waited longer.
+- A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. From the moment the table appears, only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
+- Waiting pairings have no priority. One event can take a freed slot ahead of another that has waited longer, and an entrant who claims a reclaimed pairing can lose the slot to another waiting pairing of their event. Theirs then stays queued.
 - Tournaments and hosting bindings live in memory, so a restart ends the event and any restored table carries on as an ordinary game.

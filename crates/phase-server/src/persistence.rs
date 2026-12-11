@@ -280,6 +280,25 @@ impl GameDb {
         Ok(())
     }
 
+    /// Restart the retention window of live sessions that may have gone a long
+    /// time without a save. A retired or replaced lifetime is left alone.
+    pub fn renew_full_sessions<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a FullSessionKey>,
+    ) -> rusqlite::Result<()> {
+        let now = now_epoch();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for key in keys {
+            tx.execute(
+                "UPDATE game_sessions SET updated_at = ?1
+                 WHERE game_code = ?2 AND generation = ?3 AND retired = 0",
+                params![now, key.game_code, key.generation],
+            )?;
+        }
+        tx.commit()
+    }
+
     /// Delete Multiplayer session rows older than `max_age_secs` seconds and
     /// expire recipient final-view payloads for older terminal results in both
     /// retention modes. SingleUser gameplay sessions remain resumable.
@@ -3108,6 +3127,36 @@ mod tests {
         let all = db.load_all().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].0, "NEW001");
+    }
+
+    /// Renewal keeps exactly the named live lifetime past the next cleanup.
+    #[test]
+    fn renewed_sessions_survive_stale_cleanup() {
+        let db = test_db();
+        for (code, generation, retired) in [("KEEP01", 3, 0), ("OTHER1", 1, 0), ("REPL01", 2, 0)] {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO game_sessions (game_code, generation, retired, updated_at)
+                     VALUES (?1, ?2, ?3, 1000)",
+                    params![code, generation, retired],
+                )
+                .unwrap();
+        }
+        let key = |game_code: &str, generation: u64| FullSessionKey {
+            game_code: game_code.to_string(),
+            generation,
+        };
+        db.renew_full_sessions([&key("KEEP01", 3), &key("REPL01", 1)])
+            .unwrap();
+
+        assert_eq!(db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS).unwrap(), 2);
+        assert_eq!(
+            db.load_active_full_key("KEEP01").unwrap(),
+            Some(key("KEEP01", 3))
+        );
+        assert_eq!(db.load_active_full_key("REPL01").unwrap(), None);
     }
 
     #[test]

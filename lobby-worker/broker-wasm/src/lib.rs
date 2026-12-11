@@ -675,7 +675,9 @@ mod tests {
                 .ok()
                 .filter(|inner: &serde_json::Value| inner.is_object())
                 .and_then(|inner| find(&inner, key)),
-            _ => None,
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_) => None,
         }
     }
 
