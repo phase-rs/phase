@@ -18,16 +18,14 @@ use engine::ai_support::AiDecisionContract;
 use engine::game::engine::{apply, apply_verified_ai_priority_pass};
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::actions::{GameAction, PriorityYieldOp, ResolveAllScope};
+use engine::types::actions::{GameAction, PriorityYieldOp};
 use engine::types::events::GameEvent;
-use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     AutoPassMode, AutoPassRequest, GameState, PriorityPassingMode, StackResolutionAutoPassOverlay,
     StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
     StackResolutionSession, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 
@@ -41,8 +39,6 @@ const SOUL_WARDEN_ORACLE: &str = "Whenever another creature enters, you gain 1 l
 const BRISTLY_BILL_ORACLE: &str = "Landfall — Whenever a land you control enters, put a +1/+1 counter on target creature.\n{3}{G}{G}: Double the number of +1/+1 counters on each creature you control.";
 
 const AUTHORITY_OF_THE_CONSULS_ORACLE: &str = "Creatures your opponents control enter tapped.\nWhenever a creature an opponent controls enters, you gain 1 life.";
-
-const BOOMERANG_ORACLE: &str = "Return target permanent to its owner's hand.";
 
 const SCUTE_COUNT: usize = 6;
 
@@ -878,110 +874,5 @@ fn realistic_composition_targeted_landfall_then_scute_run() {
     assert_eq!(
         perf_counters::snapshot().stack_batched_entries,
         SCUTE_COUNT as u64
-    );
-}
-
-/// Two-Headed Giant (P0 and P1 one team, P2 and P3 the other): P0 controls six
-/// Scute Swarm and plays a Forest, so six Insect triggers wait at P0's
-/// priority. With `boomerang`, P1 holds Boomerang ({U}{U}) and two Islands.
-fn two_headed_giant_scute_board(boomerang: bool) -> GameState {
-    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x5C07E);
-    scenario.at_phase(Phase::PreCombatMain);
-    for _ in 0..SCUTE_COUNT {
-        scenario
-            .add_creature_from_oracle(P0, "Scute Swarm", 1, 1, SCUTE_SWARM_ORACLE)
-            .with_subtypes(vec!["Insect"]);
-    }
-    if boomerang {
-        scenario
-            .add_spell_to_hand_from_oracle(P1, "Boomerang", true, BOOMERANG_ORACLE)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
-                generic: 0,
-            });
-        for _ in 0..2 {
-            scenario.add_basic_land(P1, ManaColor::Blue);
-        }
-    }
-    let forest = scenario.add_land_to_hand(P0, "Forest").id();
-    let mut runner = scenario.build();
-    let card_id = runner.state().objects[&forest].card_id;
-    runner
-        .act(GameAction::PlayLand {
-            object_id: forest,
-            card_id,
-        })
-        .expect("playing the Forest is legal");
-    if let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() {
-        runner
-            .act(GameAction::OrderTriggers {
-                order: (0..triggers.len()).collect(),
-            })
-            .expect("the identity order is legal");
-    }
-    assert_eq!(
-        (
-            runner.state().stack.len(),
-            runner.state().waiting_for.clone()
-        ),
-        (SCUTE_COUNT, WaitingFor::Priority { player: P0 }),
-        "reach guard: six Scute triggers at P0's priority"
-    );
-    runner.state().clone()
-}
-
-/// CR 805.5a + CR 805.5b + CR 117.3d + CR 117.4: P0's Resolve All decides only
-/// P0's own pass. P1, P0's teammate, may cast Boomerang ("Return target
-/// permanent to its owner's hand.") while its team has priority, so it holds its
-/// window over each of the six triggers. Without Boomerang, P1 has nothing to
-/// do and the triggers after the first window resolve in one batch.
-#[test]
-fn a_representatives_teammate_holding_boomerang_keeps_each_window_of_its_resolve_all() {
-    let legs = [true, false].map(|boomerang| {
-        let mut state = two_headed_giant_scute_board(boomerang);
-        let members: BTreeSet<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
-        perf_counters::reset();
-        apply(
-            &mut state,
-            P0,
-            GameAction::BeginResolveAll {
-                max_resolutions: 0,
-                scope: ResolveAllScope::Own,
-            },
-        )
-        .expect("P0 presses Resolve All");
-        assert_eq!(
-            session(&state).representatives,
-            BTreeSet::from([P0]),
-            "reach guard: P0's own session"
-        );
-        let mut windows: BTreeMap<PlayerId, usize> = BTreeMap::new();
-        for _ in 0..100 {
-            let WaitingFor::Priority { player } = state.waiting_for else {
-                break;
-            };
-            let Some(top) = state.stack.back().map(|entry| entry.id) else {
-                break;
-            };
-            if members.contains(&top) {
-                *windows.entry(player).or_default() += 1;
-            }
-            let actor = engine::game::turn_control::authorized_submitter_for_player(&state, player);
-            apply(&mut state, actor, GameAction::PassPriority).expect("the pass applies");
-        }
-        let counters = perf_counters::snapshot();
-        assert_eq!((state.stack.len(), insects(&state)), (0, SCUTE_COUNT));
-        (
-            windows,
-            counters.stack_batched_entries,
-            counters.stack_batch_plans,
-        )
-    });
-    assert_eq!(
-        legs,
-        [
-            (BTreeMap::from([(P1, 6), (P3, 6)]), 5, 5),
-            (BTreeMap::from([(P1, 1), (P3, 1)]), 6, 1),
-        ]
     );
 }

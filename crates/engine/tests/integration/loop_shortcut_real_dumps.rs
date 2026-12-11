@@ -21,7 +21,7 @@ use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{AutoPassRequest, GameState, PriorityPassingMode, WaitingFor};
+use engine::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -2610,44 +2610,6 @@ fn a_seat_that_accepted_only_the_copy_loop_casts_boomerang_at_a_middle_sacrifice
     assert_eq!(board.state.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
-/// CR 117.3d + CR 117.4: P0's Resolve All, pressed at its window over the first sacrifice or sent
-/// as its UntilStackEmpty request, passes P0's windows only. P1, who can cast Boomerang, holds its
-/// window over each member and casts at the 30th. Boomerang is outside the entries P0 committed
-/// to, so P0's run ends there, and all four seats then pass over members 30 to 60.
-#[test]
-fn a_seat_holding_boomerang_keeps_its_windows_under_another_seats_resolve_all() {
-    let presses = [
-        GameAction::BeginResolveAll {
-            max_resolutions: 0,
-            scope: ResolveAllScope::Own,
-        },
-        GameAction::SetAutoPass {
-            mode: AutoPassRequest::UntilStackEmpty,
-        },
-    ];
-    let outcomes = presses.map(|press| {
-        let (mut board, boomerang, exarch, members) = boomerang_board(2);
-        apply(&mut board.state, P0, press.clone()).expect("P0 presses Resolve All");
-        assert_eq!(
-            board
-                .state
-                .stack_resolution_session
-                .as_ref()
-                .map(|session| session.representatives.clone()),
-            Some(std::collections::BTreeSet::from([P0])),
-            "reach: {press:?} installs P0's own session"
-        );
-        drain_casting_boomerang_at_the_30th(&mut board.state, &members, boomerang, exarch)
-    });
-    assert_eq!(
-        outcomes,
-        [
-            (Some(30), true, per_seat([31, 61, 31, 31])),
-            (Some(30), true, per_seat([31, 61, 31, 31]))
-        ]
-    );
-}
-
 /// CR 117.3d: under P0's Resolve All, P1 holding Boomerang without the {U}{U} to cast it has
 /// nothing to do, and P1 on a standing AutoPass with the mana passes every window, so neither
 /// holds a window and the 61 sacrifices resolve in one boundary.
@@ -2680,183 +2642,10 @@ fn a_seat_with_nothing_to_do_or_a_standing_auto_pass_is_batched_through_resolve_
     }
 }
 
-/// Drains the stack as `drain_counting` does, P1 casting `spell` (at `target`, when it has one) at
-/// its first window whose top is in `tops`. Returns that window's top.
-fn drain_casting_at_p1s_first_window(
-    state: &mut GameState,
-    tops: &std::collections::BTreeSet<ObjectId>,
-    spell: ObjectId,
-    target: Option<ObjectId>,
-) -> Option<ObjectId> {
-    let mut cast_over = None;
-    drain_counting(state, tops, |state| {
-        let top = state.stack.back().map(|entry| entry.id)?;
-        if cast_over.is_some()
-            || state.waiting_for != (WaitingFor::Priority { player: P1 })
-            || !tops.contains(&top)
-        {
-            return None;
-        }
-        cast_over = Some(top);
-        let mut runner = GameRunner::from_state(state.clone());
-        match target {
-            Some(target) => runner.cast(spell).target_object(target).commit(),
-            None => runner.cast(spell).commit(),
-        };
-        *state = runner.state().clone();
-        Some((P1, GameAction::PassPriority))
-    });
-    cast_over
-}
-
 fn deceiver_exarch_in_hand(state: &GameState) -> bool {
     state.objects.values().any(|object| {
         object.zone == Zone::Hand && object.owner == P0 && object.name == "Deceiver Exarch"
     })
-}
-
-/// The take's board with Grand Abolisher ("During your turn, your opponents can't cast spells or
-/// activate abilities of artifacts, creatures, or enchantments.") copied by Kiki-Jiki after the
-/// take (CR 707.2). Board setup moves the original to P0's graveyard, so only the copy holds P1,
-/// and plants Boomerang in P1's hand and two Islands on P1's battlefield. At P0's end step the
-/// copy's sacrifice is ordered on top of the 61 others (CR 603.3b). Returns the board, Boomerang,
-/// P0's Deceiver Exarch and the 62 entries, top first.
-fn abolisher_board() -> (GameState, ObjectId, ObjectId, Vec<ObjectId>) {
-    let mut state = window_kiki_offer(&[]);
-    take(&mut state, P0, 60);
-    let original = plant(&mut state, P0, "Grand Abolisher", Zone::Battlefield);
-    let kiki = state
-        .battlefield
-        .iter()
-        .copied()
-        .find(|id| name_of(&state, *id) == "Kiki-Jiki, Mirror Breaker")
-        .expect("Kiki-Jiki");
-    let activate = engine::ai_support::legal_actions_for_viewer(&state, P0)
-        .0
-        .into_iter()
-        .find(|a| matches!(a, GameAction::ActivateAbility { source_id, .. } if *source_id == kiki))
-        .expect("reach: Kiki-Jiki can activate after the take");
-    apply(&mut state, P0, activate).expect("activate Kiki-Jiki");
-    for _ in 0..60 {
-        if state.stack.is_empty() && state.waiting_for == (WaitingFor::Priority { player: P0 }) {
-            break;
-        }
-        let who = state.waiting_for.acting_player().expect("an acting player");
-        let actions = engine::ai_support::legal_actions_for_viewer(&state, who).0;
-        let chosen = actions
-            .iter()
-            .find(|a| {
-                matches!(a, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
-                    if *id == original)
-            })
-            .or_else(|| {
-                actions
-                    .iter()
-                    .find(|a| matches!(a, GameAction::PassPriority))
-            })
-            .cloned()
-            .expect("a target choice or a pass");
-        let actor = engine::game::turn_control::authorized_submitter_for_player(&state, who);
-        apply(&mut state, actor, chosen).expect("the step applies");
-    }
-    let copy = state
-        .battlefield
-        .iter()
-        .copied()
-        .find(|id| state.objects[id].is_token && name_of(&state, *id) == "Grand Abolisher")
-        .expect("reach: Kiki-Jiki copied Grand Abolisher");
-    engine::game::zones::remove_from_zone(&mut state, original, Zone::Battlefield, P0);
-    engine::game::zones::add_to_zone(&mut state, original, Zone::Graveyard, P0);
-    state.objects.get_mut(&original).expect("planted").zone = Zone::Graveyard;
-    let boomerang = plant(&mut state, P1, "Boomerang", Zone::Hand);
-    for _ in 0..2 {
-        plant(&mut state, P1, "Island", Zone::Battlefield);
-    }
-    let exarch = state
-        .battlefield
-        .iter()
-        .copied()
-        .find(|id| !state.objects[id].is_token && name_of(&state, *id) == "Deceiver Exarch")
-        .expect("P0's Deceiver Exarch");
-    for _ in 0..300 {
-        if matches!(&state.waiting_for, WaitingFor::OrderTriggers { player, .. } if *player == P0) {
-            break;
-        }
-        mill_step(&mut state);
-    }
-    assert_eq!(state.phase, Phase::End);
-    let pending = &state
-        .pending_trigger_order
-        .as_ref()
-        .expect("an ordering pass")
-        .groups
-        .iter()
-        .find(|group| !group.ordered)
-        .expect("P0's group")
-        .triggers;
-    let copy_at = pending
-        .iter()
-        .position(|trigger| trigger.pending.ability.targets == [TargetRef::Object(copy)])
-        .expect("the copy's sacrifice is pending");
-    let mut order: Vec<usize> = (0..pending.len()).filter(|i| *i != copy_at).collect();
-    order.push(copy_at);
-    apply(&mut state, P0, GameAction::OrderTriggers { order }).expect("P0 orders");
-    let entries: Vec<ObjectId> = state.stack.iter().rev().map(|entry| entry.id).collect();
-    assert_eq!(
-        (entries.len(), referent(&state, entries[0])),
-        (62, Some(copy)),
-        "reach: the copy's sacrifice is on top of 62"
-    );
-    (state, boomerang, exarch, entries)
-}
-
-/// CR 611.3b + CR 117.3d + CR 117.4: on `abolisher_board`, P1 can't cast Boomerang while the copy
-/// is on the battlefield (CR 101.2), so it passes its window over the copy's sacrifice. Once that
-/// sacrifice resolves the prohibition ends, and P0's Resolve All passes only P0's windows, so P1
-/// holds its window over the second sacrifice and returns Deceiver Exarch there. In the first leg
-/// P0 presses at its window over the copy's sacrifice; in the second every seat passes that one by
-/// hand and P0 presses at the next.
-#[test]
-fn a_seat_freed_when_a_copied_grand_abolisher_leaves_casts_boomerang_at_the_next_sacrifice() {
-    let (board, boomerang, exarch, entries) = abolisher_board();
-    let tops: std::collections::BTreeSet<_> = entries.iter().copied().collect();
-    let legs = [false, true].map(|passed_by_hand| {
-        let mut state = board.clone();
-        while passed_by_hand && state.stack.back().map(|entry| entry.id) == Some(entries[0]) {
-            let WaitingFor::Priority { player } = state.waiting_for else {
-                panic!("unexpected prompt {:?}", state.waiting_for);
-            };
-            let actor = engine::game::turn_control::authorized_submitter_for_player(&state, player);
-            apply(&mut state, actor, GameAction::PassPriority).expect("the pass applies");
-        }
-        resolve_all(&mut state);
-        let cast_over =
-            drain_casting_at_p1s_first_window(&mut state, &tops, boomerang, Some(exarch));
-        (cast_over, deceiver_exarch_in_hand(&state))
-    });
-    assert_eq!(legs, [(Some(entries[1]), true); 2]);
-}
-
-/// CR 700.4 + CR 702.8a + CR 117.3d + CR 117.4: Grim Wanderer ("Flash / Tragic Backstory — Cast
-/// this spell only if a creature died this turn.") in P1's hand, with two Swamps on P1's
-/// battlefield. No creature has died this turn when P0 presses Resolve All at its window over the
-/// first of the 61 sacrifices, so P1 passes that window. The first sacrifice kills an Exarch copy,
-/// so P1 holds its window over the second and casts Grim Wanderer there.
-#[test]
-fn a_seat_freed_by_the_first_sacrifice_casts_grim_wanderer_at_the_second() {
-    let mut board = kiki_run_at_end_step(&[], 60);
-    let wanderer = plant(&mut board.state, P1, "Grim Wanderer", Zone::Hand);
-    for _ in 0..2 {
-        plant(&mut board.state, P1, "Swamp", Zone::Battlefield);
-    }
-    let (members, pre_take) = board.order(0);
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().chain([pre_take]).collect();
-    resolve_all(&mut board.state);
-    let cast_over = drain_casting_at_p1s_first_window(&mut board.state, &tops, wanderer, None);
-    assert_eq!(
-        (cast_over, board.state.objects[&wanderer].zone),
-        (Some(members[1]), Zone::Battlefield)
-    );
 }
 
 /// CR 117.3d + CR 117.4: P0 presses Resolve All at its window over the first of the 61 end-step

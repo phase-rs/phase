@@ -4895,9 +4895,7 @@ fn resolve_keyword_action(
 // executor (`resolve_bulk_token_run`) runs member 1's full post-action
 // checkpoint and elides the later ones its admission proves inert, and the
 // sequential proof (`resolve_proven_inert_trigger_batch`) runs the normal
-// post-action pipeline after every member. Both ask
-// `engine::stack_resolution_session_passes_window` on the clone before every
-// member after the first, so each skipped window is judged on its own board.
+// post-action pipeline after every member.
 
 /// CR 608.2: Resolve the next stack object, collapsing a batch-safe run when
 /// one begins at the top. Returns the number of stack entries consumed
@@ -5208,11 +5206,7 @@ fn resolve_bulk_members(
     let collection = super::triggers::BulkMemberTriggerCollection::prepare(&bulk);
     let mut last_member_start = 0;
     for (index, member) in members.iter().enumerate().skip(1) {
-        // CR 117.3b + CR 117.4: a window someone holds on this board refuses the run, and the
-        // sequential proof stops at it.
-        if !top_matches_captured_member(&bulk, member)
-            || !super::engine::stack_resolution_session_passes_window(&bulk)
-        {
+        if !top_matches_captured_member(&bulk, member) {
             return None;
         }
         let member_start = bulk_events.len();
@@ -5475,9 +5469,7 @@ fn top_matches_captured_member(state: &GameState, member: &CapturedBatchMember) 
 /// sequential `resolve_top` → post-action-pipeline path on a clone and stops at
 /// the first member whose checkpoint creates events, pushes triggers, pauses, or
 /// fails the optional class invariant, committing the members before it; refuses
-/// when that is the first. It also stops before a member whose window a seat
-/// holds (`engine::stack_resolution_session_passes_window`). Callers specialize
-/// only run-key / candidate shape.
+/// when that is the first. Callers specialize only run-key / candidate shape.
 fn resolve_proven_inert_trigger_batch(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -5526,18 +5518,6 @@ where
     let mut snapshot = (proof.clone(), 0, 0);
 
     for (index, member) in members.iter().enumerate() {
-        // CR 117.3b + CR 117.4: the window over this member is judged on the proof, the board
-        // after the members above it resolved; a window someone holds commits those members.
-        if index > 0 && !super::engine::stack_resolution_session_passes_window(&proof) {
-            let proved_members = u32::try_from(index).expect("a batch fits a u32 run length");
-            return Some(commit_proven_batch(
-                state,
-                events,
-                proof,
-                proof_events,
-                proved_members,
-            ));
-        }
         if index > 0 && index % PROOF_SNAPSHOT_STRIDE == 0 {
             snapshot = (proof.clone(), proof_events.len(), index);
         }
