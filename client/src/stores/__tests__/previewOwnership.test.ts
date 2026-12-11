@@ -41,7 +41,6 @@ describe("a request's owner", () => {
 
   const state = () => useUiStore.getState() as unknown as Loose;
   const shown = () => ({ inspectedObjectId: state().inspectedObjectId, previewSticky: state().previewSticky });
-  const flush = () => act(() => { vi.advanceTimersByTime(80); });
 
   it("closes only what it asked for", () => {
     act(() => state().inspectObjectSticky(5, 0, "cursor", undefined, "stack", "stack:1"));
