@@ -1019,9 +1019,10 @@ fn finish_mulligans(state: &mut GameState, events: &mut Vec<GameEvent>) -> Waiti
     // and CR 103.8 the first turn follow the mulligans): a mode held through the
     // mulligans ends here, ahead of any beginning-of-game prompt. A pick made
     // during such a prompt ends when `resume_begin_game_abilities` finishes the
-    // drain (every answer to a begin-game prompt re-enters it), so this call and
-    // that one are two points of one rule. Opening-hand actions are decisions,
-    // not priority windows, so ending it a step early changes no pass.
+    // drain (an answer that opens a follow-up prompt leaves the drain paused
+    // until that prompt is answered), so this call and that one are two points
+    // of one rule. Opening-hand actions are decisions, not priority windows, so
+    // ending it a step early changes no pass.
     super::priority::expire_standing_auto_pass_for_turn(state);
     queue_begin_game_abilities(state);
     state.resolving_begin_game_abilities = true;
