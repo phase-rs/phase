@@ -6,7 +6,8 @@ use witnesses::{legacy_export, replacement_export, ReplacementWitnesses};
 
 #[test]
 fn card_export_preserves_bruvacs_legacy_mill_execute() {
-    let db = CardDatabase::from_json_str(&legacy_export(replacement_export()))
+    // The reader the browser loads card data with (`install_card_database`).
+    let db = CardDatabase::from_export_bytes(legacy_export(replacement_export()).into_bytes())
         .expect("read legacy card export");
     let (mut runner, witnesses) = ReplacementWitnesses::stage(&db);
     witnesses.assert_mill(&mut runner);
@@ -14,7 +15,8 @@ fn card_export_preserves_bruvacs_legacy_mill_execute() {
 
 #[test]
 fn card_export_preserves_lightnings_legacy_filterless_stagger() {
-    let db = CardDatabase::from_json_str(&legacy_export(replacement_export()))
+    // The reader the browser loads card data with (`install_card_database`).
+    let db = CardDatabase::from_export_bytes(legacy_export(replacement_export()).into_bytes())
         .expect("read legacy card export");
     let (mut runner, witnesses) = ReplacementWitnesses::stage(&db);
     witnesses.assert_stagger(&mut runner);
