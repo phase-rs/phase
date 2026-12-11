@@ -1569,6 +1569,8 @@
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
       "subtitleUpTo_other": "Wybierz do {{count}} kart, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_one": "Wybierz do {{count}} karty o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_other": "Wybierz do {{count}} kart o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
       "destinationTop": "na wierzchu twojej biblioteki",
       "destinationBattlefield": "na pole bitwy",
       "destinationHand": "do twojej ręki",

@@ -11178,27 +11178,52 @@ fn parse_villainous_choice_chooser_prefix(input: &str) -> OracleResult<'_, Playe
 }
 
 fn parse_life_lost_villainous_choice_chooser(input: &str) -> OracleResult<'_, PlayerFilter> {
+    // CR 102.3: "each other player" is every player except the controller,
+    // teammate-inclusive in team games. The chooser composes existing
+    // filters — `AllExcept` over the union (`AnyOf`) of the controller and
+    // the players below the life-lost threshold (`PlayerAttribute` with
+    // `LT`) — rather than a dedicated relation variant.
     let (input, relation) = alt((
-        value(PlayerRelation::Opponent, tag("each other player who lost ")),
-        value(PlayerRelation::Opponent, tag("each opponent who lost ")),
-        value(PlayerRelation::All, tag("each player who lost ")),
-        value(PlayerRelation::Opponent, tag("who lost ")),
+        value(None, tag("each other player who lost ")),
+        value(
+            Some(PlayerRelation::Opponent),
+            tag("each opponent who lost "),
+        ),
+        value(Some(PlayerRelation::All), tag("each player who lost ")),
+        value(Some(PlayerRelation::Opponent), tag("who lost ")),
     ))
     .parse(input)?;
     let (input, threshold) = nom_primitives::parse_number(input)?;
     let (input, _) = tag(" or more life this turn faces a villainous choice — ").parse(input)?;
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
+    let life_lost = || QuantityRef::LifeLost {
+        player: PlayerScope::ScopedPlayer,
+        window: TurnWindow::ThisTurn,
+    };
 
     Ok((
         input,
-        PlayerFilter::PlayerAttribute {
-            relation,
-            attr: Box::new(QuantityRef::LifeLost {
-                player: PlayerScope::ScopedPlayer,
-                window: TurnWindow::ThisTurn,
-            }),
-            comparator: Comparator::GE,
-            value: Box::new(QuantityExpr::Fixed { value: threshold }),
+        match relation {
+            None => PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::AnyOf {
+                    filters: vec![
+                        PlayerFilter::Controller,
+                        PlayerFilter::PlayerAttribute {
+                            relation: PlayerRelation::All,
+                            attr: Box::new(life_lost()),
+                            comparator: Comparator::LT,
+                            value: Box::new(QuantityExpr::Fixed { value: threshold }),
+                        },
+                    ],
+                }),
+                relation: PlayerRelation::All,
+            },
+            Some(relation) => PlayerFilter::PlayerAttribute {
+                relation,
+                attr: Box::new(life_lost()),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: threshold }),
+            },
         },
     ))
 }

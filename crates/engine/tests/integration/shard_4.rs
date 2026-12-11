@@ -425,6 +425,7 @@ mod mirror_strike_redirect;
 mod misleading_signpost_reselect_attack_target;
 mod mistcaller_enter_wasnt_cast_exile;
 mod mixed_triggered_mana_abilities;
+mod mixed_type_relative_clause;
 mod mizzixs_mastery;
 mod modal_enters_becomes_choice;
 mod modal_mode_labels;

@@ -530,6 +530,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,

@@ -26,9 +26,10 @@ use super::{capitalize, scan_contains_phrase, ParseContext};
 use crate::parser::oracle_ir::ast::{SearchLibraryDetails, SearchZoneList, SeekDetails};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::{
-    AggregateFunction, Comparator, ControllerRef, FilterProp, ObjectProperty, ObjectScope,
-    QuantityExpr, QuantityRef, SearchDestinationSplit, SearchSelectionConstraint, SharedQuality,
-    SharedQualityRelation, TargetFilter, TypeFilter, TypedFilter,
+    AggregateFunction, ChooseFromZoneConstraint, Comparator, ControllerRef, FilterProp,
+    ObjectProperty, ObjectScope, QuantityExpr, QuantityRef, SearchDestinationSplit,
+    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 #[cfg(test)]
@@ -278,6 +279,26 @@ pub(crate) fn parse_total_mana_value_comparator(
     ))
     .parse(rest)?;
     Ok((rest, (comparator, amount as i32)))
+}
+
+/// CR 202.3 + CR 608.2d: "with total mana value <N> or less|greater" with a
+/// literal N — the whole-set budget a resolution-time chosen set carries.
+/// The numeric lookahead keeps X on the dynamic path (the shared comparator
+/// reads X as 0).
+pub(crate) fn parse_fixed_total_mana_value_budget(
+    input: &str,
+) -> OracleResult<'_, ChooseFromZoneConstraint> {
+    map(
+        preceded(
+            tag("with total mana value "),
+            preceded(
+                peek(nom_primitives::parse_number),
+                parse_total_mana_value_comparator,
+            ),
+        ),
+        |(comparator, value)| ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+    )
+    .parse(input)
 }
 
 fn parse_total_mana_value_constraint(
