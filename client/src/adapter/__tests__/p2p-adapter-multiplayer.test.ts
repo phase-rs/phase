@@ -13878,3 +13878,65 @@ it("reads but preserves projected finishes received in the guest's admitted setu
     guest.dispose();
   }
 });
+
+describe("browser-hosted 2HG AI teammate attack scheduling (CR 805.10b)", () => {
+  async function started2HGHostWithAiTeammate() {
+    const { adapter } = makeHost(4, 5_000, twoHeadedGiantConfig());
+    await adapter.initialize();
+    await adapter.applySeatMutation({
+      type: "SetKind",
+      data: {
+        seatIndex: 1,
+        kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } },
+      },
+    } as never);
+    await adapter.initializeGame();
+    (mocks.getAiActionProposal as ReturnType<typeof vi.fn>).mockReset();
+    mocks.submitAiActionProposal.mockClear();
+    (mocks.getState as ReturnType<typeof vi.fn>).mockReset();
+    return adapter;
+  }
+
+  it("requests and applies the AI teammate's attack proposal on a prompt parked on human P0", async () => {
+    const adapter = await started2HGHostWithAiTeammate();
+    const attackParked = {
+      waiting_for: {
+        type: "DeclareAttackers",
+        data: { player: 0, valid_attacker_ids: [11] },
+      },
+      priority_player: 0,
+      derived: {
+        declare_attackers_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 1 },
+        ],
+      },
+    };
+    let aiActed = false;
+    (mocks.getState as ReturnType<typeof vi.fn>).mockImplementation(async () =>
+      aiActed
+        ? { waiting_for: { type: "Priority", data: { player: 0 } }, priority_player: 0 }
+        : attackParked,
+    );
+    mockGetAiActionProposal.mockResolvedValueOnce({
+      token: "proposal-attack",
+      semanticOwner: 1,
+      actor: 1,
+      action: { type: "DeclareAttackers", data: { attacks: [[11, 2]], bands: [] } },
+    });
+    (mocks.submitAiActionProposal as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      aiActed = true;
+      return { status: "applied", result: { events: [], log_entries: [] } };
+    });
+
+    await adapter.submitAction({ type: "PassPriority" } as never, 0);
+
+    // Revert-probe target: without the attack-bindings branch the parked
+    // human idles the loop (actor resolves to seat 0, a human) and no
+    // proposal is requested → both assertions fail.
+    expect(mockGetAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    expect(mocks.submitAiActionProposal).toHaveBeenCalledWith(
+      expect.objectContaining({ token: "proposal-attack" }),
+    );
+  });
+});

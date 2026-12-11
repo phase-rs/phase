@@ -9,7 +9,10 @@
 use engine::game::combat::AttackTarget;
 use engine::game::engine as game_engine;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -50,6 +53,8 @@ const BATTLE_STRAIN: &str =
 const OCHRAN_ASSASSIN: &str = "Deathtouch\nAll creatures able to block this creature do so.";
 const RIVER_BOA: &str = "Islandwalk\n{G}: Regenerate this creature.";
 const ARCHANGEL_OF_TITHES: &str = "Flying\nAs long as this creature is untapped, creatures can't attack you or planeswalkers you control unless their controller pays {1} for each of those creatures.\nAs long as this creature is attacking, creatures can't block unless their controller pays {1} for each of those creatures.";
+const COURTLY_PROVOCATEUR: &str =
+    "{T}: Target creature attacks this turn if able.\n{T}: Target creature blocks this turn if able.";
 
 fn team_board() -> GameScenario {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -817,15 +822,13 @@ fn cant_block_alone_defers_to_a_floor_three_completion() {
     );
 }
 
-/// CR 506.5 + CR 702.22h + CR 805.10d: both deferrals cooperate on one
-/// declaration. Mogg Flunkies blocks the ground band member and
-/// propagation engages the flying menace bandmate's floor (1 < 2); the
-/// ground-only teammate wall completes it through the ground member —
-/// which is simultaneously the companion the alone check needs.
-/// (An earlier revision rejected this line: pairwise-only supply could
-/// not see completions that arrive via propagation.)
+/// CR 506.5 + CR 702.22h + CR 805.10d: companion judgement needs no
+/// menace machinery on band boards. Mogg Flunkies blocks the ground
+/// band member; legality judges explicit pairs (no floor engages), so
+/// only the alone check defers — the ground-only teammate wall
+/// companions it, and propagation settles both band members.
 #[test]
-fn cant_block_alone_defers_through_a_banded_menace_shortfall() {
+fn cant_block_alone_defers_on_a_band_board() {
     let mut sc = team_board();
     let ground_bandmate = sc
         .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
@@ -855,9 +858,9 @@ fn cant_block_alone_defers_through_a_banded_menace_shortfall() {
     drive_to_declare_blockers(&mut runner);
 
     declare_blockers_as(&mut runner, P2, &[(p2_flunkies, ground_bandmate)])
-        .expect("menace and alone judgements both defer to the teammate");
+        .expect("the alone check defers to the teammate");
     declare_blockers_as(&mut runner, P3, &[(p3_wall, ground_bandmate)])
-        .expect("one wall completes the floor and companions the Flunkies");
+        .expect("one wall companions the Flunkies");
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert!(
         combat
@@ -960,13 +963,12 @@ fn multi_block_creature_cannot_fill_two_slots_on_one_attacker() {
     );
 }
 
-/// CR 702.22h + CR 805.10d: floors are judged on the post-propagation
-/// combined block. P2 blocks the ground bandmate; propagation engages the
-/// flying menace bandmate's floor (1 < 2); P3's ground wall completes it
-/// through the ground member. Pre-fix the completing declaration was
-/// rejected (pre-propagation judging) and P3 had no legal declaration.
+/// CR 702.22h + CR 805.10d: legality judges explicitly declared pairs;
+/// propagation settles the combat. P2's and P3's walls on the ground
+/// bandmate are accepted outright (no floor engages on explicit pairs
+/// alone), and the settled block covers the flying menace bandmate too.
 #[test]
-fn banded_menace_shortfall_defers_and_completes_through_a_bandmate() {
+fn explicit_band_block_settles_on_both_members() {
     let mut sc = team_board();
     let ground_bandmate = sc
         .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
@@ -994,9 +996,9 @@ fn banded_menace_shortfall_defers_and_completes_through_a_bandmate() {
     drive_to_declare_blockers(&mut runner);
 
     declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
-        .expect("the propagated shortfall defers to the teammate");
+        .expect("no floor engages on explicit pairs alone");
     declare_blockers_as(&mut runner, P3, &[(p3_wall, ground_bandmate)])
-        .expect("the teammate completes the floor through the bandmate");
+        .expect("the second wall is accepted outright");
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert!(
         combat
@@ -1007,12 +1009,12 @@ fn banded_menace_shortfall_defers_and_completes_through_a_bandmate() {
     );
 }
 
-/// CR 702.22h + CR 805.10d: a propagated shortfall no teammate can
-/// complete rejects the first declaration instead of stranding the last
-/// defender. P3 holds no creatures, so P2's wall on the ground bandmate
-/// would leave the flying menace bandmate short with no completion.
+/// CR 702.22h + CR 805.10d: one Bear declared on the ground bandmate
+/// blocks the whole band (accepted outright — no floor engages on
+/// explicit pairs), while a Bear declared directly on the menace
+/// bandmate is rejected for the explicit floor shortfall.
 #[test]
-fn banded_menace_shortfall_is_rejected_when_no_teammate_can_complete_it() {
+fn single_hero_block_covers_the_band_direct_spybug_block_rejected() {
     let mut sc = team_board();
     let ground_bandmate = sc
         .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
@@ -1021,6 +1023,9 @@ fn banded_menace_shortfall_is_rejected_when_no_teammate_can_complete_it() {
         .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
         .id();
     let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let p3_crow = sc
+        .add_creature_from_oracle(P3, "Storm Crow", 1, 1, STORM_CROW)
+        .id();
     let mut runner = sc.build();
 
     drive_to_declare_attackers(&mut runner);
@@ -1038,12 +1043,25 @@ fn banded_menace_shortfall_is_rejected_when_no_teammate_can_complete_it() {
     .expect("the band declaration must be accepted");
     drive_to_declare_blockers(&mut runner);
 
-    let error = declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
-        .expect_err("nothing can complete the propagated menace floor");
+    declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
+        .expect("one wall on the Hero is accepted outright");
+    let error = declare_blockers_as(&mut runner, P3, &[(p3_crow, flying_menace)])
+        .expect_err("one blocker cannot meet the explicit menace floor");
     assert!(
         format!("{error:?}").contains("must be blocked by 2 or more"),
         "the rejection names the menace floor: {error:?}"
     );
+    declare_blockers_as(&mut runner, P3, &[]).expect("P3 may decline");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for member in [ground_bandmate, flying_menace] {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(&member)
+                .is_some_and(|blockers| blockers.len() == 1),
+            "propagation settles the lone wall on both band members"
+        );
+    }
 }
 
 /// CR 509.1b + CR 805.10d: a floor above its attacker's own maximum can
@@ -1436,13 +1454,12 @@ fn bearer_bound_requirement_cannot_defer_to_a_teammate() {
     );
 }
 
-/// CR 702.22h + CR 805.10d: a propagated menace floor still binds the
-/// last defender. P2's wall on the ground bandmate defers (P3 can
-/// complete through the band), but P3's own decline is then rejected —
-/// the combined block must finish legal as a whole, not merely start
-/// completable.
+/// CR 702.22h + CR 805.10d: legality judges explicit pairs, so a lone
+/// wall on the ground bandmate needs no completion — the last defender
+/// may decline, and the settled block still covers both band members
+/// via propagation.
 #[test]
-fn last_defender_cannot_decline_a_propagated_menace_shortfall() {
+fn last_defender_may_decline_when_band_block_needs_no_completion() {
     let mut sc = team_board();
     let ground_bandmate = sc
         .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
@@ -1470,13 +1487,18 @@ fn last_defender_cannot_decline_a_propagated_menace_shortfall() {
     drive_to_declare_blockers(&mut runner);
 
     declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
-        .expect("the propagated shortfall defers while completable");
-    let error = declare_blockers_as(&mut runner, P3, &[])
-        .expect_err("the last defender must finish the propagated floor");
-    assert!(
-        format!("{error:?}").contains("must be blocked by 2 or more"),
-        "the rejection names the menace floor: {error:?}"
-    );
+        .expect("no floor engages on explicit pairs alone");
+    declare_blockers_as(&mut runner, P3, &[]).expect("the last defender may decline");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for member in [ground_bandmate, flying_menace] {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(&member)
+                .is_some_and(|blockers| blockers.len() == 1),
+            "propagation settles the lone wall on both band members"
+        );
+    }
 }
 
 /// CR 509.1c + CR 805.10d: a lure no single seat can satisfy alone is
@@ -1510,12 +1532,13 @@ fn split_menace_lure_block_cannot_be_declined_by_both_teammates() {
         .expect("the joint block completes with P3's bear");
 }
 
-/// Perf probe (CodeRabbit round-2 N2): the team-completion lookahead
+/// Perf (CodeRabbit round-2 N2, R2-F6): the team-completion lookahead
 /// must not materialize every teammate subset before trying a
-/// singleton. P3's Avatar of Hope can block any of twenty attackers;
-/// P2's partial menace block completes through one Avatar assignment.
-/// Pre-fix this builds 2^20 subset choices before the first probe;
-/// post-fix the singleton probe decides without building choices.
+/// singleton. P3's Avatar of Hope can block any of twenty-four
+/// attackers; P2's partial menace block completes through one Avatar
+/// assignment. Pre-fix this would build 2^24 subset choices before the
+/// first probe; post-fix the singleton probe decides with work
+/// proportional to enumerating legal pairs.
 #[test]
 fn teammate_lookahead_completes_without_enumerating_avatar_subsets() {
     let mut sc = team_board();
@@ -1523,7 +1546,7 @@ fn teammate_lookahead_completes_without_enumerating_avatar_subsets() {
         .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
         .id();
     let mut attacks = vec![(trailblazer, AttackTarget::Player(P2))];
-    for index in 0..19 {
+    for index in 0..23 {
         let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
         attacks.push((bear, AttackTarget::Player(P2)));
     }
@@ -1582,6 +1605,70 @@ fn unaffordable_teammate_completion_rejects_the_partial_block() {
     declare_blockers_as(&mut runner, P3, &[]).expect("P3 may decline");
 }
 
+/// Companion to the unaffordable-completion rejection (R2-F2): when
+/// BOTH defenders can pay the block tax, the same split menace block
+/// completes — P2 declares the first half and pays, then P3 finishes
+/// and pays, and the combined block holds both Bears.
+#[test]
+fn affordable_teammate_completion_completes_the_split_block() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("the first half defers to the funded teammate");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("the funded teammate finishes the floor");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays the tax");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&trailblazer)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the combined block holds both Bears"
+    );
+}
+
 /// Companion-search completeness (CodeRabbit round-2 N4): Hulk on Tiger
 /// (max 1) with P3 holding eight ground bears and a second attacker,
 /// Ceratops (floor 3). The only completion is exactly three bears on
@@ -1597,8 +1684,9 @@ fn cant_block_alone_finds_a_late_triple_completion() {
     let hulk = sc
         .add_creature_from_oracle(P2, "Craven Hulk", 4, 4, CRAVEN_HULK)
         .id();
+    let mut p3_bears = Vec::new();
     for index in 0..8 {
-        sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2);
+        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
     }
     let ceratops = sc
         .add_creature_from_oracle(P0, "Rampaging Ceratops", 5, 4, RAMPAGING_CERATOPS)
@@ -1618,6 +1706,64 @@ fn cant_block_alone_finds_a_late_triple_completion() {
 
     declare_blockers_as(&mut runner, P2, &[(hulk, tiger)])
         .expect("the late triple on Ceratops completes Hulk");
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[
+            (p3_bears[0], ceratops),
+            (p3_bears[1], ceratops),
+            (p3_bears[2], ceratops),
+        ],
+    )
+    .expect("three blockers finish on Ceratops");
+}
+
+/// Companion-search completeness in the other creation order (R2-F5):
+/// same board with Ceratops created first, so the triple sits in the
+/// early branches. Both orders must accept and finish with three
+/// blockers on Ceratops.
+#[test]
+fn cant_block_alone_finds_an_early_triple_completion() {
+    let mut sc = team_board();
+    // Creation order fixes IDs ascending: Ceratops first here.
+    let ceratops = sc
+        .add_creature_from_oracle(P0, "Rampaging Ceratops", 5, 4, RAMPAGING_CERATOPS)
+        .id();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let hulk = sc
+        .add_creature_from_oracle(P2, "Craven Hulk", 4, 4, CRAVEN_HULK)
+        .id();
+    let mut p3_bears = Vec::new();
+    for index in 0..8 {
+        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
+    }
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (ceratops, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(hulk, tiger)])
+        .expect("the early triple on Ceratops completes Hulk");
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[
+            (p3_bears[0], ceratops),
+            (p3_bears[1], ceratops),
+            (p3_bears[2], ceratops),
+        ],
+    )
+    .expect("three blockers finish on Ceratops");
 }
 
 /// CR 702.14c + CR 805.10e (CodeRabbit round-2 N5): landwalk reads the
@@ -1705,4 +1851,279 @@ fn teammate_may_block_landwalk_attacker_when_attacked_seat_lacks_the_land() {
     declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
         .expect("no Island with the attacked player: the block is legal");
     let _ = p2_bear;
+}
+
+/// CR 702.22h + CR 509.3: band members blocked only via propagation
+/// still became blocked, so trigger inputs carry their pairs. A wall on
+/// the Hero of a Hero/Deeproot Warrior band fires Deeproot's
+/// becomes-blocked trigger once (bare per-attacker form); Battle Strain
+/// fires once for the wall (per-blocker dedup even across the explicit
+/// and propagated pairs).
+#[test]
+fn band_propagation_feeds_trigger_inputs_once_per_form() {
+    let mut sc = team_board();
+    let ground_bandmate = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let warrior = sc
+        .add_creature_from_oracle(P0, "Deeproot Warrior", 2, 2, DEEPROOT_WARRIOR)
+        .id();
+    let strain = sc
+        .add_enchantment_from_oracle(P0, "Battle Strain", BATTLE_STRAIN)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (ground_bandmate, AttackTarget::Player(P2)),
+                (warrior, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![ground_bandmate, warrior]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
+        .expect("one wall on the Hero is accepted outright");
+    if let WaitingFor::OrderTriggers {
+        player, triggers, ..
+    } = runner.state().waiting_for.clone()
+    {
+        let order: Vec<usize> = (0..triggers.len()).collect();
+        game_engine::apply(
+            runner.state_mut(),
+            player,
+            GameAction::OrderTriggers { order },
+        )
+        .expect("trigger ordering must be accepted");
+    }
+    let warrior_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == warrior)
+        .count();
+    assert_eq!(
+        warrior_triggers, 1,
+        "the propagated block fires becomes-blocked once"
+    );
+    let strain_triggers = runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == strain)
+        .count();
+    assert_eq!(
+        strain_triggers, 1,
+        "the wall triggers Strain once across both its pairs"
+    );
+}
+
+/// CR 509.1c + CR 805.10d: an optional first block must not erase a
+/// teammate's mandatory block. Tiger (max 1) attacks P3; P3's bear
+/// must block (Courtly Provocateur); P2's optional bear would fill the
+/// maximum. P2's block is rejected (it destroys the team's only way to
+/// obey the requirement); P2 may decline and P3 blocks alone.
+#[test]
+fn optional_first_block_must_not_erase_mandatory_team_block() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let courtly = sc
+        .add_creature_from_oracle(P3, "Courtly Provocateur", 1, 1, COURTLY_PROVOCATEUR)
+        .id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    // P3 must hold priority to tap Courtly: the active team passes,
+    // then P2 passes individually within the holding team.
+    runner.pass_holding_team().expect("active team passes");
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes to P3");
+    assert!(
+        runner.state().waiting_for == (WaitingFor::Priority { player: P3 }),
+        "reach: P3 holds priority for the activation, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.activate(courtly, 1).target_object(p3_bear).resolve();
+    runner.advance_until_stack_empty();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tiger, AttackTarget::Player(P3))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_bear, tiger)])
+        .expect_err("P2's optional block erases P3's mandate");
+    assert!(
+        format!("{error:?}").contains("block requirement"),
+        "the rejection names the team requirement: {error:?}"
+    );
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, tiger)])
+        .expect("P3's required bear is accepted as the sole blocker");
+}
+
+/// CR 509.1b + CR 805.10e (R2-F8): a teammate cannot block Tromokratis
+/// while the attacked seat controls a creature that cannot block. P2's
+/// tapped Bear makes the unless-all scope unmeetable (Gatherer ruling
+/// 2/1/2014), so P3's block is rejected; P3 may still decline.
+#[test]
+fn teammate_cannot_block_tromokratis_past_tapped_seat_blocker() {
+    let mut sc = team_board();
+    let tromokratis = sc
+        .add_creature_from_oracle(P0, "Tromokratis", 8, 8, TROMOKRATIS)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    runner.state_mut().objects.get_mut(&p2_bear).unwrap().tapped = true;
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tromokratis, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let (prompted, _, _) = blocker_prompt(&runner);
+    assert_eq!(prompted, P3, "P2 has no blockers to declare with");
+    let error = declare_blockers_as(&mut runner, P3, &[(p3_bear, tromokratis)])
+        .expect_err("the tapped Bear makes Tromokratis unblockable");
+    assert!(
+        format!("{error:?}").contains("cannot block it"),
+        "the rejection names the unmeetable scope: {error:?}"
+    );
+    declare_blockers_as(&mut runner, P3, &[]).expect("P3 may decline");
+}
+
+/// Turn an existing battlefield creature into a Siege battle with the
+/// given protector and printed defense (local copy of the helper in
+/// `attack_target_latch.rs`: it is private to that module).
+fn make_into_siege(
+    runner: &mut GameRunner,
+    id: ObjectId,
+    protector: PlayerId,
+    printed_defense: u32,
+) {
+    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+    obj.card_types.core_types.clear();
+    obj.card_types.core_types.push(CoreType::Battle);
+    obj.card_types.subtypes = vec!["Siege".to_string()];
+    obj.base_card_types = obj.card_types.clone();
+    obj.power = None;
+    obj.toughness = None;
+    obj.base_power = None;
+    obj.base_toughness = None;
+    obj.defense = Some(printed_defense);
+    obj.base_defense = Some(printed_defense);
+    obj.counters.insert(CounterType::Defense, printed_defense);
+    obj.chosen_attributes
+        .push(ChosenAttribute::Player(protector));
+}
+
+/// CR 702.14c + CR 805.10e (R2-F7): landwalk against a planeswalker
+/// reads the controller. River Boa attacks P2's planeswalker: with an
+/// Island under P2 (and none under P3), P3's Bear is neither offered
+/// nor accepted; with the Island only under P3, P3's Bear blocks.
+#[test]
+fn landwalk_reads_planeswalker_controller_for_teammate_block() {
+    for island_seat in [P2, P3] {
+        let mut sc = team_board();
+        let boa = sc
+            .add_creature_from_oracle(P0, "River Boa", 2, 1, RIVER_BOA)
+            .id();
+        let karn = sc
+            .add_planeswalker_from_oracle(P2, "Karn Stand-in", "Karn", 5, "+1: You gain 1 life.")
+            .id();
+        let plain = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+        let _island = sc.add_basic_land(island_seat, ManaColor::Blue);
+        let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+        let mut runner = sc.build();
+
+        drive_to_declare_attackers(&mut runner);
+        declare_attackers_as(
+            &mut runner,
+            P0,
+            &[
+                (boa, AttackTarget::Planeswalker(karn)),
+                (plain, AttackTarget::Player(P2)),
+            ],
+        );
+        drive_to_declare_blockers(&mut runner);
+
+        declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+        let (prompted, _, targets) = blocker_prompt(&runner);
+        assert_eq!(prompted, P3, "the teammate declares next");
+        let offered = targets.iter().any(|entry| entry.1.contains(&boa));
+        if island_seat == P2 {
+            assert!(!offered, "the unblockable Boa must not be offered to P3");
+            let error = declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
+                .expect_err("P3 cannot block the unblockable Boa");
+            assert!(
+                format!("{error:?}").contains("landwalk"),
+                "the rejection names landwalk: {error:?}"
+            );
+        } else {
+            assert!(offered, "the blockable Boa must be offered to P3");
+            declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
+                .expect("no Island with the controller: the block is legal");
+        }
+    }
+}
+
+/// CR 702.14c + CR 805.10e (R2-F7): landwalk against a battle reads
+/// the protector, not the controller. The Siege is controlled by P0
+/// and protected by P2 (protector must be a controller opponent): with
+/// an Island under P2, P3's Bear is neither offered nor accepted; with
+/// the Island only under P0 (the controller), P3's Bear blocks.
+#[test]
+fn landwalk_reads_battle_protector_for_teammate_block() {
+    for island_seat in [P2, P0] {
+        let mut sc = team_board();
+        let boa = sc
+            .add_creature_from_oracle(P0, "River Boa", 2, 1, RIVER_BOA)
+            .id();
+        let siege = sc.add_creature(P0, "Placeholder Siege", 0, 0).id();
+        let plain = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+        let _island = sc.add_basic_land(island_seat, ManaColor::Blue);
+        let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+        let mut runner = sc.build();
+        make_into_siege(&mut runner, siege, P2, 5);
+
+        drive_to_declare_attackers(&mut runner);
+        declare_attackers_as(
+            &mut runner,
+            P0,
+            &[
+                (boa, AttackTarget::Battle(siege)),
+                (plain, AttackTarget::Player(P2)),
+            ],
+        );
+        drive_to_declare_blockers(&mut runner);
+
+        declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+        let (prompted, _, targets) = blocker_prompt(&runner);
+        assert_eq!(prompted, P3, "the teammate declares next");
+        let offered = targets.iter().any(|entry| entry.1.contains(&boa));
+        if island_seat == P2 {
+            assert!(!offered, "the unblockable Boa must not be offered to P3");
+            let error = declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
+                .expect_err("P3 cannot block the unblockable Boa");
+            assert!(
+                format!("{error:?}").contains("landwalk"),
+                "the rejection names landwalk: {error:?}"
+            );
+        } else {
+            assert!(offered, "the blockable Boa must be offered to P3");
+            declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
+                .expect("no Island with the protector: the block is legal");
+        }
+    }
 }

@@ -1071,6 +1071,75 @@ fn merge_blocker_declaration_events(events: Vec<GameEvent>) -> Vec<GameEvent> {
     merged
 }
 
+/// CR 702.22h + CR 509.3: band members blocked only via propagation
+/// still became blocked, so their pairs join the merged trigger input
+/// alongside the explicit declaration. Unions run over EXPLICIT
+/// declared pairs (placed blockers never enter declaration-trigger
+/// inputs); per-attacker (509.3c) and per-blocker (509.3a) dedup in the
+/// matchers keeps counts exact. Boards without bands are untouched.
+fn append_banding_propagated_trigger_pairs(state: &GameState, events: &mut [GameEvent]) {
+    let Some(combat) = state.combat.as_ref() else {
+        return;
+    };
+    if !combat.attackers.iter().any(|a| a.band_id.is_some()) {
+        return;
+    }
+    let mut band_ids: Vec<u32> = Vec::new();
+    for attacker in &combat.attackers {
+        if let Some(band_id) = attacker.band_id {
+            if !band_ids.contains(&band_id) {
+                band_ids.push(band_id);
+            }
+        }
+    }
+    let mut propagated: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for band_id in band_ids {
+        let members: Vec<ObjectId> = super::combat::band_members(combat, band_id)
+            .into_iter()
+            .map(|a| a.object_id)
+            .collect();
+        let mut union: Vec<ObjectId> = Vec::new();
+        for &(blocker, attacker) in &combat.declared_block_pairs {
+            if members.contains(&attacker) && !union.contains(&blocker) {
+                union.push(blocker);
+            }
+        }
+        if union.is_empty() {
+            continue;
+        }
+        for &blocker in &union {
+            for &member in &members {
+                if !combat.declared_block_pairs.contains(&(blocker, member))
+                    && !propagated.contains(&(blocker, member))
+                {
+                    propagated.push((blocker, member));
+                }
+            }
+        }
+    }
+    if propagated.is_empty() {
+        return;
+    }
+    propagated.sort_unstable();
+    // Join the (single) merged declaration event so per-attacker and
+    // per-blocker dedup see explicit and propagated pairs together.
+    // Explicit pairs stay first, preserving first-assignment order.
+    for event in events.iter_mut() {
+        if let GameEvent::BlockersDeclared {
+            assignments,
+            blocker_incarnations,
+        } = event
+        {
+            for &(blocker, attacker) in &propagated {
+                assignments.push((blocker, attacker));
+                blocker_incarnations
+                    .push(state.objects.get(&blocker).map(|object| object.incarnation));
+            }
+            return;
+        }
+    }
+}
+
 pub(super) fn next_blocker_or_finish_declaration(
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
@@ -1096,7 +1165,8 @@ pub(super) fn next_blocker_or_finish_declaration(
     // event carrying every pair, in declaration order, with incarnations
     // aligned. Per-blocker abilities (CR 509.3d) still fire once per pair
     // from the same input.
-    let blocker_events = merge_blocker_declaration_events(blocker_events);
+    let mut blocker_events = merge_blocker_declaration_events(blocker_events);
+    append_banding_propagated_trigger_pairs(state, &mut blocker_events);
     if let Some(prompt) =
         process_declaration_triggers_with_delayed_phase(state, &blocker_events, _events)
     {

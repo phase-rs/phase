@@ -13357,6 +13357,17 @@ fn store_legacy_auto_pass_request(
     // for an explicit end-of-turn `UnlessResponse` request, whatever the
     // standing mode; removed otherwise).
     priority::record_pass_turn_shortcut(state, auto_pass_owner, mode);
+    // Mirror install_auto_pass_and_pass_priority: a reaction-aware Pass
+    // turn (a live record for the request just stored): the stop the
+    // request is installed at counts as held for the rest of the step,
+    // so the runner never hits that same stop a second time (R2-F1:
+    // without this, a stop-hit Finish scrubs the standing request).
+    if priority::pass_turn_shortcut(state, auto_pass_owner).is_some() {
+        let stop_held = state.phase_stop_hit(auto_pass_owner).then_some(state.phase);
+        if let Some(record) = state.pass_turn_shortcuts.get_mut(&auto_pass_owner) {
+            record.consumed_step = stop_held;
+        }
+    }
 }
 
 /// CR 605.3a + CR 605.3b + CR 616.1: whether the current prompt belongs to a

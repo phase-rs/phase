@@ -12,14 +12,23 @@
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::derive_views;
 use engine::game::engine as game_engine;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::turn_control::DecisionBinding;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{AutoPassRequest, FirstPass, TurnBoundary, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::phase::Phase;
+use engine::types::interaction::{
+    InteractionChoice, InteractionChoiceId, InteractionId, InteractionOpportunityResponse,
+    InteractionPresentationSurface, InteractionRelation, InteractionResponse,
+    InteractionResponseSpec, InteractionSessionId, InteractionSubmission, ViewerInteraction,
+};
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -56,6 +65,85 @@ fn drive_to_declare_attackers(runner: &mut GameRunner) {
         }
     }
     panic!("did not reach declare attackers");
+}
+
+/// Find the attack-declaration Relations opportunity in a viewer
+/// interaction, returning its id and candidates.
+fn attack_relations_opportunity(
+    view: &ViewerInteraction,
+) -> (InteractionId, Vec<InteractionChoice>) {
+    view.opportunities
+        .iter()
+        .find_map(|opportunity| match &opportunity.response {
+            InteractionOpportunityResponse::Schema {
+                spec: InteractionResponseSpec::Relations { .. },
+                candidates,
+            } => Some((opportunity.interaction_id.clone(), candidates.clone())),
+            _ => None,
+        })
+        .expect("the attack Relations opportunity is issued")
+}
+
+/// Opaque choice id of the candidate whose Object surface names `object`.
+fn choice_id_for_object(candidates: &[InteractionChoice], object: ObjectId) -> InteractionChoiceId {
+    candidates
+        .iter()
+        .find(|choice| {
+            choice.surfaces.iter().any(|surface| {
+                matches!(
+                    surface,
+                    InteractionPresentationSurface::Object { reference, .. }
+                        if reference == &object.0.to_string()
+                )
+            })
+        })
+        .expect("the schema contains the requested object")
+        .id
+        .clone()
+}
+
+/// Opaque choice id of the candidate whose Player surface names `seat`.
+fn choice_id_for_player_seat(candidates: &[InteractionChoice], seat: u8) -> InteractionChoiceId {
+    candidates
+        .iter()
+        .find(|choice| {
+            choice.surfaces.iter().any(|surface| {
+                matches!(
+                    surface,
+                    InteractionPresentationSurface::Player { seat: s, .. } if *s == seat
+                )
+            })
+        })
+        .expect("the schema contains the requested player")
+        .id
+        .clone()
+}
+
+/// Submit one attacker→target edge through the typed interaction
+/// authority using the issued opaque ids.
+fn submit_attack_as(
+    runner: &mut GameRunner,
+    actor: PlayerId,
+    interaction_id: InteractionId,
+    attacker_choice: InteractionChoiceId,
+    target_choice: InteractionChoiceId,
+) -> Result<(), String> {
+    submit_interaction(
+        runner.state_mut(),
+        actor,
+        InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Relations {
+                relations: vec![InteractionRelation {
+                    source_id: attacker_choice,
+                    target_id: target_choice,
+                    group: None,
+                }],
+            },
+        },
+    )
+    .map(|_| ())
+    .map_err(|error| format!("{error:?}"))
 }
 
 fn declare_as(
@@ -481,6 +569,27 @@ fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
         "reach: the host holds no auto-pass yet"
     );
 
+    // A Declare Attackers phase stop keeps the prompt open while armed.
+    runner.state_mut().phase_stops.insert(
+        P0,
+        vec![PhaseStop {
+            phase: Phase::DeclareAttackers,
+            scope: PhaseStopScope::AllTurns,
+        }],
+    );
+    // The representative arms their own request first (holder installs own).
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::UnlessResponse,
+            },
+        },
+    )
+    .expect("the representative arms their own request");
+
     game_engine::apply(
         runner.state_mut(),
         P1,
@@ -493,12 +602,16 @@ fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
     )
     .expect("the ally may set their own auto-pass on the shared window");
     assert!(
-        !runner.state().auto_pass.contains_key(&P0),
-        "the host's auto-pass must be unchanged by the ally's submission"
+        runner.state().auto_pass.contains_key(&P0),
+        "the host's own arming is in place"
     );
     assert!(
-        !runner.state().pass_turn_shortcuts.contains_key(&P0),
-        "the host's pass-turn shortcuts must be unchanged"
+        runner
+            .state()
+            .pass_turn_shortcuts
+            .get(&P0)
+            .is_some_and(|record| record.released_window.is_none()),
+        "the host's live shortcut record is in place"
     );
     assert!(
         runner.state().auto_pass.contains_key(&P1),
@@ -515,9 +628,166 @@ fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
         "the ally's deliberate declaration clears their own request"
     );
     assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the representative's live request survives the ally's declaration"
+    );
+    assert!(
+        runner
+            .state()
+            .pass_turn_shortcuts
+            .get(&P0)
+            .is_some_and(|record| record.released_window.is_none()),
+        "the representative's live shortcut record survives the ally's declaration"
+    );
+    assert!(
         attackers_of(&runner)
             .iter()
             .any(|(attacker, _)| *attacker == ally_bear),
         "the ally's bear attacks"
     );
+}
+
+/// R2-F10: the representative's typed submission commits through the
+/// interaction authority — issued opportunity, opaque ids, actor
+/// recheck, relation decode, reducer.
+#[test]
+fn representative_typed_attack_submission_commits_attackers() {
+    let mut sc = team_board();
+    let bear = sc.add_creature(P0, "Host Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("typed-attack-rep".to_string()),
+    )
+    .expect("authority binds");
+    let filtered = filter_state_for_viewer(runner.state(), P0);
+    let view = derive_viewer_interaction(runner.state(), &filtered, P0);
+    let (interaction_id, candidates) = attack_relations_opportunity(&view);
+    submit_attack_as(
+        &mut runner,
+        P0,
+        interaction_id,
+        choice_id_for_object(&candidates, bear),
+        choice_id_for_player_seat(&candidates, P2.0),
+    )
+    .expect("the representative's typed submission commits");
+    assert!(
+        attackers_of(&runner)
+            .iter()
+            .any(|(attacker, _)| *attacker == bear),
+        "the typed submission commits the intended attacker"
+    );
+}
+
+/// R2-F10 + R2-F1: the ally's typed submission commits through the
+/// interaction authority; their own live request is cleared while the
+/// representative's live request and shortcut record survive.
+#[test]
+fn ally_typed_attack_submission_commits_and_clears_own_request() {
+    let mut sc = team_board();
+    let bear = sc.add_creature(P1, "Ally Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("typed-attack-ally".to_string()),
+    )
+    .expect("authority binds");
+
+    runner.state_mut().phase_stops.insert(
+        P0,
+        vec![PhaseStop {
+            phase: Phase::DeclareAttackers,
+            scope: PhaseStopScope::AllTurns,
+        }],
+    );
+    for actor in [P0, P1] {
+        game_engine::apply(
+            runner.state_mut(),
+            actor,
+            GameAction::SetAutoPass {
+                mode: AutoPassRequest::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: FirstPass::UnlessResponse,
+                },
+            },
+        )
+        .expect("each teammate arms their own request");
+    }
+
+    let filtered = filter_state_for_viewer(runner.state(), P1);
+    let view = derive_viewer_interaction(runner.state(), &filtered, P1);
+    let (interaction_id, candidates) = attack_relations_opportunity(&view);
+    submit_attack_as(
+        &mut runner,
+        P1,
+        interaction_id,
+        choice_id_for_object(&candidates, bear),
+        choice_id_for_player_seat(&candidates, P2.0),
+    )
+    .expect("the ally's typed submission commits");
+    assert!(
+        attackers_of(&runner)
+            .iter()
+            .any(|(attacker, _)| *attacker == bear),
+        "the typed submission commits the intended attacker"
+    );
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1),
+        "the ally's deliberate typed declaration clears their own request"
+    );
+    assert!(
+        runner.state().auto_pass.contains_key(&P0),
+        "the representative's live request survives the ally's declaration"
+    );
+    assert!(
+        runner
+            .state()
+            .pass_turn_shortcuts
+            .get(&P0)
+            .is_some_and(|record| record.released_window.is_none()),
+        "the representative's live shortcut record survives the ally's declaration"
+    );
+}
+
+/// R2-F10: an opponent's submission of the team's live capability is
+/// rejected at the actor check without committing an attack.
+#[test]
+fn opponent_typed_attack_submission_is_rejected_without_committing() {
+    let mut sc = team_board();
+    let bear = sc.add_creature(P1, "Ally Bear", 3, 3).id();
+    let mut runner = sc.build();
+    drive_to_declare_attackers(&mut runner);
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("typed-attack-foe".to_string()),
+    )
+    .expect("authority binds");
+
+    let filtered = filter_state_for_viewer(runner.state(), P1);
+    let view = derive_viewer_interaction(runner.state(), &filtered, P1);
+    let (interaction_id, candidates) = attack_relations_opportunity(&view);
+    submit_attack_as(
+        &mut runner,
+        P2,
+        interaction_id,
+        choice_id_for_object(&candidates, bear),
+        choice_id_for_player_seat(&candidates, P2.0),
+    )
+    .expect_err("the opponent cannot use the team's live capability");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "the window stays open after the rejected submission"
+    );
+    if let Some(combat) = runner.state().combat.as_ref() {
+        assert!(
+            combat.attackers.is_empty(),
+            "no attack committed by the rejected submission"
+        );
+    }
 }
