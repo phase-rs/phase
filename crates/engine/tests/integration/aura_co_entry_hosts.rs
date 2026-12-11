@@ -2437,20 +2437,27 @@ fn a_copied_aura_with_no_legal_host_never_enters() {
         copier_incarnation, 0,
         "copier must retain its original graveyard incarnation (no entry/departure)"
     );
-    // No ZoneChanged entry or departure events for the copier.
-    let copier_events: Vec<_> = log
+    // The delivery published the (parked) entry event in the pausing action's
+    // stream — every paused copy entry does, and its parked copy times the
+    // trigger collection — but the deny publishes no departure and no trigger:
+    // the copy never entered (CR 707.5), so nothing leaves either.
+    let copier_departures: Vec<_> = log
         .events
         .iter()
         .filter(|event| {
             matches!(
                 event,
-                GameEvent::ZoneChanged { object_id, .. } if *object_id == copier
+                GameEvent::ZoneChanged {
+                    object_id,
+                    from: Some(Zone::Battlefield),
+                    ..
+                } if *object_id == copier
             )
         })
         .collect();
     assert!(
-        copier_events.is_empty(),
-        "copier must have no ZoneChanged events (never entered or left battlefield): {copier_events:?}"
+        copier_departures.is_empty(),
+        "copier must have no departure event (its entry never published): {copier_departures:?}"
     );
     // No Cartouche draw trigger fired.
     let draw_events: Vec<_> = log
@@ -2466,6 +2473,95 @@ fn a_copied_aura_with_no_legal_host_never_enters() {
     assert!(
         draw_events.is_empty(),
         "Cartouche's draw trigger must not fire (no entry): {draw_events:?}"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before - 1,
+        "CR 707.5: no entry published, so Cartouche's draw never triggers"
+    );
+}
+
+/// CR 303.4g (stack origin): a CAST Copy Enchantment becoming an Aura with
+/// no legal host leaves the battlefield for its owner's graveyard — the
+/// stack clause of CR 303.4g — with no entry published and no Cartouche draw.
+#[test]
+fn a_cast_copied_aura_with_no_legal_host_goes_to_the_graveyard() {
+    let mut scenario = scenario();
+    let opp_creature = scenario.add_creature(P1, "Opponent Bear", 2, 2).id();
+    let cartouche = scenario
+        .add_enchantment_from_oracle(P1, "Cartouche of Knowledge", CARTOUCHE_OF_KNOWLEDGE)
+        .from_oracle_text_with_keywords(&["Enchant"], CARTOUCHE_OF_KNOWLEDGE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let copier = scenario
+        .add_spell_to_hand(P0, "Copy Enchantment", false)
+        .as_enchantment()
+        .from_oracle_text(COPY_ENCHANTMENT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&cartouche)
+        .unwrap()
+        .attached_to = Some(engine::game::game_object::AttachTarget::Object(
+        opp_creature,
+    ));
+    let hand_before = runner.state().players[0].hand.len();
+
+    let log = cast_and_drive(
+        &mut runner,
+        copier,
+        &Answers {
+            host: &|_: ObjectId, offered: &[TargetRef]| {
+                panic!("no legal host, so no host prompt: {offered:?}")
+            },
+            replacement_first: &["Copy Enchantment"],
+            copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                assert_eq!(
+                    offered,
+                    &[cartouche],
+                    "CR 614.12a: only the pre-existing Aura is a copy source"
+                );
+                cartouche
+            },
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.copy_prompts, vec![(copier, vec![cartouche])]);
+    assert!(log.host_prompts.is_empty(), "no host was ever offered");
+    assert!(log.attached(copier).is_empty());
+    assert_settled(&runner);
+    assert_eq!(
+        zone(&runner, copier),
+        Zone::Graveyard,
+        "CR 303.4g: a stack-origin Aura with no host goes to its owner's graveyard"
+    );
+    assert_eq!(
+        runner.state().objects[&copier].name,
+        "Copy Enchantment",
+        "CR 400.7: the realized copy characteristics revert with the denied entry"
+    );
+    let battlefield_entries: Vec<_> = log
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, record, .. }
+                    if *object_id == copier && record.to_zone == Zone::Battlefield
+            )
+        })
+        .collect();
+    // Exactly one battlefield-entry publication (the parked delivery event
+    // every paused copy entry emits); the deny adds no departure and fires
+    // no entry trigger (asserted via the hand size below).
+    assert_eq!(
+        battlefield_entries.len(),
+        1,
+        "CR 707.5: the parked entry publication is the only one: {battlefield_entries:?}"
     );
     assert_eq!(
         runner.state().players[0].hand.len(),

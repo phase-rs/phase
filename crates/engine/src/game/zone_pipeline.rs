@@ -1905,11 +1905,19 @@ fn move_batch_member_with_terminal(
     )
 }
 
-/// CR 303.4g + CR 614.12a + CR 707.5: Revert a copied Aura's battlefield entry
-/// when it has no legal host. The object is returned to its origin zone with its
-/// pre-move incarnation, the entry ZoneChanged event is removed, and the
-/// paused delivery is marked as Remained. This implements CR 303.4g's "the Aura
-/// remains in its current zone" by making the entry never have happened.
+/// CR 303.4g + CR 614.12a + CR 707.5: un-deliver a copied Aura's battlefield
+/// entry when it has no legal host. The object already moved and realized its
+/// copy (that is the pause this seam answers), so denying the entry is the
+/// inverse of a battlefield exit minus publication: the departure bundle
+/// (`zones::apply_zone_exit_cleanup` — CR 122.2 counters cease, CR 613.1
+/// layered characteristics revert to the printed card, combat/pairing pruned),
+/// the CR 603.6c trigger-index prune a real exit performs, the entry ledger
+/// rows tombstoned so no look-back testifies to an entry that never happened,
+/// and a layer flush so no remaining object keeps a characteristic the phantom
+/// permanent's statics gave it. The CR 303.4g disposition itself comes from
+/// [`unhosted_aura_entry`], the same authority the pre-delivery consult uses:
+/// a token isn't created, a stack-origin Aura goes to its owner's graveyard,
+/// every other Aura remains in its current zone with its pre-move incarnation.
 pub(crate) fn revert_copied_aura_entry(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1917,7 +1925,7 @@ pub(crate) fn revert_copied_aura_entry(
 ) -> bool {
     // Find the paused delivery for this member to get the pre-move incarnation
     // and origin zone.
-    let (origin_zone, pre_move_incarnation, member, _owner) = if let Some(paused) = state
+    let (origin_zone, pre_move_incarnation, member) = if let Some(paused) = state
         .active_change_zone_frame_mut()
         .and_then(|frame| frame.pending.as_mut())
         .and_then(|owner| owner.paused_current.as_mut())
@@ -1926,12 +1934,7 @@ pub(crate) fn revert_copied_aura_entry(
         let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
             return false;
         };
-        (
-            *from,
-            paused.member.incarnation,
-            paused.member,
-            paused.member.object_id,
-        )
+        (*from, paused.member.incarnation, paused.member)
     } else if let Some(paused) = state
         .resolution_stack
         .active_batch_delivery_or_post_replacement_child_mut()
@@ -1941,12 +1944,7 @@ pub(crate) fn revert_copied_aura_entry(
         let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
             return false;
         };
-        (
-            *from,
-            paused.member.incarnation,
-            paused.member,
-            paused.member.object_id,
-        )
+        (*from, paused.member.incarnation, paused.member)
     } else {
         // No paused delivery found - cannot revert properly.
         return false;
@@ -1957,30 +1955,79 @@ pub(crate) fn revert_copied_aura_entry(
     let Some(owner) = owner else {
         return false;
     };
+    let phantom_incarnation = state.objects[&object_id].incarnation;
+    // CR 303.4g: the disposition is the pre-delivery authority's, keyed on the
+    // entrant's token-ness and origin zone.
+    let disposition = unhosted_aura_entry(&state.objects[&object_id], origin_zone);
+    let destination = match disposition {
+        UnhostedAuraEntry::NotCreated => None,
+        UnhostedAuraEntry::RemainInCurrentZone => Some(origin_zone),
+        UnhostedAuraEntry::OwnersGraveyard => Some(Zone::Graveyard),
+    };
 
-    // CR 303.4g: token Auras are not created; non-tokens remain in their zone.
-    let is_token = state
-        .objects
-        .get(&object_id)
-        .is_some_and(|obj| obj.is_token);
-    if is_token {
-        // For tokens, "not created" means remove from battlefield entirely.
-        // The token was just created, so its pre-move state is non-existent.
-        state.battlefield.retain(|&id| id != object_id);
-        state.objects.remove(&object_id);
-    } else {
-        // Remove from battlefield zone list.
-        crate::game::zones::remove_from_zone(state, object_id, Zone::Battlefield, owner);
-        // Revert to pre-move zone and incarnation.
-        let Some(obj) = state.objects.get_mut(&object_id) else {
-            return false;
-        };
-        obj.zone = origin_zone;
-        obj.incarnation = pre_move_incarnation;
-        // Clear attachment since the Aura never entered attached.
-        obj.attached_to = None;
-        // Add to origin zone list.
-        crate::game::zones::add_to_zone(state, object_id, origin_zone, owner);
+    // CR 400.7 + CR 613.1: the departure bundle every battlefield exit runs
+    // (counters cease per CR 122.2, layered characteristics — including the
+    // realized copy — revert to the printed card, combat and pairing pruned),
+    // before the zone lists are rewritten below.
+    crate::game::zones::apply_zone_exit_cleanup(
+        state,
+        object_id,
+        Zone::Battlefield,
+        destination.unwrap_or(origin_zone),
+        Vec::new(),
+    );
+
+    match destination {
+        None => {
+            // CR 303.4g: token Auras are not created.
+            state.battlefield.retain(|&id| id != object_id);
+            state.objects.remove(&object_id);
+        }
+        Some(destination) => {
+            // Remove from battlefield zone list.
+            crate::game::zones::remove_from_zone(state, object_id, Zone::Battlefield, owner);
+            // Revert to the pre-move zone and incarnation.
+            let Some(obj) = state.objects.get_mut(&object_id) else {
+                return false;
+            };
+            obj.zone = destination;
+            obj.incarnation = pre_move_incarnation;
+            // Clear attachment since the Aura never entered attached.
+            obj.attached_to = None;
+            // Add to destination zone list.
+            crate::game::zones::add_to_zone(state, object_id, destination, owner);
+        }
+    }
+
+    // CR 603.6c: drop the never-entered permanent from the trigger index, as
+    // every battlefield exit does (`zones::move_to_zone`); leaving it indexed
+    // makes the next event consult read an off-battlefield candidate.
+    state.trigger_index.remove(object_id);
+
+    // CR 400.7: tombstone the phantom entry's ledger rows. The zone-change
+    // ledger cannot lose a row without shifting the indices later rows and
+    // events carry, so its row becomes a same-zone no-op no incarnation-keyed
+    // entry lookup matches; the battlefield-entry ledger is unindexed, so its
+    // row (the object's newest — this paused member is current) is removed.
+    if let Some(record) = state
+        .zone_changes_this_turn
+        .iter_mut()
+        .rev()
+        .find(|record| {
+            record.object_id == object_id
+                && record.to_zone == Zone::Battlefield
+                && record.entered_incarnation == Some(phantom_incarnation)
+        })
+    {
+        record.entered_incarnation = None;
+        record.to_zone = destination.unwrap_or(origin_zone);
+    }
+    if let Some(index) = state
+        .battlefield_entries_this_turn
+        .iter()
+        .rposition(|record| record.object_id == object_id)
+    {
+        state.battlefield_entries_this_turn.remove(index);
     }
 
     // Remove the entry ZoneChanged event from the main events vec.
@@ -1996,6 +2043,12 @@ pub(crate) fn revert_copied_aura_entry(
 
     // Mark the paused delivery as Remained with empty events.
     let _ = state.capture_paused_zone_change_delivery_for_member(object_id, &[]);
+
+    // CR 613.1: re-derive layers and the derived indexes (trigger and static)
+    // on the board without the phantom permanent, so no remaining object
+    // keeps a characteristic its statics gave it.
+    crate::game::layers::mark_layers_full(state);
+    crate::game::layers::flush_layers(state);
 
     true
 }
