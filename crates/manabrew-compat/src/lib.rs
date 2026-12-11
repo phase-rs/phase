@@ -6371,6 +6371,7 @@ mod tests {
                     blocker_constraints: Default::default(),
                     must_be_blocked_targets: Default::default(),
                     block_capacities: Default::default(),
+                    block_draft_rooms: Default::default(),
                 },
             ),
             (

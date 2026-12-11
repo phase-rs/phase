@@ -22,6 +22,7 @@ const P2: PlayerId = PlayerId(2);
 const FORIYSIAN_BRIGADE: &str = "This creature can block an additional creature each combat.";
 const PALACE_GUARD: &str = "This creature can block any number of creatures.";
 const HIGH_GROUND: &str = "Each creature you control can block an additional creature each combat.";
+const TAUNTING_ELF: &str = "All creatures able to block this creature do so.";
 
 fn drive_to_declare_attackers(runner: &mut GameRunner) {
     for _ in 0..32 {
@@ -59,6 +60,16 @@ fn block_capacities(runner: &GameRunner) -> HashMap<ObjectId, Option<u32>> {
         WaitingFor::DeclareBlockers {
             block_capacities, ..
         } => block_capacities.clone(),
+        other => panic!("expected DeclareBlockers, got {other:?}"),
+    }
+}
+
+/// Read `block_draft_rooms` off the current `DeclareBlockers` prompt.
+fn block_draft_rooms_published(runner: &GameRunner) -> HashMap<ObjectId, Vec<u32>> {
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers {
+            block_draft_rooms, ..
+        } => block_draft_rooms.clone(),
         other => panic!("expected DeclareBlockers, got {other:?}"),
     }
 }
@@ -109,6 +120,16 @@ fn prompt_publishes_each_blockers_capacity() {
         capacities,
         HashMap::from([(brigade, Some(2)), (guard, None), (bear, Some(1)),]),
         "each able blocker's published capacity matches its ExtraBlockers grant"
+    );
+
+    assert_eq!(
+        block_draft_rooms_published(&runner),
+        HashMap::from([
+            (brigade, vec![2, 1]),
+            (guard, vec![3, 2, 1]),
+            (bear, vec![1]),
+        ]),
+        "the prompt publishes each able blocker's draft rooms over the three offered attackers"
     );
 
     let valid = valid_block_targets(&runner);
@@ -348,16 +369,14 @@ fn rooms_agree_with_the_declaration_validator() {
         .expect("declaring attackers should succeed");
     drive_to_declare_blockers(&mut runner);
 
-    let capacities = block_capacities(&runner);
-    let targets = valid_block_targets(&runner);
+    let published = block_draft_rooms_published(&runner);
     for (blocker, expected) in [
         (bear, vec![1]),
         (brigade, vec![2, 1]),
         (guard, vec![3, 2, 1]),
     ] {
-        let offered = u32::try_from(targets[&blocker].len()).unwrap();
-        let rooms = block_draft_rooms(capacities[&blocker], offered);
-        assert_eq!(rooms, expected, "rooms for {blocker:?}");
+        let rooms = published[&blocker].clone();
+        assert_eq!(rooms, expected, "published rooms for {blocker:?}");
         for count in 1..=attackers.len() {
             let declared: Vec<_> = attackers[..count].iter().map(|&a| (blocker, a)).collect();
             let accepted = validate_blockers_for_player(runner.state(), P1, &declared).is_ok();
@@ -413,20 +432,11 @@ fn each_defender_seat_is_offered_its_own_rooms() {
         match runner.state().waiting_for.clone() {
             WaitingFor::DeclareBlockers {
                 player,
-                valid_block_targets,
                 block_capacities,
+                block_draft_rooms,
                 ..
             } => {
-                let rooms = valid_block_targets
-                    .iter()
-                    .map(|(blocker, offered)| {
-                        let offered = u32::try_from(offered.len()).unwrap();
-                        (
-                            *blocker,
-                            block_draft_rooms(block_capacities[blocker], offered),
-                        )
-                    })
-                    .collect();
+                let rooms = block_draft_rooms.into_iter().collect();
                 seen.insert(player, (block_capacities, rooms));
                 runner
                     .act(GameAction::DeclareBlockers {
@@ -460,9 +470,11 @@ fn each_defender_seat_is_offered_its_own_rooms() {
     assert_eq!(p2_rooms, expected);
 }
 
-/// A blocker prompt parked before `block_capacities` existed restores with an
-/// empty map. Every restore path reissues each blocker's capacity, so the
-/// offered rooms do not collapse to "no additions" for the Brigade and Guard.
+/// A blocker prompt parked before `block_capacities` existed (neither map) or
+/// before `block_draft_rooms` existed (capacities only, a protocol-88 save)
+/// restores with an empty map. Every restore path reissues every blocker's
+/// capacity and rooms, so the offered rooms do not collapse to "no additions"
+/// for the Brigade and Guard.
 #[test]
 fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
     let mut scenario = GameScenario::new_n_player(2, 42);
@@ -494,21 +506,103 @@ fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
     assert_eq!(
         published,
         HashMap::from([(brigade, Some(2)), (guard, None), (bear, Some(1))]),
-        "reach guard: the live prompt publishes all three rows"
+        "reach guard: the live prompt publishes all three capacity rows"
+    );
+    let published_rooms = block_draft_rooms_published(&runner);
+    assert_eq!(
+        published_rooms,
+        HashMap::from([
+            (brigade, vec![2, 1]),
+            (guard, vec![3, 2, 1]),
+            (bear, vec![1]),
+        ]),
+        "reach guard: the live prompt publishes all three room rows"
     );
 
-    let mut save =
-        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
-    assert!(save["state"]["waiting_for"]["data"]
-        .as_object_mut()
-        .unwrap()
-        .remove("block_capacities")
-        .is_some());
-    let legacy: PersistedGameState = serde_json::from_value(save).unwrap();
-    let restored = GameRunner::from_state(legacy.into_game_state().unwrap());
+    for (case, removed) in [
+        (
+            "saved before capacities existed",
+            &["block_capacities", "block_draft_rooms"][..],
+        ),
+        (
+            "saved after capacities, before rooms (protocol 88)",
+            &["block_draft_rooms"][..],
+        ),
+    ] {
+        let mut save =
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+        for field in removed {
+            assert!(
+                save["state"]["waiting_for"]["data"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(*field)
+                    .is_some(),
+                "{case}: the live save carries {field}"
+            );
+        }
+        let legacy: PersistedGameState = serde_json::from_value(save).unwrap();
+        let restored = GameRunner::from_state(legacy.into_game_state().unwrap());
+        assert_eq!(
+            block_capacities(&restored),
+            published,
+            "{case}: the restored prompt reissues every published capacity"
+        );
+        assert_eq!(
+            block_draft_rooms_published(&restored),
+            published_rooms,
+            "{case}: the restored prompt reissues every blocker's rooms"
+        );
+    }
+}
+
+/// CR 509.1a + CR 509.1c: Taunting Elf ("All creatures able to block this
+/// creature do so.") against an untapped Grizzly Bears. The prompt itself
+/// carries the Bears' room, so a client with no other source can stage the
+/// required block; the empty declaration is the illegal one, and the single
+/// block the draft stages is accepted.
+#[test]
+fn taunting_elf_prompt_carries_the_room_for_the_required_block() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let elf = scenario
+        .add_creature_from_oracle(P0, "Taunting Elf", 0, 1, TAUNTING_ELF)
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+
+    let mut runner = scenario.build();
+    drive_to_declare_attackers(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(elf, AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("declaring attackers should succeed");
+    drive_to_declare_blockers(&mut runner);
+
     assert_eq!(
-        block_capacities(&restored),
-        published,
-        "the restored prompt reissues every published capacity"
+        block_draft_rooms_published(&runner),
+        HashMap::from([(bears, vec![1])]),
+        "the prompt carries the Bears' room for the one attacker it must block"
     );
+    assert!(
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: vec![],
+            })
+            .is_err(),
+        "an empty declaration leaves the Elf's requirement unfulfilled"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ),
+        "the refused declaration leaves the prompt open"
+    );
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(bears, elf)],
+        })
+        .expect("the one block the room allows is the legal declaration");
 }

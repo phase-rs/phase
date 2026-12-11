@@ -2845,6 +2845,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         let mut right = make_state();
@@ -2856,6 +2857,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         assert_eq!(candidate_cache_key(&left), candidate_cache_key(&right));
@@ -6285,6 +6287,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
         state
     }
@@ -6744,6 +6747,7 @@ pub(crate) mod tests {
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         };
 
         // Reach: the projected waiting state carries all 400 target keys.
