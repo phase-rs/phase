@@ -6,6 +6,7 @@ pub(crate) mod ante;
 pub mod arithmetic;
 pub mod attractions;
 pub mod augment;
+pub mod balanced_shuffle;
 pub mod bending;
 pub mod blitz;
 // Tests for `blitz` live in a sibling file (declared here, not in `blitz.rs`,

@@ -1,3 +1,4 @@
+import type { ShuffleMode } from "../../adapter/types.ts";
 import { CustomSleevesSection } from "./CustomSleevesSection";
 import { SleevePicker } from "../card/SleevePicker.tsx";
 import {
@@ -92,6 +93,7 @@ const LANGUAGE_OPTIONS: { value: SupportedLng; label: string }[] = [
   { value: "zh", label: "简体中文" },
 ];
 
+const SHUFFLE_MODES: ShuffleMode[] = ["Random", "Balanced"];
 const CARD_SIZES: CardSizePreference[] = ["small", "medium", "large"];
 const COMMAND_ZONE_DISPLAYS: CommandZoneDisplay[] = ["auto", "inline", "compact"];
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -190,6 +192,8 @@ export function PreferencesModal({
   const language = usePreferencesStore((s) => s.language);
   const setLanguage = usePreferencesStore((s) => s.setLanguage);
   const cardSize = usePreferencesStore((s) => s.cardSize);
+  const shuffleMode = usePreferencesStore((s) => s.shuffleMode);
+  const setShuffleMode = usePreferencesStore((s) => s.setShuffleMode);
   const commandZoneDisplay = usePreferencesStore((s) => s.commandZoneDisplay);
   const collapseLands = usePreferencesStore((s) => s.collapseLands);
   const collapseSupport = usePreferencesStore((s) => s.collapseSupport);
@@ -433,6 +437,18 @@ export function PreferencesModal({
                       onChange={setCardSize}
                       renderLabel={(opt) => t(`gameplay.cardSizeOptions.${opt}`)}
                     />
+                  </SettingGroup>
+
+                  <SettingGroup label={t("gameplay.shuffleMode")}>
+                    <SegmentedControl
+                      options={SHUFFLE_MODES}
+                      value={shuffleMode}
+                      onChange={setShuffleMode}
+                      renderLabel={(opt) => t(`gameplay.shuffleModeOptions.${opt}`)}
+                    />
+                    <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                      {t("gameplay.shuffleModeDescription")}
+                    </p>
                   </SettingGroup>
 
                   <SettingGroup label={t("gameplay.autoPass")}>

@@ -1308,6 +1308,7 @@ mod tests {
         state.set_match_config(MatchConfig {
             match_type: MatchType::Bo3,
             loop_detection: LoopDetectionMode::Interactive,
+            ..Default::default()
         });
         // Creation-time projection holds for game 1.
         assert_eq!(state.loop_detection, LoopDetectionMode::Interactive);

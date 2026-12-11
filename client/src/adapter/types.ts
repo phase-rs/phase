@@ -791,7 +791,15 @@ export interface MatchConfig {
    *  immutable during play. Optional on the wire — omitted means `Off` (the engine's
    *  `#[serde(default)]`), so existing payloads are unchanged. */
   loop_detection?: LoopDetectionMode;
+  /** House rule, not a Comprehensive Rules mechanic: how libraries are ordered by a
+   *  shuffle. Optional on the wire — omitted means `Random` (the engine's
+   *  `#[serde(default)]`), so existing payloads are unchanged. */
+  shuffle_mode?: ShuffleMode;
 }
+
+/** Mirrors `engine::types::match_config::ShuffleMode`. `Balanced` = opening hand of
+ *  5 spells + 2 lands, and never 3 lands / 3 non-lands in a row while the other kind remains. */
+export type ShuffleMode = "Random" | "Balanced";
 
 export interface MatchScore {
   p0_wins: number;
