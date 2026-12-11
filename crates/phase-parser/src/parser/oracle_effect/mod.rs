@@ -39110,7 +39110,9 @@ fn target_filter_can_target_player(filter: &TargetFilter) -> bool {
         | TargetFilter::DefendingPlayer { .. }
         | TargetFilter::ParentTargetController
         | TargetFilter::ParentTargetOwner
-        | TargetFilter::DeclaredPlayer { .. } => true,
+        | TargetFilter::DeclaredPlayer { .. }
+        // CR 102.1: a player-predicate filter only ever matches players.
+        | TargetFilter::PlayerMatching { .. } => true,
         TargetFilter::Typed(tf) => tf.type_filters.is_empty(),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_can_target_player)
