@@ -1778,6 +1778,17 @@ for (const { width, height, touch } of [
         await expect(lane.getByRole("button")).toHaveCount(count + 2);
         await expect(lane.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(count);
         const sizeBefore = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+        // A mouse wheel over the lane scrolls the last button into view.
+        if (!touch) {
+          const lastBox = await lane.getByRole("button").last().boundingBox();
+          const laneBox = await lane.boundingBox();
+          await page.mouse.move(laneBox!.x + 4, laneBox!.y + 4);
+          await page.mouse.wheel(400, 0);
+          await expect.poll(async () => {
+            const box = await lane.getByRole("button").last().boundingBox();
+            return box !== null && box.x + box.width <= laneBox!.x + laneBox!.width + 0.5;
+          }, { message: `the last button (was at x=${lastBox?.x}) scrolls into the lane` }).toBe(true);
+        }
         // The lane holds two buttons in view and scrolls for the rest; focus (Tab) brings a button into view.
         const buttons = lane.getByRole("button");
         const reached: Array<{ label: string; fullyVisible: boolean; centerHit: boolean; targetFits: boolean }> = [];

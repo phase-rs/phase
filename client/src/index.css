@@ -146,6 +146,7 @@
   &:has(> :nth-child(3)) {
     overflow-x: auto;
     scrollbar-width: none;
+    touch-action: pan-x;
 
     > .corner-action-secondary-button {
       flex-basis: max(68px, (100% - var(--corner-gap)) / 2);

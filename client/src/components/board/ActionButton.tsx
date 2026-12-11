@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -68,13 +68,6 @@ function cornerButtonClass(
   return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
 }
 
-// Confirm Attackers ignores a press this soon after the selection appeared.
-const CONFIRM_AFTER_SELECT_MS = 350;
-
-function attackerSelectionKey(ids: readonly (number | string)[]): string {
-  return [...ids].map(String).sort().join(",");
-}
-
 export function ActionButton() {
   const { t } = useTranslation("game");
   const priorityTooltipId = useId();
@@ -108,8 +101,6 @@ export function ActionButton() {
   );
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
-  // When, and which selection, Attack with All last made.
-  const attackersChosenRef = useRef({ at: Number.NEGATIVE_INFINITY, key: "" });
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const assignBlocker = useUiStore((s) => s.assignBlocker);
@@ -288,16 +279,12 @@ export function ActionButton() {
     }
   }
 
-  function handleConfirmAttackers() {
-    // Attack with All turns into Confirm Attackers in the same place; a double
-    // activation or a held key must not answer the declaration the player has
-    // not yet seen.
-    // Only the selection Attack with All just made is guarded; a selection the
-    // player changed since (Clear Attackers, board clicks) is a fresh decision.
-    if (
-      attackerSelectionKey(selectedAttackers) === attackersChosenRef.current.key
-      && performance.now() - attackersChosenRef.current.at < CONFIRM_AFTER_SELECT_MS
-    ) return;
+  function handleConfirmAttackers(event: ReactMouseEvent<HTMLButtonElement>) {
+    // Attack with All turns into Confirm Attackers in the same place, so the
+    // second click of a double click or double tap lands on Confirm and would
+    // answer a declaration the player has not yet seen. A repeat click (detail
+    // above one) is ignored; a keyboard activation or a fresh click confirms.
+    if (event.detail > 1) return;
     if (isMultiTarget) {
       setShowTargetPicker(true);
       return;
@@ -489,7 +476,6 @@ export function ActionButton() {
               <button
                 disabled={actionBlocked}
                 onClick={() => {
-                  attackersChosenRef.current = { at: performance.now(), key: attackerSelectionKey(validAttackerIds) };
                   selectAllAttackers(validAttackerIds);
                 }}
                 className={cornerButtonClass("resolve", "primary", actionBlocked)}
