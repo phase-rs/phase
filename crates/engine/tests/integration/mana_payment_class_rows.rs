@@ -933,4 +933,6 @@ const SPELL_TYPE_LISTS: &[Row] = &[
     ("t/master-of-dark-rites", "Master of Dark Rites", "{T}, Sacrifice another creature: Add {B}{B}{B}. Spend this mana only to cast Vampire, Cleric, and/or Demon spells.", &[("Grizzly Bears", B, 'f')], &[], "Vampire Nighthawk", true, "tt/BF"),
     ("e/Codsworth, Handy Helper", "Codsworth, Handy Helper", "{T}: Add {W}{W}. Spend this mana only to cast Aura and/or Equipment spells.", &[("Grizzly Bears", B, 'p')], &[], "Pacifism", true, "tt/BF"),
     ("e/Fíli and Kíli, Joyous", "Fíli and Kíli, Joyous", "{T}: Add {R}{R}. Spend this mana only to cast Dwarf, Equipment, and Saga spells.", &[("Ashnod's Altar", B, 'a'), ("Grizzly Bears", B, 'f')], &[], "Dwarven Driller", true, "tt/BF"),
+    ("t/séance-board", "Séance Board", "{T}: Add X mana of any one color, where X is the number of soul counters on ~. Spend this mana only to cast instant, sorcery, Demon, and Spirit spells.", &[], &[("member", "soul", 1)], "Lightning Bolt", true, "tt/GY"),
+    ("e/Cormela, Glamour Thief", "Cormela, Glamour Thief", "{1}, {T}: Add {U}{B}{R}. Spend this mana only to cast instant and/or sorcery spells.", &[("Wastes", B, 'a')], &[], "Duress", true, "tt/GY"),
 ];
