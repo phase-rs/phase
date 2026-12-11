@@ -141,6 +141,7 @@ mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
+mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
 #[cfg(feature = "proptest")]
 mod engine_invariants;
@@ -455,6 +456,7 @@ mod issue_1021_recurring_nightmare;
 mod issue_1022_savai_triome_cycling;
 mod issue_10234_player_protection_hexproof_from;
 mod issue_1023_oversold_cemetery;
+mod issue_10254_tracked_set_return_incarnation;
 mod issue_1025_rishkars_expertise;
 mod issue_10306_face_election_castable_faces;
 mod issue_10315_one_ring_attackable;

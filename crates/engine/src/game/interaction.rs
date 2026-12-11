@@ -10466,12 +10466,12 @@ pub struct InteractionSubmitError {
     pub code: InteractionReasonCode,
 }
 
-/// Successful interaction submission. The action is the exact opaque response
-/// materialized by the engine and is available to trusted adapters solely for
-/// post-success replay recording.
+/// Successful interaction submission. The exact materialized response and its
+/// slot owner are available to trusted adapters for post-success replay recording.
 #[derive(Debug, Clone)]
 pub struct AppliedInteraction {
     pub action: GameAction,
+    pub semantic_owner: PlayerId,
     pub result: ActionResult,
 }
 
@@ -12841,7 +12841,11 @@ pub fn submit_interaction(
             code: InteractionReasonCode::ReducerRejected,
         },
     )?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 /// Submits an opaque interaction with stable rejection metadata. The legacy
@@ -12860,7 +12864,11 @@ pub fn submit_interaction_with_rejection(
             .semantic_owner,
     );
     let result = apply_interaction_with_rejection(state, actor, semantic_owner, action.clone())?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 #[cfg(test)]
