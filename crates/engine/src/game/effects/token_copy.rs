@@ -689,6 +689,20 @@ pub(crate) struct CopySource {
 }
 
 impl CopySource {
+    /// CR 614.12a + CR 707.2: reconstruct a copy source from pre-event copiable
+    /// values captured before an earlier co-entrant moved zones.
+    pub(crate) fn from_departed(
+        incarnation: ObjectIncarnationRef,
+        departed: DepartedCopySource,
+    ) -> Self {
+        Self {
+            incarnation,
+            values: departed.values,
+            display: departed.display,
+            departure_faces: departed.double_faces,
+        }
+    }
+
     /// CR 707.2: the current copiable values of an object that is still the
     /// copy source.
     fn live(state: &GameState, id: ObjectId) -> Option<Self> {

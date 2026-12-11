@@ -2265,3 +2265,269 @@ fn a_returned_copy_enchantment_aura_host_prompt_excludes_co_entering_card() {
     assert_eq!(host(&runner, fang), None);
     assert_eq!(host(&runner, copier), Some(TargetRef::Object(ox)));
 }
+
+// ---------------------------------------------------------------------------
+// Review witnesses for the copied-Aura paths (CR 614.12a / CR 707.5 /
+// CR 303.4f-g / CR 702.16c): graveyard copy donors are judged on the
+// pre-event board, a copied Aura with no legal host never publishes an
+// entry, and its protection check reads the realized Aura projected onto
+// that same board.
+// ---------------------------------------------------------------------------
+
+const ECHOING_DEEPS: &str = "You may have this land enter tapped as a copy of any land card in a graveyard, except it's a Cave in addition to its other types.\n{T}: Add {C}.";
+const SPLENDID_RECLAMATION: &str =
+    "Return all land cards from your graveyard to the battlefield tapped.";
+const CARTOUCHE_OF_KNOWLEDGE: &str =
+    "Enchant creature you control\nWhen this Aura enters, draw a card.";
+const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
+const OPEN_THE_VAULTS: &str = "Return all artifact and enchantment cards from all graveyards to the battlefield under their owners' control. (Auras with nothing to enchant remain in graveyards.)";
+const BLACK_KNIGHT: &str = "First strike\nProtection from white";
+
+/// F1: CR 614.12a + CR 707.2 — Echoing Deeps returned by Splendid Reclamation
+/// can copy Forest, although Forest enters in the same event: the donor is
+/// judged on the pre-event board, where Forest is in the graveyard, in either
+/// delivery order.
+#[test]
+fn echoing_deeps_copies_a_land_returned_with_it_in_either_order() {
+    for deeps_first in [true, false] {
+        let mut scenario = scenario();
+        let mut forest = None;
+        let mut deeps = None;
+        for which in 0..2 {
+            let make_forest = (which == 0) != deeps_first;
+            if make_forest {
+                forest = Some(
+                    scenario
+                        .add_land_to_graveyard(P0, "Forest")
+                        .with_subtypes(vec!["Forest"])
+                        .id(),
+                );
+            } else {
+                deeps = Some(
+                    scenario
+                        .add_land_to_graveyard(P0, "Echoing Deeps")
+                        .from_oracle_text(ECHOING_DEEPS)
+                        .id(),
+                );
+            }
+        }
+        let forest = forest.unwrap();
+        let deeps = deeps.unwrap();
+        let reclamation = sorcery(&mut scenario, "Splendid Reclamation", SPLENDID_RECLAMATION);
+        let mut runner = scenario.build();
+
+        let log = cast_and_drive(
+            &mut runner,
+            reclamation,
+            &Answers {
+                host: &|_: ObjectId, offered: &[TargetRef]| {
+                    panic!("no Aura host prompt: {offered:?}")
+                },
+                replacement_first: &["Echoing Deeps"],
+                copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                    assert!(
+                        offered.contains(&forest),
+                        "CR 614.12a: the pre-event graveyard land is a copy source: {offered:?}"
+                    );
+                    forest
+                },
+                color: "White",
+            },
+        );
+
+        assert_eq!(
+            log.copy_prompts,
+            vec![(deeps, vec![forest])],
+            "deeps_first={deeps_first}"
+        );
+        assert_settled(&runner);
+        assert_eq!(
+            zone(&runner, forest),
+            Zone::Battlefield,
+            "deeps_first={deeps_first}"
+        );
+        assert_eq!(
+            zone(&runner, deeps),
+            Zone::Battlefield,
+            "deeps_first={deeps_first}"
+        );
+        let realized = &runner.state().objects[&deeps];
+        assert_eq!(realized.name, "Forest", "deeps_first={deeps_first}");
+        assert!(
+            realized.card_types.subtypes.iter().any(|st| st == "Cave"),
+            "CR 707.9b: the copy is a Cave in addition: {:?}",
+            realized.card_types.subtypes
+        );
+        assert!(
+            realized.card_types.subtypes.iter().any(|st| st == "Forest"),
+            "the copied Forest subtype rides along: {:?}",
+            realized.card_types.subtypes
+        );
+        assert!(realized.tapped, "Splendid Reclamation returns lands tapped");
+    }
+}
+
+/// F2: CR 303.4g + CR 707.5 — Copy Enchantment copying Cartouche of Knowledge
+/// with Replenish has no legal host (Fang enters in the same event and is
+/// not one; the opponent's creature is not a creature its controller
+/// controls). The copy never enters: no Cartouche draw, and Copy
+/// Enchantment remains in the graveyard.
+#[test]
+fn a_copied_aura_with_no_legal_host_never_enters() {
+    let mut scenario = scenario();
+    let opp_creature = scenario.add_creature(P1, "Opponent Bear", 2, 2).id();
+    let cartouche = scenario
+        .add_enchantment_from_oracle(P1, "Cartouche of Knowledge", CARTOUCHE_OF_KNOWLEDGE)
+        .from_oracle_text_with_keywords(&["Enchant"], CARTOUCHE_OF_KNOWLEDGE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let fang = fang_of_shigeki(&mut scenario, Zone::Graveyard);
+    let copier = scenario
+        .add_spell_to_graveyard(P0, "Copy Enchantment", false)
+        .as_enchantment()
+        .from_oracle_text(COPY_ENCHANTMENT)
+        .id();
+    let replenish = sorcery(&mut scenario, "Replenish", REPLENISH);
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&cartouche)
+        .unwrap()
+        .attached_to = Some(engine::game::game_object::AttachTarget::Object(
+        opp_creature,
+    ));
+    make_enchantment_creature(&mut runner, fang);
+    let hand_before = runner.state().players[0].hand.len();
+
+    let log = cast_and_drive(
+        &mut runner,
+        replenish,
+        &Answers {
+            host: &|_: ObjectId, offered: &[TargetRef]| {
+                panic!("no legal host, so no host prompt: {offered:?}")
+            },
+            replacement_first: &["Copy Enchantment"],
+            copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                assert_eq!(
+                    offered,
+                    &[cartouche],
+                    "CR 614.12a: only the pre-existing Aura is a copy source"
+                );
+                cartouche
+            },
+            color: "White",
+        },
+    );
+
+    assert_eq!(log.copy_prompts, vec![(copier, vec![cartouche])]);
+    assert!(log.host_prompts.is_empty(), "no host was ever offered");
+    assert!(log.attached(copier).is_empty());
+    assert_settled(&runner);
+    assert_eq!(zone(&runner, fang), Zone::Battlefield, "Fang still returns");
+    assert_eq!(host(&runner, fang), None);
+    assert_eq!(
+        zone(&runner, copier),
+        Zone::Graveyard,
+        "CR 303.4g: the unhostable copied Aura remains in its zone"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before - 1,
+        "CR 707.5: no entry published, so Cartouche's draw never triggers"
+    );
+}
+
+/// F3: CR 614.12 + CR 702.16c — the realized copy of white Holy Strength is
+/// judged on the pre-event board, where Mycosynth Lattice (returning in the
+/// same Open the Vaults) does not make it colorless: Black Knight (protection
+/// from white) is not a host in either delivery order, and the copy attaches
+/// to Gray Ogre, its sole legal host.
+#[test]
+fn a_copied_white_aura_is_not_offered_a_protected_host() {
+    for lattice_first_added in [true, false] {
+        let mut scenario = scenario();
+        let ogre = scenario.add_creature(P0, "Gray Ogre", 2, 2).id();
+        let knight = scenario
+            .add_creature_from_oracle(P0, "Black Knight", 2, 2, BLACK_KNIGHT)
+            .id();
+        scenario.add_basic_land(P0, ManaColor::White);
+        let source = aura_card(
+            &mut scenario,
+            Zone::Hand,
+            "Holy Strength",
+            HOLY_STRENGTH,
+            cost(vec![ManaCostShard::White], 0),
+        );
+        let mut lattice = None;
+        let mut copier = None;
+        for which in 0..2 {
+            let make_lattice = (which == 0) == lattice_first_added;
+            if make_lattice {
+                lattice = Some(
+                    scenario
+                        .add_artifact_to_graveyard(P0, "Mycosynth Lattice")
+                        .from_oracle_text(MYCOSYNTH_LATTICE)
+                        .id(),
+                );
+            } else {
+                copier = Some(
+                    scenario
+                        .add_spell_to_graveyard(P0, "Copy Enchantment", false)
+                        .as_enchantment()
+                        .from_oracle_text(COPY_ENCHANTMENT)
+                        .id(),
+                );
+            }
+        }
+        let lattice = lattice.unwrap();
+        let copier = copier.unwrap();
+        let vaults = sorcery(&mut scenario, "Open the Vaults", OPEN_THE_VAULTS);
+        let mut runner = scenario.build();
+        pre_attached_holy_strength(&mut runner, source, ogre);
+
+        let log = cast_and_drive(
+            &mut runner,
+            vaults,
+            &Answers {
+                host: &|_: ObjectId, offered: &[TargetRef]| {
+                    panic!(
+                        "sole legal host auto-attaches; Black Knight must not be offered: {offered:?}"
+                    )
+                },
+                replacement_first: &["Copy Enchantment"],
+                copy_source: &|_: ObjectId, offered: &[ObjectId]| {
+                    assert_eq!(
+                        offered,
+                        &[source],
+                        "only the pre-existing Aura is a copy source"
+                    );
+                    source
+                },
+                color: "White",
+            },
+        );
+
+        assert_eq!(log.copy_prompts, vec![(copier, vec![source])]);
+        assert!(
+            log.host_prompts.is_empty(),
+            "CR 702.16c: protection from white excludes Black Knight: {:?}",
+            log.host_prompts
+        );
+        assert_settled(&runner);
+        assert_eq!(zone(&runner, lattice), Zone::Battlefield);
+        assert_eq!(zone(&runner, knight), Zone::Battlefield);
+        assert_eq!(host(&runner, knight), None);
+        assert_eq!(zone(&runner, copier), Zone::Battlefield);
+        assert_eq!(
+            runner.state().objects[&copier].name,
+            "Holy Strength",
+            "lattice_first_added={lattice_first_added}"
+        );
+        assert_eq!(
+            host(&runner, copier),
+            Some(TargetRef::Object(ogre)),
+            "lattice_first_added={lattice_first_added}: Gray Ogre is the sole legal host"
+        );
+    }
+}

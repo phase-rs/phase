@@ -10916,6 +10916,10 @@ fn object_replacement_candidate_applies_on_entry_board(
                 // ExiledCardByIndex target only after the optional exile cost
                 // is paid, so an empty pre-payment lookup cannot disqualify
                 // that replacement.
+                let event_co_entrants = match event {
+                    ProposedEvent::ZoneChange { co_entrants, .. } => co_entrants.as_deref(),
+                    _ => None,
+                };
                 if !matches!(target, TargetFilter::ExiledCardByIndex { .. })
                     && find_entry_copy_targets_on_entry_board(
                         state,
@@ -10923,6 +10927,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                         obj.id,
                         replacement_player,
                         None,
+                        event_co_entrants,
                         entry_board,
                     )
                     .is_empty()
@@ -13508,8 +13513,67 @@ pub(super) fn copy_entry_board(
     crate::game::filter::pre_entry_board(state, &co_entrants)
 }
 
+/// CR 614.12a + CR 707.2: the pre-event board on which an enter-as-copy
+/// replacement's copy donors are judged.
+/// - Token batches phase out co-entrant tokens on the battlefield (`pre_entry_board`).
+/// - Simultaneous card entries restore earlier-delivered co-entrants to their
+///   origin zones (`BattlefieldEntrantProjection::pre_event_board`), so
+///   battlefield donor filters exclude every co-entrant while non-battlefield
+///   donor filters (e.g. Echoing Deeps copying a graveyard land returned in the
+///   same Splendid Reclamation) still see every card that was in that zone
+///   before the event, in either delivery order.
+fn entry_copy_donor_board<'a>(
+    state: &'a GameState,
+    entrant: ObjectId,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
+    entry_board: Option<&'a GameState>,
+) -> std::borrow::Cow<'a, GameState> {
+    if let Some(board) = entry_board {
+        return std::borrow::Cow::Borrowed(board);
+    }
+    if state
+        .liminal_entries
+        .get(&entrant)
+        .is_some_and(|entry| entry.object.is_token_projection())
+        || state.last_created_token_ids.contains(&entrant)
+    {
+        let co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
+        return super::filter::pre_entry_board(state, &co_entrants);
+    }
+    if let Some(co_entrants) = event_co_entrants {
+        return super::filter::BattlefieldEntrantProjection::pre_event_board(
+            state,
+            Some(co_entrants),
+        )
+        .unwrap_or(std::borrow::Cow::Borrowed(state));
+    }
+    // CR 614.12a: the announced members of the group delivering `entrant`
+    // come from the inline delivery publication or, once the entry is paused,
+    // from the parked logical owner — the same authority the paused Aura
+    // board rebuilds from (`zone_pipeline::paused_entry_aura_board`).
+    let co_entrants = if !state.active_simultaneous_announced_members.is_empty() {
+        crate::types::proposed_event::CoEntrants::for_entrant(
+            &state.active_simultaneous_announced_members,
+            entrant,
+        )
+    } else {
+        state
+            .resolution_stack
+            .paused_owner_group_of(entrant)
+            .and_then(|group| {
+                crate::types::proposed_event::CoEntrants::for_entrant(
+                    group.announced_members(),
+                    entrant,
+                )
+            })
+    };
+    super::filter::BattlefieldEntrantProjection::pre_event_board(state, co_entrants.as_deref())
+        .unwrap_or(std::borrow::Cow::Borrowed(state))
+}
+
 /// CR 614.12a + CR 707.5: applicability and selection read the same donors
-/// before entry, without the co-entrants or their continuous effects.
+/// before entry, in their pre-event source zone, without co-entrants on the
+/// battlefield or their continuous effects.
 pub(super) fn find_entry_copy_targets(
     state: &GameState,
     target: &TargetFilter,
@@ -13517,7 +13581,42 @@ pub(super) fn find_entry_copy_targets(
     controller: PlayerId,
     max_mana_value: Option<u32>,
 ) -> Vec<ObjectId> {
-    find_entry_copy_targets_on_entry_board(state, target, entrant, controller, max_mana_value, None)
+    find_entry_copy_targets_on_entry_board(
+        state,
+        target,
+        entrant,
+        controller,
+        max_mana_value,
+        None,
+        None,
+    )
+}
+
+/// CR 614.12a + CR 707.2: the pre-event copy source for `donor_id` when the
+/// donor board differs from live state (an earlier-delivered co-entrant
+/// restored to its origin zone, or a battlefield donor whose characteristics
+/// a co-entrant's continuous effect changed live). `None` when the live board
+/// IS the pre-event board, so the ordinary live read is already correct.
+pub(super) fn pre_event_copy_source(
+    state: &GameState,
+    entrant: ObjectId,
+    donor_id: ObjectId,
+) -> Option<crate::game::effects::token_copy::CopySource> {
+    let board = entry_copy_donor_board(state, entrant, None, None);
+    if matches!(board, std::borrow::Cow::Borrowed(_)) {
+        return None;
+    }
+    let donor_obj = board.objects.get(&donor_id)?;
+    let departed = super::effects::token_copy::capture_departed_copy_source(&board, donor_obj)?;
+    let incarnation = state
+        .objects
+        .get(&donor_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+        .unwrap_or_else(|| crate::types::identifiers::ObjectIncarnationRef::from_object(donor_obj));
+    Some(crate::game::effects::token_copy::CopySource::from_departed(
+        incarnation,
+        departed,
+    ))
 }
 
 fn find_entry_copy_targets_on_entry_board(
@@ -13526,30 +13625,17 @@ fn find_entry_copy_targets_on_entry_board(
     entrant: ObjectId,
     controller: PlayerId,
     max_mana_value: Option<u32>,
+    event_co_entrants: Option<&crate::types::proposed_event::CoEntrants>,
     entry_board: Option<&GameState>,
 ) -> Vec<ObjectId> {
-    // CR 614.12a + CR 707.2: the copy source is chosen as the entrant enters,
-    // on the board before its entry event — a permanent entering in the same
-    // event (a token of the same batch, or a card of the same simultaneous
-    // entry, delivered earlier or not) is never a copy source.
-    let mut co_entrants = super::zone_pipeline::simultaneous_entrants_of(state, entrant);
-    co_entrants.retain(|id| *id != entrant);
-    let board = entry_board.map_or_else(
-        || super::filter::pre_entry_board(state, &co_entrants),
-        std::borrow::Cow::Borrowed,
-    );
-    let mut donors = super::engine_replacement::find_copy_targets(
+    let board = entry_copy_donor_board(state, entrant, event_co_entrants, entry_board);
+    super::engine_replacement::find_copy_targets(
         &board,
         target,
         entrant,
         controller,
         max_mana_value,
-    );
-    // The projection only phases out battlefield co-entrants; donors may be
-    // in other zones and must be excluded there too.
-    let co_entrant_set: HashSet<ObjectId> = co_entrants.into_iter().collect();
-    donors.retain(|id| !co_entrant_set.contains(id));
-    donors
+    )
 }
 
 /// CR 614.12 + CR 707.9: When an "enters as a copy" choice is made, the copy
