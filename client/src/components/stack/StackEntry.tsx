@@ -193,8 +193,11 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const openPreview = useCallback(() => {
     // Defence behind inertness: a card that is not live opens nothing.
     if (!isLiveRef.current) return;
-    claimStackPreview(previewOwner.current);
-    inspectObject(entry.source_id, undefined, undefined, undefined, "stack");
+    // The entry owns the stack's preview only when the store took its request: a hover or
+    // focus dropped while a refusal holds previews back leaves the earlier owner in place.
+    if (inspectObject(entry.source_id, undefined, undefined, undefined, "stack")) {
+      claimStackPreview(previewOwner.current);
+    }
   }, [inspectObject, entry.source_id]);
   // A long press is a deliberate request: it waits out a refusal instead of being dropped.
   const openStickyPreview = useCallback(() => {
@@ -480,6 +483,9 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   const performEntryAction = () => {
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
+    } else if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
+      // A tap made while a refusal holds previews back is a request, not a hover: it waits.
+      openStickyPreview();
     } else {
       openPreview();
     }

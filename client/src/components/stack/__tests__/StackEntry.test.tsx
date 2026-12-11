@@ -173,6 +173,18 @@ describe("StackEntry", () => {
     }
   });
 
+  it("keeps a click made during a refusal's preview suppression for when it ends", () => {
+    const entry = buildStackEntry({ id: 77, source_id: 42 });
+    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+    fireEvent.click(document.querySelector('[data-stack-entry="77"]')!);
+    act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
   it("identifies the represented stack object and compact group for contextual errors", () => {
     const entry = buildStackEntry({ id: 77, source_id: 42 });
 

@@ -150,14 +150,18 @@ const CLEARED_PREVIEW = {
   previewSource: null,
   previewSticky: false,
   altHeld: false,
-  hoverSwallowed: false,
+  swallowedHovers: 0,
 } as const;
+
+// Set when the leave being waited out belongs to a hover the refusal swallowed.
+let pendingClearKeepsRequest = false;
 
 function cancelPreviewTimers(): void {
   if (pendingClearTimer != null) {
     clearTimeout(pendingClearTimer);
     pendingClearTimer = null;
   }
+  pendingClearKeepsRequest = false;
   cancelPendingShow();
 }
 
@@ -324,9 +328,10 @@ interface UiStoreState {
   /** The last explicit request for a preview (tap, click, long press), kept apart
    *  from hover so a hover cannot take its place across a pending refusal. */
   deliberateInspection: DeliberateInspection | null;
-  /** True once a hover enter was dropped while a refusal held previews back: the
-   *  leave of that card must not take a deliberate request away. */
-  hoverSwallowed: boolean;
+  /** How many hover enters a refusal's suppression dropped whose leave has not come
+   *  yet: each such leave is retired against its own enter, and the first one after
+   *  the hold ends must not take a deliberate request away. */
+  swallowedHovers: number;
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
    *  that card's face (its zoom replaces it) while neighbours stay visible.
@@ -472,7 +477,7 @@ interface UiStoreActions {
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
-  ) => void;
+  ) => boolean;
   /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
   isPreviewShownOrPending: () => boolean;
   /** How many previews have been asked for so far; a later, larger value means a newer request. */
@@ -634,7 +639,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   combatClickHandler: null,
   previewSticky: false,
   deliberateInspection: null,
-  hoverSwallowed: false,
+  swallowedHovers: 0,
   handZoomSourceId: null,
   handZoomOwner: null,
   handZoomGeneration: null,
@@ -687,8 +692,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   previewRequestMark: () => previewRequestCount,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
     if (get().cardReturnPreviewOwners.size > 0) {
-      if (id != null && !get().hoverSwallowed) set({ hoverSwallowed: true });
-      return;
+      // Dropped while a refusal holds previews back. An enter is remembered, and its own
+      // leave retires it here, so a hover that comes and goes during the hold leaves no trace.
+      const swallowed = get().swallowedHovers;
+      if (id != null) {
+        set({ swallowedHovers: swallowed + 1 });
+        return false;
+      }
+      if (swallowed > 0) set({ swallowedHovers: swallowed - 1 });
+      return true;
     }
     if (id != null) {
       previewRequestCount += 1;
@@ -708,7 +720,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           // object (e.g. a face flip or a re-hover) preserves the pin so the
           // reader isn't kicked out mid-scroll.
           altHeld: s.inspectedObjectId === id ? s.altHeld : false,
-          hoverSwallowed: false,
+          // A hover is not a request to keep: replacing another card's preview drops its
+          // sticky flag, so the hover's own leave closes it as it would any hover.
+          previewSticky: s.inspectedObjectId === id ? s.previewSticky : false,
+          swallowedHovers: 0,
         }));
       // Configurable hover latency (cardPreviewHoverDelayMs). The delay gates only
       // the FIRST appearance on a hover-capable device: while a preview is already
@@ -756,9 +771,18 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // is cancelled if a new inspectObject(id) arrives in the same frame. Keep a
       // delayed show pending until this check resolves: cancelling it immediately
       // made a configured hover delay uniquely vulnerable to transient leaves.
-      if (pendingClearTimer != null) return; // already scheduled
+      // A leave that matches a swallowed enter is retired against it now, so only that
+      // leave (not a later, unrelated one) leaves a deliberate request alone.
+      const swallowed = get().swallowedHovers;
+      if (swallowed > 0) {
+        set({ swallowedHovers: swallowed - 1 });
+        pendingClearKeepsRequest = true;
+      }
+      if (pendingClearTimer != null) return true; // already scheduled
       pendingClearTimer = setTimeout(() => {
         pendingClearTimer = null;
+        const keepsRequest = pendingClearKeepsRequest;
+        pendingClearKeepsRequest = false;
         // Alt PINS the preview (frozen in place — see CardPreview's cursor-follow
         // effect). While pinned, a mouseleave must not dismiss it, so the user can
         // traverse the gap from the card to the panel and click "Report a Problem"
@@ -766,10 +790,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         if (get().altHeld) return;
         // A deliberate request outlasts the leave of a card whose enter the refusal's
         // suppression swallowed; a later hover replaces it and its leave clears as usual.
-        if (get().hoverSwallowed && get().previewSticky) {
-          set({ hoverSwallowed: false });
-          return;
-        }
+        if (keepsRequest && get().previewSticky) return;
         // Keep the preview (and finish a delay that already elapsed) when the
         // pointer is still over an inspectable card. Ask the browser for its own
         // `:hover` element rather than sampling elementFromPoint() against a
@@ -790,6 +811,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         set(CLEARED_PREVIEW);
       }, 50);
     }
+    return true;
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
@@ -1019,7 +1041,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           previewSource: request.source,
           previewSticky: true,
           altHeld: state.inspectedObjectId === request.id ? state.altHeld : false,
-          hoverSwallowed: false,
+          swallowedHovers: 0,
           cardReturnPreviewOwners: owners,
         };
       }

@@ -8,6 +8,8 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
 
 const HOLD_DELAY_MS = 400;
+/** How often a hold held back by a refusal's preview suppression looks again. */
+const HOLD_RETRY_MS = 100;
 const PRE_HOLD_MOVE_THRESHOLD_PX = 12;
 // A held finger naturally drifts a few CSS pixels. Require a deliberate lift
 // before replacing the large inspection preview with the movable hand card.
@@ -422,15 +424,22 @@ export function useHandScrubPreview(
       }
 
       const { x, y } = startRef.current;
-      timerRef.current = setTimeout(() => {
+      const fireHold = () => {
         timerRef.current = null;
+        // Previews are held back by a refusal that is still returning (a desktop cue that
+        // outlasted a breakpoint crossing): the hold waits for it instead of opening nothing.
+        if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
+          timerRef.current = setTimeout(fireHold, HOLD_RETRY_MS);
+          return;
+        }
         const objectId = inspectAtPoint(x, y);
         scrubbingRef.current = objectId != null;
         if (objectId != null) {
           acquireHold(owner);
           updateGesture(objectId, x, y, "preview");
         }
-      }, HOLD_DELAY_MS);
+      };
+      timerRef.current = setTimeout(fireHold, HOLD_DELAY_MS);
     },
     [acquireHold, clearClickSuppression, clearHoldTimer, enabled, endGlide, inspectAtPoint, setMobileHandGesture, updateGesture],
   );

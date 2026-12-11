@@ -141,6 +141,47 @@ describe("uiStore", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
+    it("retires a hover that came and went during the refusal, so a later close still closes", () => {
+      act(() => {
+        useUiStore.getState().suppressCardReturnPreview("refusal");
+        useUiStore.getState().inspectObjectSticky(42, 0, "cursor", undefined, "stack");
+        useUiStore.getState().inspectObject(9, undefined, "immediate");
+        useUiStore.getState().inspectObject(null);
+        useUiStore.getState().releaseCardReturnPreview("refusal");
+      });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, swallowedHovers: 0 });
+
+      // Focus leaving the request's own card, unrelated to the retired hover, closes it.
+      act(() => {
+        useUiStore.getState().inspectObject(null);
+        vi.advanceTimersByTime(80);
+      });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it("keeps the request for the matching leave after the refusal, when the hover entered during it", () => {
+      act(() => {
+        useUiStore.getState().suppressCardReturnPreview("refusal");
+        useUiStore.getState().inspectObjectSticky(42);
+        useUiStore.getState().inspectObject(9, undefined, "immediate");
+        useUiStore.getState().releaseCardReturnPreview("refusal");
+      });
+      expect(useUiStore.getState().swallowedHovers).toBe(1);
+      act(() => {
+        useUiStore.getState().inspectObject(null);
+        vi.advanceTimersByTime(80);
+      });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, swallowedHovers: 0 });
+    });
+
+    it("drops the sticky flag when a hover replaces another card's request", () => {
+      act(() => {
+        useUiStore.getState().inspectObjectSticky(42);
+        useUiStore.getState().inspectObject(9, undefined, "immediate");
+      });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, previewSticky: false });
+    });
+
     it("keeps a request made during the refusal; an unswallowed leave clears it", () => {
       act(() => {
         useUiStore.getState().suppressCardReturnPreview("refusal");

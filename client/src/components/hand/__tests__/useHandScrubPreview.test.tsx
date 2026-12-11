@@ -873,6 +873,22 @@ describe("useHandScrubPreview", () => {
     release();
   });
 
+  it("waits for a refusal's preview suppression before a hold opens its preview", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={vi.fn()} />);
+    act(() => useUiStore.getState().suppressCardReturnPreview("desktop-refusal"));
+
+    const release = liftHeldCard();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+
+    act(() => useUiStore.getState().releaseCardReturnPreview("desktop-refusal"));
+    act(() => vi.advanceTimersByTime(150));
+    expect(useUiStore.getState().inspectedObjectId).toBe(11);
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11 });
+    release();
+  });
+
   it("clears a hover-only preview when a deferred cast refusal starts the glide", async () => {
     vi.useFakeTimers();
     const { props, refuse } = deferredRefusal();
