@@ -75,6 +75,28 @@ describe("uiStore", () => {
     expect(useUiStore.getState().altHeld).toBe(true);
   });
 
+  it("keeps Alt pinned for the same sticky inspection but resets it for a different object", () => {
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(5);
+      useUiStore.getState().setAltHeld(true);
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(5, 1));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 5,
+      inspectedFaceIndex: 1,
+      previewSticky: true,
+      altHeld: true,
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 6,
+      previewSticky: true,
+      altHeld: false,
+    });
+  });
+
   it("addSelectedCard appends to selectedCardIds", () => {
     act(() => {
       useUiStore.getState().addSelectedCard(5);
