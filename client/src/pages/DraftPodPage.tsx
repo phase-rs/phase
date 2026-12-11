@@ -2102,7 +2102,12 @@ function DraftPodPageContent() {
   // An exit whose owner changed while it waited leaves the pod store and the
   // route to that successor.
   const handleLeave = useCallback(async () => {
-    if (!(await exitLeaveIsCurrent(cleanup ? leave(false, cleanup) : leave(false)))) return;
+    const leaving = exitLeaveIsCurrent(cleanup ? leave(false, cleanup) : leave(false));
+    const exited = await (cleanup ? leaving.catch((error: unknown) => {
+      console.warn("[DraftPodPage] Could not leave the draft:", error);
+      return false;
+    }) : leaving);
+    if (!exited) return;
     resetPod();
     navigate("/");
   }, [cleanup, leave, resetPod, navigate]);

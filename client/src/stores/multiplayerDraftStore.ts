@@ -1097,8 +1097,33 @@ const hostAdapterTeardowns = new WeakMap<DraftPodHostAdapter, Promise<void>>();
  */
 const leftHostAdapters = new WeakMap<DraftPodHostAdapter, string | null>();
 const disposedGuestAdapters = new WeakSet<DraftPodGuestAdapter>();
-type GuestLeave = { generation: number; departed: boolean; wait?: Promise<void> };
+type RoomLeaveIntent = { room: DraftRoomLeaveReference; validated: Promise<boolean> };
+type GuestLeave = {
+  departed: boolean;
+  rooms: Map<string, RoomLeaveIntent>;
+  wait?: Promise<void>;
+  completion?: Promise<void>;
+};
 const pendingGuestLeaves = new WeakMap<InstalledGuestOwner, GuestLeave>();
+const completingRoomLeaves = new Map<string, Promise<void>>();
+
+function roomLeaveKey({ capabilityId, gameId, lifetime }: DraftRoomLeaveReference): string {
+  return `${capabilityId}:${gameId}:${lifetime}`;
+}
+
+function completeGuestLeaveRooms(leave: GuestLeave): Promise<void> {
+  return leave.completion ??= Promise.all([...leave.rooms].map(([key, { room, validated }]) => {
+    const completing = completingRoomLeaves.get(key);
+    if (completing) return completing;
+    const completion = validated.then(async (valid) => {
+      if (!valid) return;
+      await clearDraftRoomLaunch(room, room.gameId, room.lifetime).catch(console.warn);
+      await clearP2PSession(key);
+    }).catch(console.warn).finally(() => completingRoomLeaves.delete(key));
+    completingRoomLeaves.set(key, completion);
+    return completion;
+  })).then(() => undefined);
+}
 /** A native adapter is disposed once: a leave disposes it in its wait and a successor's retire again. */
 const disposedNativeAdapters = new WeakSet<ServerDraftAdapter>();
 const retainedDraftSessionTeardowns = new Map<string, Promise<void>>();
@@ -1706,9 +1731,13 @@ function leaveWait(owner: InstalledDraftOwner | null, preserveRecovery: boolean)
       if (installedDraftOwner !== owner) return null;
       if (preserveRecovery) return owner.adapter.dispose({ preserveRecovery });
       const pending = pendingGuestLeaves.get(owner);
-      const leaving = pending?.wait ?? owner.adapter.dispose({ preserveRecovery });
-      if (pending) pending.wait = leaving;
-      return leaving;
+      if (!pending) return owner.adapter.dispose({ preserveRecovery });
+      return pending.wait ??= owner.adapter.dispose({
+        preserveRecovery,
+        onLeaveAcknowledged: () => { void completeGuestLeaveRooms(pending); },
+      }).then(() => pending.completion).finally(() => {
+        pendingGuestLeaves.delete(owner);
+      });
     }
     case "native":
       if (installedDraftOwner !== owner) return null;
@@ -4959,124 +4988,95 @@ export const useMultiplayerDraftStore = create<
     const owner = installedDraftOwner;
     const guestOwner = !preserveRecovery && owner?.role === "guest" ? owner : null;
     const generation = draftOwnerGeneration;
-    const pending = guestOwner ? pendingGuestLeaves.get(guestOwner) ?? { generation, departed: false } : undefined;
-    if (guestOwner && pending) {
-      pending.generation = generation;
-      pendingGuestLeaves.set(guestOwner, pending);
-    }
+    const pending: GuestLeave | undefined = guestOwner
+      ? pendingGuestLeaves.get(guestOwner) ?? { departed: false, rooms: new Map() }
+      : undefined;
+    if (guestOwner && pending) pendingGuestLeaves.set(guestOwner, pending);
     const isCurrent = () => generation === draftOwnerGeneration
       && (epoch === draftAdapterEpoch || pending?.departed === true);
-    try {
-      const podIdentity = responderPodIdentity(owner);
-      const pendingResponders = [...pendingCloseResponders].filter((attempt) => attempt.podIdentity === podIdentity);
-      const closeResponders = podIdentity === undefined ? [] : [...draftCloseResponders.values()]
-        .filter((responder) => responder.podIdentity === podIdentity);
-      const guest = !preserveRecovery && owner?.role !== "host" ? inspectActiveDraftGuest() : null;
-      const capabilityId = guest?.type === "present" && guestOwner?.standsOn
-        && sameActiveDraftGuestCapture(guestOwner.standsOn, guest.capture) ? guest.capture.capabilityId : null;
-      const cleanupCandidate = cleanup && cleanup.capabilityId === capabilityId ? cleanup : undefined;
-      if (owner?.role === "host" && !preserveRecovery) leftHostAdapters.set(owner.adapter, owner.persistenceId);
-      // Captured before any await, for `disposeCapturedMatchRuntime` on the
-      // early-return arms below: exactly the match runtime THIS call's own
-      // session owns right now, before a newer `hostDraft`/`joinDraft` can have
-      // cleared the store's `matchAdapter` field out from under it.
-      const ownedMatchAdapter = get().matchAdapter;
-      const ownedMatchController = activeMatchController;
-      const terminateMatchStart = matchStartInFlight?.terminate;
-      const launch = get().matchPairing;
-      const admission = launch?.type === "Bot" ? undefined : launch?.roomAdmission;
-      // Capture the authenticated seat before a terminal frame can revoke the
-      // private record. Room validation still reads the exact retained launch.
-      const draftToken = guestOwner?.adapter.draftToken;
-      const seatIndex = guestOwner?.adapter.seatIndex;
-      const capturedSeat = capabilityId && draftToken && seatIndex != null
-        ? { capabilityId, draftToken, seatIndex } : null;
-      let referencedOwner: Pick<PersistedDraftGuestSession, "capabilityId" | "seatIndex"> | null = null;
+    // A terminal screen can join room cleanup even after the guest owner has retired.
+    const terminalCleanup = !preserveRecovery && cleanup && completingRoomLeaves.get(roomLeaveKey(cleanup));
+    const podIdentity = responderPodIdentity(owner);
+    const pendingResponders = [...pendingCloseResponders].filter((attempt) => attempt.podIdentity === podIdentity);
+    const closeResponders = podIdentity === undefined ? [] : [...draftCloseResponders.values()]
+      .filter((responder) => responder.podIdentity === podIdentity);
+    const guest = !preserveRecovery && owner?.role !== "host" ? inspectActiveDraftGuest() : null;
+    const capabilityId = guest?.type === "present" && guestOwner?.standsOn
+      && sameActiveDraftGuestCapture(guestOwner.standsOn, guest.capture) ? guest.capture.capabilityId : null;
+    const cleanupCandidate = cleanup && cleanup.capabilityId === capabilityId ? cleanup : undefined;
+    if (owner?.role === "host" && !preserveRecovery) leftHostAdapters.set(owner.adapter, owner.persistenceId);
+    // Captured before any await, for `disposeCapturedMatchRuntime` on the
+    // early-return arms below: exactly the match runtime THIS call's own
+    // session owns right now, before a newer `hostDraft`/`joinDraft` can have
+    // cleared the store's `matchAdapter` field out from under it.
+    const ownedMatchAdapter = get().matchAdapter;
+    const ownedMatchController = activeMatchController;
+    const terminateMatchStart = matchStartInFlight?.terminate;
+    const launch = get().matchPairing;
+    const admission = launch?.type === "Bot" ? undefined : launch?.roomAdmission;
+    // Capture room authority before any read can race coordinator departure.
+    // Validation belongs to the room intent and may finish after navigation.
+    const draftToken = guestOwner?.adapter.draftToken;
+    const seatIndex = guestOwner?.adapter.seatIndex;
+    if (pending && !pending.completion && capabilityId && draftToken && seatIndex != null) {
+      if (admission && launch && launch.localSeat === seatIndex) {
+        const room = { capabilityId, gameId: draftMatchGameId(launch), lifetime: admission.binding.lifetime };
+        pending.rooms.set(roomLeaveKey(room), { room, validated: Promise.resolve(true) });
+      }
       if (cleanupCandidate && guest?.type === "present") {
-        const privateOwner = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
-        const seat = privateOwner ?? (pending?.departed ? capturedSeat : null);
-        const retained = seat?.capabilityId === cleanupCandidate.capabilityId
-          ? await loadDraftRoomLaunch(seat, cleanupCandidate.gameId) : null;
+        const validated = (async () => {
+          const saved = await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta);
+          const seat = saved ?? { capabilityId, draftToken, seatIndex };
+          if (seat.capabilityId !== capabilityId || seat.draftToken !== draftToken) return false;
+          const retained = await loadDraftRoomLaunch(seat, cleanupCandidate.gameId);
+          return retained?.roomAdmission?.binding.lifetime === cleanupCandidate.lifetime;
+        })();
+        pending.rooms.set(roomLeaveKey(cleanupCandidate), { room: cleanupCandidate, validated });
+        await validated;
         if (!isCurrent()) return;
-        const active = inspectActiveDraftGuest();
-        if (retained?.roomAdmission?.binding.lifetime === cleanupCandidate.lifetime
-          && (pending?.departed || (installedDraftOwner === owner
-            && active.type === "present" && sameActiveDraftGuestCapture(guest.capture, active.capture)))) {
-          referencedOwner = seat;
-        }
-      }
-      const endMatch = !preserveRecovery && admission
-        ? terminateMatchStart?.() ?? (launch?.type === "HumanHost"
-          ? (ownedMatchAdapter as P2PHostAdapter | null)?.terminateGame() : undefined)
-        : undefined;
-
-      // FIRST, and before the pod adapters go: a Commander launch or join parked
-      // on its own await outlives everything below it. `disposeMatchAdapter` is
-      // fenced on a `matchAdapter` that does not exist until the launch has
-      // succeeded, and nothing else releases the module-local in-flight handles —
-      // so without this the launch guard stays claimed and every later Commander
-      // launch in this tab is silently refused. Aborting before the pod adapters
-      // are disposed also stops the launch reaching `sendCommanderLaunches` on a
-      // session that is about to be torn down.
-      abandonMatchStart();
-      await abandonCommanderBringUp();
-      await endMatch?.catch(console.warn);
-      if (!isCurrent()) {
-        disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
-        return;
-      }
-
-      // An explicit guest leave is host-acknowledged. Until that completes, the
-      // live adapter remains the recovery owner; tearing down the lifecycle here
-      // would discard the session that must reconnect after a dropped ACK.
-      const privateOwner = referencedOwner ?? (guest?.type === "present" && admission && launch
-        ? await loadDraftGuestSession(guest.meta.hostPeerId, guest.meta)
-        : null) ?? (pending?.departed ? capturedSeat : null);
-      if (!isCurrent()) {
-        disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
-        return;
-      }
-      const departingRooms = new Map<string, { gameId: string; lifetime: string }>();
-      const recordRoom = (gameId: string, lifetime: string) => {
-        departingRooms.set(`${privateOwner?.capabilityId}:${gameId}:${lifetime}`, { gameId, lifetime });
-      };
-      if (privateOwner && admission && launch && privateOwner.seatIndex === launch.localSeat) {
-        recordRoom(draftMatchGameId(launch), admission.binding.lifetime);
-      }
-      if (referencedOwner && cleanupCandidate) recordRoom(cleanupCandidate.gameId, cleanupCandidate.lifetime);
-      const wait = leaveWait(owner, preserveRecovery);
-      if (wait) {
-        await settleUnlessReplaced(wait, replaced);
-        if (!isCurrent()) {
-          disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
-          return;
-        }
-      }
-      if (privateOwner) {
-        for (const [tokenKey, { gameId, lifetime }] of departingRooms) {
-          await clearDraftRoomLaunch(privateOwner, gameId, lifetime).catch(console.warn);
-          await clearP2PSession(tokenKey);
-          if (!isCurrent()) return;
-        }
-      }
-      for (const responder of closeResponders) responder.finish();
-      for (const attempt of pendingResponders) {
-        if (attempt.finishClose) attempt.finishClose();
-        else attempt.abort.abort();
-      }
-
-      beginDraftLifecycle();
-      // The pod session has now ended, so its game transport can follow it.
-      disposeMatchAdapter(set);
-
-      if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
-      replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
-    } finally {
-      // A repeat exit shares the acknowledgment and owns removal once it settles.
-      if (guestOwner && pending?.generation === generation && pendingGuestLeaves.get(guestOwner) === pending) {
-        pendingGuestLeaves.delete(guestOwner);
       }
     }
+    const endMatch = !preserveRecovery && admission
+      ? terminateMatchStart?.() ?? (launch?.type === "HumanHost"
+        ? (ownedMatchAdapter as P2PHostAdapter | null)?.terminateGame() : undefined)
+      : undefined;
+
+    // FIRST, and before the pod adapters go: a Commander launch or join parked
+    // on its own await outlives everything below it. `disposeMatchAdapter` is
+    // fenced on a `matchAdapter` that does not exist until the launch has
+    // succeeded, and nothing else releases the module-local in-flight handles —
+    // so without this the launch guard stays claimed and every later Commander
+    // launch in this tab is silently refused. Aborting before the pod adapters
+    // are disposed also stops the launch reaching `sendCommanderLaunches` on a
+    // session that is about to be torn down.
+    abandonMatchStart();
+    await abandonCommanderBringUp();
+    await endMatch?.catch(console.warn);
+    if (!isCurrent()) {
+      disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
+      return;
+    }
+
+    const wait = leaveWait(owner, preserveRecovery);
+    if (wait) await settleUnlessReplaced(wait, replaced);
+    const roomCleanup = pending?.completion ?? terminalCleanup;
+    if (roomCleanup) await roomCleanup;
+    if (!isCurrent()) {
+      disposeCapturedMatchRuntime(ownedMatchAdapter, ownedMatchController);
+      return;
+    }
+    for (const responder of closeResponders) responder.finish();
+    for (const attempt of pendingResponders) {
+      if (attempt.finishClose) attempt.finishClose();
+      else attempt.abort.abort();
+    }
+
+    beginDraftLifecycle();
+    // The pod session has now ended, so its game transport can follow it.
+    disposeMatchAdapter(set);
+
+    if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
+    replaceDraftSession(set, { interactionGeneration: lifecycleGeneration });
   },
 
   reset: () => {
@@ -5437,7 +5437,9 @@ function retireTerminalGuest(
   const leave = pendingGuestLeaves.get(owner);
   if (outcome === "departure" && leave) {
     leave.departed = true;
+    void completeGuestLeaveRooms(leave);
     if (leave.wait) return;
+    pendingGuestLeaves.delete(owner);
   }
   const attempt = matchStartInFlight;
   const admitted = outcome === "departure" && attempt?.route

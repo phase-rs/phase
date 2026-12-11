@@ -1710,6 +1710,8 @@ it.each([
   "clears the departed room when host departure acknowledges standings exit",
   "clears the departed room on departure during the standings guest read",
   "clears the departed room on departure during overlapping standings exits",
+  "clears the departed room when leaving again from the departure screen",
+  "keeps room recovery after a failed standings exit",
   "clears the departed room on departure during the standings room read",
   "keeps the recovered pod while its lazy route loads past responder expiry",
   "refuses the recovered seat after its original coordinator grace expires",
@@ -1786,8 +1788,12 @@ it.each([
     const departureAcknowledgesLeave = scenario === "clears the departed room when host departure acknowledges standings exit";
     const leavesDuringGuestRead = scenario === "clears the departed room on departure during the standings guest read";
     const repeatsStandingsExit = scenario === "clears the departed room on departure during overlapping standings exits";
-    const leavesDuringRoomRead = repeatsStandingsExit || scenario === "clears the departed room on departure during the standings room read";
-    const leavesStandings = leavesDuringGuestRead || leavesDuringRoomRead || departureAcknowledgesLeave || scenario === "clears the departed room after acknowledged standings exit";
+    const exitsFromDeparture = scenario === "clears the departed room when leaving again from the departure screen";
+    const failedStandingsExit = scenario === "keeps room recovery after a failed standings exit";
+    const leavesDuringRoomRead = repeatsStandingsExit || exitsFromDeparture
+      || scenario === "clears the departed room on departure during the standings room read";
+    const leavesStandings = leavesDuringGuestRead || leavesDuringRoomRead || departureAcknowledgesLeave
+      || failedStandingsExit || scenario === "clears the departed room after acknowledged standings exit";
     const completesBeforeEntry = leavesStandings || scenario === "shows completed standings from the reconnect ACK and answers the opponent";
     const concedesBeforeInstall = scenario === "settles an opponent concession before the open room runtime installs";
     const returnsFromHome = scenario === "keeps the recovered pod when Back returns directly from Home";
@@ -2392,9 +2398,13 @@ it.each([
           `${owner.capabilityId}:${gameId}:${admission.binding.lifetime}`;
         tokenKey = roomTokenKey(matchHost);
         await p2pSession.saveP2PSessionStrict(tokenKey, token);
-        const failedLeave = expect(store.leave(false, {
+        const failedExitWarning = failedStandingsExit ? vi.spyOn(console, "warn") : undefined;
+        const failedLeave = failedStandingsExit ? undefined : expect(store.leave(false, {
           capabilityId: matchHost.capabilityId!, gameId, lifetime: admission.binding.lifetime,
         })).rejects.toThrow("Draft host did not acknowledge leave");
+        if (failedStandingsExit) {
+          await act(async () => { page?.getByRole("button", { name: "Return to Menu" }).click(); });
+        }
         const leaveFrame = async () => {
           const frames = await Promise.all(sendDestinationFrame.mock.calls.map(([bytes]) =>
             draftProtocol.decodeDraftWireMessage(bytes as Uint8Array)));
@@ -2403,6 +2413,13 @@ it.each([
         await vi.waitFor(async () => expect(await leaveFrame()).toHaveLength(1));
         await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
         await failedLeave;
+        if (failedExitWarning) {
+          await vi.waitFor(() => expect(failedExitWarning).toHaveBeenCalledWith(
+            "[DraftPodPage] Could not leave the draft:", expect.objectContaining({ message: "Draft host did not acknowledge leave" }),
+          ));
+          failedExitWarning.mockRestore();
+        }
+        expect(destroyDestination).not.toHaveBeenCalled();
         expect(await draftPersistence.loadDraftRoomLaunch(matchHost, gameId)).toEqual(hostLaunch);
         expect(await loadP2PSession(tokenKey)).not.toBeNull();
         expect(page.getByRole("heading", { name: "Draft Complete" })).toBeInTheDocument();
@@ -2465,6 +2482,11 @@ it.each([
         await p2pSession.saveP2PSessionStrict(successorKey, token);
         try {
           if (leaveRead) {
+            if (exitsFromDeparture) {
+              expect(page.getByText("Host left the draft")).toBeInTheDocument();
+              await act(async () => { page?.getByRole("button", { name: "Return to Menu" }).click(); });
+              expect(destroyDestination).toHaveBeenCalledOnce();
+            }
             releaseLeaveRead?.();
           } else if (departureAcknowledgesLeave) {
             await sendHostLeft(destinationLink);

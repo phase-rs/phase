@@ -1852,7 +1852,7 @@ describe("multiplayerDraftStore", () => {
 
       await useMultiplayerDraftStore.getState().leave();
 
-      expect(mockGuestAdapter.dispose).toHaveBeenCalledWith({ preserveRecovery: false });
+      expect(mockGuestAdapter.dispose).toHaveBeenCalledWith(expect.objectContaining({ preserveRecovery: false }));
     });
 
     it("keeps the guest lifecycle live when an acknowledged leave cannot complete", async () => {

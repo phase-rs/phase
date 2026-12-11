@@ -548,7 +548,10 @@ export class DraftPodGuestAdapter {
    * Transport/lifecycle disposal preserves credentials by default. Only an
    * explicit participant leave is allowed to revoke durable guest recovery.
    */
-  async dispose({ preserveRecovery = true }: { preserveRecovery?: boolean } = {}): Promise<void> {
+  async dispose({
+    preserveRecovery = true,
+    onLeaveAcknowledged,
+  }: { preserveRecovery?: boolean; onLeaveAcknowledged?: () => void } = {}): Promise<void> {
     this.disposed = true;
     if (this.guest) {
       if (preserveRecovery) {
@@ -560,6 +563,7 @@ export class DraftPodGuestAdapter {
         this.guest.dispose();
       } else {
         await this.guest.leave();
+        onLeaveAcknowledged?.();
       }
       this.guest = null;
     }
