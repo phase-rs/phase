@@ -4839,9 +4839,31 @@ pub(crate) fn deterministic_choice(
         selectable_cards,
         keep_count,
         up_to,
+        constraint,
         ..
     } = &state.waiting_for
     {
+        // CR 608.2d: a whole-set constraint (a total mana value budget) makes a
+        // top-N pick illegal in general. Rank the engine-issued selections, which
+        // already satisfy it, by total intrinsic value; stable sort keeps engine
+        // order on ties, so an all-worthless pool still answers the empty set.
+        if constraint.is_some() {
+            let mut scored: Vec<_> = issued_selections(actions)
+                .map(|cards| {
+                    (
+                        cards,
+                        cards
+                            .iter()
+                            .map(|id| intrinsic_value(state, *id))
+                            .sum::<f64>(),
+                    )
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            return scored.first().map(|(cards, _)| GameAction::SelectCards {
+                cards: cards.to_vec(),
+            });
+        }
         if selectable_cards.is_empty() {
             return Some(GameAction::SelectCards { cards: Vec::new() });
         }
@@ -18628,6 +18650,7 @@ mod tests {
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18636,6 +18659,150 @@ mod tests {
                 cards.is_empty(),
                 "up_to Dig over a worthless pool must take nothing, got {cards:?}"
             ),
+            other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
+        }
+    }
+
+    /// A library card for the budgeted dig below: `power` is `Some` for a
+    /// creature (positive `intrinsic_value`), `None` for an artifact.
+    fn budget_library_card(state: &mut GameState, mana_value: u32, power: Option<i32>) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            P0,
+            "Library card".to_string(),
+            Zone::Library,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.mana_cost = ManaCost::generic(mana_value);
+        match power {
+            Some(power) => {
+                obj.card_types.core_types.push(CoreType::Creature);
+                obj.power = Some(power);
+                obj.toughness = Some(power);
+            }
+            None => obj.card_types.core_types.push(CoreType::Artifact),
+        }
+        id
+    }
+
+    /// Resolves a look-at-three, put-any-number-onto-the-battlefield dig over
+    /// two 3-mana-value creatures and a 1-mana-value artifact, with an optional
+    /// whole-set constraint.
+    fn budget_dig_state(
+        constraint: Option<engine::types::ability::ChooseFromZoneConstraint>,
+    ) -> (GameState, Vec<ObjectId>) {
+        let mut state = make_state();
+        let source_card = CardId(state.next_object_id);
+        let source = create_object(
+            &mut state,
+            source_card,
+            P0,
+            "Dig source".to_string(),
+            Zone::Battlefield,
+        );
+        let pool = vec![
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 1, None),
+        ];
+        let dig = ResolvedAbility::new(
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 3 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(u32::MAX),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Any,
+                rest_destination: Some(Zone::Library),
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Random,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: engine::types::ability::DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint,
+            },
+            Vec::new(),
+            source,
+            P0,
+        );
+        engine::game::effects::resolve_ability_chain(&mut state, &dig, &mut Vec::new(), 0)
+            .expect("the resolver must park the dig keep");
+        assert!(matches!(state.waiting_for, WaitingFor::DigChoice { .. }));
+        (state, pool)
+    }
+
+    /// CR 608.2d + CR 202.3: a dig keep under a total mana value budget is
+    /// answered from the engine-issued domain. The top-N heuristic would keep
+    /// all three cards (total 7), which the decision contract refuses.
+    #[test]
+    fn dig_choice_under_a_budget_answers_from_the_issued_domain() {
+        let budget = engine::types::ability::ChooseFromZoneConstraint::TotalManaValue {
+            comparator: engine::types::ability::Comparator::LE,
+            value: 4,
+        };
+        let (mut state, pool) = budget_dig_state(Some(budget));
+        for &id in &pool[..2] {
+            assert!(
+                crate::card_value::intrinsic_value(&state, id) > 0.1,
+                "fixture premise: the creatures are worth keeping"
+            );
+        }
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        )
+        .expect("the AI must answer the budgeted keep");
+        let GameAction::SelectCards { cards } = &action else {
+            panic!("expected SelectCards, got {action:?}");
+        };
+        assert!(!cards.is_empty(), "a worthwhile legal set exists");
+        let total: u32 = cards
+            .iter()
+            .map(|id| state.objects[id].effective_mana_value())
+            .sum();
+        assert!(total <= 4, "kept {cards:?} with total mana value {total}");
+        assert!(AiDecisionContract::issue(&state, P0).contains_action(&state, &action));
+        let kept = cards.clone();
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the engine must accept the budgeted keep");
+        assert!(kept
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Battlefield));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    /// Sibling: without a budget the top-N heuristic is unchanged and keeps
+    /// every card.
+    #[test]
+    fn dig_choice_without_a_budget_still_keeps_the_top_cards() {
+        let (state, pool) = budget_dig_state(None);
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        match deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        ) {
+            Some(GameAction::SelectCards { mut cards }) => {
+                cards.sort();
+                let mut pool = pool;
+                pool.sort();
+                assert_eq!(cards, pool);
+            }
             other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
         }
     }
@@ -18760,6 +18927,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -20057,6 +20225,7 @@ mod tests {
             source: engine::types::ability::DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();

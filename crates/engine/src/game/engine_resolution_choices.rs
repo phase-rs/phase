@@ -2805,6 +2805,7 @@ fn raise_second_dig_keep_choice(
         enter_with_counters: pending.enter_with_counters,
         second_keep: None,
         prior_kept: pending.prior_kept,
+        constraint: None,
     };
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
@@ -6385,6 +6386,7 @@ pub(super) fn handle_resolution_choice(
                 second_keep,
                 prior_kept,
                 source_id: dig_source_id,
+                constraint,
                 ..
             },
             GameAction::SelectCards { cards: kept },
@@ -6424,6 +6426,18 @@ pub(super) fn handle_resolution_choice(
             // at validation entirely whenever `selectable_cards` was empty, so a
             // filtered dig that matched nothing accepted arbitrary object ids.
             validate_dig_selection(&kept, &cards, &selectable_cards)?;
+            // CR 608.2d + CR 202.3: the player can't choose an illegal set. A
+            // whole-set constraint (a total mana value budget; X is 0 in the library,
+            // CR 202.3e) is checked against the whole selection before any card moves.
+            if !effects::choose_from_zone::selection_satisfies_constraint(
+                state,
+                &kept,
+                constraint.as_ref(),
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "dig selection does not satisfy the kept set's constraint".to_string(),
+                ));
+            }
 
             let mut unkept: Vec<_> = cards
                 .iter()
@@ -17709,6 +17723,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -17798,6 +17813,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -17844,6 +17860,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18619,6 +18636,7 @@ mod tests {
                     enter_with_counters: vec![],
                     second_keep: None,
                     prior_kept: vec![],
+                    constraint: None,
                 },
                 GameAction::SelectCards {
                     cards: if keep_first { vec![first] } else { Vec::new() },

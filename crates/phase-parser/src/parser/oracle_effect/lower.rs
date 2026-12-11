@@ -20974,6 +20974,7 @@ mod where_x_tests {
                                 source: DigSource::Library,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         ),
                     )),

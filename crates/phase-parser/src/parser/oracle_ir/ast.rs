@@ -719,6 +719,10 @@ pub(crate) enum ContinuationAst {
         /// keep) or the second keep's, matching the clause that carried it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 608.2d + CR 202.3: a whole-set budget on the kept cards ("with total
+        /// mana value 4 or less"), bound to the first-keep Dig by the patch arm.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
     /// A bounded selection filter could not be read completely.
     DigFromAmongFilterUnreadable { fragment: String },

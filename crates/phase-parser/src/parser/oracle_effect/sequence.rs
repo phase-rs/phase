@@ -36,10 +36,10 @@ use crate::parser::oracle_quantity::{
 };
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
-    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ChosenGroupId,
-    ContinuousModification, ControllerRef, CopyRetargetPermission, CounterSourceRider,
-    DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect, EffectScope,
-    ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
+    CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
+    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRetargetPermission,
+    CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect,
+    EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
     ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
     PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
     SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
@@ -6905,6 +6905,7 @@ pub(super) fn apply_clause_continuation(
             reveal_verb,
             caused_by,
             enter_with_counters,
+            constraint: budget,
         } => {
             // CR 608.2c: the "from among those cards" continuation patches the
             // earlier "look at the top N" instruction. When a transparent
@@ -6971,6 +6972,23 @@ pub(super) fn apply_clause_continuation(
                     let sac_pos = dig_intervening_cost_host(env, defs, dig_pos);
 
                     if let Some(sac_pos) = sac_pos {
+                        // CR 608.2d: no printed card budgets a keep behind an
+                        // intervening optional cost (Birthing Ritual, the one
+                        // printed shape, bounds each card's mana value, not the
+                        // total), and demoting an anchor that already carries a
+                        // budget would leave it on a look-only Dig; fail closed.
+                        if budget.is_some()
+                            || matches!(
+                                &*defs[dig_pos].effect,
+                                Effect::Dig {
+                                    constraint: Some(_),
+                                    ..
+                                }
+                            )
+                        {
+                            replace_with_unsupported_budgeted_keep(&mut defs[dig_pos]);
+                            return;
+                        }
                         // CR 608.2c + CR 701.20e: Birthing Ritual pattern.
                         debug_assert!(
                             dig_patch_represents_from_among(&enters_under, &face_down_profile),
@@ -7041,6 +7059,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
 
@@ -7068,6 +7087,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters,
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
                         // Gate on sacrifice having been performed.
@@ -7102,6 +7122,7 @@ pub(super) fn apply_clause_continuation(
             let previous = &mut defs[dig_pos];
             let mut unsupported_split = false;
             let mut unsupported_double_keep = false;
+            let mut unsupported_budget = false;
             if let Effect::Dig {
                 player: dig_player,
                 count: dig_count,
@@ -7119,6 +7140,7 @@ pub(super) fn apply_clause_continuation(
                 enters_attacking: dig_enters_attacking,
                 enter_with_counters: dig_enter_with_counters,
                 second_keep,
+                constraint,
                 ..
             } = &mut *previous.effect
             {
@@ -7169,6 +7191,11 @@ pub(super) fn apply_clause_continuation(
                     if !first_is_routed || second_keep.is_some() || new_keep_expr.is_some() {
                         unsupported_double_keep = true;
                     }
+                    // CR 608.2d: `DigSecondKeep` has no budget field; fail closed
+                    // rather than drop it.
+                    if budget.is_some() {
+                        unsupported_budget = true;
+                    }
                 }
                 if !unsupported_double_keep {
                     if is_second_keep {
@@ -7194,6 +7221,7 @@ pub(super) fn apply_clause_continuation(
                         *dig_enter_tapped = enter_tapped;
                         *dig_enters_attacking = enters_attacking;
                         *dig_enter_with_counters = enter_with_counters;
+                        *constraint = budget;
                     }
                     // CR 701.20a vs 701.20e: a "reveal ... from among them" clause is
                     // public, so promote to reveal:true even when the kept card routes
@@ -7284,6 +7312,14 @@ pub(super) fn apply_clause_continuation(
                 // `resolve_all` would default to scanning the battlefield and move
                 // nothing.
                 let mill_destination = *mill_destination;
+                // CR 608.2d: the milled-set selection has no budget carrier.
+                if budget.is_some() {
+                    defs.push(AbilityDefinition::new(
+                        kind,
+                        unsupported_budgeted_keep_effect(),
+                    ));
+                    return;
+                }
                 match quantity {
                     PutCount::All => {
                         // CR 701.17c: "put ALL <filter> milled this way ..." moves
@@ -7379,6 +7415,15 @@ pub(super) fn apply_clause_continuation(
                 previous.sub_ability = None;
                 previous.else_ability = None;
                 previous.forward_result = false;
+            }
+            if unsupported_budget
+                || matches!(
+                    &*defs[dig_pos].effect,
+                    Effect::Dig { constraint, up_to, keep_count, .. }
+                        if unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
+                )
+            {
+                replace_with_unsupported_budgeted_keep(&mut defs[dig_pos]);
             }
         }
         ContinuationAst::FaceDownProfileSpec { profile } => {
@@ -8188,6 +8233,18 @@ pub(super) fn apply_clause_continuation(
             ) else {
                 return;
             };
+            // CR 608.2d: this rewrite replaces the whole Dig, so a budget on its
+            // keep would be dropped; fail closed.
+            if matches!(
+                &*defs[bound_index].effect,
+                Effect::Dig {
+                    constraint: Some(_),
+                    ..
+                }
+            ) {
+                replace_with_unsupported_budgeted_keep(&mut defs[bound_index]);
+                return;
+            }
             *defs[bound_index].effect = Effect::ExileTop {
                 player,
                 count,
@@ -8265,7 +8322,7 @@ pub(super) fn apply_clause_continuation(
                 return;
             };
             let previous = &mut defs[bound_index];
-            match &mut *previous.effect {
+            let budgeted_keep_unsupported = match &mut *previous.effect {
                 Effect::Dig {
                     keep_count,
                     up_to,
@@ -8273,6 +8330,7 @@ pub(super) fn apply_clause_continuation(
                     rest_destination,
                     rest_split_top_count,
                     rest_remainder,
+                    constraint,
                     ..
                 } => {
                     *keep_count = Some(count);
@@ -8289,8 +8347,15 @@ pub(super) fn apply_clause_continuation(
                         *rest_destination,
                         rest_split_top_count.is_some(),
                     );
+                    // CR 608.2d: an exact exile keep may have no set within an
+                    // earlier clause's budget.
+                    unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
                 }
                 _ => unreachable!(),
+            };
+            if budgeted_keep_unsupported {
+                replace_with_unsupported_budgeted_keep(previous);
+                return;
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
             append_conceal_sub_ability(
@@ -8519,6 +8584,51 @@ pub(super) fn unsupported_double_keep_effect() -> Effect {
         DOUBLE_KEEP_UNSUPPORTED_SHAPE,
         "a further from-among keep this dig cannot sequence",
     )
+}
+
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const BUDGETED_KEEP_UNSUPPORTED_SHAPE: &str = "dig_budgeted_keep_unsupported_shape";
+
+/// CR 608.2d + CR 107.1c: whether a Dig's keep fields (`constraint`, `up_to`,
+/// `keep_count`) carry a whole-set budget on a keep that does not always have
+/// a legal choice, or that the Dig resolver would settle without the choice
+/// the budget is validated at. Accepted: an "or less" budget on an up-to keep
+/// of a literal count above zero ("up to N", "any number"), where the empty
+/// set is always legal. Evaluated on the final fields of the lowered Dig,
+/// wherever a clause rewrites its keep.
+pub(super) fn unsupported_budgeted_keep(
+    constraint: Option<&ChooseFromZoneConstraint>,
+    up_to: bool,
+    keep_count: Option<u32>,
+) -> bool {
+    let Some(constraint) = constraint else {
+        return false;
+    };
+    match constraint {
+        ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            ..
+        } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
+        ChooseFromZoneConstraint::TotalManaValue { .. }
+        | ChooseFromZoneConstraint::DistinctCardTypes { .. } => true,
+    }
+}
+
+/// The strict unsupported receipt for [`unsupported_budgeted_keep`] shapes and
+/// for a budget on a keep with no carrier (a second keep, the PriorLook choice,
+/// the milled set).
+pub(super) fn unsupported_budgeted_keep_effect() -> Effect {
+    Effect::unimplemented(
+        BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+        "a total mana value budget on a keep this dig cannot enforce",
+    )
+}
+
+fn replace_with_unsupported_budgeted_keep(def: &mut AbilityDefinition) {
+    *def.effect = unsupported_budgeted_keep_effect();
+    def.sub_ability = None;
+    def.else_ability = None;
+    def.forward_result = false;
 }
 
 // Single source of truth for the receipt name; tests compare against the const (Gate A family E).
@@ -9130,6 +9240,7 @@ pub(super) fn parse_dig_from_among(
         ))
         .parse(rest.trim())
         .is_err()
+            || names_total_mana_value_budget(lower)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -9171,6 +9282,7 @@ pub(super) fn parse_dig_from_among(
             reveal_verb,
             caused_by: Some(ThisWayCause::Milled),
             enter_with_counters,
+            constraint: None,
         });
     }
 
@@ -9240,10 +9352,21 @@ pub(super) fn parse_dig_from_among(
 
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
         let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        // CR 608.2d + CR 202.3: a whole-set budget on the kept cards follows
+        // the per-card filter ("nonland permanent cards with total mana value
+        // 4 or less"). Its shape is validated where it is bound
+        // (`unsupported_budgeted_keep`).
+        let (rest, constraint) = opt(preceded(
+            multispace0,
+            super::search::parse_fixed_total_mana_value_budget,
+        ))
+        .parse(rest)
+        .unwrap_or((rest, None));
         if !rest
             .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
             .is_empty()
             || parse_dig_from_among_source(source_tail).is_err()
+            || names_total_mana_value_budget(source_tail)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -9298,6 +9421,7 @@ pub(super) fn parse_dig_from_among(
             reveal_verb,
             caused_by: None,
             enter_with_counters,
+            constraint,
         });
     }
 
@@ -9314,6 +9438,11 @@ pub(super) fn parse_dig_from_among(
     {
         let before_of = before_of.trim();
         if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
+            if names_total_mana_value_budget(lower) {
+                return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                    fragment: original.to_owned(),
+                });
+            }
             // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
             // selection; the kept cards go to exile.
             let destination = if verb == DigKeepVerb::Exile {
@@ -9381,6 +9510,7 @@ pub(super) fn parse_dig_from_among(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters,
+                constraint: None,
             });
         }
     }
@@ -9449,6 +9579,14 @@ pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_
     let (input, _) = opt(tag(".")).parse(input)?;
     let (input, _) = eof(input)?;
     Ok((input, ()))
+}
+
+/// CR 608.2d + CR 202.3: whether `text` names a whole-set total mana value
+/// budget. A keep position the dig reader binds no budget from (the text after
+/// "from among them", the "<n> of them" keep, the "milled this way" keep)
+/// refuses the clause rather than drop the budget.
+fn names_total_mana_value_budget(text: &str) -> bool {
+    nom_primitives::scan_contains(text, "with total mana value ")
 }
 
 fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
@@ -10890,6 +11028,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters: vec![],
+                constraint: None,
             })
         }
         // "You may put one of those cards back on top of your library" after
@@ -10915,6 +11054,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters: vec![],
+                constraint: None,
             })
         }
         // "put them back in any order" after Dig means all looked-at cards
@@ -15603,6 +15743,55 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
+        }
+    }
+
+    /// CR 608.2d + CR 107.1c: only an "or less" budget on an up-to keep of a
+    /// literal count above zero is enforceable (the empty set is always legal);
+    /// every other budgeted keep shape is refused, and a keep without a budget
+    /// is never refused.
+    #[test]
+    fn budgeted_keep_shape_predicate_covers_its_input_range() {
+        let total = |comparator: Comparator| ChooseFromZoneConstraint::TotalManaValue {
+            comparator,
+            value: 4,
+        };
+
+        for (label, constraint, up_to, keep) in [
+            ("no budget", None, true, Some(2)),
+            ("LE up to two", Some(total(Comparator::LE)), true, Some(2)),
+            (
+                "LE any number",
+                Some(total(Comparator::LE)),
+                true,
+                Some(u32::MAX),
+            ),
+        ] {
+            assert!(
+                !unsupported_budgeted_keep(constraint.as_ref(), up_to, keep),
+                "{label} is accepted"
+            );
+        }
+
+        for (label, constraint, up_to, keep) in [
+            ("LE up to zero", total(Comparator::LE), true, Some(0)),
+            ("GE up to two", total(Comparator::GE), true, Some(2)),
+            ("LE exactly two", total(Comparator::LE), false, Some(2)),
+            ("LE dynamic count", total(Comparator::LE), true, None),
+            (
+                "distinct card types",
+                ChooseFromZoneConstraint::DistinctCardTypes {
+                    categories: vec![CoreType::Creature, CoreType::Land],
+                },
+                true,
+                Some(2),
+            ),
+        ] {
+            assert!(
+                unsupported_budgeted_keep(Some(&constraint), up_to, keep),
+                "{label} is refused"
+            );
         }
     }
 
@@ -16214,6 +16403,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(2),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16244,6 +16434,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(1),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16279,6 +16470,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(1),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16308,6 +16500,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(2),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16337,6 +16530,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16368,6 +16562,7 @@ mod tests {
             assert_eq!(
                 result,
                 Some(ContinuationAst::DigFromAmong {
+                    constraint: None,
                     quantity: PutCount::All,
                     filter: TargetFilter::Any,
                     destination: Some(Zone::Hand),
@@ -16676,6 +16871,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16771,6 +16967,7 @@ mod tests {
 
     fn dig_from_among_patch(destination: Option<Zone>, quantity: PutCount) -> ContinuationAst {
         ContinuationAst::DigFromAmong {
+            constraint: None,
             quantity,
             filter: TargetFilter::Any,
             destination,
@@ -17468,6 +17665,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::All,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
                 destination: Some(Zone::Hand),
@@ -17524,6 +17722,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
                 destination: Some(Zone::Hand),
@@ -17598,6 +17797,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::up(1),
                 filter: or_filter.clone(),
                 destination: Some(Zone::Hand),
@@ -18906,6 +19106,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::up(1),
                 filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
                     FilterProp::NameMatchesAnyPermanent { controller: None },
@@ -20626,6 +20827,7 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         }
     }
 
