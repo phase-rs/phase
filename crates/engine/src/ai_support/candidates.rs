@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::cmp::{Ordering, Reverse};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::game::casting;
 use crate::game::combat::AttackTarget;
@@ -11,7 +11,7 @@ use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::types::ability::{
     ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
-    SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
+    SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -1718,20 +1718,16 @@ pub fn candidate_actions_broad_with_probe(
             constraint,
             ..
         } => {
-            let sizes = if *up_to {
-                (0..=*count).collect()
-            } else {
-                vec![*count]
-            };
+            let sizes = (if *up_to { 0 } else { *count })..=*count;
             if let Some(
                 constraint @ ChooseFromZoneConstraint::SharesQualities {
+                    qualities,
                     relation: SharedQualityRelation::DoesNotShare,
-                    ..
                 },
             ) = constraint
             {
                 distinct_quality_select_card_candidates(
-                    state, *player, cards, sizes, *count, *up_to, constraint,
+                    state, *player, cards, *count, *up_to, qualities, constraint,
                 )
             } else {
                 constrained_select_card_candidates(
@@ -6008,18 +6004,20 @@ fn constrained_select_card_candidates(
         .collect()
 }
 
-/// CR 201.2b + CR 608.2d: bounded selections of a "different names" chosen set.
-/// The legal sampled selections keep priority and are never truncated. Spare
-/// capacity goes first to a singleton for every legal card no selection offers
-/// yet, then to the greedy full-pool set (which can reach past the sampled
-/// pool), then to the remaining legal singletons.
+/// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
+/// Under a name constraint, sample the first card per name in prompt order, and
+/// retain every legal sampled selection. Fill spare capacity in order with
+/// uncovered representative singletons, the greedy set across all representatives,
+/// remaining legal singletons, and legal single-card swaps for same-name copies
+/// in multi-card selections. Copies can differ in game state, such as counters
+/// Skullbriar retains across zone changes (CR 101.1 overrides CR 122.2).
 fn distinct_quality_select_card_candidates(
     state: &GameState,
     player: PlayerId,
     cards: &[ObjectId],
-    sizes: Vec<usize>,
     count: usize,
     up_to: bool,
+    qualities: &[SharedQuality],
     constraint: &ChooseFromZoneConstraint,
 ) -> Vec<CandidateAction> {
     let legal = |combo: &[ObjectId]| {
@@ -6029,11 +6027,46 @@ fn distinct_quality_select_card_candidates(
             Some(constraint),
         )
     };
-    let mut selections =
-        bounded_combinations_for_sizes(cards, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP);
+    // CR 201.2b allows at most one card per name, so sample representatives
+    // first. Backfill uncovered representatives, the greedy representative set,
+    // and remaining legal singletons before offering same-name swaps. This
+    // keeps distinct names in the sample while allowing copies with different
+    // state, such as retained counters, to appear in multi-card choices.
+    let groups_by_name = qualities.contains(&SharedQuality::Name);
+    let mut name_groups = HashMap::<_, Vec<ObjectId>>::new();
+    let representatives: Vec<_> = cards
+        .iter()
+        .copied()
+        .filter(|id| {
+            let Some(object) = state.objects.get(id).filter(|_| groups_by_name) else {
+                return true;
+            };
+            let mut names: Vec<_> = crate::game::filter::object_shared_quality_values_public(
+                object,
+                &SharedQuality::Name,
+                &state.all_creature_types,
+            )
+            .into_iter()
+            .collect();
+            names.sort_unstable();
+            // A nameless object shares no name, so it stays individually eligible.
+            if names.is_empty() {
+                return true;
+            }
+            let group = name_groups.entry(names).or_default();
+            group.push(*id);
+            group.len() == 1
+        })
+        .collect();
+    let mut selections = bounded_combinations_for_sizes(
+        &representatives,
+        (if up_to { 0 } else { count })..=count,
+        SELECTION_POOL_CAP,
+        SELECTION_CANDIDATE_CAP,
+    );
     selections.retain(|combo| legal(combo));
     if up_to && count > 0 {
-        for &card in cards {
+        for &card in &representatives {
             if selections.len() >= SELECTION_CANDIDATE_CAP {
                 break;
             }
@@ -6046,7 +6079,7 @@ fn distinct_quality_select_card_candidates(
     }
     if selections.len() < SELECTION_CANDIDATE_CAP {
         let mut maximal = Vec::new();
-        for &card in cards {
+        for &card in &representatives {
             if maximal.len() == count {
                 break;
             }
@@ -6068,6 +6101,38 @@ fn distinct_quality_select_card_candidates(
             let singleton = vec![card];
             if !selections.contains(&singleton) && legal(&singleton) {
                 selections.push(singleton);
+            }
+        }
+    }
+    if groups_by_name && selections.len() < SELECTION_CANDIDATE_CAP {
+        let siblings_by_representative: HashMap<_, _> = name_groups
+            .values()
+            .filter(|group| group.len() > 1)
+            .map(|group| (group[0], &group[1..]))
+            .collect();
+        if !siblings_by_representative.is_empty() {
+            // Visit only the selections from the earlier passes, so each
+            // additional candidate differs from its original by one swap.
+            'selections: for index in 0..selections.len() {
+                if selections[index].len() < 2 {
+                    continue;
+                }
+                let original = selections[index].clone();
+                for (position, card) in original.iter().enumerate() {
+                    let Some(&siblings) = siblings_by_representative.get(card) else {
+                        continue;
+                    };
+                    for &sibling in siblings {
+                        let mut swapped = original.clone();
+                        swapped[position] = sibling;
+                        if legal(&swapped) && !selections.contains(&swapped) {
+                            selections.push(swapped);
+                            if selections.len() == SELECTION_CANDIDATE_CAP {
+                                break 'selections;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

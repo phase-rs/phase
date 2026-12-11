@@ -787,7 +787,7 @@ fn eerie_ai_offers_a_winning_full_pool_choice_when_the_sample_has_pairs() {
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
     assert!(candidates.len() <= 64);
     // CR 201.2b: Island and Forest have different names, so the bounded sample
-    // already contains legal pairs even though it excludes Lagac.
+    // contains Island, the first Forest, and Lagac as representatives.
     assert!(candidates.iter().any(|candidate| matches!(
         &candidate.action, GameAction::SelectCards { cards }
             if cards.len() == 2 && cards.contains(&lands[0]) && cards.contains(&lands[1])
@@ -800,9 +800,68 @@ fn eerie_ai_offers_a_winning_full_pool_choice_when_the_sample_has_pairs() {
                     if cards.contains(&lagac) && cards.iter().any(|id| lands.contains(id))
             )
         })
-        .expect("the full-pool choice includes Lagac and a land");
+        .expect("the representative sample includes Lagac and a land");
     runner.act(winning.action).unwrap();
     // CR 603.6a: the co-entering Lagac sees the lands enter.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
+fn eerie_ai_samples_lagac_with_a_land_after_a_duplicate_name() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    setup.with_life(P1, 1);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let lands = [
+        "Forest",
+        "Forest",
+        "Island",
+        "Swamp",
+        "Plains",
+        "Mountain",
+        "Wastes",
+        "Snow-Covered Forest",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Plains",
+        "Snow-Covered Mountain",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let lagac = grave(&mut setup, "Spitfire Lagac");
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert!(cards.iter().copied().eq(lands.into_iter().chain([lagac])));
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    // CR 201.2b: The two Forests share a name, while Lagac and a land can
+    // be chosen together.
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(
+                &candidate.action, GameAction::SelectCards { cards }
+                    if cards.contains(&lagac) && cards.iter().any(|id| lands.contains(id))
+            )
+        })
+        .expect("the bounded candidates include Lagac with a land");
+    runner.act(winning.action).unwrap();
+    // CR 603.6a: Lagac sees the co-entering land.
     runner.advance_until_stack_empty();
     assert!(matches!(
         runner.state().waiting_for,
@@ -853,14 +912,15 @@ fn eerie_ai_offers_a_winning_singleton_in_the_last_slot() {
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
     assert!(candidates.len() <= 64);
-    // CR 201.2b: The two Forests invalidate one sampled pair, freeing a slot.
+    // CR 201.2b: The two Forests share a name, so the sample uses one
+    // Forest representative and includes Oracle among its singletons.
     // CR 101.2: Returning Persecutor would prevent Oracle's win.
     let winning = candidates
         .into_iter()
         .find(|candidate| {
             matches!(&candidate.action, GameAction::SelectCards { cards } if cards.as_slice() == [oracle])
         })
-        .expect("the last candidate slot offers Thassa's Oracle alone");
+        .expect("the bounded sample offers Thassa's Oracle alone");
     runner.act(winning.action).unwrap();
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.state().stack[0].source_id, oracle);
@@ -871,6 +931,122 @@ fn eerie_ai_offers_a_winning_singleton_in_the_last_slot() {
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(P0) }
     ));
+}
+
+#[test]
+fn eerie_ai_offers_the_countered_skullbriar_with_impact_tremors() {
+    let mut setup = scenario(&[]);
+    setup.with_life(P1, 4);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let bolt = hand(&mut setup, "Lightning Bolt");
+    let plain = grave(&mut setup, "Skullbriar, the Walking Grave");
+    let tremors = grave(&mut setup, "Impact Tremors");
+    let countered = setup.add_real_card(
+        P0,
+        "Skullbriar, the Walking Grave",
+        Zone::Battlefield,
+        fixture(),
+    );
+    let mountain = setup.add_basic_land(P0, ManaColor::Red);
+    let lands: Vec<_> = [
+        "Plains", "Plains", "Swamp", "Swamp", "Swamp", "Forest", "Forest",
+    ]
+    .into_iter()
+    .map(|name| setup.add_real_card(P0, name, Zone::Battlefield, fixture()))
+    .collect();
+    for player in [P0, P1] {
+        setup.add_real_card(player, "Forest", Zone::Library, fixture());
+    }
+    let mut runner = setup.build();
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(countered, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.combat_damage();
+    // CR 510.2 + CR 603.2: Skullbriar's combat damage triggers its counter.
+    assert_eq!(runner.state().players[1].life, 3);
+    assert_eq!(
+        runner.state().objects[&countered]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+
+    // CR 704.5g: Bolt deals lethal damage. Skullbriar's text overrides the
+    // normal loss of counters when changing zones (CR 101.1 + CR 122.2).
+    tap_land_for_mana(&mut runner, mountain);
+    runner.cast(bolt).target_object(countered).resolve();
+    assert_zone(&runner, countered, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&countered]
+            .counters
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert!(runner.state().objects[&plain].counters.is_empty());
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_to_end_step();
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P0);
+    for land in lands {
+        tap_land_for_mana(&mut runner, land);
+    }
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert_eq!(cards.as_slice(), &[plain, tremors, countered]);
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    // CR 201.2b: Either Skullbriar can return with Tremors.
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(&candidate.action, GameAction::SelectCards { cards }
+                if cards.len() == 2 && cards.contains(&countered) && cards.contains(&tremors))
+        })
+        .expect("the candidate list includes the countered Skullbriar with Impact Tremors");
+    runner.act(winning.action).unwrap();
+    runner.advance_until_stack_empty();
+    assert_complete(&runner);
+    // CR 603.6a: Tremors sees Skullbriar enter alongside it.
+    assert_eq!(runner.state().players[1].life, 2);
+    assert_zone(&runner, plain, Zone::Graveyard);
+
+    // CR 702.10b + CR 613.4c: Haste lets the returning Skullbriar attack
+    // immediately, and the retained counter makes the attack lethal.
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(countered, AttackTarget::Player(P1))])
+        .unwrap();
+    runner.combat_damage();
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    // CR 704.5a: The opponent loses at zero life.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
+    let (_, _, mut by_object) = legal_actions_full(runner.state());
+    let tap = by_object
+        .remove(&land)
+        .into_iter()
+        .flatten()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .expect("basic land can produce mana");
+    runner.act(tap).unwrap();
 }
 
 #[test]
