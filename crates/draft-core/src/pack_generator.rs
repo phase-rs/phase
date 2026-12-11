@@ -394,8 +394,8 @@ fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Res
                     // Weights are wire-supplied u64s (draft-wasm admits client
                     // pools) and usize is 32 bits on wasm32. Saturate rather
                     // than truncate or overflow: `drawn` only feeds
-                    // `saturating_sub(count)` and `min(overlap)`, so any total
-                    // past those bounds yields the same result.
+                    // `count.saturating_sub(drawn)` and `drawn.min(overlap)`,
+                    // so any total past those bounds yields the same result.
                     positive.clone().fold(0usize, |total, card| {
                         total.saturating_add(usize::try_from(card.weight).unwrap_or(usize::MAX))
                     })
@@ -1312,7 +1312,7 @@ mod tests {
         );
         pool.pack_variants[0].contents.push(PackSlot {
             slot: "fixed".to_string(),
-            count: 1,
+            count: 7,
             choices: single_choice("fixed"),
         });
 
