@@ -1009,7 +1009,8 @@ describe("CardPreview keeps the source behind a P/T bonus through a restore", ()
       timing: "AnyTime", kind: "Activated",
     },
   ] as const;
-  // Entered the battlefield on turn 1 with one +1/+1 counter (CR 122.1a); printed 0/0.
+  // Walking Ballista is printed 0/0 and entered on turn 1 with one +1/+1 counter
+  // through its entry replacement (CR 614.1c). The counter adds +1/+1 (CR 122.1a).
   const ballista = (power: number) => gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
     card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
     counters: { P1P1: 1 }, power, toughness: power, base_power: 0, base_toughness: 0,
