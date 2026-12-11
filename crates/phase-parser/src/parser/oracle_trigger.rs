@@ -25205,11 +25205,10 @@ fn type_only_filter(qualifier: &str) -> Option<TargetFilter> {
     }
 }
 
-/// CR 102.1 + CR 603.2c: On "whenever a player casts..." triggers, "each other
-/// player" excludes the caster (the triggering player), not the source's
-/// controller. The effect-chain stripper maps bare "each other player" to
-/// `Opponent` (controller-relative); rewrite here once the trigger subject is
-/// known to be any player.
+/// CR 608.2c: On "whenever a player casts..." triggers, the antecedent of "each
+/// other player" is the caster (the triggering player), not the source's
+/// controller. The effect-chain lowering excludes the controller; rewrite here
+/// once the trigger subject is known to be any player.
 fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     trigger_def: &TriggerDefinition,
     ability: &mut AbilityDefinition,
