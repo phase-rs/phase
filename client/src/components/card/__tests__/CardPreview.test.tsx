@@ -885,6 +885,12 @@ describe("CardPreview report control through a restore", () => {
 // replacement game's value for the same object id. One row per battlefield footer field
 // exercised here (power and toughness, counters, attack declaration, blocking source's name,
 // activate labels); each row changes only that field in the replacement.
+//
+// Every position is a legal two-player snapshot of Walking Ballista, a printed 0/0 artifact
+// creature that enters with X +1/+1 counters (CR 122.1a): its power and toughness are its
+// counters. It attacks only in the declare-blockers step of a later turn than the one it entered
+// (CR 302.6), and a prohibition on its activated abilities (Pithing Needle naming it, CR 602.5)
+// removes every offer to activate them, so `open` refuses a position that has both.
 describe("CardPreview keeps its battlefield footer fields through a restore", () => {
   const ID = 409;
   const ATTACK = { type: "Player", data: 1 } as const;
@@ -894,71 +900,62 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
     damage_step_index: null, pending_damage: [], regular_damage_done: false,
   };
-  const ability = {
-    description: "{4}: Put a +1/+1 counter on ~.",
-    effects: [], targets: [], cost: { type: "Tap" }, timing: "AnyTime", kind: "Activated",
-  } as const;
+  // Walking Ballista's two activated abilities: "{4}: Put a +1/+1 counter on this creature." and
+  // "Remove a +1/+1 counter from this creature: It deals 1 damage to any target."
+  const abilities = [
+    {
+      description: "{4}: Put a +1/+1 counter on ~.",
+      effects: [], targets: [], cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 4 } },
+      timing: "AnyTime", kind: "Activated",
+    },
+    {
+      description: "Remove a +1/+1 counter from ~: It deals 1 damage to any target.",
+      effects: [], targets: [], cost: { type: "RemoveCounter", counter_type: { type: "OfType", data: "P1P1" }, count: 1, selection: "SingleObject" },
+      timing: "AnyTime", kind: "Activated",
+    },
+  ] as const;
 
-  // A legal two-player position. Walking Ballista is a printed 0/0 artifact creature that enters with
-  // X +1/+1 counters (CR 122.1a), so its P/T is the counters plus Glorious Anthem's +1/+1 while the
-  // Anthem is under the Ballista's controller (CR 611.3a), and the counters alone otherwise.
   type Position = {
     counters: number;
-    /** What the footer's counter pills show (the derived channel, changed independently of the card). */
+    /** What the footer's counter pills show (the derived channel; it moves with the counters). */
     pills: ObjectCounterDisplay["pills"];
-    blockerName: string;
+    /** The permanent prohibiting Walking Ballista's activated abilities, or null for none. */
+    prohibitor: string | null;
     attacking: boolean;
+    /** Abilities offered to activate; always empty while a prohibitor is present. */
     actions: number[];
-    /** Whether Glorious Anthem (id 301) is under the Ballista's controller, so its +1/+1 applies and is
-     *  attributed. Object 301 resolves either way; when it does not apply it is a different card
-     *  (Intangible Virtue) under the other player and no attribution is published. */
-    anthemApplies: boolean;
   };
-  const ballista = (position: Position) => {
-    const bonus = position.anthemApplies ? 1 : 0;
-    return gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
+  const ballista = (position: Position) => gameObjectFactory.withId(ID).named("Walking Ballista")
+    .onBattlefield().params({
       card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
       counters: { P1P1: position.counters },
-      power: position.counters + bonus, toughness: position.counters + bonus, base_power: 0, base_toughness: 0,
-      abilities: [ability],
-      blocked_abilities: [{ ability_index: 0, sources: [201], type: "CantBeActivated" }],
-    }).build();
-  };
-  // "Creatures you control get +1/+1": a power and a toughness modification, both attributed.
-  const anthemOf = (applies: boolean) => gameObjectFactory.withId(301).enchantment().onBattlefield()
-    // In the replacement the object is a different card under the other player, so reading it live
-    // (with retained attribution) also changes what the footer names.
-    .named(applies ? "Glorious Anthem" : "Intangible Virtue")
-    .params({
-      controller: applies ? 0 : 1, owner: applies ? 0 : 1,
-      static_definitions: [{ modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }] }],
+      power: position.counters, toughness: position.counters, base_power: 0, base_toughness: 0,
+      abilities: [...abilities],
+      blocked_abilities: position.prohibitor === null
+        ? []
+        : abilities.map((_, ability_index) => ({ ability_index, sources: [201], type: "CantBeActivated" as const })),
     }).build();
   const old: Position = {
     counters: 1,
     pills: [{ counter: "P1P1", count: 1 }],
-    blockerName: "Pithing Needle",
+    prohibitor: null,
     attacking: true,
     actions: [0],
-    anthemApplies: true,
   };
 
   // One atomic store update: the position and the game session it belongs to.
   function open(position: Position, gameSessionGeneration = 5) {
+    if (position.prohibitor !== null && position.actions.length > 0) {
+      throw new Error("illegal position: an activation is offered for a prohibited ability (CR 602.5)");
+    }
     useGameStore.setState({
       gameState: gameStateFactory.withPlayers(0, 1).withObjects(
         ballista(position),
-        gameObjectFactory.withId(201).named(position.blockerName).onBattlefield().build(),
-        anthemOf(position.anthemApplies),
+        ...(position.prohibitor === null ? [] : [gameObjectFactory.withId(201).named(position.prohibitor).onBattlefield().build()]),
       ).build({
-        attribution: position.anthemApplies
-          ? {
-              [String(ID)]: {
-                by_layer: {
-                  ModifyPT: [0, 1].map((mod_index) => ({ type: "Static" as const, data: { source: 301, def_index: 0, mod_index } })),
-                },
-              },
-            }
-          : {},
+        // Turn 3: Walking Ballista (entered turn 1) is no longer summoning sick on its controller's turn.
+        turn_number: 3,
+        phase: position.attacking ? "DeclareBlockers" : "PreCombatMain",
         combat: position.attacking ? combat : null,
         derived: {
           counter_display: { [ID]: { pills: position.pills } },
@@ -976,21 +973,21 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     });
   }
 
-  const rows: { field: string; kept: RegExp; replacement: Partial<Position> }[] = [
-    // One more counter: the Ballista is 3/3 (counters 2 + Anthem) in the replacement.
-    { field: "power and toughness", kept: /2\/2/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
+  const rows: { field: string; from?: Partial<Position>; kept: RegExp; replacement: Partial<Position> }[] = [
+    { field: "power and toughness", kept: /1\/1/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
     { field: "counters", kept: /\+1\/\+1: 1/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
-    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { blockerName: "Damping Matrix" } },
+    // The prohibition removes the offers, so this row's position offers none.
+    {
+      field: "blocking source's name", from: { prohibitor: "Pithing Needle", actions: [] }, kept: /Pithing Needle/,
+      replacement: { prohibitor: "Damping Matrix" },
+    },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
-    // The replacement keeps object 301 resolvable as a different card under the other player and
-    // publishes no attribution for the Ballista (1/1 there), so a live read of either the
-    // attribution or the objects changes the footer.
-    { field: "the source behind a P/T bonus", kept: /\+1\/\+1 from Glorious Anthem/, replacement: { anthemApplies: false } },
   ];
 
-  it.each(rows)("$field", ({ kept, replacement }) => {
-    open(old);
+  it.each(rows)("$field", ({ from, kept, replacement }) => {
+    const start = { ...old, ...from };
+    open(start);
     const { container } = render(
       <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={5} position={{ x: 20, y: 20 }} />,
     );
@@ -999,20 +996,88 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     const before = container.textContent;
 
     act(() => {
-      open({ ...old, ...replacement }, 6);
+      open({ ...start, ...replacement }, 6);
+    });
+
+    expect(container.textContent).toBe(before);
+  });
+});
+
+// The static source behind a P/T bonus lives in two reads of the old game: the attribution map and
+// the object map that resolves each reference. The replacement keeps object 301 resolvable as a
+// different card, so reading either live changes the footer. Its own legal position: Walking
+// Ballista with one +1/+1 counter and its controller's Glorious Anthem, no combat, no prohibition,
+// no activation offered.
+describe("CardPreview keeps the source behind a P/T bonus through a restore", () => {
+  const ID = 409;
+  const SOURCE = 301;
+  // "Creatures you control get +1/+1."
+  const anthem = () => gameObjectFactory.withId(SOURCE).named("Glorious Anthem").enchantment().onBattlefield().params({
+    controller: 0, owner: 0,
+    static_definitions: [{
+      mode: "Continuous", affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }],
+    }],
+  }).build();
+  // "Creature tokens you control get +1/+1 and have vigilance." A different card under the other
+  // player: it gives Walking Ballista nothing, so no attribution is published for it.
+  const virtue = () => gameObjectFactory.withId(SOURCE).named("Intangible Virtue").enchantment().onBattlefield().params({
+    controller: 1, owner: 1,
+    static_definitions: [{
+      mode: "Continuous",
+      affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [{ type: "Token" }] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }, { type: "AddKeyword", keyword: "Vigilance" }],
+    }],
+  }).build();
+  const ballista = (power: number) => gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
+    card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
+    counters: { P1P1: 1 }, power, toughness: power, base_power: 0, base_toughness: 0,
+  }).build();
+
+  function open(under: "old" | "replacement", gameSessionGeneration: number) {
+    const first = under === "old";
+    useGameStore.setState({
+      gameState: gameStateFactory.withPlayers(0, 1).withObjects(ballista(first ? 2 : 1), first ? anthem() : virtue()).build({
+        attribution: first
+          ? {
+              [String(ID)]: {
+                by_layer: {
+                  ModifyPT: [0, 1].map((mod_index) => ({ type: "Static" as const, data: { source: SOURCE, def_index: 0, mod_index } })),
+                },
+              },
+            }
+          : {},
+      }),
+      legalActionsByObject: {},
+      spellCosts: {},
+      gameSessionGeneration,
+    });
+  }
+  const preview = (generation: number) => (
+    <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={generation} position={{ x: 20, y: 20 }} />
+  );
+
+  it("keeps the old Glorious Anthem and its +1/+1 on the closing footer", () => {
+    open("old", 5);
+    const { container } = render(preview(5));
+    // Reach guard: the footer shows the bonus and its source before the restore.
+    expect(container.textContent).toMatch(/2\/2/);
+    expect(container.textContent).toMatch(/\+1\/\+1 from Glorious Anthem/);
+    const before = container.textContent;
+
+    act(() => {
+      open("replacement", 6);
     });
 
     expect(container.textContent).toBe(before);
   });
 
   it("shows the replacement game's P/T and attribution on a fresh inspection", () => {
-    open(old);
-    open({ ...old, anthemApplies: false }, 6);
-    const { container } = render(
-      <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={6} position={{ x: 20, y: 20 }} />,
-    );
+    open("old", 5);
+    open("replacement", 6);
+    const { container } = render(preview(6));
 
-    // The Ballista is 1/1 there (one counter, no Anthem), and no Anthem source is named.
+    // One counter and no bonus: 1/1, and neither card is named as a source.
     expect(container.textContent).toMatch(/1\/1/);
     expect(container.textContent).not.toMatch(/2\/2|Glorious Anthem|Intangible Virtue/);
   });
