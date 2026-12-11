@@ -217,6 +217,20 @@ html {
   color-scheme: dark;
 }
 
+/* A layout box that paints nothing must not take taps from what shows through it
+   (the hand under the action rail). Its children take them as usual; a child's
+   own pointer-events utility still wins. */
+@layer components {
+  [data-tap-through] {
+    pointer-events: none;
+  }
+
+  [data-tap-through] > :where(:not([data-tap-through])) {
+    /* An input gate above (GamePage while reconnecting) sets --tap-through-events: none, so nothing is switched back on. */
+    pointer-events: var(--tap-through-events, auto);
+  }
+}
+
 @utility draft-card-area-drop-active {
   isolation: isolate;
   background-color: rgb(255 255 255 / 0.08);
@@ -1260,21 +1274,18 @@ select.select-dark option {
   );
 }
 
-/* The glow carries on a little way past the box's bottom, under the hand,
-   instead of stopping at it. */
-.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before {
-  content: "";
-  position: absolute;
-  top: 100%;
-  right: 0;
-  left: 0;
-  height: 120px;
-  background: radial-gradient(
-    75% 100% at 50% 0%,
-    color-mix(in srgb, var(--state-who) 30%, transparent),
-    rgb(2 20 14 / 0.3) 45%,
-    transparent 92%
-  );
+/* The wash that lights the local seat starts at the true bottom of the screen,
+   not at the board's edge: `--wash-below` is the room between the board row
+   and the screen's bottom, published by the page. Every bottom-side tone puts
+   its gradient origin on that edge and reaches as far up as it did, plus that
+   room: 50% of the board row for amber and rose, 58% for emerald. */
+.state-light[data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 0px));
+  height: calc(50% + var(--wash-below, 0px));
+}
+
+.state-light[data-state-tone="emerald"][data-state-side="bottom"] {
+  height: calc(58% + var(--wash-below, 0px));
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {
@@ -1782,6 +1793,21 @@ select.select-dark option {
     opacity: 0.85;
     transform: none;
   }
+}
+
+/* useFitSeatZoom lays a seat out at another size behind a still copy of it. */
+[data-seat-held] {
+  opacity: 0;
+}
+
+[data-seat-held],
+[data-seat-held] * {
+  pointer-events: none !important;
+}
+
+/* useFitSeatZoom measures where cards sit in the layout, for one synchronous look: no tilt, attack slide or travel. */
+[data-seat-fit-probe] [data-permanent-card] {
+  transform: none !important;
 }
 
 /* Life bar (mock-up overview/life-bar.html). A 5px bar under the name: the

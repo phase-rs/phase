@@ -2458,6 +2458,42 @@ impl ResolutionStack {
         Ok(())
     }
 
+    /// Whether `frame` is the ChangeZone marker that awaits exactly the staged
+    /// batch of `group_id`.
+    fn awaits_batch(
+        frame: &ResolutionFrame,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> bool {
+        matches!(
+            frame,
+            ResolutionFrame::ChangeZone(frame)
+                if frame.pending.is_none()
+                    && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
+        )
+    }
+
+    /// The marker of the staged population whose batch is at `batch`, when the
+    /// delivery already spliced its one resolving continuation between them.
+    ///
+    /// Bounded neighbour access only, as in
+    /// [`Self::take_change_zone_batch_marker_at_top_or_parent`]: never a search
+    /// for a buried marker.
+    fn staged_marker_beneath_spliced_continuation(
+        &self,
+        batch: FrameSlot,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> Option<FrameSlot> {
+        let spliced = self.frames.below(batch)?;
+        if !matches!(
+            self.frames.get(spliced)?,
+            ResolutionFrame::AbilityContinuation(_)
+        ) {
+            return None;
+        }
+        let marker = self.frames.below(spliced)?;
+        Self::awaits_batch(self.frames.get(marker)?, group_id).then_some(marker)
+    }
+
     /// CR 608.2c: retire the ChangeZone marker that awaits exactly
     /// `group_id` when it owns the stack top or when it is the immediate parent
     /// of the resolving ability continuation spliced above it by the staged
@@ -2466,14 +2502,7 @@ impl ResolutionStack {
         &mut self,
         group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
     ) -> bool {
-        let is_marker = |frame: &ResolutionFrame| {
-            matches!(
-                frame,
-                ResolutionFrame::ChangeZone(frame)
-                    if frame.pending.is_none()
-                        && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
-            )
-        };
+        let is_marker = |frame: &ResolutionFrame| Self::awaits_batch(frame, group_id);
         match self.last() {
             Some(frame) if is_marker(frame) => {
                 let _ = self
@@ -5500,6 +5529,26 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// CR 104.4b + CR 400.7: preserve pending choice membership when
+    /// canonicalizing the object incarnations of a suspended resolution.
+    pub(crate) fn for_each_choice_result_pin_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut ObjectIncarnationRef),
+    ) {
+        for frame in self.frames.iter_mut() {
+            let ResolutionFrame::PerPlayerZoneChoice(frame) = frame else {
+                continue;
+            };
+            if let Some(result) = &mut frame.choice_result {
+                result
+                    .cohort
+                    .iter_mut()
+                    .chain(&mut result.chosen)
+                    .for_each(&mut visit);
+            }
+        }
+    }
+
     /// CR 104.4b: every trigger event a parked frame retains, in every frame
     /// rather than only the active one — an optional frame's singular and plural
     /// events, a copy-chosen walk's trigger event, and an ability continuation's zone-choice and pending trigger
@@ -5619,6 +5668,11 @@ impl ResolutionStack {
     /// operation, so an outer continuation goes below that owner; the owner's
     /// own instruction completes before the next instruction begins.
     ///
+    /// CR 608.2c: a staged ChangeZone population — its awaiting marker, the one
+    /// continuation the delivery spliced above it, and its batch — is one
+    /// operation; a later continuation is that operation's parent, so it goes
+    /// below the marker and drains after the spliced one, in the order written.
+    ///
     /// There is deliberately no fallback insertion position: callers that do
     /// not have an active child must first trace the real nesting relationship.
     pub fn insert_parent_of_active(
@@ -5629,19 +5683,31 @@ impl ResolutionStack {
             .frames
             .top()
             .ok_or(ResolutionStackError::NoActiveChild)?;
-        let announcing_owner = match self.frames.get(active) {
+        let operation_root = match self.frames.get(active) {
             Some(ResolutionFrame::BatchDelivery(child)) => {
-                child.component_delivery_parent.as_ref().and_then(|link| {
+                let announcing_owner = child.component_delivery_parent.as_ref().and_then(|link| {
                     let below = self.frames.below(active)?;
                     Self::zone_change_owner(self.frames.get(below)?)
                         .is_some_and(|(group, _)| group.logical_group_id == link.parent_group_id)
                         .then_some(below)
+                });
+                // Only a continuation is the population's parent; any other
+                // frame keeps today's placement.
+                announcing_owner.or_else(|| {
+                    matches!(frame, ResolutionFrame::AbilityContinuation(_))
+                        .then(|| {
+                            self.staged_marker_beneath_spliced_continuation(
+                                active,
+                                child.logical_zone_change_group.logical_group_id,
+                            )
+                        })
+                        .flatten()
                 })
             }
             _ => None,
         };
         self.frames
-            .insert_below(announcing_owner.unwrap_or(active), frame);
+            .insert_below(operation_root.unwrap_or(active), frame);
         Ok(())
     }
 
@@ -11274,6 +11340,102 @@ mod tests {
         );
     }
 
+    /// Bottom-to-top projection of a stack: each continuation by its chain's
+    /// source, every other frame by its kind.
+    fn frame_labels(stack: &ResolutionStack) -> Vec<String> {
+        stack
+            .iter()
+            .map(|frame| match frame {
+                ResolutionFrame::AbilityContinuation(continuation) => {
+                    format!("continuation {}", continuation.pending.chain.source_id.0)
+                }
+                other => format!("{:?}", other.kind()),
+            })
+            .collect()
+    }
+
+    /// CR 608.2c: once a staged population's spliced slot holds the
+    /// delivery's own continuation, a later parent continuation goes below the
+    /// marker, and the spliced continuation drains first once the batch settles.
+    #[test]
+    fn staged_population_parent_continuation_goes_below_an_occupied_marker() {
+        let (marker, batch, group_id) = marker_and_batch(320);
+        let spliced = group_id.0;
+        let later = group_id.0 + 1;
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(spliced));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(later))
+            .expect("the staged population accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                "ChangeZone".to_string(),
+                format!("continuation {spliced}"),
+                "BatchDelivery".to_string(),
+            ]
+        );
+        assert!(stack.frames.pop().is_some(), "the batch settles");
+        assert!(stack.take_change_zone_batch_marker_at_top_or_parent(group_id));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                format!("continuation {spliced}"),
+            ],
+            "the spliced continuation is on top and drains first"
+        );
+    }
+
+    /// CR 608.2c: with the spliced slot still free, a parent continuation
+    /// keeps today's placement directly below the batch.
+    #[test]
+    fn staged_population_parent_continuation_fills_a_free_spliced_slot() {
+        let (marker, batch, group_id) = marker_and_batch(321);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(group_id.0))
+            .expect("the batch accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                "ChangeZone".to_string(),
+                format!("continuation {}", group_id.0),
+                "BatchDelivery".to_string(),
+            ]
+        );
+    }
+
+    /// CR 608.2c: only a continuation is placed below the marker; any other
+    /// parent frame keeps today's placement, which the marker block rejects.
+    #[test]
+    fn staged_population_parent_rule_is_continuation_only() {
+        let (marker, batch, group_id) = marker_and_batch(322);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(group_id.0));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(ResolutionFrame::PostReplacement(
+                PostReplacementDrainStack::default(),
+            ))
+            .expect("the active batch accepts an immediate parent");
+
+        assert!(
+            stack.validate(&priority()).is_err(),
+            "a non-continuation parent still lands between marker and batch"
+        );
+    }
+
     #[test]
     fn batch_awaiting_marker_accepts_continuations_above_the_batch() {
         let (marker, batch, seed) = marker_and_batch(318);
@@ -13478,6 +13640,7 @@ mod tests {
                 current: None,
                 nominee: None,
                 tracked_pool: None,
+                choice_result: None,
             },
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(

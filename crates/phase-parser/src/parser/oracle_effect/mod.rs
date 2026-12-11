@@ -96,7 +96,7 @@ use nom::Parser;
 use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
-use super::oracle_nom::condition::parse_reflexive_conditional_connector;
+use super::oracle_nom::condition::{parse_it_is, parse_reflexive_conditional_connector};
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
 use super::oracle_nom::error::OracleResult;
 use super::oracle_nom::filter as nom_filter;
@@ -109,14 +109,15 @@ use super::oracle_quantity::{
     parse_for_each_object_filter_clause_with_context,
 };
 use super::oracle_target::{
-    exiled_caused_tracked_set, history_clause_subject, parse_anaphoric_target_ref,
-    parse_block_history_clause, parse_definite_anaphor, parse_definite_parent_reference,
-    parse_event_context_ref, parse_exiled_card_anaphor, parse_fight_target,
-    parse_parent_target_controller_population, parse_return_target_with_syntax, parse_target,
-    parse_target_with_ctx, parse_target_with_disjunctive_restriction, parse_type_phrase_folding,
-    parse_type_phrase_folding_with_ctx, population_drops_block_history_clause,
-    resolve_demonstrative_target, resolve_singular_exiled_card_target, strip_block_history_clauses,
-    unique_slot_for_anaphor, AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
+    exiled_caused_tracked_set, exiled_caused_tracked_set_matching, history_clause_subject,
+    parse_anaphoric_target_ref, parse_block_history_clause, parse_definite_anaphor,
+    parse_definite_parent_reference, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_parent_target_controller_population, parse_return_target_with_syntax,
+    parse_target, parse_target_with_ctx, parse_target_with_disjunctive_restriction,
+    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    population_drops_block_history_clause, resolve_demonstrative_target,
+    resolve_singular_exiled_card_target, strip_block_history_clauses, unique_slot_for_anaphor,
+    AnaphorNoun, AnaphorZoneClass, DefiniteAnaphor, TargetSyntax,
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
@@ -3253,18 +3254,19 @@ fn parse_delayed_condition_keyword(
             DelayedConditionKind::EntersBattlefield,
             tag("enters the battlefield"),
         ),
-        // CR 700.4: "is put into a graveyard" from battlefield = dies
+        // CR 700.4: "is put into a graveyard" from the battlefield = dies. The copula
+        // is one axis: "is" after a separate subject, or the contraction fused to a
+        // bare "it" ("it's", Melira, the Living Cure). The shared word-boundary
+        // scanner restarts only after spaces, so the contraction is consumed with its
+        // host pronoun.
         value(
             DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into a graveyard"),
-        ),
-        value(
-            DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into your graveyard"),
-        ),
-        value(
-            DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into their graveyard"),
+            (
+                alt((tag("is"), parse_it_is)),
+                tag(" put into "),
+                alt((tag("a"), tag("your"), tag("their"))),
+                tag(" graveyard"),
+            ),
         ),
         value(DelayedConditionKind::Dies, tag("dies")),
         value(DelayedConditionKind::Dies, tag("die")),
@@ -3312,19 +3314,10 @@ fn scan_delayed_subject(text: &str) -> Option<TargetFilter> {
     {
         return Some(filter);
     }
-    // Fallback: bare "it" at any word boundary (end of string or followed by space,
-    // but NOT "its " which is possessive, not a pronoun reference)
+    // Bare "it" at a word boundary, including the contraction "it's"; "its"
+    // (possessive) is not the pronoun.
     if nom_primitives::scan_at_word_boundaries(text, |input| {
-        let (rest, _) = tag::<_, _, OracleError<'_>>("it").parse(input)?;
-        // Require word boundary: end of string, space (but not "its"), or punctuation
-        if rest.is_empty() || rest.starts_with(' ') && !rest.starts_with("s ") {
-            Ok((rest, ()))
-        } else {
-            Err(nom::Err::Error(OracleError::new(
-                input,
-                nom::error::ErrorKind::Fail,
-            )))
-        }
+        crate::parser::oracle_target::parse_word_bounded(input, "it")
     })
     .is_some()
     {
@@ -7219,15 +7212,24 @@ fn try_parse_inline_delayed_trigger(
         effect_text = body;
         condition
     } else {
+        // CR 603.7b + CR 514.2: a stated "this turn" duration ends the trigger at
+        // the creating turn's cleanup; without one it waits for its event on any turn.
+        let lifetime = if parse_delayed_this_turn_head(tp).is_some() {
+            DelayedTriggerLifetime::ThisTurn
+        } else {
+            DelayedTriggerLifetime::Persistent
+        };
         match scan_delayed_condition_kind(condition_text) {
             Some(DelayedConditionKind::Dies | DelayedConditionKind::PutIntoGraveyard) => {
                 DelayedTriggerCondition::WhenDies {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::LeavesPlay) => {
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::EntersBattlefield) => {
@@ -7239,6 +7241,7 @@ fn try_parse_inline_delayed_trigger(
                 }
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             None => return None,
@@ -7261,10 +7264,10 @@ fn try_parse_inline_delayed_trigger(
             .valid_card
             .as_ref()
             .map(|_| TargetFilter::ParentTarget),
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter.clone()),
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => Some(filter.clone()),
         _ => None,
     };
     // CR 603.7c: For a self-referential disjunctive trigger, route the inner
@@ -7274,12 +7277,39 @@ fn try_parse_inline_delayed_trigger(
     if self_disjunction {
         inner_ctx.subject = Some(TargetFilter::SelfRef);
     }
-    let inner_lowered = parse_nested_effect_chain_with_damage_context_and_provenance(
-        effect_text,
-        AbilityKind::Spell,
-        &mut inner_ctx,
-        DamageTargetContext::InheritedTargets,
+    // CR 608.2c + CR 603.7e + CR 400.7: in the body of a delayed trigger that
+    // watches its own source leave, the departing source is the enclosing
+    // antecedent of a bare object pronoun (Golden Guardian: "When this creature
+    // dies this turn, return it …"). A nearer antecedent the body introduces
+    // still wins ("that creature's controller sacrifices it": the subject seed's
+    // own pin nests inside this one). Filter variants only: the self-disjunctive
+    // `WhenNextEvent` keeps its parent-target rebind, and a subject the
+    // declared-slot resolver made `ParentTarget` is not a self-departure. A source
+    // that left and returned before the trigger fires is a new object; the
+    // payload's `SelfRef` currency check refuses it.
+    let source_departure = matches!(
+        &condition,
+        DelayedTriggerCondition::WhenDies {
+            filter: TargetFilter::SelfRef,
+            ..
+        } | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter: TargetFilter::SelfRef,
+            ..
+        }
     );
+    let parse_body = |ctx: &mut ParseContext| {
+        parse_nested_effect_chain_with_damage_context_and_provenance(
+            effect_text,
+            AbilityKind::Spell,
+            ctx,
+            DamageTargetContext::InheritedTargets,
+        )
+    };
+    let inner_lowered = if source_departure {
+        inner_ctx.with_object_pronoun_ref(TargetFilter::SelfRef, parse_body)
+    } else {
+        parse_body(&mut inner_ctx)
+    };
     let mut inner = inner_lowered.value;
     if self_disjunction {
         rebind_triggering_source_to_parent_target(&mut inner);
@@ -7315,24 +7345,34 @@ fn try_parse_inline_delayed_trigger(
 
 /// Map delayed trigger condition subjects to TargetFilter.
 /// CR 603.7c: Delayed triggers track objects by reference.
+/// bare "it"/"them" naming the chain's unique declared target → ParentTarget (resolve_pronoun_declared_slot_anaphor).
 /// "that creature"/"that permanent"/"that token"/"that card" → ParentTarget (parent spell's target).
 /// "the exiled creature"/"the exiled card"/"the creature"/"the permanent" → ParentTarget (back-reference).
 /// "the targeted creature" → ParentTarget.
-/// "it"/"this creature"/"this permanent"/"this artifact" → SelfRef (source object).
+/// otherwise "it"/"this creature"/"this permanent"/"this artifact" → SelfRef (source object).
 /// "target creature" → ParentTarget (named target in the condition).
 fn parse_delayed_subject_filter(condition_text: &str, ctx: &mut ParseContext) -> TargetFilter {
-    let subject = scan_delayed_subject(condition_text).unwrap_or_else(|| {
-        ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
-            context: "unrecognized delayed subject".into(),
-            text: condition_text.trim().into(),
-            line_index: 0,
+    // CR 608.2c + CR 601.2c + CR 603.7c: a bare "it"/"them" subject whose only
+    // antecedent is the chain's unique declared target names that target (Turn
+    // Inside Out, Desperate Measures, Melira, the Living Cure). The resolver
+    // declines on zero/several/unnumbered slots, an Indeterminate registry or a
+    // modal body; the subject then keeps its base reading.
+    let subject = resolve_pronoun_declared_slot_anaphor(condition_text, ctx)
+        .map(|_| TargetFilter::ParentTarget)
+        .or_else(|| scan_delayed_subject(condition_text))
+        .unwrap_or_else(|| {
+            ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
+                context: "unrecognized delayed subject".into(),
+                text: condition_text.trim().into(),
+                line_index: 0,
+            });
+            TargetFilter::Any
         });
-        TargetFilter::Any
-    });
 
-    // CR 109.5 + CR 603.7e: "your" names the delayed ability's controller,
-    // fixed when its creating ability resolves. Keep that predicate alongside
-    // the subject so the tracked-set binder can still bind the latter.
+    // CR 109.5 + CR 603.7d / CR 603.7e: "your" names the delayed ability's
+    // controller — the controller of the creating spell (603.7d) or ability
+    // (603.7e) as it resolved. Keep that predicate alongside the subject so the
+    // tracked-set binder can still bind the latter.
     if matches!(subject, TargetFilter::ParentTarget)
         && (nom_primitives::scan_at_word_boundaries(condition_text, |input| {
             verify(parse_control_clause, |possessor| {
@@ -9425,6 +9465,8 @@ fn try_parse_earthbend_clause(tp: TextPair<'_>, ctx: &ParseContext) -> Option<Pa
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                // CR 603.7b: "When it dies or is exiled" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_effect,
             None,
@@ -11133,27 +11175,52 @@ fn parse_villainous_choice_chooser_prefix(input: &str) -> OracleResult<'_, Playe
 }
 
 fn parse_life_lost_villainous_choice_chooser(input: &str) -> OracleResult<'_, PlayerFilter> {
+    // CR 102.3: "each other player" is every player except the controller,
+    // teammate-inclusive in team games. The chooser composes existing
+    // filters — `AllExcept` over the union (`AnyOf`) of the controller and
+    // the players below the life-lost threshold (`PlayerAttribute` with
+    // `LT`) — rather than a dedicated relation variant.
     let (input, relation) = alt((
-        value(PlayerRelation::Opponent, tag("each other player who lost ")),
-        value(PlayerRelation::Opponent, tag("each opponent who lost ")),
-        value(PlayerRelation::All, tag("each player who lost ")),
-        value(PlayerRelation::Opponent, tag("who lost ")),
+        value(None, tag("each other player who lost ")),
+        value(
+            Some(PlayerRelation::Opponent),
+            tag("each opponent who lost "),
+        ),
+        value(Some(PlayerRelation::All), tag("each player who lost ")),
+        value(Some(PlayerRelation::Opponent), tag("who lost ")),
     ))
     .parse(input)?;
     let (input, threshold) = nom_primitives::parse_number(input)?;
     let (input, _) = tag(" or more life this turn faces a villainous choice — ").parse(input)?;
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
+    let life_lost = || QuantityRef::LifeLost {
+        player: PlayerScope::ScopedPlayer,
+        window: TurnWindow::ThisTurn,
+    };
 
     Ok((
         input,
-        PlayerFilter::PlayerAttribute {
-            relation,
-            attr: Box::new(QuantityRef::LifeLost {
-                player: PlayerScope::ScopedPlayer,
-                window: TurnWindow::ThisTurn,
-            }),
-            comparator: Comparator::GE,
-            value: Box::new(QuantityExpr::Fixed { value: threshold }),
+        match relation {
+            None => PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::AnyOf {
+                    filters: vec![
+                        PlayerFilter::Controller,
+                        PlayerFilter::PlayerAttribute {
+                            relation: PlayerRelation::All,
+                            attr: Box::new(life_lost()),
+                            comparator: Comparator::LT,
+                            value: Box::new(QuantityExpr::Fixed { value: threshold }),
+                        },
+                    ],
+                }),
+                relation: PlayerRelation::All,
+            },
+            Some(relation) => PlayerFilter::PlayerAttribute {
+                relation,
+                attr: Box::new(life_lost()),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: threshold }),
+            },
         },
     ))
 }
@@ -13358,6 +13425,50 @@ pub(super) fn parse_player_choice_noun(i: &str) -> OracleResult<'_, ChoiceType> 
     .parse(i)
 }
 
+/// CR 608.2d + CR 106.4: An explicitly chosen, untargeted player receives
+/// fixed mana. Lower the compact subject to the same choice and bound mana
+/// instruction as the two-sentence form.
+fn try_parse_player_of_choice_adds_mana(
+    tp: TextPair<'_>,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let (choice_type, rest) = nom_on_lower(tp.original, tp.lower, |input| {
+        terminated(parse_player_choice_noun, tag(" of your choice adds ")).parse(input)
+    })?;
+    if choice_type != ChoiceType::player() {
+        return None;
+    }
+    let mana_text = format!("add {rest}");
+    let mut effect = mana::try_parse_add_mana_effect_with_context(&mana_text, ctx)?;
+    let Effect::Mana {
+        produced:
+            ManaProduction::Fixed { .. }
+            | ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { .. },
+            },
+        target: target @ None,
+        ..
+    } = &mut effect
+    else {
+        return None;
+    };
+    let scope = ControllerRef::ChosenPlayer {
+        index: ctx.chosen_player_count,
+    };
+    *target = Some(ManaTargetRole::Recipient {
+        recipient: subject::chosen_player_anaphor_filter(Some(&scope))?,
+    });
+    ctx.relative_player_scope = Some(scope);
+    let mut clause = parsed_clause(Effect::Choose {
+        chooser: ControllerRef::You,
+        choice_type,
+        persist: false,
+        selection: TargetSelectionMode::Chosen,
+    });
+    clause.sub_ability = Some(Box::new(AbilityDefinition::new(AbilityKind::Spell, effect)));
+    Some(clause)
+}
+
 fn try_parse_choose_player_to_verb(
     tp: TextPair<'_>,
     ctx: &mut ParseContext,
@@ -13962,6 +14073,7 @@ fn rebind_controller_scope(filter: &mut TargetFilter, from: ControllerRef, to: C
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -14554,7 +14666,9 @@ fn parse_effect_clause_inner_with_damage_context(
     // chosen player via `ctx.relative_player_scope`. Checked before the
     // generic imperative `choose` dispatch (which would consume the prefix
     // and drop the trailing verb).
-    if let Some(clause) = try_parse_choose_player_to_verb(tp, ctx, damage_context) {
+    if let Some(clause) = try_parse_player_of_choice_adds_mana(tp, ctx)
+        .or_else(|| try_parse_choose_player_to_verb(tp, ctx, damage_context))
+    {
         return clause;
     }
 
@@ -20438,6 +20552,7 @@ fn try_parse_per_grantee_play_grant(
 
     Some(parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             duration,
@@ -20445,6 +20560,7 @@ fn try_parse_per_grantee_play_grant(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -20561,6 +20677,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
 
     let clause = parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: CardPlayMode::Cast,
             // Duration is a placeholder; `with_clause_duration` patches this
@@ -20573,6 +20690,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter,
@@ -20965,6 +21083,7 @@ fn object_play_permission_clause(
 ) -> ParsedEffectClause {
     parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance,
             mode,
             duration,
@@ -20973,6 +21092,7 @@ fn object_play_permission_clause(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -21007,7 +21127,7 @@ fn parse_self_card_play_grant(input: &str) -> OracleResult<'_, CardPlayMode> {
 }
 
 fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClause> {
-    let ((mode, duration, mana_spend_permission), rest_orig) =
+    let ((mode, qualifier, duration, mana_spend_permission), rest_orig) =
         nom_on_lower(tp.original, tp.lower, |input| {
             let (input, _) = opt(alt((tag("you may "), tag("may ")))).parse(input)?;
             let (input, mode) = alt((
@@ -21015,11 +21135,16 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
                 value(CardPlayMode::Cast, tag("cast ")),
             ))
             .parse(input)?;
-            // "the exiled nonland card" generalizes the bare "the exiled card"
-            // referent — the optional "nonland " qualifier (Black Widow, Super
-            // Spy) selects the same tracked exile set, so the grant is identical.
+            // CR 608.2c + CR 205.2a: the printed "nonland" qualifier narrows
+            // "the exiled card" to the exiled member that is not a land (Black
+            // Widow, Super Spy's exile-until loop exiles the lands above the
+            // nonland card too).
             let (input, _) = tag("the exiled ").parse(input)?;
-            let (input, _) = opt(tag("nonland ")).parse(input)?;
+            let (input, qualifier) = opt(value(
+                TypeFilter::Non(Box::new(TypeFilter::Land)),
+                tag("nonland "),
+            ))
+            .parse(input)?;
             let (input, _) = tag("card").parse(input)?;
             // CR 514.2 + CR 611.2a: inline "until end of turn" sets the grant
             // duration directly (it is not patched by `with_clause_duration` for
@@ -21047,7 +21172,7 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
                 ),
             ))
             .parse(input)?;
-            Ok((input, (mode, duration, mana_spend_permission)))
+            Ok((input, (mode, qualifier, duration, mana_spend_permission)))
         })?;
     if !rest_orig.trim().is_empty() {
         return None;
@@ -21055,12 +21180,14 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
 
     Some(parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             duration,
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission,
             card_filter: None,
@@ -21072,7 +21199,18 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
         },
-        target: tracked_set_filter(),
+        // CR 608.2c + CR 701.17a + CR 701.21a: "the exiled card" names only
+        // what this ability's exile instruction exiled; a member the chain's
+        // tracked set gained from a mill or sacrifice instruction was not
+        // produced by that exile, wherever a replacement sent it, so the
+        // reader is narrowed to Exiled-caused members (the CastFromZone
+        // sibling's binding). A printed qualifier ("the exiled nonland card")
+        // further narrows those members by card type.
+        target: qualifier.map_or_else(exiled_caused_tracked_set, |type_filter| {
+            exiled_caused_tracked_set_matching(TargetFilter::Typed(
+                TypedFilter::card().with_type(type_filter),
+            ))
+        }),
         grantee: Default::default(),
     }))
 }
@@ -21260,12 +21398,14 @@ pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
         kind,
         Effect::GrantCastingPermission {
             permission: CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: CardPlayMode::Play,
                 duration: Duration::Permanent,
                 granted_to: crate::types::player::PlayerId(0),
                 frequency: CastFrequency::OncePerTurn,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 // CR 609.4b + CR 106.1a: Evelyn prints "spend mana as though it
                 // were mana of any color" — the static line parser accepts only
@@ -21703,6 +21843,8 @@ fn build_aura_attach_clause(
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "When ~ leaves the battlefield" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             sacrifice,
             None,
@@ -30870,7 +31012,7 @@ fn distribution_recipient_player_scope(filter: &TargetFilter) -> Option<PlayerFi
 /// [`SpellStackToGraveyardReplacement`], so the same combinator recognizes
 /// Torrential Gearhulk (exile), Kylox's Voltstrider (library bottom), and the
 /// hand variant.
-fn parse_spell_graveyard_replacement_rider(
+pub(super) fn parse_spell_graveyard_replacement_rider(
     lower: &str,
 ) -> Option<SpellStackToGraveyardReplacement> {
     use nom::branch::alt;
@@ -34178,8 +34320,10 @@ fn declared_slot_named_by(
 /// the start of `phrase_lower` to the unique NUMBERED declared slot of the
 /// chain's registry.
 ///
-/// Deliberately a separate entry point with a single caller
-/// (`imperative::parse_attached_set_referent`): widening the shared resolver
+/// Deliberately a separate entry point. Its callers are
+/// `imperative::parse_attached_set_referent` (the D2 attached-set referent) and
+/// `parse_delayed_subject_filter` (a delayed trigger's bare-pronoun condition
+/// subject): widening the shared resolver
 /// would change its second consumer, the die-exile rider antecedent binder,
 /// which requires a definite noun. Here a bare pronoun is exactly the
 /// D2 family's shape ("… you gain control of all Equipment that were attached
@@ -40178,6 +40322,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
+                // controller, "another" can exclude that target from their sacrifice pool.
+                crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
+                    target,
+                );
                 if let Some(count) = count.count_expr_mut().filter(|_| subject.target.is_some()) {
                     rewrite_quantity_controller(count, ControllerRef::ScopedPlayer, effective_ctrl);
                 }
@@ -41363,6 +41512,7 @@ fn single_use_tracked_set_cast_grant(
     }
     Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode,
             // CR 611.2a: an inline trailing duration is written now; a
@@ -41380,6 +41530,7 @@ fn single_use_tracked_set_cast_grant(
             granted_to: crate::types::player::PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: head_gate,
@@ -55017,6 +55168,16 @@ fn parse_effect_chain_ir_body(
         };
 
         if let Some(next) = chunks.get(chunk_idx + 1) {
+            if per_opponent_choice::push_revealed_choice_pair(
+                &mut builder,
+                [chunk, next],
+                normalized_text,
+                starting_with.as_ref(),
+                ctx,
+            ) {
+                swallowed_chunk_indices.push(chunk_idx + 1);
+                continue;
+            }
             if per_opponent_choice::push_local_pair(
                 &mut builder,
                 [chunk, next],
@@ -64019,23 +64180,39 @@ fn parse_put_rest_library_position(lower: &str) -> Option<LibraryPosition> {
 /// clause and the same-clause Dig remainder ("… and the rest on top of your
 /// library").
 pub(super) fn rest_tail_library_position(after_rest: &str) -> Option<LibraryPosition> {
-    if scan_contains_phrase(after_rest, "on the bottom") {
-        Some(LibraryPosition::Bottom)
-    } else if scan_contains_phrase(after_rest, "on top") {
-        Some(LibraryPosition::Top)
-    } else if preceded(
-        multispace0::<_, OracleError<'_>>,
-        terminated(tag("back"), not(alphanumeric1)),
-    )
-    .parse(after_rest)
-    .is_ok()
-    {
+    // Preserve the permissive tail scan's precedence when both phrases occur.
+    nom_primitives::scan_at_word_boundaries(after_rest, |input| {
+        verify(parse_rest_library_position, |position| {
+            *position == LibraryPosition::Bottom
+        })
+        .parse(input)
+    })
+    .or_else(|| nom_primitives::scan_at_word_boundaries(after_rest, parse_rest_library_position))
+    .or_else(|| {
         // CR 608.2c: read with the rules of English, "put the rest back" names
         // the position the looked-at cards came from — the top of that library.
-        Some(LibraryPosition::Top)
-    } else {
-        None
-    }
+        preceded(
+            multispace0::<_, OracleError<'_>>,
+            value(
+                LibraryPosition::Top,
+                terminated(tag("back"), not(alphanumeric1)),
+            ),
+        )
+        .parse(after_rest)
+        .ok()
+        .map(|(_, position)| position)
+    })
+}
+
+fn parse_rest_library_position(input: &str) -> OracleResult<'_, LibraryPosition> {
+    preceded(
+        tag("on "),
+        alt((
+            value(LibraryPosition::Bottom, tag("the bottom")),
+            value(LibraryPosition::Top, tag("top")),
+        )),
+    )
+    .parse(input)
 }
 
 /// CR 400.7 (issue #6505): produce the lowercase text `infer_origin_zone` should

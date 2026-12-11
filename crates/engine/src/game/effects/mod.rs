@@ -34,32 +34,33 @@ use crate::types::ability::{
     CounterKindDomain, DamageInstructionResult, DetachedRemainder, Duration, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectOutcomeSignal, EffectResolutionResult, EffectScope,
     ExtraPhaseRecipient, FilterProp, ForEachCategoryAction, ForwardedResultContext,
-    LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet, ObjectProperty,
-    ObjectScope, ObjectSelectionCardinality, OpponentMayScope, PlayerFilter, PlayerRelation,
-    PlayerScope, PossessionAxis, PropertyAggregate, PtValue, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility, RevealUntilDisposition,
-    SacrificeCost, SacrificeRequirement, SearchSelectionConstraint, SharedQuality,
-    SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition, SubAbilityLink,
-    TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetReadOrigin,
-    TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource,
-    ZoneChoiceChooser, ZoneRef,
+    InstructionResultDeclaration, LibraryPosition, LibraryShuffleMode, ManaProduction,
+    NameStickerSet, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope,
+    PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue,
+    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
+    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
+    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
+    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
+    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
 use crate::types::events::{ClashResult, GameEvent, ManaTapState, PlayerActionKind};
 use crate::types::format::ZoneScope;
 use crate::types::game_state::{
-    AutoMayChoice, CastOfferKind, ClauseMinimumSnapshot, ContinuationXAnnouncement,
-    CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor, DiscardCause, GameState, LKISnapshot,
-    ManaAbilityResume, MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation,
-    PendingCostMoveResume, PendingDiscardBatchCompletion, PendingPlayerScopeReveal,
-    PendingPlayerScopeSacrificeChoice, PendingPlayerScopeSacrificeCompletion,
-    PendingPlayerScopeSacrificeFollowUp, PendingPlayerScopeTail, PendingSacrificeMove,
-    PendingSacrificeProvenance, RepeatIterationChoice, RepeatIterationMovement,
-    RepeatProcessRequest, RepeatUntilIterationWitness, RepeatUntilStopWitness,
-    ResolutionOptionalPaymentOption, ResolutionPaymentOrigin, ReturnResultOccurrenceId,
-    ScopedLibrarySearchCompletion, SeatCreatedTokens, TrackedMemberOrigin, WaitingFor,
-    ZoneChangeRecord, ZoneOpponentChooserPurpose,
+    AutoMayChoice, CastOfferKind, ClauseArrivalCounts, ClauseMinimumSnapshot,
+    ContinuationXAnnouncement, CreatedTokenSeatsHandoff, DayNight, DiscardBatchCursor,
+    DiscardCause, GameState, LKISnapshot, ManaAbilityResume, MayTriggerAutoChoiceKey,
+    MemberOrderPurpose, PendingContinuation, PendingCostMoveResume, PendingDiscardBatchCompletion,
+    PendingPlayerScopeReveal, PendingPlayerScopeSacrificeChoice,
+    PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
+    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
+    RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
+    RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
+    ResolutionPaymentOrigin, ReturnResultOccurrenceId, ScopedLibrarySearchCompletion,
+    SeatCreatedTokens, TrackedMemberOrigin, WaitingFor, ZoneChangeRecord,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{
     DamageDeliveryOwnerId, DiscardFrameId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -2008,6 +2009,30 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
             {
                 extend_clause_ledger(ledger, clause_zone_changed_ids(events));
             }
+            // CR 608.2c + CR 608.2i: the answered seat's arrivals join the
+            // clause's per-seat counts under the same action-local bound; a
+            // seat's count is computed from its whole move.
+            let arrival_additions = state
+                .active_ability_continuation()
+                .and_then(|pending| pending.player_scope_tail.as_ref())
+                .and_then(|scope| scope.arrival_counts.as_ref())
+                .and_then(|counts| {
+                    effect_counts_by_player_in_window(
+                        EffectKind::ChangeZoneAll,
+                        source_id,
+                        events,
+                        Some(counts.destination),
+                    )
+                });
+            if let Some(additions) = arrival_additions {
+                if let Some(counts) = state
+                    .active_ability_continuation_frame_mut()
+                    .and_then(|frame| frame.pending.player_scope_tail.as_mut())
+                    .and_then(|scope| scope.arrival_counts.as_mut())
+                {
+                    counts.by_player.extend(additions);
+                }
+            }
             let linked_additions = if links {
                 linked_exile_batch_from_events(state, source_id, events)
             } else {
@@ -2205,6 +2230,15 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
                 // clause — every seat's moves, not only the last answer's.
                 if let Some(ledger) = scope.zone_changed_this_way.take() {
                     state.last_zone_changed_ids = ledger;
+                }
+                // CR 608.2c + CR 608.2i: the paused clause has completed; its
+                // tail's "that many" reads every seat's own count.
+                if let Some(counts) = scope.arrival_counts.take() {
+                    install_previous_effect_counts_by_player(
+                        state,
+                        Some(counts.by_player.into_iter().collect()),
+                        false,
+                    );
                 }
                 // CR 603.10 + CR 608.2c: the choice-driven instruction just completed; its entries are observed before the resumed chain runs.
                 settle_entries_before_instruction(state, events, &scope.after_scope, None);
@@ -2405,6 +2439,20 @@ pub(crate) fn publish_return_result(
     result_id: crate::types::ability::ReturnResultId,
     records: Vec<ZoneChangeRecord>,
 ) -> Result<(), EffectError> {
+    publish_instruction_result(
+        state,
+        occurrence_id,
+        result_id,
+        crate::types::game_state::InstructionResult::ZoneChanges(records),
+    )
+}
+
+pub(crate) fn publish_instruction_result(
+    state: &mut GameState,
+    occurrence_id: ReturnResultOccurrenceId,
+    result_id: crate::types::ability::ReturnResultId,
+    result: crate::types::game_state::InstructionResult,
+) -> Result<(), EffectError> {
     let frame = state
         .return_result_frames
         .get_mut(&occurrence_id)
@@ -2414,51 +2462,92 @@ pub(crate) fn publish_return_result(
             "duplicate return result".to_string(),
         ));
     }
-    frame.insert(result_id, records);
+    frame.insert(result_id, result);
     Ok(())
+}
+
+/// CR 608.2c: A disposition names a side of its own occurrence's choice.
+pub(crate) fn read_choice_result<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+) -> Result<&'a [crate::types::identifiers::ObjectIncarnationRef], EffectError> {
+    read_choice_result_at(state, ability, state.active_return_result_occurrence)
+}
+
+pub(crate) fn read_choice_result_at<'a>(
+    state: &'a GameState,
+    ability: &ResolvedAbility,
+    occurrence: Option<ReturnResultOccurrenceId>,
+) -> Result<&'a [crate::types::identifiers::ObjectIncarnationRef], EffectError> {
+    use crate::types::ability::{ChoiceResultSide, InstructionResultRead};
+    use crate::types::game_state::InstructionResult;
+    let Some((id, InstructionResultRead::Choice { side })) = &ability.reads_return_result else {
+        return Err(EffectError::MissingParam("choice-result reader".into()));
+    };
+    let result = occurrence
+        .and_then(|occurrence| state.return_result_frames.get(&occurrence))
+        .and_then(|frame| frame.get(id))
+        .ok_or_else(|| EffectError::MissingParam("settled choice result".into()))?;
+    let InstructionResult::Choice(binding) = result else {
+        return Err(EffectError::InvalidParam(
+            "expected a choice instruction result".into(),
+        ));
+    };
+    Ok(match side {
+        ChoiceResultSide::Chosen => &binding.chosen,
+        ChoiceResultSide::Unchosen => &binding.unchosen,
+    })
 }
 
 fn publish_empty_return_result_for_active(
     state: &mut GameState,
-    result_id: crate::types::ability::ReturnResultId,
+    declaration: InstructionResultDeclaration,
 ) -> Result<(), EffectError> {
     let occurrence_id = state
         .active_return_result_occurrence
         .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
-    publish_return_result(state, occurrence_id, result_id, Vec::new())
+    let result = match declaration {
+        InstructionResultDeclaration::ZoneChanges(_) => {
+            crate::types::game_state::InstructionResult::ZoneChanges(Vec::new())
+        }
+        InstructionResultDeclaration::Choice { .. } => {
+            crate::types::game_state::InstructionResult::Choice(Default::default())
+        }
+    };
+    publish_instruction_result(state, occurrence_id, declaration.id(), result)
 }
 
 fn branch_declares_return_result(
     ability: &ResolvedAbility,
-    result_id: crate::types::ability::ReturnResultId,
+    declaration: InstructionResultDeclaration,
 ) -> bool {
     fn definition_declares_return_result(
         definition: &AbilityDefinition,
-        result_id: crate::types::ability::ReturnResultId,
+        declaration: InstructionResultDeclaration,
     ) -> bool {
-        definition.declares_return_result == Some(result_id)
+        definition.declares_return_result == Some(declaration)
             || definition
                 .sub_ability
                 .as_deref()
-                .is_some_and(|sub| definition_declares_return_result(sub, result_id))
+                .is_some_and(|sub| definition_declares_return_result(sub, declaration))
             || definition
                 .else_ability
                 .as_deref()
-                .is_some_and(|other| definition_declares_return_result(other, result_id))
+                .is_some_and(|other| definition_declares_return_result(other, declaration))
             || definition
                 .mode_abilities
                 .iter()
-                .any(|mode| definition_declares_return_result(mode, result_id))
+                .any(|mode| definition_declares_return_result(mode, declaration))
     }
 
-    ability.declares_return_result == Some(result_id)
+    ability.declares_return_result == Some(declaration)
         || ability
             .child_links()
-            .any(|(_, child)| branch_declares_return_result(child, result_id))
+            .any(|(_, child)| branch_declares_return_result(child, declaration))
         || ability
             .mode_abilities
             .iter()
-            .any(|mode| definition_declares_return_result(mode, result_id))
+            .any(|mode| definition_declares_return_result(mode, declaration))
 }
 
 /// CR 603.3 + CR 603.3b + CR 608.2c: retire every ownerless `Dispatching`
@@ -8665,6 +8754,7 @@ fn moved_objects_referent(
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -9113,6 +9203,7 @@ fn animate_names_moved_objects(target: &TargetFilter, source: MovedObjectsSource
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12209,6 +12300,7 @@ fn referent_exists_without_gated_action(
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12763,11 +12855,13 @@ fn effect_fields_read_filter_population(
                         mode: _,
                         frequency: _,
                         source_id: _,
+                        source_name: _,
                         exiled_by_ability_controller: _,
                         mana_spend_permission: _,
                         card_filter,
                         single_use_group: _,
                         single_use: _,
+                        graveyard_replacement: _,
                         cast_cost_modifier: _,
                         alt_ability_cost,
                         without_paying_mana_cost: _,
@@ -13429,12 +13523,23 @@ fn delayed_trigger_condition_reads_filter_population(
 ) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
     match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
-            filter::filter_operands_contain(filter, leaf)
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
         }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => filter::filter_operands_contain(filter, leaf),
         DelayedTriggerCondition::WheneverEvent { trigger, expiry: _ } => {
             trigger_matchers_read_filter_population(trigger, leaf)
         }
@@ -13723,6 +13828,7 @@ fn replacement_matchers_read_filter_population(
         valid_card,
         // A captured recipient pin contains no filter-population operand.
         triggering_spell: _,
+        purpose: _,
         description: _,
         condition,
         destination_zone: _,
@@ -25753,9 +25859,47 @@ fn previous_effect_counts_by_player_from_events(
     source_id: ObjectId,
     events: &[GameEvent],
 ) -> Option<HashMap<PlayerId, i32>> {
-    match kind {
-        EffectKind::Discard | EffectKind::DiscardCard | EffectKind::ChangeZoneAll => {}
-        _ => return None,
+    effect_counts_by_player_in_window(kind, source_id, events, None)
+}
+
+/// The effect kinds that publish a per-player count table.
+fn is_per_player_count_producer(kind: EffectKind) -> bool {
+    matches!(
+        kind,
+        EffectKind::Discard | EffectKind::DiscardCard | EffectKind::ChangeZoneAll
+    )
+}
+
+/// CR 608.2c + CR 608.2i: each owner's count of the cards a completed mass move moved; with a
+/// zone, only those that arrived there.
+fn change_zone_arrivals_by_owner<'a>(
+    records: impl IntoIterator<Item = &'a ZoneChangeRecord>,
+    arrival_zone: Option<Zone>,
+) -> HashMap<PlayerId, i32> {
+    let mut counts = HashMap::new();
+    // CR 614.6: a member a replacement put elsewhere never arrived in the instruction's
+    // destination, so an arrival count excludes it. The record's own destination is read, never
+    // the object's live zone: a token that arrived and then ceased to exist (CR 704.5d) still
+    // counts.
+    for record in records
+        .into_iter()
+        .filter(|record| arrival_zone.is_none_or(|zone| record.to_zone == zone))
+    {
+        *counts.entry(record.arrival.owner).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// [`previous_effect_counts_by_player_from_events`] with an opt-in arrival filter: with
+/// `arrival_zone`, a `ChangeZoneAll` window counts only the moved cards that arrived there.
+fn effect_counts_by_player_in_window(
+    kind: EffectKind,
+    source_id: ObjectId,
+    events: &[GameEvent],
+    arrival_zone: Option<Zone>,
+) -> Option<HashMap<PlayerId, i32>> {
+    if !is_per_player_count_producer(kind) {
+        return None;
     }
     // CR 608.2c: An effect's terminal marker bounds exactly its own completed
     // instruction. The supplied slice is already scoped to the current parent
@@ -25772,13 +25916,14 @@ fn previous_effect_counts_by_player_from_events(
         )
     })?;
 
-    let mut counts = HashMap::new();
-    match kind {
+    let window = &events[..=resolved_index];
+    let counts = match kind {
         // CR 701.9a: `Discarded::source_id` is the causal source authority.
         // A same-window discard from another effect cannot be attributed to
         // this instruction merely because it happened before this marker.
         EffectKind::Discard | EffectKind::DiscardCard => {
-            for event in &events[..=resolved_index] {
+            let mut counts = HashMap::new();
+            for event in window {
                 if let GameEvent::Discarded {
                     player_id,
                     source_id: Some(event_source),
@@ -25790,20 +25935,21 @@ fn previous_effect_counts_by_player_from_events(
                     }
                 }
             }
+            counts
         }
         // CR 608.2c: A mass zone move's recipients are the owners recorded at
         // the move event. This collects all cards moved by the completed
         // ChangeZoneAll instruction, including zero-card players as an empty
         // map when the terminal marker is present.
-        EffectKind::ChangeZoneAll => {
-            for event in &events[..=resolved_index] {
-                if let GameEvent::ZoneChanged { record, .. } = event {
-                    *counts.entry(record.arrival.owner).or_insert(0) += 1;
-                }
-            }
-        }
+        EffectKind::ChangeZoneAll => change_zone_arrivals_by_owner(
+            window.iter().filter_map(|event| match event {
+                GameEvent::ZoneChanged { record, .. } => Some(&**record),
+                _ => None,
+            }),
+            arrival_zone,
+        ),
         _ => unreachable!("producer kind was selected above"),
-    }
+    };
     Some(counts)
 }
 
@@ -25863,6 +26009,22 @@ fn install_previous_effect_counts_by_player(
             false
         }
     }
+}
+
+/// CR 608.2c + CR 608.2i + CR 614.6: a paused `ChangeZoneAll` population
+/// completes outside its chain driver, so its settle publishes what the
+/// driver's postlude publishes for one that did not pause: each owner's
+/// count of the moved cards that arrived in the destination, and their sum.
+pub(crate) fn publish_paused_change_zone_all_counts(
+    state: &mut GameState,
+    destination: Zone,
+    records: &[ZoneChangeRecord],
+) {
+    install_previous_effect_counts_by_player(
+        state,
+        Some(change_zone_arrivals_by_owner(records, Some(destination))),
+        false,
+    );
 }
 
 /// Publish one COMPLETED `player_scope` clause's terminal results: the
@@ -26215,6 +26377,24 @@ fn tail_reads_zone_change_ledger(tail: &ResolvedAbility) -> bool {
             .as_ref()
             .is_some_and(condition_depends_on_zone_change_this_way)
     })
+}
+
+/// CR 608.2c + CR 608.2i: does a detached tail read the clause's "that many"
+/// (`EventContextAmount`)? The walk stops at the tail's first own per-player
+/// count producer: a later "that many" names that producer's count, not the
+/// clause's (nearest publisher).
+fn tail_reads_effect_count(tail: &ResolvedAbility) -> bool {
+    std::iter::successors(Some(tail), |node| node.sub_ability.as_deref())
+        .find_map(|node| {
+            if effect_consumes_event_context_amount(&node.effect) {
+                Some(true)
+            } else if is_per_player_count_producer(EffectKind::from(&node.effect)) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// CR 607.2a: the linked-exile channel is live exactly when the detached tail
@@ -27205,17 +27385,29 @@ fn perform_player_scope_sacrifices(
         i32::try_from(completion.sacrificed.len())
             .expect("a game cannot announce more sacrifices than i32 can represent"),
     );
-    if completion.publish_fresh_tracked_set {
-        // CR 608.2c + CR 701.21a: an interactive sacrifice publishes a fresh
-        // tracked set for a chained "sacrificed this way" consumer, so each
-        // member carries the action this completion names — otherwise
-        // `FilteredTrackedSetSize { caused_by: Sacrificed }` reads 0 (Hunger
-        // Tide Rises chapter IV, #5977). The completion carries no destination,
-        // so the table answers from the kind alone.
+    if completion.publish_tracked_set {
+        // CR 608.2c + CR 701.21a: a sacrifice is a producer in its resolution
+        // chain whether or not it paused for a choice. The paused route
+        // publishes into the chain set like the inline route
+        // (`resolve_ability_with_events`' outer publisher), so an earlier
+        // producer's members stay visible to a later reader ("the exiled
+        // card", Reno and Rude), and the cause stamp keeps "sacrificed this
+        // way" readers exact — otherwise `FilteredTrackedSetSize { caused_by:
+        // Sacrificed }` reads 0 (Hunger Tide Rises chapter IV, #5977). With no
+        // earlier producer the chain has no set yet and this allocates one,
+        // identical to a fresh publication. The completion carries no
+        // destination, so the table answers from the kind alone.
         let cause = completion
             .effect_kind
             .and_then(|kind| this_way_cause_for_action(kind, None));
-        publish_fresh_tracked_set_with_causes(state, completion.sacrificed.clone(), cause);
+        publish_tracked_set_with_causes(
+            state,
+            completion
+                .sacrificed
+                .iter()
+                .map(|id| (*id, cause))
+                .collect(),
+        );
     }
     // CR 118.12 + CR 608.2c + CR 609.3: "Sacrifice a creature. If you do, [rider]." — seed
     // the performed-flag for a sacrifice that completed through the INTERACTIVE
@@ -30888,9 +31080,20 @@ fn resolve_chain_body(
         let after_scope_needs_zone_change_ledger = after_scope
             .as_deref()
             .is_some_and(tail_reads_zone_change_ledger);
+        // CR 608.2c + CR 608.2i: "that many" after a paused clause names each
+        // seat's own count; the sidecar carries the counts across the pause.
+        let seat_count_destination = match &scoped_template.effect {
+            Effect::ChangeZoneAll { destination, .. }
+                if after_scope.as_deref().is_some_and(tail_reads_effect_count) =>
+            {
+                Some(*destination)
+            }
+            _ => None,
+        };
         let after_scope_owned_by_sidecar = after_scope_needs_linked_exile
             || after_scope_needs_created_union
-            || after_scope_needs_zone_change_ledger;
+            || after_scope_needs_zone_change_ledger
+            || seat_count_destination.is_some();
 
         if should_collect_player_scope_sacrifice_choices(&scoped_template) {
             progress = start_player_scope_sacrifice_choices(
@@ -31433,6 +31636,16 @@ fn resolve_chain_body(
                     linked_exile_batch: batches.linked_exile,
                     created_tokens: after_scope_needs_created_union.then_some(seat_results),
                     zone_changed_this_way,
+                    // Seeded with the seats the pre-pause publication above
+                    // counted.
+                    arrival_counts: seat_count_destination.map(|destination| ClauseArrivalCounts {
+                        destination,
+                        by_player: state
+                            .last_effect_counts_by_player
+                            .iter()
+                            .map(|(player, count)| (*player, *count))
+                            .collect(),
+                    }),
                 };
                 match paused_legs {
                     // CR 616.1: the legs may sit beneath a replacement-choice
@@ -33459,6 +33672,32 @@ fn resolve_chain_body(
     {
         extend_clause_ledger(ledger, clause_zone_changed_ids(&events[events_before..]));
     }
+    // CR 608.2c + CR 608.2i: a generated leg's completed move adds its seat's
+    // arrivals to the clause's per-seat counts.
+    if EffectKind::from(&ability.effect) == EffectKind::ChangeZoneAll {
+        let seat_counts = state
+            .resolving_player_scope_tail
+            .as_ref()
+            .and_then(|scope| scope.arrival_counts.as_ref())
+            .and_then(|counts| {
+                effect_counts_by_player_in_window(
+                    EffectKind::ChangeZoneAll,
+                    ability.source_id,
+                    &events[events_before..],
+                    Some(counts.destination),
+                )
+            })
+            .map(|counts| fill_zero_contributors(counts, ability.scoped_player.as_slice()));
+        if let Some(seat_counts) = seat_counts {
+            if let Some(counts) = state
+                .resolving_player_scope_tail
+                .as_mut()
+                .and_then(|scope| scope.arrival_counts.as_mut())
+            {
+                counts.by_player.extend(seat_counts);
+            }
+        }
+    }
     if let Some((links, collects)) = scope_channels {
         let created_additions = if collects {
             created_token_union_from_events(state, &events[events_before..])
@@ -34950,7 +35189,7 @@ fn resolve_chain_body(
                 &state.waiting_for,
             ) {
                 (
-                    Some(result_id),
+                    Some(InstructionResultDeclaration::ZoneChanges(result_id)),
                     Effect::BounceAll { .. },
                     WaitingFor::EffectZoneChoice {
                         source_id,
@@ -39774,6 +40013,7 @@ mod tests {
                                         linked_exile_batch: vec![],
                                         created_tokens: None,
                                         zone_changed_this_way: None,
+                                        arrival_counts: None,
                                     });
                                 }
                                 _ => unreachable!(),
@@ -41760,11 +42000,13 @@ mod tests {
                         node.reads_chosen_group = None;
                         node.reads_return_result = Some((
                             crate::types::ability::ReturnResultId(9),
-                            crate::types::ability::ReturnResultReadSpec {
-                                noun: TargetFilter::Typed(TypedFilter::creature()),
-                                destination: Zone::Hand,
-                                recipient: ControllerRef::You,
-                            },
+                            crate::types::ability::InstructionResultRead::ZoneChanges(
+                                crate::types::ability::ReturnResultReadSpec {
+                                    noun: TargetFilter::Typed(TypedFilter::creature()),
+                                    destination: Zone::Hand,
+                                    recipient: ControllerRef::You,
+                                },
+                            ),
                         ));
                         assert!(matches!(
                             prepare_declined_search_node(&state, &node),
@@ -44547,6 +44789,7 @@ mod tests {
             source,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         };
         let reveal_top = |player: TargetFilter| Effect::RevealTop { player, count: 1 };
         let player = |id: u8| TargetRef::Player(PlayerId(id));
@@ -47962,12 +48205,13 @@ mod tests {
         AbilityCondition, AbilityDefinition, AbilityKind, AggregateFunction, BounceSelection,
         CardPredicateChoice, CastingPermission, ChoiceType, ChoiceValue, Chooser, ChosenAttribute,
         ChosenCounterCountCondition, Comparator, ContinuousModification, ControllerRef,
-        DamageChannel, DelayedTriggerCondition, Duration, EffectKind, EffectScope, FilterProp,
-        ManaSpendPermission, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
-        PlayerRelation, PlayerScope, PtValue, QuantityExpr, QuantityModification, QuantityRef,
-        ReplacementDefinition, RoundingMode, SpellContext, StaticDefinition, SubAbilityLink,
-        TapStateChange, TargetFilter, TargetRef, TargetSelectionMode, TriggerDefinition,
-        TypeFilter, TypedFilter, UnlessPayModifier, UntilCondition, ZoneOwner,
+        DamageChannel, DelayedTriggerCondition, DelayedTriggerLifetime, Duration, EffectKind,
+        EffectScope, FilterProp, ManaSpendPermission, ObjectProperty, ObjectScope,
+        PermissionGrantee, PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr,
+        QuantityModification, QuantityRef, ReplacementDefinition, RoundingMode, SpellContext,
+        StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TargetRef,
+        TargetSelectionMode, TriggerDefinition, TypeFilter, TypedFilter, UnlessPayModifier,
+        UntilCondition, ZoneOwner,
     };
     use crate::types::actions::GameAction;
     use crate::types::card::CardFace;
@@ -62558,6 +62802,7 @@ mod tests {
         let grant = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
@@ -62565,6 +62810,7 @@ mod tests {
                     frequency: CastFrequency::OncePerTurn,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                     card_filter: None,
@@ -64716,7 +64962,8 @@ mod tests {
         let spec = crate::types::ability::MultiTargetSpec::unlimited(0);
         let mut modified = with_rider.clone();
         modified.unless_pay = Some(unless.clone());
-        modified.declares_return_result = Some(result_id);
+        modified.declares_return_result =
+            Some(InstructionResultDeclaration::ZoneChanges(result_id));
         modified.distribute = Some(unit.clone());
         modified.multi_target = Some(spec.clone());
         modified.forward_result = true;
@@ -64735,7 +64982,10 @@ mod tests {
             .as_deref()
             .expect("the gate follows the head");
         assert_eq!(gate.unless_pay.as_ref(), Some(&unless));
-        assert_eq!(gate.declares_return_result, Some(result_id));
+        assert_eq!(
+            gate.declares_return_result,
+            Some(InstructionResultDeclaration::ZoneChanges(result_id))
+        );
         assert_eq!(gate.distribute.as_ref(), Some(&unit));
         assert_eq!(gate.multi_target.as_ref(), Some(&spec));
         assert!(gate.forward_result);
@@ -64744,7 +64994,10 @@ mod tests {
             panic!("a retained rider keeps the empty seat's leg");
         };
         assert_eq!(head.unless_pay.as_ref(), Some(&unless));
-        assert_eq!(head.declares_return_result, Some(result_id));
+        assert_eq!(
+            head.declares_return_result,
+            Some(InstructionResultDeclaration::ZoneChanges(result_id))
+        );
         assert_eq!(head.distribute.as_ref(), Some(&unit));
         assert_eq!(head.multi_target.as_ref(), Some(&spec));
         assert!(head.forward_result);
@@ -66241,6 +66494,7 @@ mod tests {
                     source: DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 }),
             ),
             (
@@ -66300,7 +66554,10 @@ mod tests {
             (
                 "CreateDelayedTrigger WhenDies.filter",
                 effect_row(|filter| Effect::CreateDelayedTrigger {
-                    condition: DelayedTriggerCondition::WhenDies { filter },
+                    condition: DelayedTriggerCondition::WhenDies {
+                        filter,
+                        lifetime: DelayedTriggerLifetime::Persistent,
+                    },
                     effect: Box::new(AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp)),
                     uses_tracked_set: false,
                 }),
@@ -67585,6 +67842,7 @@ mod tests {
                     source: crate::types::ability::DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 })),
             ),
             (
@@ -71619,6 +71877,7 @@ mod tests {
         let grant = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -71628,6 +71887,7 @@ mod tests {
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -76210,6 +76470,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(sub)
@@ -77660,6 +77921,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(cast_sub);
@@ -78429,6 +78691,85 @@ mod tests {
             Some(HashMap::from([(PlayerId(1), 1)])),
             "the recipient is the owner the move installed"
         );
+    }
+
+    /// CR 608.2c + CR 614.6: with an arrival zone, a ChangeZoneAll window
+    /// counts only the moved cards that arrived there; without one, every
+    /// moved card counts as before.
+    #[test]
+    fn effect_counts_in_window_arrival_filter_counts_only_arrivals() {
+        let source = ObjectId(10);
+        let mut redirected = zone_changed_event(ObjectId(4), PlayerId(0));
+        if let GameEvent::ZoneChanged { to, record, .. } = &mut redirected {
+            *to = Zone::Command;
+            record.to_zone = Zone::Command;
+        }
+        let window = vec![
+            zone_changed_event(ObjectId(1), PlayerId(0)),
+            zone_changed_event(ObjectId(2), PlayerId(0)),
+            zone_changed_event(ObjectId(3), PlayerId(0)),
+            redirected,
+            resolved_event(EffectKind::ChangeZoneAll, source),
+        ];
+
+        assert_eq!(
+            effect_counts_by_player_in_window(
+                EffectKind::ChangeZoneAll,
+                source,
+                &window,
+                Some(Zone::Library),
+            ),
+            Some(HashMap::from([(PlayerId(0), 3)])),
+            "the redirected card never arrived in the library"
+        );
+        assert_eq!(
+            previous_effect_counts_by_player_from_events(
+                EffectKind::ChangeZoneAll,
+                source,
+                &window
+            ),
+            Some(HashMap::from([(PlayerId(0), 4)])),
+            "the unfiltered count is unchanged"
+        );
+    }
+
+    /// CR 608.2c + CR 614.6 + CR 704.5d: a paused population's settle
+    /// publishes each owner's arrivals and their sum from the settled records,
+    /// never from live objects: a record whose object no longer exists (a token
+    /// that arrived and ceased to exist) still counts.
+    #[test]
+    fn paused_change_zone_all_publishes_each_owners_arrivals_from_records() {
+        let mut state = GameState::new_two_player(42);
+        let record = |id: u64, owner: PlayerId, to: Zone| ZoneChangeRecord {
+            owner,
+            arrival: crate::types::game_state::ArrivalIdentity {
+                owner,
+                controller: PlayerId(0),
+            },
+            ..ZoneChangeRecord::test_minimal(ObjectId(id), Some(Zone::Hand), to)
+        };
+        let records = vec![
+            record(1, PlayerId(0), Zone::Library),
+            record(2, PlayerId(0), Zone::Library),
+            record(3, PlayerId(0), Zone::Library),
+            record(4, PlayerId(0), Zone::Command),
+            record(5, PlayerId(1), Zone::Library),
+        ];
+        assert!(
+            records
+                .iter()
+                .all(|record| !state.objects.contains_key(&record.object_id)),
+            "fixture premise: no record's object exists"
+        );
+
+        publish_paused_change_zone_all_counts(&mut state, Zone::Library, &records);
+
+        assert_eq!(
+            state.last_effect_counts_by_player,
+            HashMap::from([(PlayerId(0), 3), (PlayerId(1), 1)])
+        );
+        assert_eq!(state.last_effect_count, Some(4));
+        assert_eq!(state.last_effect_amount, Some(4));
     }
 
     #[test]
@@ -80504,6 +80845,7 @@ mod entry_observation_settlement_tests {
             linked_exile_batch: Vec::new(),
             created_tokens: None,
             zone_changed_this_way: None,
+            arrival_counts: None,
         });
         settle_entries_before_instruction(&mut state, &events, &seat_scoped, None);
         assert!(
@@ -83287,6 +83629,7 @@ mod parser_oracle_effect_tests {
                 source: crate::types::ability::DigSource::default(),
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
             Effect::ExileHaunting {
                 target: TargetFilter::Any,

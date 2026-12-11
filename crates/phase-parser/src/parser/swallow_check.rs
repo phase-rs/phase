@@ -25,7 +25,8 @@ use super::oracle::{is_draft_matters_sentence, parse_attack_exert_header_parts, 
 use super::oracle_effect::become_copy_except::parse_except_body;
 use super::oracle_effect::gap_diagnosis::{swallowed_clause_gap, GuardWord, SwallowedAxis};
 use super::oracle_effect::{
-    parse_copy_cast_head_connector, player_lookback_relative_clause_owns_suffix,
+    parse_copy_cast_head_connector, parse_spell_graveyard_replacement_rider,
+    player_lookback_relative_clause_owns_suffix,
 };
 use super::oracle_ir::context::ParseContext;
 use super::oracle_ir::diagnostic::{CascadeSlot, OracleDiagnostic};
@@ -84,6 +85,7 @@ use nom::{
     sequence::{preceded, terminated},
     Parser,
 };
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 /// Strip parenthesized reminder text. Reminder text is the parser's
@@ -238,7 +240,8 @@ pub(crate) fn check_swallowed_clauses(
 
         let mut found = Vec::new();
         detect_replacement(&cleaned, fragment, &scoped, &evidence, &mut found);
-        detect_replacement_instead(&cleaned, fragment, &scoped, &mut found);
+        let without_cast_grant_rider = strip_represented_cast_grant_redirect(&cleaned, &evidence);
+        detect_replacement_instead(&without_cast_grant_rider, fragment, &scoped, &mut found);
         detect_activate_only_during(&cleaned, fragment, &scoped, &mut found);
         detect_activate_limit(&cleaned, fragment, &scoped, &mut found);
         detect_duration_until_eot(&cleaned, fragment, &scoped, &evidence, &mut found);
@@ -260,7 +263,13 @@ pub(crate) fn check_swallowed_clauses(
             &evidence,
             &mut found,
         );
-        detect_condition_if(&cleaned, fragment, &evidence, &scoped, &mut found);
+        detect_condition_if(
+            &without_cast_grant_rider,
+            fragment,
+            &evidence,
+            &scoped,
+            &mut found,
+        );
         detect_condition_unless(&cleaned, fragment, &evidence, &mut found);
         detect_condition_as_long_as(&cleaned, fragment, &evidence, &scoped, &mut found);
         detect_duration_this_turn(&cleaned, fragment, &evidence, &scoped, &mut found);
@@ -780,6 +789,44 @@ fn countered_spell_zone_redirect_is_only_instead_marker(
         return false;
     };
     parse_countered_spell_redirect_shape(sentence).is_ok() && instead_sentences.next().is_none()
+}
+
+/// CR 614.1a + CR 608.2c: Discharge the one rider sentence with a matching
+/// grant. Ambiguous units retain their sentences for the normal guard checks.
+fn strip_represented_cast_grant_redirect<'a>(
+    cleaned: &'a str,
+    evidence: &UnitEvidence,
+) -> Cow<'a, str> {
+    let sentences = split_sentence_units(cleaned);
+    let mut riders = sentences
+        .iter()
+        .enumerate()
+        .filter_map(|(index, sentence)| {
+            parse_spell_graveyard_replacement_rider(sentence)
+                .map(|destination| (index, destination))
+        });
+    let Some((index, destination)) = riders.next() else {
+        return Cow::Borrowed(cleaned);
+    };
+    if riders.next().is_some()
+        || !evidence.any_effect(|effect| {
+            matches!(effect, Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: Some(actual), ..
+                }, ..
+            } if *actual == destination)
+        })
+    {
+        return Cow::Borrowed(cleaned);
+    }
+    Cow::Owned(
+        sentences[..index]
+            .iter()
+            .chain(&sentences[index + 1..])
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// CR 120.4a: discharge only whole rider sentences with distinct matching
@@ -19672,12 +19719,14 @@ mod detect_condition_if_replacement_exemption_tests {
         use crate::types::zones::EtbTapState;
 
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: PlayerId(0),
             mode: CardPlayMode::Play,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -19751,12 +19800,14 @@ mod detect_condition_if_replacement_exemption_tests {
         use crate::types::zones::EtbTapState;
 
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: PlayerId(0),
             mode: CardPlayMode::Play,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

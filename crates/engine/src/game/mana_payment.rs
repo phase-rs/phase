@@ -403,7 +403,7 @@ pub fn produce_mana_with_attributes(
     events: &mut Vec<GameEvent>,
 ) -> Vec<ManaUnit> {
     let source_could_produce_two_or_more_colors =
-        super::mana_sources::source_could_produce_two_or_more_colors(state, source_id, player_id);
+        super::mana_sources::source_could_produce_two_or_more_colors(state, source_id);
     produce_mana_with_attributes_from_source_quality(
         state,
         source_id,

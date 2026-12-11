@@ -2145,6 +2145,7 @@ pub(super) fn parse_you_reveal_this_way_condition(guard: &str) -> Option<Ability
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -3893,6 +3894,7 @@ fn bind_possessive_it(ctx: &ParseContext, gated_instruction: &str) -> ItsReferen
                 | TargetFilter::ChosenCard
                 | TargetFilter::TrackedSet { .. }
                 | TargetFilter::TrackedSetFiltered { .. }
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 | TargetFilter::ExiledBySource
                 | TargetFilter::ExiledCardByIndex { .. }
@@ -7826,6 +7828,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_library_position: alt_rest_library_position,
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
+        constraint: alt_constraint,
         ..
     } = alt_continuation
     else {
@@ -7937,6 +7940,14 @@ pub(crate) fn try_parse_dig_instead_alternative(
         // from the base branch it replaces.
         enter_with_counters: prev_enter_with_counters.clone(),
         second_keep: prev_second_keep.clone(),
+        constraint: None,
+    };
+    // CR 608.2d: no printed "instead" alternative carries a budget; fail
+    // closed rather than accept a shape no card exercises.
+    let alt_effect = if alt_constraint.is_some() {
+        super::sequence::unsupported_budgeted_keep_effect()
+    } else {
+        alt_effect
     };
 
     Some(AbilityIr {
@@ -20536,6 +20547,7 @@ mod referent_owner_tests {
     //! source-level single-writer guard.
 
     use super::*;
+    use crate::types::ability::{extract_target_filter_from_effect, SacrificeSelection};
 
     /// Real printed clauses (Oracle text verbatim from MTGJSON), lowercase, without the leading
     /// "if": (card, clause, surface the owner must accept it on).
@@ -21051,6 +21063,33 @@ mod referent_owner_tests {
                 }),
                 "{name}: follow-up gate"
             );
+            if name == "Feast of Worms" {
+                // CR 608.2c + CR 701.21a: The target's controller sacrifices one other land.
+                let Effect::Sacrifice {
+                    target: TargetFilter::Typed(land),
+                    count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                    ..
+                } = gated.effect.as_ref()
+                else {
+                    panic!(
+                        "{name}: expected one sacrifice from a typed pool, got {:?}",
+                        gated.effect
+                    );
+                };
+                assert!(land.type_filters.contains(&TypeFilter::Land));
+                assert_eq!(land.controller, Some(ControllerRef::ParentTargetController));
+                assert!(
+                    land.properties.iter().any(|prop| matches!(
+                        prop,
+                        FilterProp::DistinctFrom { reference }
+                            if reference.as_ref() == &TargetFilter::ParentTarget
+                    )),
+                    "{name}: the sacrifice pool must exclude the announced land, got {land:?}"
+                );
+                // CR 608.2d + CR 115.10a: This is a choice made during resolution.
+                assert!(extract_target_filter_from_effect(&gated.effect).is_none());
+                assert!(gated.multi_target.is_none());
+            }
         }
     }
 

@@ -1381,6 +1381,26 @@ pub(super) fn attach_cast_cost_modifier_to_previous_play_from_exile(
     true
 }
 
+/// CR 614.1a + CR 608.2c: Attach the redirect to the preceding cast grant.
+pub(super) fn attach_graveyard_redirect_rider_to_previous_play_from_exile(
+    defs: &mut [AbilityDefinition],
+    destination: SpellStackToGraveyardReplacement,
+) -> bool {
+    let Some(CastingPermission::PlayFromExile {
+        provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        graveyard_replacement,
+        ..
+    }) = find_prev_play_from_exile_permission_mut(defs)
+    else {
+        return false;
+    };
+    if graveyard_replacement.is_some() {
+        return false;
+    }
+    *graveyard_replacement = Some(destination);
+    true
+}
+
 /// Walk the previous def and its `sub_ability` chain for the rider slot on a
 /// `CastFromZone` with a lingering driver. Mirrors
 /// [`find_prev_play_from_exile_permission_mut`]: the grant lands as a sibling
@@ -5468,6 +5488,7 @@ fn ability_reads_last_created(def: &AbilityDefinition) -> bool {
             | TargetFilter::AmassedArmy
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }
@@ -5571,6 +5592,7 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
         | TargetFilter::CostPaidObject
         | TargetFilter::AmassedArmy
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -7592,7 +7614,7 @@ fn parse_repeat_count_tail(input: &str) -> OracleResult<'_, QuantityExpr> {
 /// Strip "each player/opponent [verb]s" subject prefix.
 /// Returns the PlayerFilter scope and the predicate with deconjugated verb.
 /// "Each opponent discards a card" → (Some(Opponent), "discard a card")
-/// "Each other player sacrifices a creature" → (Some(Opponent), "sacrifice a creature")
+/// "Each other player sacrifices a creature" → (Some(AllExcept { exclude: Controller }), "sacrifice a creature")
 /// "Each player draws a card" → (Some(All), "draw a card")
 pub(crate) fn strip_player_scope_subject(
     text: &str,
@@ -7785,7 +7807,17 @@ fn strip_each_player_subject_with_discard_antecedent(
                     PlayerFilter::HighestSpeed,
                     tag("each player with the highest speed among players "),
                 ),
-                value(PlayerFilter::Opponent, tag("each other player ")),
+                // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+                // other players on their team, and opponents are all players not on their
+                // team. "each other player" = every player except the controller, so it is
+                // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+                value(
+                    PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::Controller),
+                        relation: PlayerRelation::All,
+                    },
+                    tag("each other player "),
+                ),
                 // CR 102.2 + CR 603.2: "each of ⟨that player | its controller⟩'s
                 // opponents" — the TRIGGERING player's opponents (mandatory variant),
                 // fanned out per-player. Must precede the bare "each opponent " arm,
@@ -8043,7 +8075,13 @@ pub(super) fn strip_each_scope_who_cant_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8073,7 +8111,13 @@ pub(super) fn strip_each_scope_who_doesnt_subject(text: &str) -> Option<(PlayerF
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8110,7 +8154,13 @@ pub(super) fn strip_each_scope_who_does_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8167,7 +8217,13 @@ pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8909,7 +8965,8 @@ pub(super) fn parse_damage_player_scope(
 /// so the dispatch routes to `OpponentOtherThanTriggering` (a `PlayerFilter`
 /// variant that excludes both the controller and the triggering player).
 /// "each other player" excludes the controller (the only "other" antecedent
-/// available outside trigger context) and reduces to plain `Opponent`.
+/// available outside trigger context) and lowers to `AllExcept { exclude:
+/// Controller }`, so the controller's teammates are included (CR 102.3).
 ///
 /// `target_anchor_in_scope` is the caller's `chain_prior_targeted_player`: it
 /// gates ONLY the "each of your other opponents/foes" arm, whose "other"
@@ -9101,7 +9158,17 @@ fn parse_damage_each_player_scope_with_remainder(
                     tag("other foe"),
                 )),
             ),
-            value(PlayerFilter::Opponent, tag("other player")),
+            // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+            // other players on their team, and opponents are all players not on their
+            // team. "each other player" = every player except the controller, so it is
+            // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("other player"),
+            ),
             // CR 109.5: "your" on an object refers to the object's controller, so
             // "each of your opponents" is the PARTITIVE spelling of the same
             // player scope as "each opponent" — a surface variant, not a new
@@ -10408,8 +10475,9 @@ pub(crate) fn apply_optional_target_fixup(clause: &mut ParsedEffectClause, claus
     clause.multi_target = Some(spec);
 }
 
-/// CR 115.1d: Recover "verb up to N <filter>" when the phrase omits the word
-/// "target" — "untap up to five lands" (Peregrine Drake). Delegates to
+/// CR 115.10a + CR 608.2d: Recover "verb up to N <filter>" when the phrase omits the word
+/// "target" — "untap up to five lands" (Peregrine Drake), "You untap up to six
+/// lands" (Time Spiral). Delegates to
 /// `strip_any_number_quantifier`, which is the single authority for that shape.
 pub(crate) fn extract_verb_up_to_multi_target(text: &str) -> Option<MultiTargetSpec> {
     let (_, multi_target) = strip_any_number_quantifier(text);
@@ -10832,16 +10900,37 @@ const REQUIRED_TARGET_COUNT_ONLY_VERBS: &[&str] = &["put"];
 /// required announced target count is recovered post-parse — every
 /// `MULTI_TARGET_VERBS` verb plus `REQUIRED_TARGET_COUNT_ONLY_VERBS`.
 fn parse_required_target_count_verb(input: &str) -> OracleResult<'_, ()> {
-    for &verb in MULTI_TARGET_VERBS
-        .iter()
-        .chain(REQUIRED_TARGET_COUNT_ONLY_VERBS)
-    {
+    parse_listed_verb(MULTI_TARGET_VERBS, input)
+        .or_else(|_| parse_listed_verb(REQUIRED_TARGET_COUNT_ONLY_VERBS, input))
+}
+
+/// The imperative verb (and its trailing space) drawn from `verbs`.
+fn parse_listed_verb<'a>(verbs: &[&str], input: &'a str) -> OracleResult<'a, ()> {
+    for &verb in verbs {
         if let Ok((rest, _)) = terminated(tag::<_, _, OracleError<'_>>(verb), tag(" ")).parse(input)
         {
             return Ok((rest, ()));
         }
     }
     Err(oracle_err(input))
+}
+
+/// CR 109.5 + CR 115.10a: The head of a clause whose unguarded "up to N" /
+/// "any number of" counts the verb's object set — a `MULTI_TARGET_VERBS` verb,
+/// optionally preceded by the controller subject "you". "You" names the
+/// ability's controller (CR 109.5), the same player an imperative instructs, and
+/// the second-person verb is the bare imperative form, so "You untap up to six
+/// lands" (Time Spiral) is the instruction "Untap up to six lands" (Frantic
+/// Search). Third-person subjects ("each player returns …") conjugate the verb
+/// and name other actors; they are not this head.
+fn parse_multi_target_verb_head(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (opt(tag::<_, _, OracleError<'_>>("you ")), |i| {
+            parse_listed_verb(MULTI_TARGET_VERBS, i)
+        }),
+    )
+    .parse(input)
 }
 
 /// CR 115.1d + CR 601.2d: The bounded target-cardinality lists. The stem carries
@@ -11069,17 +11158,19 @@ pub(super) fn strip_leading_quantifier(after_verb: &str) -> (&str, Option<MultiT
     (after_verb, None)
 }
 
-/// CR 115.1d: Strip "any number of" or "up to N" quantifier from imperative text.
-/// Only applies to verbs where the quantifier modifies target selection.
+/// CR 601.2c + CR 608.2d: Strip an "any number of" / "up to N" quantifier that
+/// counts a `MULTI_TARGET_VERBS` verb's object set, from imperative text or from
+/// a clause whose subject is the controller ("You untap up to six lands"; see
+/// `parse_multi_target_verb_head`, CR 109.5). The count bounds a targeted
+/// selection announced while casting (CR 601.2c) or an untargeted selection made
+/// while the effect is applied (CR 608.2d).
 pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTargetSpec>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
-    let verb = lower.split_whitespace().next().unwrap_or("");
-    if !MULTI_TARGET_VERBS.contains(&verb) {
+    let Ok((after_head, ())) = parse_multi_target_verb_head(&lower) else {
         return (text.to_string(), None);
-    }
-
-    let verb_end = lower.find(' ').map(|i| i + 1).unwrap_or(0);
+    };
+    let verb_end = lower.len() - after_head.len();
     let (verb_tp, after_verb_tp) = tp.split_at(verb_end);
 
     let (rest, spec) = strip_leading_quantifier(after_verb_tp.original);
@@ -17864,6 +17955,41 @@ mod tests {
     }
 
     #[test]
+    fn strip_any_number_quantifier_accepts_controller_subject() {
+        // Time Spiral: the controller subject "You" heads a multi-target verb.
+        assert_eq!(
+            super::strip_any_number_quantifier("You untap up to six lands."),
+            (
+                "You untap lands.".to_string(),
+                Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 6 }))
+            )
+        );
+        assert_eq!(
+            super::extract_verb_up_to_multi_target("You untap up to six lands"),
+            Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 6 }))
+        );
+        // Trade Secrets: "draw" is not a multi-target verb.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target("you draw up to four cards"),
+            None
+        );
+        // Phyrexian Dreadnought: sacrifice is excluded from the multi-target verbs.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target(
+                "you sacrifice any number of creatures with total power 12 or greater"
+            ),
+            None
+        );
+        // Sail into the West: a third-person subject is not the controller head.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target(
+                "each player returns up to two cards from their graveyard to their hand"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn distribute_damage_power_equal_pattern() {
         // Gap 1: "damage equal to its power" — Pattern B where qty follows "damage equal to"
         use crate::types::game_state_kinds::DistributionUnit;
@@ -20848,6 +20974,7 @@ mod where_x_tests {
                                 source: DigSource::Library,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         ),
                     )),

@@ -17810,6 +17810,12 @@ pub(super) fn can_drain_deferred_triggers(
     if matches!(policy, DeferredTriggerDrainPolicy::Skip) {
         return false;
     }
+    // CR 605.3b + CR 608.2d + CR 117.5: A mana ability's production choice
+    // is part of its immediate resolution. Its ordinary cost observers
+    // stay queued until the ability finishes and a player would get priority.
+    if state.waiting_for.is_mana_ability_continuation() {
+        return false;
+    }
     // CR 510.2 + CR 510.3a + CR 603.3b: while a combat damage batch is parked no
     // player would receive priority, so nothing queued is put on the stack; the
     // batch's one placement takes each queued context whose `ZoneChanged` witness
@@ -18624,6 +18630,7 @@ pub fn latched_doubler_scope_plan(filter: &TargetFilter) -> Option<LatchedScopeP
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TrackedSetFiltered { .. }
         | TargetFilter::ExiledBySource
@@ -21028,6 +21035,7 @@ pub(crate) fn filter_binding_diverges(filter: &TargetFilter, reader: BindingRead
         // membership already diverges, so the conjunction does.
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         // CR 607.2a: the ORDER of the cards a resolution of this source exiled
         // ("the first card exiled this way"), filled by that resolution.
@@ -22029,10 +22037,10 @@ fn false_gate_consumes_one_shot(condition: &DelayedTriggerCondition) -> bool {
         // A concrete `ObjectId`: the same single-occurrence argument as a
         // bound-single-object filter, already resolved to one object.
         | DelayedTriggerCondition::WhenLeavesPlay { .. } => true,
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => {
             filter.names_bound_single_object()
         }
         // CR 603.4 + CR 603.7b (+ CR 603.12 for `Reflexive`): this variant IS the
@@ -23141,23 +23149,21 @@ fn reflexive_coin_flip_resolved_without_match(
     })
 }
 
-/// CR 603.12: True when `condition` is a reflexive delayed trigger — a
-/// `WhenNextEvent` carrying the `Reflexive` lifetime ("when you [do X] this
-/// way, …", including the coin-flip "when you win/lose the flip"). A reflexive
+/// CR 603.12: True when `condition` is a reflexive delayed trigger — one whose
+/// stated lifetime is `Reflexive` ("when you [do X] this way, …", including the
+/// coin-flip "when you win/lose the flip"), read through the single lifetime
+/// authority `DelayedTriggerCondition::one_shot_lifetime`. A reflexive
 /// is checked on its creation resolution's event batch and gets exactly one
 /// shot: this predicate is consulted only in the unmatched branch of
 /// `check_delayed_triggers`, so a `true` return means "unmatched on the creation
-/// batch — discard". Plain `ThisTurn` / `Persistent` `WhenNextEvent` triggers
+/// batch — discard". Plain `ThisTurn` / `Persistent` one-shot triggers
 /// keep their CR 603.7b "next time the event occurs" semantics and return
 /// `false`.
 fn is_reflexive_lifetime(condition: &crate::types::ability::DelayedTriggerCondition) -> bool {
-    use crate::types::ability::{DelayedTriggerCondition, DelayedTriggerLifetime};
+    use crate::types::ability::DelayedTriggerLifetime;
     matches!(
-        condition,
-        DelayedTriggerCondition::WhenNextEvent {
-            lifetime: DelayedTriggerLifetime::Reflexive,
-            ..
-        }
+        condition.one_shot_lifetime(),
+        Some(DelayedTriggerLifetime::Reflexive)
     )
 }
 
@@ -23274,7 +23280,7 @@ fn delayed_trigger_event_with_index(
             })
             .map(|(idx, event)| (idx, event.clone())),
         // CR 603.7c: "when [object] dies" — zone change to graveyard from battlefield
-        DelayedTriggerCondition::WhenDies { filter } => delayed_zone_change_event_with_index(
+        DelayedTriggerCondition::WhenDies { filter, .. } => delayed_zone_change_event_with_index(
             events,
             state,
             source_id,
@@ -23285,7 +23291,7 @@ fn delayed_trigger_event_with_index(
             source_context,
         ),
         // CR 603.7c: "when [object] leaves the battlefield" — any zone change from battlefield
-        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter } => {
+        DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. } => {
             delayed_zone_change_event_with_index(
                 events,
                 state,
@@ -23298,7 +23304,7 @@ fn delayed_trigger_event_with_index(
             )
         }
         // CR 603.7c: "when [object] enters the battlefield" — zone change to battlefield
-        DelayedTriggerCondition::WhenEntersBattlefield { filter } => {
+        DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => {
             delayed_zone_change_event_with_index(
                 events,
                 state,
@@ -23312,7 +23318,7 @@ fn delayed_trigger_event_with_index(
         }
         // "when [object] dies or is exiled" — zone change to graveyard OR exile from battlefield.
         // CR 800.4a: an object that left the game with its owner was not exiled.
-        DelayedTriggerCondition::WhenDiesOrExiled { filter } => events
+        DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => events
             .iter()
             .enumerate()
             .filter(|(_, e)| !crate::game::engine_replacement::entry_event_is_parked(state, e))
@@ -34278,6 +34284,7 @@ pub mod tests {
                 filter: TargetFilter::TrackedSet {
                     id: TrackedSetId(1),
                 },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ResolvedAbility::new(
                 Effect::PutCounter {
@@ -36248,6 +36255,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger {
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
@@ -36268,6 +36276,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger {
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ResolvedAbility::new(
                 Effect::GainLife {
@@ -36428,7 +36437,10 @@ pub mod tests {
                  take the same retention branch"
             );
             state.delayed_triggers.push(DelayedTrigger {
-                condition: DelayedTriggerCondition::WhenDies { filter },
+                condition: DelayedTriggerCondition::WhenDies {
+                    filter,
+                    lifetime: DelayedTriggerLifetime::Persistent,
+                },
                 ability: Box::new(ability),
                 controller,
                 source_id: source,
@@ -36541,6 +36553,7 @@ pub mod tests {
             kind: DelayedTriggerKind::Ordinary,
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ability),
             controller,
@@ -37279,6 +37292,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger {
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ability),
             controller,
@@ -37390,6 +37404,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -37496,6 +37511,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -37645,6 +37661,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger::new(
                 DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 Box::new(ability),
                 controller,
@@ -37736,6 +37753,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::SpecificObject { id: victim },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -38668,6 +38686,7 @@ pub mod tests {
                 // installed — the deletion half of the defect.
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::SpecificObject { id: victim },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -38845,6 +38864,7 @@ pub mod tests {
                 // (`false_gate_consumes_one_shot`) — the deletion half.
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::SpecificObject { id: victim },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -38951,6 +38971,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::SpecificObject { id: victim },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -39213,6 +39234,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::SpecificObject { id: victim },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -39392,6 +39414,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -39532,6 +39555,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -39623,6 +39647,7 @@ pub mod tests {
             state.delayed_triggers.push(DelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 ability: Box::new(ability),
                 controller,
@@ -39828,6 +39853,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger {
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ability),
             controller,
@@ -40162,6 +40188,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(ResolvedAbility::new(
                 Effect::GainLife {
@@ -56247,6 +56274,7 @@ pub mod tests {
         state.delayed_triggers.push(DelayedTrigger {
             condition: DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
@@ -57484,6 +57512,64 @@ pub mod tests {
             });
         }
         state
+    }
+
+    #[test]
+    fn deferred_trigger_drain_waits_for_mana_production_choice() {
+        use crate::game::scenario::GameScenario;
+        use crate::types::game_state::{CastPaymentMode, ManaChoice};
+
+        let player = PlayerId(0);
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_creature_from_oracle(
+            player,
+            "Blood Artist",
+            0,
+            1,
+            "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.",
+        );
+        let cantor = scenario
+            .add_creature_from_oracle(
+                player,
+                "Wild Cantor",
+                1,
+                1,
+                "({R/G} can be paid with either {R} or {G}.)\nSacrifice this creature: Add one mana of any color.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: cantor,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ));
+        assert_eq!(runner.state().deferred_triggers.len(), 1);
+        // CR 603.3 + CR 605.3b: A caller testing drain eligibility while
+        // immediate resolution is suspended must leave the observer queued.
+        for policy in [
+            DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts,
+            DeferredTriggerDrainPolicy::ExcludesAnnouncedCasts,
+        ] {
+            assert!(!can_drain_deferred_triggers(runner.state(), policy));
+        }
+        runner
+            .act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Blue),
+                count: 1,
+            })
+            .unwrap();
+        assert!(runner.state().deferred_triggers.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ));
     }
 
     /// `Skip` owns no drain; the draining policies hold a resolution under way

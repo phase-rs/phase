@@ -1324,6 +1324,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
+            constraint: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -3096,11 +3097,13 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             mode: _,
             frequency,
             source_id: _,
+            source_name: _,
             exiled_by_ability_controller: _,
             mana_spend_permission: _,
             card_filter,
             single_use_group: _,
             single_use: _,
+            graveyard_replacement,
             cast_cost_modifier: _,
             alt_ability_cost,
             without_paying_mana_cost: _,
@@ -3127,6 +3130,9 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(cost) = alt_ability_cost {
                 acc = acc.or(scan_ability_cost(cost, mode));
+            }
+            if let Some(zone) = graveyard_replacement {
+                acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
             }
             acc
         }
@@ -5129,6 +5135,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             that_player: false,
         },
         TargetFilter::ChosenCard => Axes::NONE,
+        TargetFilter::ChoiceResult => Axes::CONSERVATIVE,
         TargetFilter::TrackedSet { id: _ } | TargetFilter::ChoiceAssignment { side: _ } => {
             Axes::NONE
         }
@@ -6253,10 +6260,23 @@ fn scan_delayed_trigger_condition(c: &DelayedTriggerCondition, mode: ScanMode) -
         DelayedTriggerCondition::WhenLeavesPlay { object_id: _ } => Axes::NONE,
         // CR 603.7c: under the loop firewall a matcher naming one particular object reads no
         // population; every other matcher, and every matcher under `Conservative`, is a census.
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => {
             let ctx = match mode {
                 ScanMode::Conservative => FilterReadContext::LiveBoardCensus,
                 ScanMode::LoopFirewall => particular_object_ctx(filter),
@@ -9551,6 +9571,7 @@ fn replacement_definition_axes<'a>(
         choice_authority: _,
         // Fixed recipient identity, not a dynamic quantity or history read.
         triggering_spell: _,
+        purpose: _,
         description: _,
         destination_zone: _,
         active_zones: _,
@@ -9642,14 +9663,18 @@ fn replacement_definition_axes<'a>(
 /// The prior object's predicate and its recipient are the read; the read itself
 /// stays fail-closed on every other axis.
 fn return_result_read_axes(
-    spec: &crate::types::ability::ReturnResultReadSpec,
+    spec: &crate::types::ability::InstructionResultRead,
     mode: ScanMode,
 ) -> Axes<'_> {
-    let crate::types::ability::ReturnResultReadSpec {
+    use crate::types::ability::{InstructionResultRead, ReturnResultReadSpec};
+    let ReturnResultReadSpec {
         noun,
         destination: _,
         recipient,
-    } = spec;
+    } = match spec {
+        InstructionResultRead::ZoneChanges(spec) => spec,
+        InstructionResultRead::Choice { side: _ } => return Axes::CONSERVATIVE,
+    };
     Axes::CONSERVATIVE
         .or(scan_target_filter(
             noun,
@@ -15160,24 +15185,28 @@ mod tests {
                 "WhenDies",
                 DelayedTriggerCondition::WhenDies {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenLeavesPlayFiltered",
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenEntersBattlefield",
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenDiesOrExiled",
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
@@ -15312,24 +15341,28 @@ mod tests {
                     "WhenDies",
                     DelayedTriggerCondition::WhenDies {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenLeavesPlayFiltered",
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenEntersBattlefield",
                     DelayedTriggerCondition::WhenEntersBattlefield {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenDiesOrExiled",
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
             ];
@@ -15414,6 +15447,7 @@ mod tests {
         let filter_bearing = delayed_node(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             inert_delayed_body(),
         );
@@ -16009,6 +16043,34 @@ mod tests {
                 .or(HistoryReads::of(HistoryMember::ExileCastPermissionsUsed))
         );
         assert_eq!(history("Aang, Swift Savior", 0), HistoryReads::ALL);
+    }
+
+    #[test]
+    fn play_from_exile_redirect_scans_the_library_depth() {
+        let mut permission: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("normal play grant");
+        assert!(!casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            ..
+        } = &mut permission
+        else {
+            unreachable!("deserialized a play grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Library {
+            position: LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                },
+            },
+        });
+        assert!(casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
     }
 
     /// The phase trigger of a printed card with a player scope, and its built ability.

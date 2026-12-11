@@ -18,12 +18,12 @@ use crate::types::ability::{
     AdditionalCost, CardPlayMode, CastFromZoneDriver, CastManaSpentMetric, CastTimingPermission,
     CastingPermission, CastingRestriction, ChoiceType, ChosenSubtypeKind, ContinuousModification,
     ControllerRef, CostReduction, CounterSourceRider, DamageRedirectTarget,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading,
-    LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition, PermissionGrantee,
-    PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
-    ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
-    TypedFilter, UnloweredGuard, VoteSubject,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Duration, Effect, EffectScope, FilterProp,
+    GuardReading, LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition,
+    PermissionGrantee, PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ReplacementMode, ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition,
+    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerDefinition, TypeFilter, TypedFilter, UnloweredGuard, VoteSubject,
 };
 use crate::types::ability_visit::{
     granter_symbols, visit_ability_def_scoped, visit_direct_effect_ability_payloads,
@@ -3388,6 +3388,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     single_use_group: None,
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
+                    graveyard_replacement: _,
                     cast_cost_modifier: None,
                     // CR 611.2a: the grant's own window carries over unchanged;
                     // `granted_to` is the parse-time placeholder
@@ -3395,6 +3396,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     duration: _,
                     granted_to: _,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     // CR 609.4b: a spend permission scopes only how a spell
                     // cast this way is paid (Elder Brain); a land play pays
@@ -3994,6 +3996,9 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "until this enchantment leaves the battlefield"
+                // states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_ability,
             None,

@@ -4475,12 +4475,16 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
 
     // CR 603.7b + CR 513.2: Remove "this turn" delayed triggers at cleanup.
     // WheneverEvent (multi-fire, one_shot=false) triggers persist until cleanup.
-    // A `WhenNextEvent` one-shot that didn't fire expires ONLY when its lifetime
-    // is `ThisTurn` (CR 603.7b "stated duration, such as 'this turn'") — its
-    // "this turn" duration means it must not carry over. A `Persistent`
-    // `WhenNextEvent` (CR 603.7b, no stated duration — open-ended re-entry, The
-    // Pandorica's "when ~ becomes untapped or leaves the battlefield") has NO
-    // "this turn" limit and must survive.
+    // An event-anchored one-shot that didn't fire expires ONLY when it states a
+    // "this turn" duration (CR 603.7b "stated duration, such as 'this turn'"),
+    // whether it is a `WhenNextEvent` or a filter-based dies / leaves / enters
+    // condition ("When that creature dies this turn, …") — that duration ends at
+    // this cleanup (CR 514.2) and must not carry over. A `Persistent` one (CR
+    // 603.7b, no stated duration — The Pandorica's "when ~ becomes untapped or
+    // leaves the battlefield", Ugin's "when that token leaves the battlefield",
+    // Animate Dead's "when this Aura leaves the battlefield") has NO "this turn"
+    // limit and must survive. The duration is read through
+    // `DelayedTriggerCondition::one_shot_lifetime`.
     // Per CR 513.2 an unfired `AtNextPhase{End}` delayed trigger is likewise NOT
     // a "this turn" trigger: the end step "doesn't back up", so it legitimately
     // persists to the next turn's end step — it must survive this retain.
@@ -4492,18 +4496,15 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
         };
         // CR 514.2: a default (`EndOfTurn`) `WheneverEvent` and a lingering
         // one-shot end at this cleanup — caught below by the `one_shot == false`
-        // leg (a `WheneverEvent` has `one_shot == false`) and the `WhenNextEvent`
+        // leg (a `WheneverEvent` has `one_shot == false`) and the stated-lifetime
         // `matches!` respectively.
         let retain = trigger.one_shot
+            // CR 603.7b + CR 603.12: both a stated-"this turn" one-shot and any
+            // reflexive that (defensively) escaped its creation-batch discard are
+            // bounded to the creating turn — prune at cleanup.
             && !matches!(
-                &trigger.condition,
-                Cond::WhenNextEvent {
-                    // CR 603.7b + CR 603.12: both a stated-"this turn" one-shot and
-                    // any reflexive that (defensively) escaped its creation-batch
-                    // discard are bounded to the creating turn — prune at cleanup.
-                    lifetime: Life::ThisTurn | Life::Reflexive,
-                    ..
-                }
+                trigger.condition.one_shot_lifetime(),
+                Some(Life::ThisTurn | Life::Reflexive)
             )
             // CR 603.7b + CR 514.2: Next-turn triggers survive cleanup until
             // their controller reaches the stated boundary.
@@ -12809,6 +12810,7 @@ card into your hand at the beginning of your next end step.";
 
     fn impulse_permission(duration: Duration, granted_to: PlayerId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             mode: CardPlayMode::Play,
             duration,
@@ -12816,6 +12818,7 @@ card into your hand at the beginning of your next end step.";
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

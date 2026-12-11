@@ -26864,6 +26864,98 @@ fn b20_platinum_angel_both_statics() {
 }
 
 #[test]
+fn platinum_angel_avatar_leading_if_keeps_the_outcome_gate() {
+    let result = parse(
+        "If you control an artifact, a creature, an enchantment, and a land, you can't lose the game and your opponents can't win the game.",
+        "Platinum Angel Avatar",
+        &[],
+        &["Vanguard"],
+        &[],
+    );
+    assert_eq!(
+        result.statics.len(),
+        2,
+        "the compound static must emit both outcome locks: {:?}",
+        result.statics
+    );
+    assert!(result
+        .statics
+        .iter()
+        .any(|static_ability| static_ability.mode == StaticMode::CantLoseTheGame));
+    assert!(result
+        .statics
+        .iter()
+        .any(|static_ability| static_ability.mode == StaticMode::CantWinTheGame));
+    assert!(result.statics.iter().all(|static_ability| {
+        matches!(
+            static_ability.condition,
+            Some(StaticCondition::And { ref conditions }) if conditions.len() == 4
+        )
+    }));
+}
+
+#[test]
+fn done_for_the_day_keeps_disjunctive_control_gate_and_choice() {
+    let result = parse(
+        "At the beginning of your end step, if you control an Employee, a Performer, or a Robot, you may get {TK} or create a Treasure token. If you control all three, you may put a sticker on a nonland permanent you own.",
+        "Done for the Day",
+        &[],
+        &["Enchantment"],
+        &[],
+    );
+    let [trigger] = result.triggers.as_slice() else {
+        panic!("expected one end-step trigger: {result:#?}");
+    };
+    let Some(TriggerCondition::ControlsType {
+        filter: TargetFilter::Or { filters },
+    }) = &trigger.condition
+    else {
+        panic!(
+            "the trigger must retain one disjunctive control condition: {:?}",
+            trigger.condition
+        );
+    };
+    assert_eq!(filters.len(), 3, "Employee/Performer/Robot alternatives");
+    for (filter, subtype) in filters.iter().zip(["Employee", "Performer", "Robot"]) {
+        let TargetFilter::Typed(filter) = filter else {
+            panic!("each alternative must be a typed control filter: {filter:?}");
+        };
+        assert_eq!(filter.controller, Some(ControllerRef::You));
+        assert_eq!(
+            filter.type_filters,
+            vec![TypeFilter::Subtype(subtype.into())]
+        );
+        assert!(filter.properties.iter().any(|property| matches!(
+            property,
+            FilterProp::InZone {
+                zone: Zone::Battlefield
+            }
+        )));
+    }
+
+    let execute = trigger
+        .execute
+        .as_deref()
+        .expect("the trigger must have an execute body");
+    assert!(
+        execute.optional,
+        "the ticket-or-Treasure choice must remain optional"
+    );
+    let Effect::ChooseOneOf { branches, .. } = execute.effect.as_ref() else {
+        panic!(
+            "expected ticket-or-Treasure choice, got {:?}",
+            execute.effect
+        );
+    };
+    assert_eq!(branches.len(), 2, "ticket or Treasure");
+    assert!(matches!(
+        branches[0].effect.as_ref(),
+        Effect::GivePlayerCounter { .. }
+    ));
+    assert!(matches!(branches[1].effect.as_ref(), Effect::Token { .. }));
+}
+
+#[test]
 fn discard_unless_creature_card() {
     let r = parse(
         "Draw three cards. Then discard two cards unless you discard a creature card.",
@@ -31012,6 +31104,7 @@ fn oubliette_host_bound_parse_structure() {
                 *condition,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 }
             );
             match effect.effect.as_ref() {

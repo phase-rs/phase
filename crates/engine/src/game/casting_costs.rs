@@ -12630,6 +12630,7 @@ pub(super) fn begin_required_cost_before_targets(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -12654,8 +12655,9 @@ pub(super) fn begin_required_cost_before_targets(
 }
 
 /// CR 601.2a + CR 118.9a: a card cast from the graveyard for its OWN alternative
-/// cost (Blitz, Bestow) records that rider in `casting_variant`, so the
-/// permission that admitted it is elected here — once, as costs begin and
+/// cost (Blitz, Bestow) records that rider in `casting_variant`. An indexed
+/// object grant is already elected. A static permission that admitted the
+/// cast is elected here — once, as costs begin and
 /// before any mana ability can change the board — and carried on the ability's
 /// context. The extra-cost lookup and `finalize_cast` read this record instead
 /// of re-electing, so a permission source that leaves during payment
@@ -12675,10 +12677,12 @@ fn record_graveyard_rider_authority(
     player: PlayerId,
     object_id: ObjectId,
     casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
     origin_zone: Zone,
     ability: &mut ResolvedAbility,
 ) -> Result<(), EngineError> {
     if origin_zone != Zone::Graveyard
+        || casting_permission_index.is_some()
         || !casting_variant.is_independent_alternative_cost_rider()
         || ability.context.graveyard_permission_authority.is_some()
     {
@@ -12763,12 +12767,14 @@ fn cast_permission_additional_extra_cost(
         // CR 601.2a: read from the permission this cast commits to, the same
         // election `finalize_cast` spends, so the rider charged here is the
         // rider of the permission actually used.
-        Some(Zone::Graveyard) => super::casting::graveyard_static_permission_extra_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-        ),
+        Some(Zone::Graveyard) if casting_permission_index.is_none() => {
+            super::casting::graveyard_static_permission_extra_cost(
+                state,
+                player,
+                object_id,
+                casting_variant,
+            )
+        }
         // CR 601.2a: Bind to the source this cast commits to so the additional
         // rider is read from the elected permission, never a second active
         // permission for the same exiled spell. A non-`ExilePermission` exile
@@ -13199,6 +13205,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -18615,6 +18622,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 state,
                 obj,
                 player,
+                casting_variant,
                 casting_permission_index,
             )
         })
@@ -18629,16 +18637,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // still spends its slot and its "enters with a counter" rider still applies,
     // even if the board changed during payment. Re-electing here would hand the
     // cast to another permission when the recorded one's source left mid-payment.
-    // A rider cast with no record is refused rather than finalized unattributed
-    // (the action boundary rolls the whole cast back). Every other graveyard
-    // cast already names its authority in `casting_variant`, either as
-    // `GraveyardPermission` or as a keyword route that is its own authority
-    // (flashback, escape, …), so it is left alone.
+    // A rider cast must have either its elected object grant index or a
+    // recorded static authority. Other graveyard casts name their authority
+    // in `casting_variant` (for example, flashback or escape).
     //
     // CR 601.2a + CR 601.2b: a printed-cost `GraveyardPermission` cast spends
     // the authority recorded as it was announced too, the same one its
     // `casting_variant` names.
     let permission_authority = if source_zone == Zone::Graveyard
+        && casting_permission_index.is_none()
         && casting_variant.is_independent_alternative_cost_rider()
     {
         recorded_graveyard_authority.ok_or_else(|| {
@@ -18731,27 +18738,16 @@ fn finalize_cast_with_phyrexian_choices_inner(
             budget_permission_index,
         );
 
-    // CR 614.1a + CR 608.2n + CR 400.7 / CR 113.6e: Capture the `CastFromZone`
-    // grant's graveyard-redirect destination BEFORE the Exile→Stack move. For an
-    // exile-origin cast (a card "exiled with it" then cast — Kylox's Voltstrider),
-    // the Exile→Stack move runs `apply_zone_exit_cleanup` (zones.rs), which drops
-    // every `ExileWithAltCost` permission on leaving exile (CR 400.7 / CR 113.6e).
-    // Reading the rider after the move would return `None` and the redirect would
-    // never install, wrongly sending the spell to the graveyard instead of the
-    // library bottom. Mirrors the sibling exile-scoped captures above
-    // (`exile_play_permission_source`, `elected_library_grant`,
-    // `single_use_play_group`), all read pre-move for the same reason. The
-    // destination is read from the selected-permission authority (the permission
-    // that actually supports THIS cast) so a non-consumed sibling `ExileWithAltCost`
-    // permission's redirect cannot leak onto this cast (CR 608.2c). The rider is
-    // applied AFTER the move so it attaches to the object once it lives on the stack.
-    let graveyard_replacement_dest =
-        super::casting::selected_exile_alt_cost_permission_graveyard_replacement(
-            state,
-            object_id,
-            player,
-            casting_permission_index,
-        );
+    // CR 400.7h + CR 614.1a: the stack move can drop the elected permission.
+    // Capture its rider from the origin object and attach it to the spell only
+    // once the cast commits.
+    let graveyard_replacement_dest = super::casting::cast_authority_graveyard_replacement(
+        state,
+        object_id,
+        player,
+        casting_variant,
+        casting_permission_index,
+    );
     // CR 603.2h + CR 601.2i: capture the elected resolution cast's "Do this only once
     // each turn" limit BEFORE the stack move, whose zone-exit cleanup drops the
     // `ExileWithAltCost` permission carrying it. Spent below, once the spell is cast.
@@ -18801,17 +18797,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
         crate::game::zone_pipeline::ZoneMoveRequest::casting_to_stack(object_id, object_id, player);
     crate::game::zone_pipeline::move_object(state, stack_req, events);
 
-    // CR 614.1a + CR 608.2n: install the graveyard-redirect rider captured above
-    // now that the spell lives on the stack. This is the application point for
-    // normal casts from exile/graveyard/hand (Kylox's Voltstrider, Emry,
-    // Electrodominance). During-resolution casts (Quistis/Tinybones paid,
-    // Torrential/Cascade free) carry `resolution_cleanup: Some(_)`, so
-    // `evaluate_cascade_constraint_with_resulting_mv` strips their rider-bearing
-    // permission earlier in this function — `graveyard_replacement_dest` is `None`
-    // for them here, and they install the rider in `initiate_cast_during_resolution`
-    // instead. The two application points are therefore mutually exclusive per cast
-    // (no double-install).
-    if let Some(dest) = graveyard_replacement_dest {
+    if let Some(dest) = graveyard_replacement_dest.filter(|_| {
+        state
+            .objects
+            .get(&object_id)
+            .is_some_and(|object| object.zone == Zone::Stack)
+    }) {
         apply_spell_graveyard_replacement_rider(state, object_id, dest);
     }
 
@@ -19422,6 +19413,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         mana_spend_permission,
         granted_to,
         alt_ability_cost,
+        graveyard_replacement,
     ) = match permission {
         CastingPermission::ExileWithAltCost {
             cost,
@@ -19432,6 +19424,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             mana_spend_permission,
             granted_to,
             alt_ability_cost,
+            graveyard_replacement,
             ..
         } => (
             cost,
@@ -19442,6 +19435,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             mana_spend_permission,
             granted_to,
             alt_ability_cost,
+            graveyard_replacement,
         ),
         _ => unreachable!("position() already filtered to this variant"),
     };
@@ -19484,7 +19478,9 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 duration: None,
                 // CR 611.2a: no duration, so no host to bind to.
                 source_id: None,
-                graveyard_replacement: None,
+                // CR 400.7h + CR 614.1a: keep the selected offer's rider on
+                // this slot until the spell is committed to the stack.
+                graveyard_replacement,
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
@@ -19607,11 +19603,8 @@ fn handle_resolution_cast_success(
                 }))
             }
         }
-        // CR 608.2g + CR 601.2 + CR 202.3: Invoke Calamity — the spell cast this
-        // way has finished announcement and is on the stack. Apply the exile-
-        // instead rider (CR 614.1a) to the cast spell, then reduce the running
-        // MV budget by this spell's resulting mana value, decrement the cast
-        // count, and re-open the window if any casts remain and candidates fit.
+        // CR 608.2g + CR 601.2 + CR 202.3: account for this cast in the
+        // free-cast window, and re-open it if another eligible cast can fit.
         ResolutionCastSuccessAction::FreeCastOfferRemaining {
             controller,
             remaining_casts,
@@ -19622,10 +19615,6 @@ fn handle_resolution_cast_success(
             enters_with_modifications,
             member_pool,
         } => {
-            if let Some(destination) = graveyard_replacement.clone() {
-                // CR 614.1a: Carry the exact printed replacement destination.
-                apply_spell_graveyard_replacement_rider(state, cast_object, destination);
-            }
             // CR 608.2c: only a bound the card actually prints counts down.
             // `None` is the unbounded "any number of spells" form and stays
             // `None` across every re-offer rather than decrementing toward an
@@ -19680,43 +19669,115 @@ fn handle_resolution_cast_success(
     }
 }
 
-/// CR 614.1a + CR 608.2n + CR 614.6: Install the "if this spell would be put
-/// into your graveyard, exile it instead" rider on a spell cast during
-/// resolution via `Effect::FreeCastFromZones` (Invoke Calamity) as a synthetic
-/// per-object `Moved` replacement on the cast spell rather than a bespoke
-/// boolean marker. The rider is exactly a self-scoped graveyard→exile redirect
-/// — the same class as Rest in Peace / Leyline of the Void, just scoped to this
-/// one spell (`valid_card: SelfRef`) — so it routes through the standard
-/// replacement pipeline when the spell leaves the stack (the stack-self-move
-/// scan exception discovers it). `destination_zone: Graveyard` gates it to the
-/// CR 608.2n default destination, so a flashback/aftermath/harmonize spell that
-/// already resolves to Exile (a static destination rule, not a replacement)
-/// never double-applies: its proposed move is stack→Exile, which the
-/// Graveyard-scoped def does not match.
-///
-/// Applied here (not by mutating the casting variant) because the
-/// during-resolution cast has not yet pushed its resolvable `StackEntry::Spell`
-/// (that happens at finalize, after this cascade-check point), and the rider
-/// must apply regardless of the spell's origin zone or casting variant.
-///
-/// Known scope gap (behavior-preserving vs the deleted boolean flag): the
-/// printed rider is "this turn"-scoped, but the synthetic def carries no
-/// duration — `ReplacementDefinition` has no duration field and
-/// `revert_layered_characteristics_to_base` only runs for battlefield exits, so
-/// the def lingers on the exiled card. Inert in practice (an exiled card's
-/// graveyard moves are rare and re-casting mints a new object per CR 400.7),
-/// but a `Duration` field on `ReplacementDefinition` is the eventual fix for
-/// the rider's "this turn" scope.
+/// CR 400.7h + CR 614.1a: install a replacement on the committed spell.
 pub(crate) fn apply_spell_graveyard_replacement_rider(
     state: &mut GameState,
     cast_object: ObjectId,
     dest: SpellStackToGraveyardReplacement,
 ) {
     if let Some(obj) = state.objects.get_mut(&cast_object) {
-        obj.replacement_definitions
-            .push(spell_graveyard_replacement_def(dest));
+        obj.replacement_definitions.retain(|replacement| {
+            replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
+        });
+        let mut replacement = spell_graveyard_replacement_def(dest);
+        replacement.source_object = Some(cast_object);
+        obj.install_resolution_replacement(replacement);
     }
 }
+
+/// CR 400.7 + CR 614.1a: retire only the replacement installed for this
+/// spell's departure. Other self-replacements have independent lifetimes.
+pub(super) fn retire_spell_graveyard_replacement_rider(
+    obj: &mut crate::game::game_object::GameObject,
+) {
+    let source = obj.id;
+    obj.replacement_definitions.retain(|replacement| {
+        replacement.source_object.is_some_and(|host| host != source)
+            || !is_spell_graveyard_replacement(replacement)
+    });
+}
+
+/// CR 601.2: Older paused casts may carry a synthetic redirect dating from
+/// face selection. Rewinding those casts must discard that tentative rider.
+pub(super) fn withdraw_legacy_spell_graveyard_replacement(state: &mut GameState, spell: ObjectId) {
+    if let Some(obj) = state
+        .objects
+        .get_mut(&spell)
+        .filter(|obj| obj.zone != Zone::Stack)
+    {
+        obj.replacement_definitions.retain(|replacement| {
+            replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
+        });
+    }
+}
+
+/// CR 400.7h: upgrade an older committed cast's live redirect before any
+/// restore step refreshes the spell's printed characteristics.
+pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState) {
+    use crate::types::ability::ReplacementPurpose;
+
+    for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
+        if !matches!(entry.kind, StackEntryKind::Spell { .. }) {
+            continue;
+        }
+        let Some(obj) = state
+            .objects
+            .get_mut(&entry.id)
+            .filter(|obj| obj.zone == Zone::Stack)
+        else {
+            continue;
+        };
+        let Some(mut rider) = obj
+            .replacement_definitions
+            .iter_all()
+            .find(|replacement| {
+                // The released writer installed the untyped redirect without
+                // active zones or a source. The labeled self-move shape below
+                // distinguishes it from printed replacements on the spell.
+                let unscoped_legacy_rider = replacement.active_zones.is_empty()
+                    && replacement.purpose.is_none()
+                    && replacement.source_object.is_none();
+                !replacement.is_resolution_installed()
+                    && (unscoped_legacy_rider
+                        || replacement.active_zones.as_slice() == [Zone::Stack])
+                    && replacement.source_object.is_none_or(|host| host == obj.id)
+                    && is_spell_graveyard_replacement(replacement)
+            })
+            .cloned()
+        else {
+            continue;
+        };
+        obj.replacement_definitions
+            .retain(|replacement| replacement != &rider);
+        rider.active_zones = vec![Zone::Stack];
+        rider.purpose = Some(ReplacementPurpose::CastGrantedGraveyardRedirect);
+        rider.source_object = Some(obj.id);
+        obj.install_resolution_replacement(rider);
+    }
+}
+
+fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
+    use crate::types::ability::ReplacementPurpose;
+
+    match replacement.purpose {
+        Some(ReplacementPurpose::CastGrantedGraveyardRedirect) => true,
+        // Saved riders from before purpose was serialized used this label.
+        None => {
+            replacement.event == ReplacementEvent::Moved
+                && replacement.destination_zone == Some(Zone::Graveyard)
+                && replacement.valid_card == Some(TargetFilter::SelfRef)
+                && replacement
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| {
+                        description.starts_with(SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX)
+                    })
+        }
+    }
+}
+
+const SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX: &str =
+    "CR 614.1a: if this spell would be put into its owner's graveyard, ";
 
 /// CR 614.1a + CR 608.2n: The synthetic self-scoped redirect installed by a
 /// `CastFromZone` / free-cast graveyard-redirect rider (Torrential Gearhulk →
@@ -19730,14 +19791,12 @@ fn spell_graveyard_replacement_def(
     dest: SpellStackToGraveyardReplacement,
 ) -> ReplacementDefinition {
     let (execute_effect, description) = match dest {
-        SpellStackToGraveyardReplacement::Exile => (
-            self_ref_change_zone(Zone::Exile),
-            "CR 614.1a: if this spell would be put into its owner's graveyard, exile it instead.",
-        ),
+        SpellStackToGraveyardReplacement::Exile => {
+            (self_ref_change_zone(Zone::Exile), "exile it instead.")
+        }
         SpellStackToGraveyardReplacement::Hand => (
             self_ref_change_zone(Zone::Hand),
-            "CR 614.1a: if this spell would be put into its owner's graveyard, return it to its \
-             owner's hand instead.",
+            "return it to its owner's hand instead.",
         ),
         SpellStackToGraveyardReplacement::Library { position } => (
             Effect::PutAtLibraryPosition {
@@ -19746,15 +19805,20 @@ fn spell_graveyard_replacement_def(
                 position,
                 arranger: None,
             },
-            "CR 614.1a: if this spell would be put into its owner's graveyard, put it on its \
-             owner's library instead.",
+            "put it on its owner's library instead.",
         ),
     };
-    ReplacementDefinition::new(ReplacementEvent::Moved)
+    let mut replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
         .valid_card(TargetFilter::SelfRef)
         .destination_zone(Zone::Graveyard)
+        .active_zones(vec![Zone::Stack])
         .execute(AbilityDefinition::new(AbilityKind::Spell, execute_effect))
-        .description(description.to_string())
+        .description(format!(
+            "{SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX}{description}"
+        ));
+    replacement.purpose =
+        Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect);
+    replacement
 }
 
 /// CR 614.1a: a self-scoped `ChangeZone` move to `destination` — the redirect
@@ -19813,6 +19877,7 @@ fn handle_resolution_cast_rejection(
     // finishes entering the stack because we abort before the Hand→Stack
     // zone move in `finalize_cast_with_phyrexian_choices`.
     super::casting::remove_announced_spell_from_stack(state, object_id);
+    withdraw_legacy_spell_graveyard_replacement(state, object_id);
 
     let needs_choice = match reject_action {
         // CR 702.85a: Cascade — misses + the hit (declined at cast time) all
