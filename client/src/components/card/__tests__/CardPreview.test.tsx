@@ -822,6 +822,30 @@ describe("CardPreview card back sleeve", () => {
     expect(screen.getAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"))).toBe(true);
   });
 
+  it("follows a sleeve change in the game it is open in", () => {
+    const { object, state } = sleevedState();
+    useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
+    const sleeveSrc = () => screen.queryAllByRole("img")
+      .map((img) => (img as HTMLImageElement).src)
+      .find((src) => src.startsWith("data:image/svg+xml"));
+
+    render(
+      <CardPreview cardName="Pithing Needle" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    const opened = sleeveSrc();
+    expect(opened).toBeDefined();
+
+    // The same game, same generation: the seat's sleeve changes, so the preview shows the new one.
+    const changed = sleevedState();
+    changed.state.players[0] = { ...changed.state.players[0], sleeve: { type: "Pattern", pattern: "Waves", color: "#cc3333" } };
+    act(() => {
+      useGameStore.setState({ gameState: changed.state });
+    });
+
+    expect(sleeveSrc()).toBeDefined();
+    expect(sleeveSrc()).not.toBe(opened);
+  });
+
   it("keeps the sleeve it opened with, not the replacement game's, while the preview closes", () => {
     const { object, state } = sleevedState();
     useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
