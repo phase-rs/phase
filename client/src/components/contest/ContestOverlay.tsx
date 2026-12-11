@@ -380,8 +380,10 @@ function ResultBannerBody({
       aria-live="polite"
       // Below the eye of a staring contest, whose closing beat plays under this.
       className={[
-        "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
-        announcement.kind === "Staring" ? "bottom-24" : "top-24",
+        "pointer-events-none fixed z-50 flex justify-center px-4",
+        // The staring result sits under the eye of the full-screen stage, so it
+        // stays on the window; the breath-holding result is a live board cue.
+        announcement.kind === "Staring" ? "inset-x-0 bottom-24" : "game-board-x top-24",
       ].join(" ")}
     >
       <p className="rounded-xl border border-white/30 bg-slate-900/95 px-5 py-3 text-lg font-bold text-white shadow-xl">

@@ -59,7 +59,7 @@ export function TurnBanner() {
       <AnimatePresence>
         {showTurnBanner && (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
             role="status"
             aria-live="polite"
             initial={{ opacity: 0 }}
@@ -95,7 +95,7 @@ export function TurnBanner() {
     <AnimatePresence>
       {showTurnBanner && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}
@@ -114,7 +114,7 @@ export function TurnBanner() {
 
           {/* Horizontal light ray burst from center */}
           <motion.div
-            className="absolute inset-0"
+            className="game-board-x absolute inset-y-0"
             style={{
               background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
             }}
@@ -124,7 +124,7 @@ export function TurnBanner() {
             transition={{ duration: 0.6, ease: "easeOut" }}
           />
 
-          {/* Banner band: spans the screen and is as tall as the title, so the
+          {/* Banner band: spans the board column (the whole window with no log docked) and is as tall as the title, so the
               strip, lines and subtitle frame a long name that wraps instead of
               cutting through it. One line keeps the original geometry: 12px of
               padding around the 48px title puts each line 36px from the centre,

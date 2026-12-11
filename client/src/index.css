@@ -122,6 +122,23 @@
   --measure-tight: 48ch;
 }
 
+/* Live board cues in the game page's body portal: the portal spans the window,
+   but the board is the column left of a docked game log. GamePage publishes the
+   column's edges as insets from the window's (`usePublishBoardInsets`); both
+   fall back to the whole window where nothing is published. `game-board-x` is
+   for a `fixed` band that spans the board; `game-board-center-x` is for a
+   `fixed` chip that sits on its middle and keeps `-translate-x-1/2`: as a
+   `left`-only offset it is capped at the window's width minus `left`, so a chip
+   wider than that is clamped and sits left of the middle (none is today). */
+@utility game-board-x {
+  left: var(--game-board-left, 0px);
+  right: var(--game-board-right, 0px);
+}
+
+@utility game-board-center-x {
+  left: calc(50% + (var(--game-board-left, 0px) - var(--game-board-right, 0px)) / 2);
+}
+
 /* Raised top-lit glass card surface (the gradient companion to bg-surface-*). */
 @utility surface-card {
   background: var(--surface-card);

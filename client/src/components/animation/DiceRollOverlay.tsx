@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { GAME_Z_LAYER } from "../../constants/ui";
+import { boardColumnInsets } from "../../hooks/boardColumnInsets";
 import { useCanActForWaitingState, getPlayerId } from "../../hooks/usePlayerId";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -237,14 +238,6 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
 
 const FULL_SCREEN: CSSProperties = { inset: 0 };
 
-/** The horizontal offset a transform adds to the element (a screen shake), so
- *  the box follows the board's layout, not a frame of its shake. */
-function translateX(element: HTMLElement): number {
-  const transform = getComputedStyle(element).transform;
-  if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
-  return new DOMMatrixReadOnly(transform).m41;
-}
-
 /**
  * The element's left and right edges as insets from the viewport's, full
  * height, kept current while `active`: the board column narrows when the game
@@ -271,10 +264,7 @@ function useBoardColumnInsets(ref: RefObject<HTMLElement | null> | undefined, ac
         return;
       }
       const measure = () => {
-        const box = element.getBoundingClientRect();
-        const shift = translateX(element);
-        const left = box.left - shift;
-        const right = window.innerWidth - (box.right - shift);
+        const { left, right } = boardColumnInsets(element);
         setInsets((prev) => (prev && prev.left === left && prev.right === right
           ? prev : { top: 0, bottom: 0, left, right }));
       };

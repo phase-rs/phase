@@ -20,7 +20,7 @@ export function PausedBanner({ isVisible, reason, onResume }: PausedBannerProps)
     <AnimatePresence>
       {isVisible && (
         <motion.div
-          className="pointer-events-none fixed inset-x-0 top-4 z-40 flex justify-center"
+          className="pointer-events-none game-board-x fixed top-4 z-40 flex justify-center"
           initial={{ opacity: 0, y: -16 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -16 }}

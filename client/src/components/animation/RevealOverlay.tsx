@@ -22,7 +22,7 @@ function RevealCard({ card }: { card: { id: number; name: string; oracleId?: str
       exit={{ opacity: 0, scale: 0.85 }}
       transition={{ type: "spring", stiffness: 320, damping: 26 }}
       className="relative overflow-hidden rounded-lg shadow-xl ring-2 ring-amber-400/80"
-      style={{ width: 72, height: 100 }}
+      style={{ width: 72, aspectRatio: "72 / 100" }}
     >
       {src ? (
         <CardFoilImage
@@ -97,7 +97,7 @@ export function RevealOverlay() {
   if (revealed.length < 2) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-20 z-30 flex justify-center px-4">
+    <div className="pointer-events-none game-board-x fixed top-20 z-30 flex justify-center px-4">
       <motion.div
         layout
         initial={{ opacity: 0, y: -8 }}
