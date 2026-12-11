@@ -822,15 +822,18 @@ describe("CardPreview card back sleeve", () => {
     expect(screen.getAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"))).toBe(true);
   });
 
-  it("does not look the sleeve up in a game that replaced the one the preview belongs to", () => {
+  it("keeps the sleeve it opened with, not the replacement game's, while the preview closes", () => {
     const { object, state } = sleevedState();
     useGameStore.setState({ gameState: state, spellCosts: {}, gameSessionGeneration: 5 });
-    const hasSleeve = () => screen.queryAllByRole("img").some((img) => (img as HTMLImageElement).src.startsWith("data:image/svg+xml"));
+    const sleeveSrc = () => screen.queryAllByRole("img")
+      .map((img) => (img as HTMLImageElement).src)
+      .find((src) => src.startsWith("data:image/svg+xml"));
 
     render(
       <CardPreview cardName="Pithing Needle" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
     );
-    expect(hasSleeve()).toBe(true);
+    const opened = sleeveSrc();
+    expect(opened).toBeDefined();
 
     // A new game reuses the id for a card whose seat has a different sleeve.
     const replacement = sleevedState();
@@ -839,7 +842,8 @@ describe("CardPreview card back sleeve", () => {
       useGameStore.setState({ gameState: replacement.state, gameSessionGeneration: 6 });
     });
 
-    expect(hasSleeve()).toBe(false);
+    // The same sleeve, not none and not the replacement's (a different pattern and colour).
+    expect(sleeveSrc()).toBe(opened);
   });
 });
 
