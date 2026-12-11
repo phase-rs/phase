@@ -806,15 +806,26 @@ pub fn resolve(
                         crate::types::replacements::ReplacementEvent::DamageDone
                     ) && replacement.damage_target_filter.is_none()
                     {
+                        // Older exports and saves imply Lightning's player-or-permanent scope.
                         replacement.damage_target_filter =
                             Some(DamageTargetFilter::PlayerOrPermanentsControlledBy {
-                                player: DamageTargetPlayerScope::Specific(player),
+                                player: DamageTargetPlayerScope::InstallTarget,
                                 permanent_type: None,
-                                // CR 109.1: no "other" article in this class —
-                                // the granted shield covers every permanent the
-                                // targeted player controls.
                                 source_scope: SourceExclusion::Include,
                             });
+                    }
+                    // CR 611.2c: Bind the player at resolution. The damage filter
+                    // checks who controls each permanent when damage is proposed.
+                    if let Some(
+                        DamageTargetFilter::Player { player: scope }
+                        | DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                            player: scope, ..
+                        },
+                    ) = &mut replacement.damage_target_filter
+                    {
+                        if *scope == DamageTargetPlayerScope::InstallTarget {
+                            *scope = DamageTargetPlayerScope::Specific(player);
+                        }
                     }
                     state.pending_damage_replacements.push(replacement);
                     attached += 1;
@@ -1665,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn pushes_damage_replacement_for_triggering_player() {
+    fn legacy_damage_replacement_binds_to_triggering_player() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::DamageDealt {
             source_id: ObjectId(7),
@@ -1749,7 +1760,12 @@ mod tests {
         });
 
         let replacement = ReplacementDefinition::new(ReplacementEvent::DamageDone)
-            .damage_modification(DamageModification::Double);
+            .damage_modification(DamageModification::Double)
+            .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: DamageTargetPlayerScope::InstallTarget,
+                permanent_type: None,
+                source_scope: SourceExclusion::Include,
+            });
         let mut ability = ResolvedAbility::new(
             Effect::AddTargetReplacement {
                 replacement: Box::new(replacement),
