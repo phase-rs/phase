@@ -2629,7 +2629,9 @@ impl SimultaneousEntrants {
                 .iter()
                 .map(|member| member.identity.object_id)
                 .collect(),
-            announced: crate::types::game_state::LazyBoxedVec::from(group.announced_members().to_vec()),
+            announced: crate::types::game_state::LazyBoxedVec::from(
+                group.announced_members().to_vec(),
+            ),
             departure_combat: group.departure_combat.clone(),
         }
     }
@@ -2644,7 +2646,9 @@ impl SimultaneousEntrants {
         deliver: impl FnOnce(&mut GameState) -> R,
     ) -> R {
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
-        state.active_simultaneous_announced_members.swap(&mut self.announced);
+        state
+            .active_simultaneous_announced_members
+            .swap(&mut self.announced);
         let previous = std::mem::replace(
             &mut state.active_departure_combat,
             self.departure_combat
@@ -2655,7 +2659,9 @@ impl SimultaneousEntrants {
         );
         let result = deliver(state);
         state.active_departure_combat = previous;
-        state.active_simultaneous_announced_members.swap(&mut self.announced);
+        state
+            .active_simultaneous_announced_members
+            .swap(&mut self.announced);
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
         result
     }

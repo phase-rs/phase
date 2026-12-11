@@ -6391,9 +6391,8 @@ fn finish_copy_target_choice_entry_after_counters(
         }) if legal_targets.is_empty()
     ) {
         deny_unhosted_copied_aura_entry(state, source_id, events);
-        // CR 615.5: retire the answered copy-choice dispatch, mirroring the
-        // replay-complete path below, before the batch drain exposes the
-        // outer completion.
+        // Retire the answered copy choice, mirroring the replay-complete path
+        // below, before draining the enclosing batch.
         state.finish_active_paused_post_replacement_dispatch();
         if state.active_batch_delivery().is_some() {
             crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
