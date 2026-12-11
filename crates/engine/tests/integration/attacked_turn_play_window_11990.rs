@@ -399,7 +399,7 @@ fn neyali_window_survives_its_source_and_its_attacker() {
 
 /// Boros rulings R8 + R24 + R36: the count form ("three or more creatures")
 /// applies on later turns after Boros leaves the battlefield, and a land is
-/// played only as the turn's land play (CR 305.1).
+/// played only as the turn's land play (CR 305.2).
 #[test]
 fn boros_window_counts_attackers_on_later_turns() {
     let mut scenario = main_phase();
@@ -553,7 +553,7 @@ fn recast_goblin_researcher_is_a_different_creature() {
 
 // --- Test G: Goblin Researcher, land — V8 --------------------------------------
 
-/// Goblin Researcher ruling R15 + CR 305.1: an exiled land is played only as
+/// Goblin Researcher ruling R15 + CR 305.2: an exiled land is played only as
 /// the turn's land play, even with the window open.
 #[test]
 fn goblin_researcher_exiled_land_needs_an_available_land_play() {
