@@ -14,7 +14,7 @@ beforeEach(async () => {
 
 describe("campaign store", () => {
   it("creates, persists and rehydrates a campaign", async () => {
-    const created = await useCampaignStore.getState().create("  Primeira  ");
+    const created = await useCampaignStore.getState().create("  Primeira  ", "TST");
     expect(created?.name).toBe("Primeira");
 
     useCampaignStore.setState({ saves: [], status: "idle" });
@@ -25,19 +25,19 @@ describe("campaign store", () => {
   });
 
   it("refuses an empty name without writing anything", async () => {
-    expect(await useCampaignStore.getState().create("   ")).toBeNull();
+    expect(await useCampaignStore.getState().create("   ", "TST")).toBeNull();
     expect(await listCampaignSaves()).toHaveLength(0);
   });
 
   it("removes a campaign from memory and storage", async () => {
-    const created = await useCampaignStore.getState().create("A");
+    const created = await useCampaignStore.getState().create("A", "TST");
     await useCampaignStore.getState().remove(created!.id);
     expect(useCampaignStore.getState().saves).toHaveLength(0);
     expect(await listCampaignSaves()).toHaveLength(0);
   });
 
   it("imports an exported campaign under a new id, never overwriting", async () => {
-    const created = await useCampaignStore.getState().create("Original");
+    const created = await useCampaignStore.getState().create("Original", "TST");
     const file = useCampaignStore.getState().exportSave(created!.id)!;
     expect(file.filename).toBe("phase-campaign-original.json");
 
@@ -60,26 +60,66 @@ describe("campaign store", () => {
   });
 });
 
-describe("campaign store: opening boosters", () => {
-  it("persists the opened cards and the advanced random state", async () => {
+describe("campaign store: sealed boosters", () => {
+  it("opens a kit booster, saves the cards and removes it from the shelf", async () => {
     const { testPool } = await import("./fixtures");
     const { resetLimitedPoolsCache } = await import("../persistence/limitedPools");
     resetLimitedPoolsCache();
     vi.stubGlobal("__DRAFT_POOLS_URL__", "/draft-pools.json");
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ TST: testPool() }))));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ tst: testPool() }))));
 
-    const created = (await useCampaignStore.getState().create("Abrir"))!;
-    const boosters = await useCampaignStore.getState().openBoosters(created.id, "TST", 2);
-    expect(boosters).toHaveLength(2);
+    const created = (await useCampaignStore.getState().create("Abrir", "TST"))!;
+    expect(created.sealedBoosters).toHaveLength(12);
+    const first = created.sealedBoosters[0];
+    const opened = await useCampaignStore.getState().openBooster(created.id, first.id);
+    expect(opened?.godPack).toBe(false); // the kit never holds a god pack
+    expect(opened?.cards).toHaveLength(8);
 
     useCampaignStore.setState({ saves: [], status: "idle" });
     await useCampaignStore.getState().hydrate();
     const [reloaded] = useCampaignStore.getState().saves;
-    expect(Object.values(reloaded.inventory).reduce((a, b) => a + b, 0)).toBe(16);
-    expect(reloaded.rngState).not.toBe(created.rngState);
+    expect(reloaded.sealedBoosters).toHaveLength(11);
+    expect(Object.values(reloaded.inventory).reduce((a, b) => a + b, 0)).toBe(8);
 
-    await expect(useCampaignStore.getState().openBoosters(created.id, "NOPE", 1)).rejects.toBeInstanceOf(RangeError);
-    expect(await useCampaignStore.getState().openBoosters("missing", "TST", 1)).toBeNull();
+    expect(await useCampaignStore.getState().openBooster(created.id, first.id)).toBeNull();
+    expect(await useCampaignStore.getState().openBooster("missing", "b1")).toBeNull();
     vi.unstubAllGlobals();
+  });
+
+  it("buys boosters with gold and refuses when short", async () => {
+    const { testPool } = await import("./fixtures");
+    const { resetLimitedPoolsCache } = await import("../persistence/limitedPools");
+    resetLimitedPoolsCache();
+    vi.stubGlobal("__DRAFT_POOLS_URL__", "/draft-pools.json");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ tst: testPool() }))));
+    const created = (await useCampaignStore.getState().create("Loja", "TST"))!;
+    const purchase = { kind: "edition", setCode: "TST", bundle: 1 } as const;
+    expect(await useCampaignStore.getState().buyBoosters(created.id, purchase)).toEqual({ ok: false, reason: "insufficient-gold" });
+    const rich = { ...useCampaignStore.getState().saves[0], gold: 300 };
+    useCampaignStore.setState({ saves: [rich] });
+    expect(await useCampaignStore.getState().buyBoosters(created.id, purchase)).toEqual({ ok: true });
+    const after = useCampaignStore.getState().saves[0];
+    expect(after.gold).toBe(50);
+    expect(after.sealedBoosters).toHaveLength(13);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("campaign store: decks", () => {
+  it("creates, edits, persists and removes a deck", async () => {
+    const created = (await useCampaignStore.getState().create("Decks", "TST"))!;
+    const deck = (await useCampaignStore.getState().createDeck(created.id, " Verde "))!;
+    expect(deck.name).toBe("Verde");
+    expect(await useCampaignStore.getState().createDeck(created.id, "  ")).toBeNull();
+    expect(await useCampaignStore.getState().createDeck("missing", "X")).toBeNull();
+
+    expect(await useCampaignStore.getState().saveDeck(created.id, { ...deck, name: "Verde 2" })).toBe(true);
+    useCampaignStore.setState({ saves: [], status: "idle" });
+    await useCampaignStore.getState().hydrate();
+    const [reloaded] = useCampaignStore.getState().saves;
+    expect(reloaded.decks.map((d) => d.name)).toEqual(["Verde 2"]);
+
+    await useCampaignStore.getState().removeDeck(created.id, deck.id);
+    expect(useCampaignStore.getState().saves[0].decks).toEqual([]);
   });
 });

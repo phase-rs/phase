@@ -34,6 +34,14 @@ const JumpstartPage = lazy(() =>
 );
 const CampaignListPage = lazy(() => import("./pages/CampaignListPage").then((m) => ({ default: m.CampaignListPage })));
 const CampaignDetailPage = lazy(() => import("./pages/CampaignDetailPage").then((m) => ({ default: m.CampaignDetailPage })));
+const CampaignCollectionPage = lazy(() => import("./pages/CampaignCollectionPage").then((m) => ({ default: m.CampaignCollectionPage })));
+const CampaignShopPage = lazy(() => import("./pages/CampaignShopPage").then((m) => ({ default: m.CampaignShopPage })));
+const CampaignRecyclePage = lazy(() => import("./pages/CampaignRecyclePage").then((m) => ({ default: m.CampaignRecyclePage })));
+const CampaignQuickMatchPage = lazy(() => import("./pages/CampaignQuickMatchPage").then((m) => ({ default: m.CampaignQuickMatchPage })));
+const CampaignMissionsPage = lazy(() => import("./pages/CampaignMissionsPage").then((m) => ({ default: m.CampaignMissionsPage })));
+const CampaignStatsPage = lazy(() => import("./pages/CampaignStatsPage").then((m) => ({ default: m.CampaignStatsPage })));
+const CampaignTournamentPage = lazy(() => import("./pages/CampaignTournamentPage").then((m) => ({ default: m.CampaignTournamentPage })));
+const CampaignDeckPage = lazy(() => import("./pages/CampaignDeckPage").then((m) => ({ default: m.CampaignDeckPage })));
 const MultiplayerPage = lazy(() => import("./pages/MultiplayerPage").then((m) => ({ default: m.MultiplayerPage })));
 const DeckBuilderPage = lazy(() => import("./pages/DeckBuilderPage").then((m) => ({ default: m.DeckBuilderPage })));
 const MyDecksPage = lazy(() => import("./pages/MyDecksPage").then((m) => ({ default: m.MyDecksPage })));
@@ -149,6 +157,14 @@ function AppContent() {
             <Route path="/jumpstart" element={<DevStrict><JumpstartPage /></DevStrict>} />
             <Route path="/campaign" element={<DevStrict><CampaignListPage /></DevStrict>} />
             <Route path="/campaign/:id" element={<DevStrict><CampaignDetailPage /></DevStrict>} />
+            <Route path="/campaign/:id/collection" element={<DevStrict><CampaignCollectionPage /></DevStrict>} />
+            <Route path="/campaign/:id/shop" element={<DevStrict><CampaignShopPage /></DevStrict>} />
+            <Route path="/campaign/:id/quick" element={<DevStrict><CampaignQuickMatchPage /></DevStrict>} />
+            <Route path="/campaign/:id/tournament" element={<DevStrict><CampaignTournamentPage /></DevStrict>} />
+            <Route path="/campaign/:id/missions" element={<DevStrict><CampaignMissionsPage /></DevStrict>} />
+            <Route path="/campaign/:id/stats" element={<DevStrict><CampaignStatsPage /></DevStrict>} />
+            <Route path="/campaign/:id/recycle" element={<DevStrict><CampaignRecyclePage /></DevStrict>} />
+            <Route path="/campaign/:id/decks/:deckId" element={<DevStrict><CampaignDeckPage /></DevStrict>} />
             <Route path="/multiplayer" element={<DevStrict><MultiplayerPage /></DevStrict>} />
             <Route path="/my-decks" element={<DevStrict><MyDecksPage /></DevStrict>} />
             <Route path="/deck-builder" element={<DevStrict><DeckBuilderPage /></DevStrict>} />

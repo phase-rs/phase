@@ -7,7 +7,8 @@
   "new": {
     "label": "Nova campanha",
     "placeholder": "Nome da campanha",
-    "create": "Criar campanha"
+    "create": "Criar campanha",
+    "edition": "Edição inicial"
   },
   "list": {
     "heading": "Suas campanhas",
@@ -55,7 +56,8 @@
       "result": "Booster {{number}}",
       "foil": "foil",
       "completion": "{{owned}} de {{total}} cartas desta edição"
-    }
+    },
+    "backToCampaign": "Voltar à campanha"
   },
   "rarity": {
     "common": "Comum",
@@ -64,5 +66,378 @@
     "mythic": "Mítica",
     "special": "Especial",
     "bonus": "Bônus"
+  },
+  "collection": {
+    "title": "Coleção",
+    "open": "Ver coleção",
+    "show": "Mostrar",
+    "rarity": "Raridade",
+    "allRarities": "Todas as raridades",
+    "ownership": {
+      "all": "Todas as cartas",
+      "owned": "Que tenho",
+      "missing": "Que faltam"
+    },
+    "search": "Buscar pelo nome",
+    "searchPlaceholder": "Nome da carta",
+    "empty": "Nenhuma carta com esses filtros.",
+    "foilCount": "{{count}} foil",
+    "buyWildcard": "Wildcard",
+    "wildcardBought": "Você comprou {{name}}.",
+    "wildcardRefusal": {
+      "unknown-card": "Essa carta não pode ser comprada.",
+      "no-wildcard": "Sem Wildcard dessa raridade.",
+      "unknown-campaign": "Campanha não encontrada."
+    }
+  },
+  "deck": {
+    "heading": "Decks",
+    "none": "Você ainda não tem decks.",
+    "newName": "Nome do novo deck",
+    "create": "Criar deck",
+    "createError": "Não foi possível criar o deck. Confira o nome e o limite de decks.",
+    "title": "Deck",
+    "notFound": "Deck não encontrado.",
+    "name": "Nome do deck",
+    "mainCount": "Deck principal: {{count}} de {{size}} cartas",
+    "sideCount": "Sideboard: {{count}}/{{max}}",
+    "issuesLabel": "Problemas do deck",
+    "yourCards": "Suas cartas",
+    "noCards": "Nenhuma carta sua combina com a busca. Abra boosters para ganhar mais.",
+    "addMain": "Principal",
+    "addSide": "Side",
+    "main": "Deck principal",
+    "side": "Sideboard",
+    "zoneEmpty": "Vazio.",
+    "toSide": "Para o side",
+    "toMain": "Para o principal",
+    "removeOne": "Tirar uma {{name}}",
+    "basics": "Terrenos básicos ({{count}})",
+    "suggest": "Sugerir terrenos",
+    "suggestUnavailable": "Os dados de cor das cartas não estão disponíveis.",
+    "moreOf": "Mais uma {{name}}",
+    "lessOf": "Menos uma {{name}}",
+    "land": {
+      "Plains": "Planície",
+      "Island": "Ilha",
+      "Swamp": "Pântano",
+      "Mountain": "Montanha",
+      "Forest": "Floresta"
+    },
+    "refusal": {
+      "unknown-card": "Essa carta não está no catálogo.",
+      "not-owned": "Você não tem mais cópias livres dessa carta.",
+      "copy-limit": "Essa carta já está no limite de cópias.",
+      "sideboard-full": "O sideboard está cheio.",
+      "other-edition": "Decks de Limitado usam cartas de uma única edição."
+    },
+    "save": "Salvar deck",
+    "discard": "Descartar alterações",
+    "unsaved": "Você tem alterações não salvas.",
+    "saveError": "Não foi possível salvar o deck.",
+    "suggestSummary": "Terrenos básicos sugeridos (antes → depois)",
+    "suggestApply": "Aplicar",
+    "suggestCancel": "Cancelar",
+    "copyLimit": "Essa carta já está no limite de cópias.",
+    "issue": {
+      "unknownCard": "{{name}} não está no catálogo.",
+      "notOwned": "{{name}}: o deck usa {{used}}, mas você tem {{owned}}.",
+      "copyLimit": "{{name}}: {{count}} cópias passa do limite.",
+      "sideboardTooBig": "O sideboard tem {{count}} cartas (limite {{max}}).",
+      "wrongSize": "O deck principal tem {{count}} cartas; precisa ter exatamente {{size}}.",
+      "mixedEditions": "Cartas de mais de uma edição: {{editions}}."
+    }
+  },
+  "status": {
+    "label": "Recursos da campanha",
+    "gold": "{{gold}} de ouro",
+    "sealed": "{{count}} boosters fechados",
+    "wildcard": {
+      "common": "Wildcards comuns: {{count}}",
+      "uncommon": "Wildcards incomuns: {{count}}",
+      "rare": "Wildcards raras: {{count}}",
+      "mythic": "Wildcards míticas: {{count}}"
+    }
+  },
+  "shelf": {
+    "heading": "Boosters fechados",
+    "empty": "Nenhum booster fechado. Compre na loja.",
+    "openOne": "Abrir 1",
+    "openAll": "Abrir todos",
+    "godPack": "Pacote Divino!",
+    "wildcardFound": "Você achou uma Wildcard {{rarity}}.",
+    "editionComplete": "Edição {{edition}} completa! Prêmio recebido.",
+    "new": "Nova!"
+  },
+  "shop": {
+    "open": "Loja",
+    "title": "Loja",
+    "boosters": "Boosters",
+    "buyOne": "1 booster",
+    "buyTen": "10 boosters",
+    "randomOne": "1 de edição aleatória",
+    "randomTen": "10 de edições aleatórias",
+    "bought": "Você comprou {{count}} booster(s). Eles estão na estante.",
+    "daily": "Loja de cartas do dia",
+    "dailyHint": "Dez cartas, as mesmas o dia inteiro. Foil custa o dobro.",
+    "cardBought": "Você comprou {{name}}.",
+    "sold": "Vendida",
+    "refusal": {
+      "insufficient-gold": "Ouro insuficiente.",
+      "unknown-edition": "Essa edição não está à venda.",
+      "no-editions": "Nenhuma edição disponível.",
+      "no-such-offer": "Essa oferta não existe.",
+      "already-bought": "Já comprada hoje.",
+      "unknown-campaign": "Campanha não encontrada.",
+      "failed": "A compra falhou."
+    }
+  },
+  "recycle": {
+    "open": "Reciclar",
+    "title": "Reciclar",
+    "description": "{{count}} cartas da mesma raridade e edição viram 1 carta aleatória da raridade seguinte.",
+    "do": "Reciclar ({{count}}/{{total}})",
+    "duplicates": "Reciclar repetidas ({{count}} disponíveis)",
+    "none": "Nenhuma carta dessa raridade nesta edição fora dos seus decks.",
+    "received": "Você recebeu {{name}}.",
+    "more": "Mais uma {{name}}",
+    "less": "Menos uma {{name}}",
+    "refusal": {
+      "wrong-count": "Escolha exatamente 10 cartas.",
+      "unknown-card": "Carta desconhecida.",
+      "mixed": "Todas as cartas precisam ter a mesma raridade e a mesma edição.",
+      "mythic": "Cartas míticas não podem ser recicladas.",
+      "not-owned": "Você não tem essas cartas.",
+      "in-deck": "Cartas que estão num deck não podem ser recicladas.",
+      "no-target": "Esta edição não tem cartas da raridade seguinte.",
+      "unknown-campaign": "Campanha não encontrada.",
+      "failed": "A reciclagem falhou."
+    }
+  },
+  "quick": {
+    "launchMissing": "Esta partida não pode mais ser iniciada. Volte à campanha e comece outra.",
+    "viewResult": "Ver resultado da campanha",
+    "title": "Partida rápida",
+    "description": "Escolha um deck e uma dificuldade, enfrente um deck selado sorteado e ganhe ouro.",
+    "deck": "Seu deck",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma só edição na coleção.",
+    "difficulty": "Dificuldade",
+    "goldBonus": "{{percent}}% de ouro",
+    "enemy": "Inimigo",
+    "enemyName": "Deck selado {{colors}}",
+    "drawing": "Sorteando um inimigo…",
+    "enemyFailed": "Não foi possível sortear um inimigo. Gere os arquivos de dados das cartas e recarregue.",
+    "drawAnother": "Sortear outro",
+    "play": "Jogar",
+    "starting": "Iniciando…",
+    "startError": "Não foi possível iniciar a partida.",
+    "colorJoin": "-",
+    "colors": {
+      "W": "Branco",
+      "U": "Azul",
+      "B": "Preto",
+      "R": "Vermelho",
+      "G": "Verde"
+    },
+    "open": "Partida rápida",
+    "inProgress": {
+      "title": "Partida em andamento",
+      "body": "Você saiu de uma partida com \"{{deck}}\" sem terminar. Retome, ou desista (conta como derrota).",
+      "resume": "Retomar",
+      "giveUp": "Desistir"
+    },
+    "result": {
+      "win": "Vitória!",
+      "loss": "Derrota",
+      "abandoned": "A partida foi abandonada e contou como derrota.",
+      "base": "Partida: {{gold}} de ouro",
+      "firstWin": "Primeira vitória do dia: +{{gold}} de ouro",
+      "multiplier": "Multiplicador da dificuldade: ×{{value}}",
+      "total": "Total: {{gold}} de ouro",
+      "against": "Contra um deck selado {{colors}} ({{set}}) em {{difficulty}}",
+      "again": "Jogar de novo",
+      "back": "Voltar à campanha",
+      "notFound": "Resultado não encontrado.",
+      "objectives": "Objetivos: +{{gold}} de ouro",
+      "wildcard": "Prêmio de objetivo: Wildcard {{rarity}}"
+    },
+    "objectives": {
+      "title": "Objetivos",
+      "state": {
+        "met": "Valendo",
+        "pending": "Em andamento",
+        "lost": "Perdido"
+      },
+      "met": "Cumprido",
+      "missed": "Não cumprido",
+      "progress": "{{current}}/{{target}}",
+      "goldReward": "{{gold}} de ouro",
+      "wildcardReward": "Wildcard {{rarity}}",
+      "names": {
+        "fast10": "Vença antes do turno 10",
+        "fast8": "Vença antes do turno 8",
+        "fast6": "Vença antes do turno 6",
+        "big1": "Conjure 1 mágica com valor de mana 5 ou mais",
+        "big3": "Conjure 3 mágicas com valor de mana 5 ou mais",
+        "big5": "Conjure 5 mágicas com valor de mana 5 ou mais",
+        "cast6": "Conjure 6 mágicas",
+        "cast10": "Conjure 10 mágicas",
+        "finish10": "Termine com 10 de vida ou mais",
+        "finish15": "Termine com 15 de vida ou mais",
+        "flawless": "Vença sem perder nenhum ponto de vida"
+      }
+    },
+    "spoils": {
+      "title": "Espólios",
+      "body": "Escolha 1 carta do deck inimigo para levar para a sua coleção.",
+      "take": "Levar",
+      "taken": "Adicionada à sua coleção: {{name}}.",
+      "error": "Não foi possível pegar essa carta.",
+      "completed": "Edição {{set}} completa! Recompensa paga.",
+      "pending": "Você tem uma oferta de espólios esperando."
+    }
+  },
+  "tournament": {
+    "open": "Campeonatos",
+    "title": "Campeonatos",
+    "viewResult": "Voltar ao campeonato",
+    "description": "Eliminatória simples com 8 jogadores. Suas partidas são reais; as outras mesas são sorteadas.",
+    "you": "Você",
+    "vs": "contra",
+    "winner": "vence",
+    "deck": "Seu deck",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma edição na coleção.",
+    "tiers": {
+      "bronze": "Bronze",
+      "silver": "Prata",
+      "gold": "Ouro",
+      "weekly": "Semanal"
+    },
+    "fee": "Inscrição: {{gold}} de ouro",
+    "prizes": "Prêmios: campeão {{champion}}, finalista {{final}}, semifinalista {{semi}} de ouro",
+    "boosters": "Boosters extras: campeão {{champion}}, finalista {{final}}",
+    "rivals": "Os rivais jogam em {{difficulty}}",
+    "format": "Formato: {{format}}",
+    "formats": {
+      "limited": "Limitado"
+    },
+    "weeklyChanges": "O formato muda em {{count}} dia(s).",
+    "availableDay": "Disponível hoje",
+    "availableWeek": "Disponível esta semana",
+    "takenDay": "Você já se inscreveu hoje",
+    "takenWeek": "Você já se inscreveu esta semana",
+    "enter": "Inscrever-se",
+    "entering": "Inscrevendo…",
+    "refusals": {
+      "tournament-active": "Você já tem um campeonato em andamento.",
+      "match-in-progress": "Termine ou desista da partida em andamento antes.",
+      "already-entered": "Você já se inscreveu neste campeonato neste período.",
+      "not-enough-gold": "Ouro insuficiente para a inscrição.",
+      "bad-deck": "Esse deck não pode ser usado neste campeonato.",
+      "no-editions": "Faltam os dados das edições. Gere os arquivos de cartas e recarregue.",
+      "unknown-campaign": "Campanha não encontrada."
+    },
+    "rounds": {
+      "0": "Quartas de final",
+      "1": "Semifinal",
+      "2": "Final"
+    },
+    "currentRound": "Próxima: {{round}} contra {{rival}}",
+    "play": "Jogar rodada",
+    "starting": "Iniciando…",
+    "startError": "Não foi possível iniciar a partida.",
+    "inProgress": {
+      "title": "Partida de campeonato em andamento",
+      "body": "Retome, ou desista (você é eliminado).",
+      "resume": "Retomar",
+      "giveUp": "Desistir"
+    },
+    "finished": {
+      "title": "Campeonato encerrado",
+      "champion": "Você é o campeão!",
+      "placement": {
+        "quarter": "Você foi eliminado nas quartas de final.",
+        "semi": "Você foi eliminado na semifinal.",
+        "final": "Você perdeu a final.",
+        "champion": "Você venceu o campeonato!"
+      },
+      "prizeNone": "Sem prêmio desta vez.",
+      "prize": "Prêmio: {{gold}} de ouro",
+      "prizeBoosters": "+ {{count}} booster(s) fechado(s) de {{edition}}",
+      "champion_is": "Campeão: {{name}}",
+      "close": "Fechar"
+    },
+    "prizeEdition": "Os boosters do prêmio saem de {{edition}}.",
+    "result": "Resultado: {{result}}"
+  },
+  "missions": {
+    "open": "Missões",
+    "title": "Missões",
+    "description": "Metas diárias e semanais. O progresso conta enquanto você joga; colete cada prêmio na mão.",
+    "daily": "Missões diárias",
+    "weekly": "Missões semanais",
+    "prize": "Prêmio",
+    "claim": "Coletar",
+    "claiming": "Coletando…",
+    "claimed": "Coletado",
+    "dailyResets": "As missões diárias mudam amanhã. O que não for coletado se perde.",
+    "weeklyResets": "As missões semanais mudam em {{count}} dia(s). O que não for coletado se perde.",
+    "claimError": "Não foi possível coletar o prêmio.",
+    "refusals": {
+      "no-mission": "Essa missão não existe mais.",
+      "not-done": "Essa missão ainda não foi cumprida.",
+      "already-claimed": "Você já coletou esse prêmio.",
+      "unknown-campaign": "Campanha não encontrada."
+    },
+    "reward": {
+      "gold": "{{count}} de ouro",
+      "boosters_one": "{{count}} booster fechado",
+      "boosters_other": "{{count}} boosters fechados",
+      "wildcard": "Wildcard {{rarity}}"
+    },
+    "items": {
+      "dayWin2": "Vença 2 partidas rápidas",
+      "dayWinHard1": "Vença 1 partida rápida acima da dificuldade Média",
+      "dayTwoColors2": "Vença 2 partidas rápidas com um deck de duas cores",
+      "dayOneColor1": "Vença 1 partida rápida com um deck de uma cor",
+      "dayOpen2": "Abra 2 boosters",
+      "dayBuy1": "Compre 1 carta",
+      "dayRecycle1": "Recicle repetidas uma vez",
+      "weekWin8": "Vença 8 partidas rápidas",
+      "weekWinHard3": "Vença 3 partidas rápidas acima da dificuldade Média",
+      "weekTwoColors3": "Vença 3 partidas rápidas com um deck de duas cores",
+      "weekOneColor3": "Vença 3 partidas rápidas com um deck de uma cor",
+      "weekOpen5": "Abra 5 boosters",
+      "weekBuy3": "Compre 3 cartas",
+      "weekRecycle2": "Recicle repetidas duas vezes",
+      "weekTopTwo": "Chegue à final de um campeonato",
+      "weekChampion": "Vença um campeonato Ouro ou Semanal"
+    }
+  },
+  "stats": {
+    "open": "Estatísticas",
+    "title": "Estatísticas",
+    "description": "Seu histórico nesta campanha, a partir das partidas que ainda estão no histórico.",
+    "matches": "Partidas",
+    "noMatches": "Nenhuma partida jogada ainda.",
+    "played": "Jogadas",
+    "wins": "Vitórias",
+    "winRate": "Taxa de vitória",
+    "currentStreak": "Sequência atual",
+    "bestStreak": "Melhor sequência",
+    "totalGold": "Ouro ganho",
+    "byDeck": "Por deck",
+    "byEnemyColor": "Por cor do inimigo",
+    "record": "{{wins}} de {{played}} vencidas",
+    "topCards": "Cartas mais usadas em vitórias",
+    "copiesInWins": "{{count}} cópias",
+    "collection": "Coleção",
+    "boostersOpened": "Boosters abertos",
+    "rareOwned": "Raras que você tem",
+    "mythicOwned": "Míticas que você tem",
+    "holdings": "{{copies}} cópias, {{unique}} diferentes"
+  },
+  "home": {
+    "weeklyAvailable": "O campeonato semanal está aberto nesta semana."
   }
 }

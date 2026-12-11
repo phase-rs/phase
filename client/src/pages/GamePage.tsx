@@ -15,6 +15,8 @@ import { Trans, useTranslation } from "react-i18next";
 import type { ParseKeys, TFunction } from "i18next";
 
 import type { JumpstartSelection } from "../adapter/engine-queries";
+import { CampaignMatchTracker } from "../campaign/CampaignMatchTracker";
+import type { CampaignLaunch } from "../campaign/core/launch";
 import type {
   ChallengeDeck,
   CompanionRevealChoice,
@@ -319,7 +321,7 @@ export function GamePage() {
   // Full-mode server would attempt `openBrokerClient` and surface an
   // "Expected LobbyOnly server, got Full" error to the user.
   const locationState = location.state as
-    | { useBroker?: boolean; formatConfig?: FormatConfig; jumpstart?: JumpstartSelection }
+    | { useBroker?: boolean; formatConfig?: FormatConfig; jumpstart?: JumpstartSelection; campaign?: CampaignLaunch }
     | null;
   const cachedServerMode = useMultiplayerStore((s) => s.serverInfo?.mode);
   const useBroker = locationState?.useBroker ?? (cachedServerMode === "LobbyOnly");
@@ -348,7 +350,9 @@ export function GamePage() {
   );
   const jumpstart = (activeGameMeta?.id === gameId ? activeGameMeta?.jumpstart : undefined)
     ?? locationState?.jumpstart;
-  const sourceParam = jumpstart ? "jumpstart" : searchParams.get("source") ?? undefined;
+  const campaign = (activeGameMeta?.id === gameId ? activeGameMeta?.campaign : undefined)
+    ?? locationState?.campaign;
+  const sourceParam = jumpstart ? "jumpstart" : campaign ? "campaign" : searchParams.get("source") ?? undefined;
   const savedFormatConfig =
     activeGameMeta && activeGameMeta.id === gameId
       ? activeGameMeta.formatConfig
@@ -926,6 +930,7 @@ export function GamePage() {
       pile={pileParam}
       launchDeck={location.state?.launchDeck}
       jumpstart={jumpstart}
+      campaign={campaign}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
@@ -970,6 +975,7 @@ export function GamePage() {
           navigate("/setup");
         }}
       />
+      {campaign && <CampaignMatchTracker launch={campaign} />}
     </GameProvider>
   );
 }
@@ -3318,6 +3324,12 @@ export function GameOverScreen({
   const handleRematch = () => {
     if (searchParams.get("source") === "jumpstart") {
       navigate("/jumpstart");
+      return;
+    }
+    // A campaign match is settled once; a rematch is a new quick match chosen on the campaign screen.
+    const campaignLaunch = loadActiveGame()?.campaign;
+    if (searchParams.get("source") === "campaign" && campaignLaunch) {
+      navigate(`/campaign/${campaignLaunch.saveId}/${campaignLaunch.tournament ? "tournament" : "quick"}`);
       return;
     }
     const newId = crypto.randomUUID();

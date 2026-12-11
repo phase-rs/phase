@@ -7,7 +7,8 @@
   "new": {
     "label": "New campaign",
     "placeholder": "Campaign name",
-    "create": "Create campaign"
+    "create": "Create campaign",
+    "edition": "Starting edition"
   },
   "list": {
     "heading": "Your campaigns",
@@ -55,7 +56,8 @@
       "result": "Booster {{number}}",
       "foil": "foil",
       "completion": "{{owned}} of {{total}} cards of this edition"
-    }
+    },
+    "backToCampaign": "Back to campaign"
   },
   "rarity": {
     "common": "Common",
@@ -64,5 +66,378 @@
     "mythic": "Mythic",
     "special": "Special",
     "bonus": "Bonus"
+  },
+  "collection": {
+    "title": "Collection",
+    "open": "View collection",
+    "show": "Show",
+    "rarity": "Rarity",
+    "allRarities": "All rarities",
+    "ownership": {
+      "all": "All cards",
+      "owned": "Owned",
+      "missing": "Missing"
+    },
+    "search": "Search by name",
+    "searchPlaceholder": "Card name",
+    "empty": "No cards match these filters.",
+    "foilCount": "{{count}} foil",
+    "buyWildcard": "Wildcard",
+    "wildcardBought": "You bought {{name}}.",
+    "wildcardRefusal": {
+      "unknown-card": "That card cannot be bought.",
+      "no-wildcard": "No Wildcard of that rarity.",
+      "unknown-campaign": "Campaign not found."
+    }
+  },
+  "deck": {
+    "heading": "Decks",
+    "none": "You have no decks yet.",
+    "newName": "New deck name",
+    "create": "Create deck",
+    "createError": "Could not create the deck. Check the name and the deck limit.",
+    "title": "Deck",
+    "notFound": "Deck not found.",
+    "name": "Deck name",
+    "mainCount": "Main deck: {{count}} of {{size}} cards",
+    "sideCount": "Sideboard: {{count}}/{{max}}",
+    "issuesLabel": "Deck problems",
+    "yourCards": "Your cards",
+    "noCards": "No owned cards match. Open boosters to get more.",
+    "addMain": "Main",
+    "addSide": "Side",
+    "main": "Main deck",
+    "side": "Sideboard",
+    "zoneEmpty": "Empty.",
+    "toSide": "To sideboard",
+    "toMain": "To main",
+    "removeOne": "Remove one {{name}}",
+    "basics": "Basic lands ({{count}})",
+    "suggest": "Suggest lands",
+    "suggestUnavailable": "Card color data is not available.",
+    "moreOf": "One more {{name}}",
+    "lessOf": "One less {{name}}",
+    "land": {
+      "Plains": "Plains",
+      "Island": "Island",
+      "Swamp": "Swamp",
+      "Mountain": "Mountain",
+      "Forest": "Forest"
+    },
+    "refusal": {
+      "unknown-card": "That card is not in the card catalog.",
+      "not-owned": "You have no more free copies of that card.",
+      "copy-limit": "That card is already at its copy limit.",
+      "sideboard-full": "The sideboard is full.",
+      "other-edition": "Limited decks use cards from a single edition."
+    },
+    "save": "Save deck",
+    "discard": "Discard changes",
+    "unsaved": "You have unsaved changes.",
+    "saveError": "Could not save the deck.",
+    "suggestSummary": "Suggested basic lands (before → after)",
+    "suggestApply": "Apply",
+    "suggestCancel": "Cancel",
+    "copyLimit": "That card is already at its copy limit.",
+    "issue": {
+      "unknownCard": "{{name}} is not in the card catalog.",
+      "notOwned": "{{name}}: the deck uses {{used}} but you own {{owned}}.",
+      "copyLimit": "{{name}}: {{count}} copies is over the limit.",
+      "sideboardTooBig": "Sideboard has {{count}} cards (limit {{max}}).",
+      "wrongSize": "Main deck has {{count}} cards; it must have exactly {{size}}.",
+      "mixedEditions": "Cards from more than one edition: {{editions}}."
+    }
+  },
+  "status": {
+    "label": "Campaign resources",
+    "gold": "{{gold}} gold",
+    "sealed": "{{count}} sealed boosters",
+    "wildcard": {
+      "common": "Common Wildcards: {{count}}",
+      "uncommon": "Uncommon Wildcards: {{count}}",
+      "rare": "Rare Wildcards: {{count}}",
+      "mythic": "Mythic Wildcards: {{count}}"
+    }
+  },
+  "shelf": {
+    "heading": "Sealed boosters",
+    "empty": "No sealed boosters. Buy some in the shop.",
+    "openOne": "Open 1",
+    "openAll": "Open all",
+    "godPack": "God Pack!",
+    "wildcardFound": "You found a {{rarity}} Wildcard.",
+    "editionComplete": "Edition {{edition}} complete! Reward received.",
+    "new": "New!"
+  },
+  "shop": {
+    "open": "Shop",
+    "title": "Shop",
+    "boosters": "Boosters",
+    "buyOne": "1 booster",
+    "buyTen": "10 boosters",
+    "randomOne": "1 random edition",
+    "randomTen": "10 random editions",
+    "bought": "Bought {{count}} booster(s). They are on your shelf.",
+    "daily": "Card shop of the day",
+    "dailyHint": "Ten cards, the same all day. Foil costs double.",
+    "cardBought": "You bought {{name}}.",
+    "sold": "Sold",
+    "refusal": {
+      "insufficient-gold": "Not enough gold.",
+      "unknown-edition": "That edition is not for sale.",
+      "no-editions": "No editions available.",
+      "no-such-offer": "That offer does not exist.",
+      "already-bought": "Already bought today.",
+      "unknown-campaign": "Campaign not found.",
+      "failed": "The purchase failed."
+    }
+  },
+  "recycle": {
+    "open": "Recycle",
+    "title": "Recycle",
+    "description": "{{count}} cards of the same rarity and edition become 1 random card of the next rarity.",
+    "do": "Recycle ({{count}}/{{total}})",
+    "duplicates": "Recycle duplicates ({{count}} available)",
+    "none": "No cards of this rarity in this edition outside your decks.",
+    "received": "You received {{name}}.",
+    "more": "One more {{name}}",
+    "less": "One less {{name}}",
+    "refusal": {
+      "wrong-count": "Pick exactly 10 cards.",
+      "unknown-card": "Unknown card.",
+      "mixed": "All cards must share one rarity and one edition.",
+      "mythic": "Mythic cards cannot be recycled.",
+      "not-owned": "You do not own those cards.",
+      "in-deck": "Cards in a deck cannot be recycled.",
+      "no-target": "This edition has no cards of the next rarity.",
+      "unknown-campaign": "Campaign not found.",
+      "failed": "Recycling failed."
+    }
+  },
+  "quick": {
+    "launchMissing": "This match can no longer be started. Go back to the campaign and start a new one.",
+    "viewResult": "See campaign result",
+    "title": "Quick match",
+    "description": "Pick a deck and a difficulty, face a random sealed deck and earn gold.",
+    "deck": "Your deck",
+    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "difficulty": "Difficulty",
+    "goldBonus": "{{percent}}% gold",
+    "enemy": "Enemy",
+    "enemyName": "Sealed deck {{colors}}",
+    "drawing": "Drawing an enemy…",
+    "enemyFailed": "Could not draw an enemy. Generate the card data files and reload.",
+    "drawAnother": "Draw another",
+    "play": "Play",
+    "starting": "Starting…",
+    "startError": "Could not start the match.",
+    "colorJoin": "-",
+    "colors": {
+      "W": "White",
+      "U": "Blue",
+      "B": "Black",
+      "R": "Red",
+      "G": "Green"
+    },
+    "open": "Quick match",
+    "inProgress": {
+      "title": "Match in progress",
+      "body": "You left a match with \"{{deck}}\" unfinished. Resume it, or give up (counts as a loss).",
+      "resume": "Resume",
+      "giveUp": "Give up"
+    },
+    "result": {
+      "win": "Victory!",
+      "loss": "Defeat",
+      "abandoned": "The match was abandoned and counted as a loss.",
+      "base": "Match: {{gold}} gold",
+      "firstWin": "First win of the day: +{{gold}} gold",
+      "multiplier": "Difficulty multiplier: ×{{value}}",
+      "total": "Total: {{gold}} gold",
+      "against": "Against a sealed deck {{colors}} ({{set}}) on {{difficulty}}",
+      "again": "Play again",
+      "back": "Back to campaign",
+      "notFound": "Result not found.",
+      "objectives": "Objectives: +{{gold}} gold",
+      "wildcard": "Objective prize: {{rarity}} Wildcard"
+    },
+    "objectives": {
+      "title": "Objectives",
+      "state": {
+        "met": "Counting",
+        "pending": "In progress",
+        "lost": "Lost"
+      },
+      "met": "Done",
+      "missed": "Missed",
+      "progress": "{{current}}/{{target}}",
+      "goldReward": "{{gold}} gold",
+      "wildcardReward": "{{rarity}} Wildcard",
+      "names": {
+        "fast10": "Win before turn 10",
+        "fast8": "Win before turn 8",
+        "fast6": "Win before turn 6",
+        "big1": "Cast 1 spell with mana value 5 or more",
+        "big3": "Cast 3 spells with mana value 5 or more",
+        "big5": "Cast 5 spells with mana value 5 or more",
+        "cast6": "Cast 6 spells",
+        "cast10": "Cast 10 spells",
+        "finish10": "Finish with 10 life or more",
+        "finish15": "Finish with 15 life or more",
+        "flawless": "Win without losing any life"
+      }
+    },
+    "spoils": {
+      "title": "Spoils of war",
+      "body": "Choose 1 card from the enemy deck to add to your collection.",
+      "take": "Take",
+      "taken": "Added to your collection: {{name}}.",
+      "error": "Could not take that card.",
+      "completed": "Edition {{set}} completed! Reward paid.",
+      "pending": "You have a spoils offer waiting."
+    }
+  },
+  "tournament": {
+    "open": "Tournaments",
+    "title": "Tournaments",
+    "viewResult": "Back to the tournament",
+    "description": "Single elimination with 8 players. Your matches are real; the other tables are drawn.",
+    "you": "You",
+    "vs": "vs",
+    "winner": "wins",
+    "deck": "Your deck",
+    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "tiers": {
+      "bronze": "Bronze",
+      "silver": "Silver",
+      "gold": "Gold",
+      "weekly": "Weekly"
+    },
+    "fee": "Entry: {{gold}} gold",
+    "prizes": "Prizes: champion {{champion}}, finalist {{final}}, semifinalist {{semi}} gold",
+    "boosters": "Extra boosters: champion {{champion}}, finalist {{final}}",
+    "rivals": "Rivals play on {{difficulty}}",
+    "format": "Format: {{format}}",
+    "formats": {
+      "limited": "Limited"
+    },
+    "weeklyChanges": "The format changes in {{count}} day(s).",
+    "availableDay": "Available today",
+    "availableWeek": "Available this week",
+    "takenDay": "Already entered today",
+    "takenWeek": "Already entered this week",
+    "enter": "Enter",
+    "entering": "Entering…",
+    "refusals": {
+      "tournament-active": "You already have a tournament in progress.",
+      "match-in-progress": "Finish or give up the match in progress first.",
+      "already-entered": "You already entered this tournament in this period.",
+      "not-enough-gold": "Not enough gold for the entry fee.",
+      "bad-deck": "That deck cannot be used in this tournament.",
+      "no-editions": "Edition data is missing. Generate the card data files and reload.",
+      "unknown-campaign": "Campaign not found."
+    },
+    "rounds": {
+      "0": "Quarterfinals",
+      "1": "Semifinals",
+      "2": "Final"
+    },
+    "currentRound": "Next: {{round}} against {{rival}}",
+    "play": "Play round",
+    "starting": "Starting…",
+    "startError": "Could not start the match.",
+    "inProgress": {
+      "title": "Tournament match in progress",
+      "body": "Resume it, or give up (you are eliminated).",
+      "resume": "Resume",
+      "giveUp": "Give up"
+    },
+    "finished": {
+      "title": "Tournament over",
+      "champion": "You are the champion!",
+      "placement": {
+        "quarter": "You were knocked out in the quarterfinals.",
+        "semi": "You were knocked out in the semifinals.",
+        "final": "You lost the final.",
+        "champion": "You won the tournament!"
+      },
+      "prizeNone": "No prize this time.",
+      "prize": "Prize: {{gold}} gold",
+      "prizeBoosters": "+ {{count}} closed booster(s) of {{edition}}",
+      "champion_is": "Champion: {{name}}",
+      "close": "Close"
+    },
+    "prizeEdition": "Prize boosters come from {{edition}}.",
+    "result": "Result: {{result}}"
+  },
+  "missions": {
+    "open": "Missions",
+    "title": "Missions",
+    "description": "Daily and weekly goals. Progress counts as you play; collect each prize by hand.",
+    "daily": "Daily missions",
+    "weekly": "Weekly missions",
+    "prize": "Prize",
+    "claim": "Collect",
+    "claiming": "Collecting…",
+    "claimed": "Collected",
+    "dailyResets": "Daily missions change tomorrow. What you did not collect is lost.",
+    "weeklyResets": "Weekly missions change in {{count}} day(s). What you did not collect is lost.",
+    "claimError": "Could not collect the prize.",
+    "refusals": {
+      "no-mission": "That mission does not exist anymore.",
+      "not-done": "This mission is not finished yet.",
+      "already-claimed": "You already collected this prize.",
+      "unknown-campaign": "Campaign not found."
+    },
+    "reward": {
+      "gold": "{{count}} gold",
+      "boosters_one": "{{count}} closed booster",
+      "boosters_other": "{{count}} closed boosters",
+      "wildcard": "{{rarity}} Wildcard"
+    },
+    "items": {
+      "dayWin2": "Win 2 quick matches",
+      "dayWinHard1": "Win 1 quick match above Medium difficulty",
+      "dayTwoColors2": "Win 2 quick matches with a two-color deck",
+      "dayOneColor1": "Win 1 quick match with a one-color deck",
+      "dayOpen2": "Open 2 boosters",
+      "dayBuy1": "Buy 1 card",
+      "dayRecycle1": "Recycle duplicates once",
+      "weekWin8": "Win 8 quick matches",
+      "weekWinHard3": "Win 3 quick matches above Medium difficulty",
+      "weekTwoColors3": "Win 3 quick matches with a two-color deck",
+      "weekOneColor3": "Win 3 quick matches with a one-color deck",
+      "weekOpen5": "Open 5 boosters",
+      "weekBuy3": "Buy 3 cards",
+      "weekRecycle2": "Recycle duplicates twice",
+      "weekTopTwo": "Reach the final of a tournament",
+      "weekChampion": "Win a Gold or Weekly tournament"
+    }
+  },
+  "stats": {
+    "open": "Statistics",
+    "title": "Statistics",
+    "description": "Your record in this campaign, from the matches still in the history.",
+    "matches": "Matches",
+    "noMatches": "No matches played yet.",
+    "played": "Played",
+    "wins": "Wins",
+    "winRate": "Win rate",
+    "currentStreak": "Current streak",
+    "bestStreak": "Best streak",
+    "totalGold": "Gold earned",
+    "byDeck": "By deck",
+    "byEnemyColor": "By enemy color",
+    "record": "{{wins}} of {{played}} won",
+    "topCards": "Most used cards in wins",
+    "copiesInWins": "{{count}} copies",
+    "collection": "Collection",
+    "boostersOpened": "Boosters opened",
+    "rareOwned": "Rares owned",
+    "mythicOwned": "Mythics owned",
+    "holdings": "{{copies}} copies, {{unique}} different"
+  },
+  "home": {
+    "weeklyAvailable": "The weekly tournament is open this week."
   }
 }

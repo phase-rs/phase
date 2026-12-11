@@ -8,11 +8,22 @@ import type { LimitedSetPool } from "../core/limitedPool";
 
 let cache: Promise<Record<string, LimitedSetPool>> | undefined;
 
+/**
+ * `draft-pools.json` is keyed by lowercase set code (`trk`) while every pool
+ * carries its canonical code (`TRK`). The campaign uses the canonical code
+ * everywhere (card keys, saves, UI), so re-key once at load time.
+ */
+export function indexPoolsByCode(raw: Record<string, LimitedSetPool>): Record<string, LimitedSetPool> {
+  const byCode: Record<string, LimitedSetPool> = {};
+  for (const pool of Object.values(raw)) byCode[pool.code.toUpperCase()] = pool;
+  return byCode;
+}
+
 export function loadLimitedPools(): Promise<Record<string, LimitedSetPool>> {
   cache ??= fetch(__DRAFT_POOLS_URL__)
     .then((resp) => {
       if (!resp.ok) throw new Error(`Failed to load draft pools: ${resp.status}`);
-      return resp.json() as Promise<Record<string, LimitedSetPool>>;
+      return resp.json().then((raw: Record<string, LimitedSetPool>) => indexPoolsByCode(raw));
     })
     .catch((cause: unknown) => {
       cache = undefined; // let a later attempt retry
