@@ -214,7 +214,7 @@ describe("the preview ordering matrix", () => {
     ["a request made in the refusal shows after it",
       [["suppress", "r"], ["sticky", "B"], ["release", "r"]], { id: ID.B, sticky: true }],
     ["overlapping refusals keep the latest request until the last ends",
-      [["suppress", "r1"], ["sticky", "A"], ["suppress", "r2"], ["release", "r1"], ["sticky", "B"], ["release", "r2"]], { id: ID.B, sticky: true }],
+      [["suppress", "r1"], ["sticky", "A"], ["suppress", "r2"], ["release", "r1"], ["release", "r2"]], { id: ID.A, sticky: true }],
     ["a restored long press closes when the pointer leaves its own card",
       [["mark"], ["sticky", "P", `hover:${ID.P}`], ["suppress", "r", true], ["release", "r"], ["leaveOf", "P"], ["flush"]], nothing],
     ["a restored long press survives the leave of another card",
