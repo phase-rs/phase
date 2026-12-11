@@ -940,11 +940,15 @@ function isNamedGain({ event }: StepEffect): boolean {
  *  If a later-reported gain lands first, the HUD discards the earlier reading
  *  when it eventually lands (`recordDisplayedLife` in animationStore).
  *
- *  Changes that can share a total: the same seat; seats the engine's `shared_life`
- *  puts on one side (CR 810.9, Two-Headed Giant); and any other seat's gain
- *  (a gain on another seat may share a total the data does not show, so it is held back too). A gain found ahead of such a change moves to the end of
- *  that change's step. It only ever moves later, so it still follows its source's hits,
- *  and nothing is dropped. Only named gains move, so every other effect keeps its place. */
+ *  Changes that can share a total: the same seat, and seats the engine's `shared_life`
+ *  puts on one side (CR 810.9, Two-Headed Giant). With a pre-action snapshot
+ *  (`preEventState`) that is the whole rule: a seat on no shared side has its own total, so
+ *  a change on it, a gain included, is no ordering dependency. With no snapshot the pools are
+ *  unknown, so the rule stays conservative: any other seat's gain (it may share a total the
+ *  data does not show) is held back too, while another seat's loss is not. A gain found
+ *  ahead of such a change moves to just after that change in its step, before any
+ *  later-reported effect there. It only ever moves later, so it still follows its source's
+ *  hits, and nothing is dropped. Only named gains move, so every other effect keeps its place. */
 function holdNamedGainsInReportOrder(
   steps: AnimationStep[],
   preEventState: GameState | null | undefined,
@@ -975,14 +979,24 @@ function holdNamedGainsInReportOrder(
       if (other.event.type !== "LifeChanged" || other.sourceEventOrder === undefined) return;
       if (other.sourceEventOrder >= gainOrder) return;
       const { player_id, amount } = other.event.data;
-      if (player_id !== gainSeat && !sameSide(player_id, gainSeat) && amount <= 0) return;
+      // The snapshot shows the pools: another seat on no shared side is independent. Without
+      // it, only another seat's loss is known to be independent.
+      const independent = player_id !== gainSeat && !sameSide(player_id, gainSeat);
+      if (independent && (preEventState || amount <= 0)) return;
       floorStep = stepIndex;
       floorIndex = effectIndex;
     }));
     if (floorStep === -1 || ownStep > floorStep || (ownStep === floorStep && ownIndex > floorIndex)) continue;
 
     steps[ownStep].effects.splice(ownIndex, 1);
-    steps[floorStep].effects.push(gain);
+    // Just after the floor, ahead of any effect there that was reported after the gain, so a
+    // later reading is never shown first (the HUD would drop the gain as stale).
+    const destination = steps[floorStep].effects;
+    const afterFloor = ownStep === floorStep ? floorIndex : floorIndex + 1;
+    let at = destination.findIndex((effect, effectIndex) =>
+      effectIndex >= afterFloor && effect.sourceEventOrder !== undefined && effect.sourceEventOrder > gainOrder);
+    if (at === -1) at = destination.length;
+    destination.splice(at, 0, gain);
     for (const step of [steps[ownStep], steps[floorStep]]) step.duration = stepDuration(step.effects);
     moved = true;
   }

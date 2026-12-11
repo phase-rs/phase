@@ -1312,11 +1312,15 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
           ? event.data.source_ids.includes(source)
           : event.type === "DamageDealt" && event.data.source_id === source)));
 
+    const withSides = (sides: number[][]) => gameStateFactory.withPlayers(0, 1, 2, 3).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
     it.each([
-      ["one seat", 0, 0],
-      ["two seats (which may share a Two-Headed Giant pool)", 0, 2],
-    ])("%s: the readings are presented 22 then 23, never 23 before 22", (_name, childSeat, chaplainSeat) => {
-      const steps = normalizeEvents(combat(childSeat, chaplainSeat));
+      ["one seat", 0, 0, undefined],
+      ["two seats, pools unknown (no snapshot)", 0, 2, undefined],
+      ["two seats on one Two-Headed Giant side", 0, 2, [[0, 2], [1, 3]]],
+    ])("%s: the readings are presented 22 then 23, never 23 before 22", (_name, childSeat, chaplainSeat, sides) => {
+      const steps = normalizeEvents(combat(childSeat, chaplainSeat), sides ? { preEventState: withSides(sides) } : undefined);
 
       // Reach-guard: the flurry and the blocked combat are different steps, and both gains exist.
       const flurryStep = stepHolding(steps, CHILD_OF_NIGHT, "GroupedDamageFlurry");
@@ -1333,6 +1337,21 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
         lifeChangesOf(step).some((change) => change.amount > 0 && change.damage_source === source));
       expect(stepOf(CHILD_OF_NIGHT)).toBeGreaterThanOrEqual(flurryStep);
       expect(stepOf(CHAPLAIN)).toBeGreaterThanOrEqual(exchangeStep);
+    });
+
+    it("two seats on no shared side keep each gain with its own source's hits, whatever the order", () => {
+      // Seats 0 and 2 are independent (free-for-all pools [[0,1],[2,3]] join neither pair of
+      // gaining seats), so the Chaplain's earlier-presented exchange is no floor for Child's gain.
+      const steps = normalizeEvents(combat(0, 2), { preEventState: withSides([[0, 1], [2, 3]]) });
+
+      const flurryStep = stepHolding(steps, CHILD_OF_NIGHT, "GroupedDamageFlurry");
+      const exchangeStep = stepHolding(steps, CHAPLAIN, "DamageDealt");
+      expect(flurryStep).toBeGreaterThanOrEqual(0);
+      expect(exchangeStep).toBeGreaterThanOrEqual(0);
+      const stepOf = (source: number) => steps.findIndex((step) =>
+        lifeChangesOf(step).some((change) => change.amount > 0 && change.damage_source === source));
+      expect(stepOf(CHILD_OF_NIGHT)).toBe(flurryStep);
+      expect(stepOf(CHAPLAIN)).toBe(exchangeStep);
     });
 
     it("keeps the same order when the flurry is a fallback with no aggregate reported", () => {

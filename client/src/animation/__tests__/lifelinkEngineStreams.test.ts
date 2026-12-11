@@ -9,11 +9,13 @@
  * its source (combat: before the player's `CombatDamageDealtToPlayer` aggregate). When an order
  * asserted there changes, the matching fixture here must change with it.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import type { GameEvent } from "../../adapter/types";
+import type { GameEvent, GameState } from "../../adapter/types";
+import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { normalizeEvents } from "../eventNormalizer";
-import type { AnimationStep } from "../types";
+import { StepLandings } from "../stepLandings";
+import type { AnimationStep, StepEffect } from "../types";
 
 /** Seat 0's lifelinkers and the creatures they hit; the ids only need to differ. */
 const CHILD_OF_NIGHT = 11;
@@ -59,6 +61,29 @@ function gainsIn(steps: AnimationStep[]) {
 
 function hitSourcesIn(step: AnimationStep): number[] {
   return step.effects.flatMap(({ event }) => (event.type === "DamageDealt" ? [event.data.source_id] : []));
+}
+
+/** A step's gain of `gainSource`, presented through the step's landings; `land(source)` reports
+ *  the paint of that source's hit. */
+function presentGain(step: AnimationStep, gainSource: number) {
+  const registry = new StepLandings(step.effects);
+  const gainEffect = step.effects.find(({ event }) =>
+    event.type === "LifeChanged" && event.data.amount > 0 && event.data.damage_source === gainSource)!;
+  const paint = vi.fn();
+  const reports = new Map<number, () => void>();
+  for (const effect of step.effects) {
+    if (effect.event.type === "DamageDealt") reports.set(effect.event.data.source_id, registry.registerHit(effect, () => {}));
+  }
+  registry.presentLife(gainEffect, paint);
+  return { paint, land: (source: number) => reports.get(source)!() };
+}
+
+/** Every life reading in presentation order, with the engine report position it came from. */
+function readingsInOrder(steps: AnimationStep[]): { seat: number; order: number; total: number | undefined }[] {
+  return steps.flatMap((step) => step.effects.flatMap((effect: StepEffect) =>
+    effect.event.type === "LifeChanged"
+      ? [{ seat: effect.event.data.player_id, order: effect.sourceEventOrder ?? -1, total: effect.event.data.new_total?.total }]
+      : []));
 }
 
 describe("lifelink gains as the engine reports them", () => {
@@ -111,16 +136,28 @@ describe("lifelink gains as the engine reports them", () => {
   });
 
   it("B8: a fighting lifelinker's gain follows its own hit, and names the creature, not the spell", () => {
-    // Prey Upon: Vampire Nighthawk fights Grizzly Bears. The gain names the Nighthawk, whose
-    // damage caused it, and follows the Nighthawk's hit.
+    // Prey Upon: "Target creature you control fights target creature you don't control."
+    // Vampire Nighthawk (2/3 flying, deathtouch, lifelink) fights Grizzly Bears (2/2). Both have
+    // power 2, so `effects/fight.rs` submits both portions in one batch, the source's first
+    // (`portions`: source -> target, then target -> source). The gain names the Nighthawk, whose
+    // damage caused it, and follows the Nighthawk's hit; the Bears' return hit has no gain.
     const steps = normalizeEvents([
       hit(VAMPIRE_NIGHTHAWK, { Object: GRIZZLY_BEARS }, 2, false),
+      hit(GRIZZLY_BEARS, { Object: VAMPIRE_NIGHTHAWK }, 2, false),
       gain(VAMPIRE_NIGHTHAWK, 0, 2, 22),
     ]);
 
+    // The two halves of the exchange are one step, with the gain; split halves would be two.
     expect(steps).toHaveLength(1);
-    expect(hitSourcesIn(steps[0])).toEqual([VAMPIRE_NIGHTHAWK]);
+    expect(hitSourcesIn(steps[0])).toEqual([VAMPIRE_NIGHTHAWK, GRIZZLY_BEARS]);
     expect(gainsIn(steps)).toEqual([{ stepIndex: 0, amount: 2, source: VAMPIRE_NIGHTHAWK, player: 0 }]);
+
+    // The gain lands with the Nighthawk's hit, not with the Bears' return hit.
+    const landing = presentGain(steps[0], VAMPIRE_NIGHTHAWK);
+    landing.land(GRIZZLY_BEARS);
+    expect(landing.paint).not.toHaveBeenCalled();
+    landing.land(VAMPIRE_NIGHTHAWK);
+    expect(landing.paint).toHaveBeenCalledTimes(1);
   });
 
   it("B10: a gain resumed after a replacement choice, without its hit, is shown once", () => {
@@ -138,5 +175,93 @@ describe("lifelink gains as the engine reports them", () => {
     const steps = normalizeEvents([gain(ARCHANGEL_OF_WRATH, 0, 5, 23)]);
 
     expect(gainsIn(steps)).toEqual([{ stepIndex: 0, amount: 5, source: ARCHANGEL_OF_WRATH, player: 0 }]);
+  });
+});
+
+describe("two lifelinkers on different seats, blocked in separate exchanges (CR 120.3f)", () => {
+  // Seat 0 attacks seat 1 with Child of Night (2/1 lifelink) and Grizzly Bears (2/2). Seat 1
+  // blocks Child with an earlier-created Grizzly Bears (id 29) and the attacking Bears (id 30)
+  // with Daybreak Chaplain (1/3 lifelink). Combat damage is applied in batch order: attackers'
+  // assignments first, then blockers' (`collect_damage_assignments`), then the batch is sorted
+  // by the APNAP rank of each hit's affected seat (`order_batch_by_affected_seat`), so the hits
+  // on seat 0's creatures (the blockers' hits) come first. Gains are staged in the order the
+  // legs fold (`fold_combat_leg_amount` pushes `lifelink_by_source`; `planned_gain_queue` keeps
+  // that order for gains with no replacement prompt) and applied together by
+  // `drain_combat_lifelink` after every hit: the Chaplain's leg folds before Child's, so the
+  // Chaplain's gain (seat 1, 20 -> 21) is reported before Child's gain (seat 0, 20 -> 22).
+  const BEARS_BLOCKING_CHILD = 29;
+  const events = (): GameEvent[] => [
+    hit(BEARS_BLOCKING_CHILD, { Object: CHILD_OF_NIGHT }, 2, true),
+    hit(DAYBREAK_CHAPLAIN, { Object: GRIZZLY_BEARS }, 1, true),
+    hit(CHILD_OF_NIGHT, { Object: BEARS_BLOCKING_CHILD }, 2, true),
+    hit(GRIZZLY_BEARS, { Object: DAYBREAK_CHAPLAIN }, 2, true),
+    gain(DAYBREAK_CHAPLAIN, 1, 1, 21),
+    gain(CHILD_OF_NIGHT, 0, 2, 22),
+  ];
+  const withSides = (seats: number[], sides: number[][]): GameState =>
+    gameStateFactory.withPlayers(...seats).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+
+  it.each([
+    ["two seats, no shared pool", [0, 1], []],
+    ["four seats, Two-Headed Giant sides that do not join seats 0 and 1", [0, 1, 2, 3], [[0, 2], [1, 3]]],
+    ["four seats, free-for-all", [0, 1, 2, 3], []],
+  ])("%s: each gain lands with its own source's hit, in its own step", (_name, seats, sides) => {
+    const steps = normalizeEvents(events(), { preEventState: withSides(seats, sides) });
+
+    // Reach-guard: the two reciprocal exchanges are two steps, each holding both halves.
+    expect(steps).toHaveLength(2);
+    expect(hitSourcesIn(steps[0])).toEqual([BEARS_BLOCKING_CHILD, CHILD_OF_NIGHT]);
+    expect(hitSourcesIn(steps[1])).toEqual([DAYBREAK_CHAPLAIN, GRIZZLY_BEARS]);
+    expect(gainsIn(steps).map(({ stepIndex, amount, source, player }) => [stepIndex, amount, source, player])).toEqual([
+      [0, 2, CHILD_OF_NIGHT, 0],
+      [1, 1, DAYBREAK_CHAPLAIN, 1],
+    ]);
+
+    // Landing: each gain waits for its own source's hit, not for the other half of the exchange.
+    const child = presentGain(steps[0], CHILD_OF_NIGHT);
+    child.land(BEARS_BLOCKING_CHILD);
+    expect(child.paint).not.toHaveBeenCalled();
+    child.land(CHILD_OF_NIGHT);
+    expect(child.paint).toHaveBeenCalledTimes(1);
+    const chaplain = presentGain(steps[1], DAYBREAK_CHAPLAIN);
+    chaplain.land(GRIZZLY_BEARS);
+    expect(chaplain.paint).not.toHaveBeenCalled();
+    chaplain.land(DAYBREAK_CHAPLAIN);
+    expect(chaplain.paint).toHaveBeenCalledTimes(1);
+
+    // Each seat's readings are presented in the order the engine reported them.
+    for (const seat of [0, 1]) {
+      const orders = readingsInOrder(steps).filter((reading) => reading.seat === seat).map(({ order }) => order);
+      expect(orders).toEqual([...orders].sort((a, b) => a - b));
+    }
+  });
+
+  it.each([
+    ["two seats sharing one pool", [0, 1], [[0, 1]]],
+    ["four seats, Two-Headed Giant with seats 0 and 1 on one side", [0, 1, 2, 3], [[0, 1], [2, 3]]],
+  ])("%s: the shared total is still shown in report order", (_name, seats, sides) => {
+    const steps = normalizeEvents(events(), { preEventState: withSides(seats, sides) });
+
+    // The Chaplain's gain (reported first) and Child's gain (20 -> 22 on the same total) are
+    // both shown with the later exchange, Chaplain's reading first.
+    expect(steps).toHaveLength(2);
+    expect(gainsIn(steps).map(({ stepIndex, source }) => [stepIndex, source])).toEqual([
+      [1, DAYBREAK_CHAPLAIN],
+      [1, CHILD_OF_NIGHT],
+    ]);
+    const orders = readingsInOrder(steps).map(({ order }) => order);
+    expect(orders).toEqual([...orders].sort((a, b) => a - b));
+    expect(readingsInOrder(steps).map(({ total }) => total)).toEqual([21, 22]);
+  });
+
+  it("with no snapshot the pools are unknown, so another seat's gain is still held in report order", () => {
+    const steps = normalizeEvents(events());
+
+    expect(gainsIn(steps).map(({ stepIndex, source }) => [stepIndex, source])).toEqual([
+      [1, DAYBREAK_CHAPLAIN],
+      [1, CHILD_OF_NIGHT],
+    ]);
   });
 });
