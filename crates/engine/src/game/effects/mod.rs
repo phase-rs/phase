@@ -20144,6 +20144,17 @@ fn affected_objects_from_events(
             destination: crate::types::zones::Zone::Graveyard,
             ..
         } => mill::public_milled_results(events),
+        // CR 121.1 + CR 614.6: a draw's result is the cards actually drawn. A
+        // replaced draw never happens, so what its substitute moved (Uba Mask's
+        // exile of the top card) is not a drawn card, even though the
+        // substitute's events share this instruction's slice.
+        Effect::Draw { .. } => events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardDrawn { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect(),
         _ => {
             let dest_zone = match effect {
                 Effect::ChangeZone { destination, .. }
