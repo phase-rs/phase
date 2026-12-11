@@ -4698,11 +4698,41 @@ fn validate_blockers_core(
                 }
                 // Ask the declaration solver itself whether this defender has
                 // any non-empty declaration the production validator accepts
-                // in the future combined state — the same search (and node
-                // budget) as find_blocker_proposal, so menace pairs, floor-3
+                // in the future combined state, so menace pairs, floor-3
                 // triples, banded completions and capacity shapes are all
                 // judged by the one authority instead of a hand enumeration.
                 let constraints = BlockDeclarationConstraints::build(&future, *defender);
+                // Hoisted once per defender: every candidate below is judged
+                // against the same future state, so the requirement threshold
+                // is fixed — rebuilding the constraints (and re-running the
+                // maximum search) per candidate would just burn the budget.
+                let required = constraints.max_free_score(&future);
+                let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+                    !candidate.is_empty()
+                        && validate_blockers_core(&future, *defender, candidate).is_ok()
+                        && constraints.score_with_state(&future, candidate) >= required
+                };
+                // Singletons first, exactly: every pair on its own, unbudgeted.
+                // The budgeted search explores one blocker's whole subtree
+                // before the next blocker's singleton, so on a wide board it
+                // can burn its entire node budget on illegal prefixes and miss
+                // a legal late singleton — and here a miss is a legality
+                // verdict (the lone block is rejected), not an advisory
+                // fallback as in proposal generation.
+                let mut pairs: Vec<(ObjectId, ObjectId)> =
+                    get_valid_block_targets_for_player(&future, *defender)
+                        .iter()
+                        .flat_map(|(blocker, targets)| {
+                            targets.iter().map(move |attacker| (*blocker, *attacker))
+                        })
+                        .collect();
+                pairs.sort_unstable();
+                pairs.dedup();
+                if pairs.iter().any(|pair| accepts(&[*pair])) {
+                    return true;
+                }
+                // Multi-pair completions go through the shared search under
+                // its usual node budget.
                 let mut chosen: Vec<(ObjectId, ObjectId)> = Vec::new();
                 let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
                 constraints.find_declaration(
@@ -4710,10 +4740,7 @@ fn validate_blockers_core(
                     constraints.max_new_blockers,
                     &mut chosen,
                     &mut budget,
-                    &mut |candidate| {
-                        !candidate.is_empty()
-                            && validate_blockers_for_player(&future, *defender, candidate).is_ok()
-                    },
+                    &mut |candidate| accepts(candidate),
                 )
             });
             if !can_still_add {

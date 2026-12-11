@@ -850,3 +850,66 @@ fn cant_block_alone_is_not_deferred_into_a_banded_menace_shortfall() {
         "the rejection names the alone restriction: {error:?}"
     );
 }
+
+/// CR 506.5 + CR 805.10d: singleton companions are probed exactly, not
+/// through the budgeted search. P3 holds twelve ground walls that pair only
+/// with the already-full tiger (every wall prefix is illegal) plus one
+/// reach creature — created last so its ObjectId sorts late — that can
+/// block the flyer. A budgeted depth-first search burns its whole node
+/// budget inside the walls' illegal subtrees before ever probing that
+/// legal singleton; the exact singleton probe finds it, so P2's lone
+/// Flunkies-shaped block on the tiger defers instead of being rejected.
+#[test]
+fn cant_block_alone_defers_to_a_late_singleton_on_a_wide_board() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature(P0, "Host Tiger", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CantBeBlockedByMoreThan {
+            max: 1,
+        }))
+        .id();
+    let flyer = sc.add_creature(P0, "Flying Bear", 2, 2).flying().id();
+    let p2_flunkies = sc
+        .add_creature(P2, "P2 Flunkies", 3, 3)
+        .with_static_definition(StaticDefinition::new(StaticMode::CombatAlone {
+            action: CombatAloneAction::Block,
+            requirement: CombatAloneRequirement::NeedsCompanion,
+        }))
+        .id();
+    for wall in 0..12 {
+        sc.add_creature(P3, &format!("P3 Ground Wall {wall}"), 0, 4);
+    }
+    let p3_reach = sc.add_creature(P3, "P3 Reach Wall", 0, 4).reach().id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (flyer, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_flunkies, tiger)])
+        .expect("the exact singleton probe finds the late reach companion");
+    declare_blockers_as(&mut runner, P3, &[(p3_reach, flyer)])
+        .expect("the teammate blocks the flyer");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&tiger)
+            .is_some_and(|blockers| blockers.contains(&p2_flunkies)),
+        "the Flunkies-shaped block stands"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&flyer)
+            .is_some_and(|blockers| blockers.contains(&p3_reach)),
+        "the companion block is recorded"
+    );
+}
