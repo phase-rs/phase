@@ -767,7 +767,7 @@ function CardPreviewInner({
   // back-face identity would corrupt the misparse-vs-known-gap triage columns.
   const reportItems = showOtherFace ? backParseDetails : frontParseDetails;
   const reportContext: CardReportContext | undefined =
-    !suppressArtLookup && obj != null && gameId !== null && gameMode !== "spectate"
+    !suppressArtLookup && inObjectsGame && obj != null && gameId !== null && gameMode !== "spectate"
       ? {
           oracleId:
             (showOtherFace ? obj.back_face?.printed_ref?.oracle_id : obj.printed_ref?.oracle_id) ?? "",

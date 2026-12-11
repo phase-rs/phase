@@ -843,6 +843,34 @@ describe("CardPreview card back sleeve", () => {
   });
 });
 
+describe("CardPreview report control through a restore", () => {
+  // The report button files the card with the live turn and game mode. Once a
+  // restore has replaced the game the closing preview is not in that game, so
+  // it must not offer a report built from the replacement's state.
+  it("offers no report once the game was replaced while the preview closes", () => {
+    const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
+    useGameStore.setState({
+      gameState: gameStateWithObject(object),
+      spellCosts: {},
+      gameId: "game-a",
+      gameMode: "local",
+      gameSessionGeneration: 5,
+    });
+    useUiStore.setState({ inspectedObjectId: object.id, altHeld: true });
+    render(
+      <CardPreview cardName="Walking Ballista" objectId={object.id} objectGeneration={5} position={{ x: 20, y: 20 }} />,
+    );
+    // Reach guard: the button is there in the game the preview opened in.
+    expect(screen.queryAllByRole("button", { name: /report/i }).length).toBeGreaterThan(0);
+
+    act(() => {
+      useGameStore.setState({ gameState: gameStateWithObject(object), gameId: "game-b", gameSessionGeneration: 6 });
+    });
+
+    expect(screen.queryAllByRole("button", { name: /report/i })).toHaveLength(0);
+  });
+});
+
 // A preview that outlives its game (a restore replaces the game while the preview closes)
 // must keep the fields it shows from that game: none of the rows below may switch to the
 // replacement game's value for the same object id. One row per battlefield footer field
