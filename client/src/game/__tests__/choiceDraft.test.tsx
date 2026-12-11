@@ -362,10 +362,18 @@ describe("useBindBlockOffer", () => {
     rerender({ enabled: false });
     setPrompt(prompt({ player: 1, valid_block_targets: { "300": [201] }, valid_blocker_ids: [300], block_capacities: { "300": 1 }, block_draft_rooms: { 300: [1] } }));
 
-    // The takeback is approved: B's prompt returns equal to the one discarded, one rewind later.
-    rerender({ enabled: true });
+    // Nothing has cleared B's staging yet: the other seat's prompt is not ours to bind.
+    expect(held(101)).toEqual([200]);
+
+    // The takeback is approved: B's prompt returns equal to the one discarded, one rewind later. This
+    // seat can act again only once B's prompt is back, so the bind is enabled after it, as ActionButton does.
+    const stale = useUiStore.getState().blockOffer;
     act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
     setPrompt(prompt());
+    const game = useGameStore.getState();
+    // Reach guard: without the rewind in the key, the restored prompt would still match the discarded offer.
+    expect(blockOfferKey(prompt(), game.gameSessionGeneration, game.viewerInteraction, game.rewindCount - 1)).toBe(stale?.key);
+    rerender({ enabled: true });
 
     expect(useUiStore.getState().blockOffer?.rooms).toEqual(ROOMS);
     expect(held(101)).toEqual([]);
