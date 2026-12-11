@@ -41,7 +41,9 @@ use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::check_delayed_triggers;
 use engine::game::zones::{create_object, move_to_zone};
-use engine::types::ability::{DelayedTriggerCondition, Effect, ResolvedAbility, TargetFilter};
+use engine::types::ability::{
+    DelayedTriggerCondition, DelayedTriggerLifetime, Effect, ResolvedAbility, TargetFilter,
+};
 use engine::types::game_state::{DelayedTrigger, ExileLink, ExileLinkKind, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
@@ -75,6 +77,7 @@ fn install_mechtitan_return_trigger(state: &mut GameState, core: ObjectId, token
     state.delayed_triggers.push(DelayedTrigger::new(
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SpecificObject { id: token },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         Box::new(ability),
         P0,
