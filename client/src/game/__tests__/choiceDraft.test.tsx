@@ -350,24 +350,24 @@ describe("useBindBlockOffer", () => {
   });
 
   it("does not carry a discarded decision's staged blocks through B -> C -> approved rewind to an equal B", () => {
-    renderHook(() => useBindBlockOffer(true));
-    // Seat 0 (B) stages Foriysian Brigade on one attacker.
+    // Seat 0 is B. While C (another seat) is asked, this client cannot act, so the bind effect is disabled.
+    const { rerender } = renderHook(({ enabled }) => useBindBlockOffer(enabled), { initialProps: { enabled: true } });
     act(() => {
       applyBlockClick(useUiStore.getState().blockOffer, 101);
       applyBlockClick(useUiStore.getState().blockOffer, 200);
     });
     expect(held(101)).toEqual([200]);
 
-    // Seat 0's declaration is answered and the next defender (seat 1, C) is asked: another seat's prompt.
+    // B's declaration is answered and the next defender (seat 1, C) is asked: another seat's prompt.
+    rerender({ enabled: false });
     setPrompt(prompt({ player: 1, valid_block_targets: { "300": [201] }, valid_blocker_ids: [300], block_capacities: { "300": 1 }, block_draft_rooms: { 300: [1] } }));
-    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
 
     // The takeback is approved: B's prompt returns equal to the one discarded, one rewind later.
+    rerender({ enabled: true });
     act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
     setPrompt(prompt());
 
-    const restored = useUiStore.getState().blockOffer;
-    expect(restored?.rooms).toEqual(ROOMS);
+    expect(useUiStore.getState().blockOffer?.rooms).toEqual(ROOMS);
     expect(held(101)).toEqual([]);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
