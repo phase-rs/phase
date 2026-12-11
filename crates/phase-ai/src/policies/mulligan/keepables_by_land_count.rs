@@ -358,21 +358,36 @@ fn spell_colors_available(cost: &ManaCost, land_mana: &LandMana) -> bool {
                 ManaCostShard::White | ManaCostShard::PhyrexianWhite => {
                     (Some(ManaType::White), None, 1)
                 }
-                ManaCostShard::TwoWhite => (Some(ManaType::White), None, 2),
+                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
+                // two mana of any type; within this colour heuristic it owes one
+                // generic unit rather than two colored ones.
+                ManaCostShard::TwoWhite => (None, None, 1),
                 ManaCostShard::Blue | ManaCostShard::PhyrexianBlue => {
                     (Some(ManaType::Blue), None, 1)
                 }
-                ManaCostShard::TwoBlue => (Some(ManaType::Blue), None, 2),
+                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
+                // two mana of any type; within this colour heuristic it owes one
+                // generic unit rather than two colored ones.
+                ManaCostShard::TwoBlue => (None, None, 1),
                 ManaCostShard::Black | ManaCostShard::PhyrexianBlack => {
                     (Some(ManaType::Black), None, 1)
                 }
-                ManaCostShard::TwoBlack => (Some(ManaType::Black), None, 2),
+                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
+                // two mana of any type; within this colour heuristic it owes one
+                // generic unit rather than two colored ones.
+                ManaCostShard::TwoBlack => (None, None, 1),
                 ManaCostShard::Red | ManaCostShard::PhyrexianRed => (Some(ManaType::Red), None, 1),
-                ManaCostShard::TwoRed => (Some(ManaType::Red), None, 2),
+                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
+                // two mana of any type; within this colour heuristic it owes one
+                // generic unit rather than two colored ones.
+                ManaCostShard::TwoRed => (None, None, 1),
                 ManaCostShard::Green | ManaCostShard::PhyrexianGreen => {
                     (Some(ManaType::Green), None, 1)
                 }
-                ManaCostShard::TwoGreen => (Some(ManaType::Green), None, 2),
+                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
+                // two mana of any type; within this colour heuristic it owes one
+                // generic unit rather than two colored ones.
+                ManaCostShard::TwoGreen => (None, None, 1),
                 ManaCostShard::WhiteBlue | ManaCostShard::PhyrexianWhiteBlue => {
                     (None, Some((ManaType::White, ManaType::Blue)), 1)
                 }
@@ -427,6 +442,10 @@ fn spell_colors_available(cost: &ManaCost, land_mana: &LandMana) -> bool {
             if !land_mana.can_produce(a) && !land_mana.can_produce(b) {
                 return false;
             }
+            required_total += units;
+        } else {
+            // `{2/X}` and the colorless/snow/{X} leaves demand no named color; a
+            // mono-hybrid symbol still counts as one unit of capacity.
             required_total += units;
         }
     }
@@ -865,6 +884,69 @@ mod tests {
                 assert_eq!(reason.kind, "hand_lenient_after_mulligans");
             }
             _ => panic!("expected Score"),
+        }
+    }
+
+    /// CR 107.4e: `{2/W}` is one white mana or two mana of any type. The colour
+    /// heuristic must not demand two white sources; one source (or generic-only
+    /// capacity) is enough.
+    #[test]
+    fn mono_hybrid_symbol_owes_one_unit_not_two_colored() {
+        let cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::TwoWhite],
+            generic: 0,
+        };
+        let mut one_white = LandMana::default();
+        one_white.add_source(&[ManaType::White]);
+        assert!(spell_colors_available(&cost, &one_white));
+        assert!(!spell_colors_available(&cost, &LandMana::default()));
+    }
+
+    /// A five-Plains hand holding Spectral Procession
+    /// (`{2/W}{2/W}{2/W}`, mana value 6) must keep it as an early play; the
+    /// two-units-per-symbol reading demanded six white sources and mulliganed.
+    #[test]
+    fn five_plains_keep_spectral_procession_as_an_early_play() {
+        let mut cards: Vec<HandCard> = (0..5)
+            .map(|i| land(&format!("Plains {i}"), "Plains"))
+            .collect();
+        cards.push(HandCard {
+            name: "Spectral Procession".to_string(),
+            core_types: vec![CoreType::Sorcery],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![
+                    ManaCostShard::TwoWhite,
+                    ManaCostShard::TwoWhite,
+                    ManaCostShard::TwoWhite,
+                ],
+                generic: 0,
+            },
+        });
+        cards.push(spell_costing("Big Spell", ManaCostShard::White, 7));
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let score = KeepablesByLandCount.evaluate(
+            &hand,
+            &state,
+            &features(),
+            &plan(),
+            TurnOrder::OnPlay,
+            0,
+        );
+        match score {
+            MulliganScore::Score { reason, .. } => {
+                assert_eq!(reason.kind, "hand_has_land_range")
+            }
+            MulliganScore::ForceMulligan { reason } => {
+                panic!(
+                    "a five-Plains Spectral Procession hand must not be forced; got {}",
+                    reason.kind
+                )
+            }
+            MulliganScore::ForceKeep { reason } => {
+                panic!("unexpected keep: {}", reason.kind)
+            }
         }
     }
 
