@@ -2897,15 +2897,8 @@ fn activation_tap_mana_exclusions(
 /// as it was before the cards were held; the real payment decides.
 const CARD_HOLD_PROBE_BUDGET: usize = 64;
 
-/// CR 118.3 + CR 601.2g-h: search the assignments of `legs`' objects for one
-/// that leaves `base`'s priced total payable by the castability authority with
-/// those objects and `pricing.reserved`'s life held.
-///
-/// Holding objects only removes resources, so a total unpayable with nothing
-/// held is rejected at once. A candidate is inert when it makes no mana now (no
-/// mana-source selection), no other mana ability or tap-payment mode can use
-/// it, and no production reads the board: holding any of them changes no probe,
-/// so a leg takes inert candidates first and enumerates only the rest.
+/// The reservation search at the production budget, [`RESERVATION_PROBE_BUDGET`].
+/// See [`reserved_alternative_verdict_with_budget`] for what it searches.
 fn reserved_alternative_verdict(
     state: &GameState,
     player: PlayerId,
@@ -2913,6 +2906,38 @@ fn reserved_alternative_verdict(
     base: &ManaCost,
     pricing: &super::casting::CastPricing<'_>,
     legs: &[super::cost_payability::ReservableLeg],
+) -> ReservationVerdict {
+    reserved_alternative_verdict_with_budget(
+        state,
+        player,
+        object_id,
+        base,
+        pricing,
+        legs,
+        RESERVATION_PROBE_BUDGET,
+    )
+}
+
+/// CR 118.3 + CR 601.2g-h: search the assignments of `legs`' objects for one
+/// that leaves `base`'s priced total payable by the castability authority with
+/// those objects and `pricing.reserved`'s life held, exploring at most `budget`
+/// assignments. Production passes [`RESERVATION_PROBE_BUDGET`] through
+/// [`reserved_alternative_verdict`]; a test passes a smaller one to exercise the
+/// same search on a small board.
+///
+/// Holding objects only removes resources, so a total unpayable with nothing
+/// held is rejected at once. A candidate is inert when it makes no mana now (no
+/// mana-source selection), no other mana ability or tap-payment mode can use
+/// it, and no production reads the board: holding any of them changes no probe,
+/// so a leg takes inert candidates first and enumerates only the rest.
+fn reserved_alternative_verdict_with_budget(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    base: &ManaCost,
+    pricing: &super::casting::CastPricing<'_>,
+    legs: &[super::cost_payability::ReservableLeg],
+    budget: usize,
 ) -> ReservationVerdict {
     let totals = super::casting::cast_mana_totals(
         state,
@@ -2960,7 +2985,7 @@ fn reserved_alternative_verdict(
         &|id| !mana_sources.contains(&id),
         &mut held,
         &mut explored,
-        RESERVATION_PROBE_BUDGET,
+        budget,
         &payable,
     ) {
         Some(true) => ReservationVerdict::Witness,
@@ -3051,14 +3076,20 @@ pub fn alternative_mana_payable_with_nothing_held(
         &super::casting::PaymentReservation::NONE,
     )
 }
-/// The reservation search's verdict on `object_id`'s Oracle alternative, for
-/// tests that assert an offer the search left to the payment.
+/// `object_id`'s Oracle alternative's mana, pricing and reservable legs, handed
+/// to `search`, for the test-support verdict entries. `None` when `object_id`
+/// has no Oracle alternative cost.
 #[cfg(feature = "test-support")]
-pub fn oracle_alternative_reservation_verdict(
+fn with_oracle_alternative_search<R>(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
-) -> Option<ReservationVerdict> {
+    search: impl FnOnce(
+        &ManaCost,
+        &super::casting::CastPricing<'_>,
+        &[super::cost_payability::ReservableLeg],
+    ) -> R,
+) -> Option<R> {
     let obj = state.objects.get(&object_id)?;
     let cost = obj.casting_options.iter().find_map(|option| {
         (option.kind == SpellCastingOptionKind::AlternativeCost)
@@ -3083,14 +3114,41 @@ pub fn oracle_alternative_reservation_verdict(
     };
     let object_legs =
         super::cost_payability::reservable_battlefield_legs(state, player, object_id, &legs);
-    Some(reserved_alternative_verdict(
-        state,
-        player,
-        object_id,
+    Some(search(
         &mana.unwrap_or_else(ManaCost::zero),
         &pricing,
         &object_legs,
     ))
+}
+
+/// The reservation search's verdict on `object_id`'s Oracle alternative, for
+/// tests that assert an offer the search left to the payment. It runs the
+/// production entry, so it searches at [`RESERVATION_PROBE_BUDGET`].
+#[cfg(feature = "test-support")]
+pub fn oracle_alternative_reservation_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Option<ReservationVerdict> {
+    with_oracle_alternative_search(state, player, object_id, |base, pricing, legs| {
+        reserved_alternative_verdict(state, player, object_id, base, pricing, legs)
+    })
+}
+
+/// [`oracle_alternative_reservation_verdict`] with the search's probe budget
+/// given, for tests that exercise the budget's boundary on a small board.
+#[cfg(feature = "test-support")]
+pub fn oracle_alternative_reservation_verdict_with_budget(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    budget: usize,
+) -> Option<ReservationVerdict> {
+    with_oracle_alternative_search(state, player, object_id, |base, pricing, legs| {
+        reserved_alternative_verdict_with_budget(
+            state, player, object_id, base, pricing, legs, budget,
+        )
+    })
 }
 
 /// CR 118.9 + CR 601.2g + CR 119.7: whether one non-mana leg of an alternative
