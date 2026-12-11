@@ -363,6 +363,23 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
     };
 }
 
+/// CR 608.2c + CR 115.10a: Whether a swapped-in "instead" override acts on
+/// the parent instruction's announced targets rather than owning a target
+/// choice of its own. A bare context ref ("that card") and a qualified
+/// reference to the parent's referent ("that card from your graveyard",
+/// "that player sacrifices …") declare no target, so the override's own
+/// list is empty by construction; the parent's announced list is the
+/// referent. An override that declares its own target (CR 601.2c) keeps
+/// its own resolution-validated list (CR 608.2b).
+fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
+    sub.effect
+        .target_filter()
+        .is_none_or(TargetFilter::is_context_ref)
+        || (crate::types::ability::effect_refs_parent_target(&sub.effect)
+            && !node_has_stack_target_declaration(sub)
+            && crate::game::effects::can_inherit_parent_targets(sub))
+}
+
 /// CR 608.2c: Apply an "instead" swap from a sub-ability override
 /// onto a parent `ResolvedAbility`. Produces a new `ResolvedAbility` whose
 /// **identity / runtime context** comes from the parent (controller, source,
@@ -387,8 +404,10 @@ pub(crate) fn materialize_coin_branches(resolved: &mut ResolvedAbility) {
 /// ability_index, may_trigger_origin, illegal_targets_disposition.
 ///
 /// `targets`: an override with its own declared target filter takes its
-/// independently resolution-validated target list from `sub`; a context-ref
-/// override preserves the parent's announced targets. CR 608.2b re-validates
+/// independently resolution-validated target list from `sub`; an override
+/// that names the parent's referent — bare or inside a qualified filter —
+/// preserves the parent's announced targets (see
+/// `instead_override_reads_parent_targets`). CR 608.2b re-validates
 /// every chain node against its own filter, so retaining a nonempty but
 /// narrower parent list would silently discard targets legal only for the
 /// override.
@@ -444,17 +463,14 @@ pub(crate) fn apply_instead_swap(
     overridden.target_chooser = sub.target_chooser.clone();
     // CR 611.2e: the onset is a property of the swapped-in instruction's wording.
     overridden.entry_onset = sub.entry_onset;
-    // CR 608.2b + CR 601.2c: a swapped-in effect with its own declared target
-    // resolves against its OWN resolution-validated targets. The parent may
-    // retain a subset that still meets its narrower filter while dropping other
-    // targets that are legal only for the broad override, so emptiness is not a
-    // sound proxy for whether to adopt the override list. Context refs have no
-    // independently declared target and must retain the parent's target list.
-    if sub
-        .effect
-        .target_filter()
-        .is_some_and(|filter| !filter.is_context_ref())
-    {
+    // CR 608.2b + CR 601.2c + CR 608.2c: an override with its own declared
+    // target adopts its OWN resolution-validated list. The parent may retain a
+    // subset that still meets its narrower filter while dropping other targets
+    // that are legal only for the broad override, so emptiness is not a sound
+    // proxy for whether to adopt the override list. A context-ref or
+    // parent-referent override has no independently declared target and
+    // retains the parent's announced targets.
+    if !instead_override_reads_parent_targets(sub) {
         overridden.mirror_targets_from(sub);
     }
     overridden
@@ -21232,6 +21248,126 @@ mod tests {
             swapped_partial_parent.targets,
             vec![TargetRef::Player(PlayerId(0)), TargetRef::Player(PlayerId(1))],
             "swap must retain every target valid for the override, even when the parent retained a narrower subset"
+        );
+    }
+
+    /// Issue #7850 / #10060 (CR 608.2c + CR 115.10a): an "instead" override
+    /// whose subject is the parent's referent through a qualified filter
+    /// ("return that card from your graveyard …") declares no target of its
+    /// own, so the swap keeps the parent's announced targets. An override that
+    /// declares its own (possibly empty, optional) target keeps adopting its
+    /// own list (CR 601.2c + CR 608.2b).
+    #[test]
+    fn apply_instead_swap_parent_referent_override_keeps_parent_targets() {
+        let card = ObjectId(42);
+        let parent = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Hand,
+                target: TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(vec![FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        }]),
+                ),
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![TargetRef::Object(card)],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        let mut referent_override = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: crate::types::ability::LibraryInstructionActor::Controller,
+                library_shuffle: Default::default(),
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Battlefield,
+                target: TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(TypedFilter::default().properties(vec![
+                            FilterProp::InZone {
+                                zone: Zone::Graveyard,
+                            },
+                        ])),
+                    ],
+                },
+                owner_library: false,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        referent_override.target_choice_timing = TargetChoiceTiming::Resolution;
+
+        let swapped = apply_instead_swap(&parent, &referent_override);
+        assert!(
+            matches!(
+                swapped.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            ),
+            "swap must adopt the override's effect"
+        );
+        assert_eq!(
+            swapped.targets,
+            vec![TargetRef::Object(card)],
+            "a parent-referent override must keep the parent's announced target"
+        );
+
+        // Hostile: an "up to one target creature that player controls"
+        // override declares its own optional target role (CR 601.2c). Its empty
+        // declared list is authoritative and must not be widened to the
+        // parent's target. The wording is synthetic. Divine Resilience ("instead
+        // any number of target creatures you control gain indestructible") is
+        // the nearest printed override that declares its own targets and can
+        // declare none; this fixture adds a parent reference ("that player")
+        // inside that declaration so the guard sees both at once.
+        let mut declared_override = ResolvedAbility::new(
+            Effect::Destroy {
+                target: TargetFilter::Typed(
+                    TypedFilter::creature().controller(ControllerRef::ParentTargetController),
+                ),
+                cant_regenerate: false,
+            },
+            vec![],
+            ObjectId(10),
+            PlayerId(0),
+        );
+        declared_override.target_choice_timing = TargetChoiceTiming::Stack;
+        declared_override.multi_target = Some(MultiTargetSpec::fixed(0, 1));
+        assert!(
+            node_has_stack_target_declaration(&declared_override),
+            "reach guard: the declared override must carry a stack target declaration"
+        );
+
+        let swapped_declared = apply_instead_swap(&parent, &declared_override);
+        assert!(
+            swapped_declared.targets.is_empty(),
+            "an override with its own declared target adopts its own (empty) list"
         );
     }
 
