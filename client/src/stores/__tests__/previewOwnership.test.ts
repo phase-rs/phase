@@ -12,6 +12,7 @@ interface Loose {
   inspectObject(...args: unknown[]): void;
   inspectObjectSticky(...args: unknown[]): void;
   closePreviewOf(owner: string): boolean;
+  dismissPreview(): void;
   leaveInspect(id: number): void;
   requestInspect(...args: unknown[]): void;
   suppressCardReturnPreview(owner: string, options?: object): void;
