@@ -53,17 +53,6 @@ export function apply_seat_mutation(state_json: string, mutation_json: string): 
 export function bestOfThreeCeilingForFormat(format: any): any;
 
 /**
- * Remaining block-draft room per retained direct assignment for one blocker's
- * published capacity (CR 509.1a + CR 101.1). Delegates to
- * `engine::game::combat::block_draft_rooms`; this bridge only decodes the
- * capacity. `null` is the explicit "any number" grant; anything that is not a
- * `u32` (an absent row arrives as `undefined`) grants no room, so the answer
- * is empty. An `Option<u32>` parameter would coerce `undefined` to `None` and
- * turn a missing row into an unlimited one, which is why this takes a raw value.
- */
-export function blockDraftRooms(capacity: any, candidates: number): Uint32Array;
-
-/**
  * Build the HTTP request for one LLM-driven AI decision.
  *
  * `endpoint_json` is the player's configured `LlmEndpointConfig`. `history_json`
@@ -1003,7 +992,6 @@ export interface InitOutput {
     readonly admitDeckPrintings: (a: any) => [number, number, number];
     readonly apply_seat_mutation: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly bestOfThreeCeilingForFormat: (a: any) => any;
-    readonly blockDraftRooms: (a: any, b: number) => [number, number];
     readonly buildLlmDecisionRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
     readonly buildLlmProbeRequest: (a: number, b: number) => [number, number, number];
     readonly build_ai_card_subset: () => [number, number, number, number];

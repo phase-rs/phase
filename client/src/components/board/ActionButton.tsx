@@ -6,10 +6,9 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
-  queueBlockClick,
   canSubmitBlockDraft,
+  useBindBlockOffer,
   useBlockDraft,
-  usePrepareBlockOffer,
 } from "../../game/choiceDraft.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
@@ -158,7 +157,7 @@ export function ActionButton() {
   // A new declaration prompt invalidates a partially selected blocker from the
   // prior prompt, even though both prompts share the same combat mode.
   const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
-  usePrepareBlockOffer(canActForWaitingState);
+  useBindBlockOffer(canActForWaitingState);
   useEffect(() => {
     setPendingBlocker(null);
   }, [blockerPrompt, setPendingBlocker]);
@@ -169,12 +168,8 @@ export function ActionButton() {
       // Selecting a blocker never clears its other assignments: one blocker can
       // be assigned to multiple attackers. A second click on an attacker toggles
       // only that pair, and only where the engine's rooms for the blocker allow
-      // it (a removal never needs room). A click before the engine's rooms have
-      // arrived is held and applied when they do, never dropped.
-      if (offer === null) {
-        queueBlockClick(objectId);
-        return;
-      }
+      // it (a removal never needs room). Without a live offer (the seat cannot
+      // act, or an undo is pending) a click stages nothing.
       applyBlockClick(offer, objectId);
     },
     [offer],

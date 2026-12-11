@@ -337,8 +337,8 @@ export interface BlockTargetStack {
 }
 
 /**
- * The engine's block-draft rooms (`blockDraftRooms` query): per blocker id,
- * the slots still free indexed by how many of that blocker's direct
+ * The engine's block-draft rooms (the prompt's `block_draft_rooms`): per blocker
+ * id, the slots still free indexed by how many of that blocker's direct
  * assignments are already held. A blocker with no row has no published
  * capacity and no room.
  */

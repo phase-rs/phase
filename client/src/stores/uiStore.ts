@@ -292,9 +292,9 @@ interface UiStoreState {
   attackerBands: ObjectId[][];
   blockerAssignments: BlockerAssignments;
   /** The engine-room offer `blockerAssignments` is drafted against (see
-   *  `game/choiceDraft.ts`). Null until the worker answers for the live
-   *  blocker prompt; edits are refused without a bound offer. Owned by
-   *  `usePrepareBlockOffer`, which rebinds it per offer and clears it when the
+   *  `game/choiceDraft.ts`). Null until the live blocker prompt's own rooms are
+   *  bound; edits are refused without a bound offer. Owned by
+   *  `useBindBlockOffer`, which rebinds it per decision and clears it when the
    *  prompt ends. */
   blockOffer: BlockOffer | null;
   combatClickHandler: ((id: ObjectId) => void) | null;

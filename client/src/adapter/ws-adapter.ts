@@ -656,10 +656,11 @@ export class NativeEngineVersionMismatchError extends Error {
  * 88 — WaitingFor.DeclareBlockers gains block_capacities (CR 509.1a +
  *      CR 101.1): each able blocker's block limit, null for any number — see
  *      PROTOCOL_VERSION's own `/// 88` entry in
- *      crates/lobby-broker/src/protocol.rs. This client hands the map to the
- *      engine's `blockDraftRooms` query, which sizes the pile stepper and the
- *      click draft (a missing row grants no additions); the exact-match
- *      version check at connect refuses a mismatched pairing.
+ *      crates/lobby-broker/src/protocol.rs. The prompt later also carries the
+ *      rooms built from it (`block_draft_rooms`, a later protocol record), which
+ *      size the pile stepper and the click draft (a missing row grants no
+ *      additions); the exact-match version check at connect refuses a
+ *      mismatched pairing.
  * 87 — WaitingFor.DigRestSplitChoice and Effect.Dig.rest_split_top_count
  *      extend serialized game state for Telling Time-class rest piles. The
  *      exact handshake refuses v86 peers; P2P moves in lockstep (wire 69).

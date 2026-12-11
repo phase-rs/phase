@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
-import { resetBlockClickQueue } from "../../../game/choiceDraft.ts";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -25,8 +24,10 @@ vi.mock("../../../game/dispatch.ts", () => ({
   dispatchResolveAll: vi.fn(),
 }));
 
-// Blocker offers are bound by `seedBlockRooms`; a prompt nobody seeded waits for
-// a worker answer that never comes, so no draft opens and no real engine loads.
+// The rooms ride in the prompt (`block_draft_rooms`), so the shared browser
+// adapter is never asked for them: a query that never answers stands for the
+// second runtime being cold, wedged or absent (an online or native game), and no
+// real engine loads.
 const queryMock = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})));
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({ query: queryMock }),
@@ -40,6 +41,7 @@ function blockerPrompt(): WaitingFor {
       valid_blocker_ids: [100],
       valid_block_targets: { "100": [200] },
       block_capacities: { "100": 1 },
+      block_draft_rooms: { "100": [1] },
     },
   };
 }
@@ -100,7 +102,7 @@ const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisu
 
 describe("ActionButton", () => {
   beforeEach(() => {
-    resetBlockClickQueue();
+    queryMock.mockClear();
     const waitingFor = blockerPrompt();
     useGameStore.setState({
       gameState: createGameState(waitingFor),
@@ -662,23 +664,35 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Confirm Blockers (3)" })).toBeInTheDocument();
   });
 
-  it("holds a click made before the engine answers and applies it when the rooms arrive", async () => {
-    let answer: (rows: Record<string, Uint32Array>) => void = () => {};
-    queryMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
-    const wf = blockerPrompt();
+  it("stages and completes the required Taunting Elf block from the prompt's own rooms while the second engine never answers", () => {
+    // Taunting Elf (200: "All creatures able to block this creature do so.") and Savannah Lions (201)
+    // attack; the only blocker is Grizzly Bears (100), who may block one creature.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [1] },
+        must_be_blocked_targets: { "100": [200] },
+      },
+    };
     useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
     useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
     render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
 
-    // t = 0: the first Grizzly Bears (100), then the attacker (200), before any answer.
-    act(() => useUiStore.getState().combatClickHandler?.(100));
-    act(() => useUiStore.getState().combatClickHandler?.(200));
-    expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
+    // The very first click lands: there is nothing to wait for.
+    click(100);
+    click(200);
+    click(201);
 
-    await act(async () => answer({ 100: Uint32Array.of(1) }));
-
-    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeInTheDocument();
+    expect(queryMock).not.toHaveBeenCalled();
     expect([...(useUiStore.getState().blockerAssignments.get(100) ?? [])]).toEqual([200]);
+    vi.mocked(dispatchAction).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
   });
 
   it("never submits a staged set that exceeds the engine's rooms, whoever wrote it", () => {
@@ -701,15 +715,18 @@ describe("ActionButton", () => {
     expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
   });
 
-  it("opens no draft for a prompt the engine has not answered yet", () => {
+  it("opens no draft for a prompt that publishes no rooms, and Block with None still submits", () => {
     const wf = blockerPrompt();
-    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map([[100, new Set([200])]]) });
+    delete (wf as { data: { block_draft_rooms?: unknown } }).data.block_draft_rooms;
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
     useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
     render(<ActionButton />);
 
     act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
 
     expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
     expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Block with None" })).toBeEnabled();
   });

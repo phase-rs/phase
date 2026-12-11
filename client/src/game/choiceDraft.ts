@@ -1,6 +1,5 @@
 import { useEffect, useMemo } from "react";
 
-import { getSharedAdapter } from "../adapter/wasm-adapter";
 import type { ObjectId, WaitingFor } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { getCanActForWaitingState, useCanActForWaitingState } from "../hooks/usePlayerId";
@@ -12,10 +11,12 @@ import { blockGroupLimit, type BlockRooms } from "../utils/combat";
  * The blocker draft: the player's staged blocker -> attacker edges, held against
  * the engine's offered room for the live `DeclareBlockers` prompt.
  *
- * The engine owns the arithmetic (`combat.rs::block_draft_rooms`, reached through
- * the local `blockDraftRooms` query); this module only asks it once per offer and
- * refuses any edit the rooms do not grant. A missing row means no additions, never
- * an unlimited grant. The engine still validates the final declaration.
+ * The engine owns the arithmetic (`combat.rs::block_draft_rooms`) and publishes
+ * the rooms in the prompt itself (`block_draft_rooms`), so the offer exists the
+ * moment the prompt does, from whichever adapter delivered it: there is no second
+ * engine to ask. This module only refuses any edit the rooms do not grant. A
+ * missing row means no additions, never an unlimited grant. The engine still
+ * validates the final declaration.
  */
 
 export type BlockPrompt = Extract<WaitingFor, { type: "DeclareBlockers" }>;
@@ -29,9 +30,9 @@ export interface BlockOffer {
 }
 
 export interface BlockDraft {
-  /** The bound offer, or null while the worker has not answered for the live
-   *  prompt, after the prompt, undo state or acting seat moved on, or when this
-   *  seat cannot act. No edit is possible without one. */
+  /** The bound offer, or null before the live prompt is bound (one commit), after
+   *  the prompt, undo state or acting seat moved on, or when this seat cannot
+   *  act. No edit is possible without one. */
   offer: BlockOffer | null;
   assignments: BlockerAssignments;
   canAct: boolean;
@@ -51,15 +52,18 @@ function stableJson(value: unknown): string {
 const promptJson = new WeakMap<object, string>();
 
 /**
- * Key an offer by what the rooms depend on, not by object identity: every state
+ * Key an offer by the decision it belongs to, not by object identity: every state
  * commit replaces `waitingFor` and `viewerInteraction` with equal copies, and the
  * player's half-staged blocks must survive those. A new session, a changed prompt
- * (offered targets, capacities, constraints) or a different acting seat is a new key.
+ * (offered targets, capacities, rooms, constraints), a different acting seat or an
+ * approved rewind (which can restore a prompt equal to one already discarded) is a
+ * new key, so staged blocks never carry from one decision into another.
  */
 export function blockOfferKey(
   prompt: BlockPrompt,
   generation: number,
   viewer: ViewerInteraction | null,
+  rewind: number,
 ): string {
   let body = promptJson.get(prompt);
   if (body === undefined) {
@@ -67,13 +71,13 @@ export function blockOfferKey(
     promptJson.set(prompt, body);
   }
   const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters?.join(",") ?? ""}` : "-";
-  return `${generation}|${submitters}|${body}`;
+  return `${generation}|${rewind}|${submitters}|${body}`;
 }
 
 function liveKey(): string | null {
   const game = useGameStore.getState();
   return game.waitingFor?.type === "DeclareBlockers"
-    ? blockOfferKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction)
+    ? blockOfferKey(game.waitingFor, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount)
     : null;
 }
 
@@ -82,39 +86,36 @@ export function useBlockDraft(): BlockDraft {
   const generation = useGameStore((s) => s.gameSessionGeneration);
   const viewer = useGameStore((s) => s.viewerInteraction);
   const undo = useGameStore((s) => s.pendingUndoId);
+  const rewind = useGameStore((s) => s.rewindCount);
   const canAct = useCanActForWaitingState();
   const binding = useUiStore((s) => s.blockOffer);
   const key = useMemo(
-    () => (prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer) : null),
-    [prompt, generation, viewer],
+    () => (prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null),
+    [prompt, generation, viewer, rewind],
   );
   const offer = binding !== null && binding.key === key && undo === null && canAct ? binding : null;
   const assignments = useUiStore((s) => (offer ? s.blockerAssignments : EMPTY));
   return { offer, assignments, canAct };
 }
 
-const RETRY_DELAYS_MS = [400, 1500, 4000];
-
 /**
- * One local worker query per offer, never per hover or drop. A rejected query is
- * retried with a capped backoff for as long as the prompt stays live, so a worker
- * that recovers later opens the draft; meanwhile "Block with none" still submits
- * (the engine accepts any legal declaration).
+ * Bind the live prompt's own rooms as the offer, once per decision. The rooms are
+ * read from the prompt, so nothing is awaited and nothing can be withheld.
  *
  * The effect depends on the offer key, not on object identity, so the equal
- * copies every commit installs neither restart an in-flight query nor wipe the
- * staged blocks. The staging is dropped only when the prompt is gone; a seat that
- * momentarily cannot act just hides the offer (see {@link useBlockDraft}).
+ * copies every commit installs neither rebind nor wipe the staged blocks. A new
+ * key (another prompt, session, acting seat or rewind) starts empty, and the
+ * staging is dropped once the prompt is gone; a seat that momentarily cannot act
+ * just hides the offer (see {@link useBlockDraft}).
  */
-export function usePrepareBlockOffer(enabled: boolean) {
+export function useBindBlockOffer(enabled: boolean) {
   const prompt = useGameStore((s) => s.waitingFor);
   const generation = useGameStore((s) => s.gameSessionGeneration);
   const viewer = useGameStore((s) => s.viewerInteraction);
-  const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer) : null;
+  const rewind = useGameStore((s) => s.rewindCount);
+  const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer, rewind) : null;
   useEffect(() => {
     if (key === null) {
-      // Clicks held for a prompt that is over must never replay into a later, equal one (an undo back to it).
-      resetBlockClickQueue();
       if (useUiStore.getState().blockOffer) {
         useUiStore.setState({ blockOffer: null, blockerAssignments: new Map(), pendingBlocker: null });
       }
@@ -123,36 +124,8 @@ export function usePrepareBlockOffer(enabled: boolean) {
     const live = useGameStore.getState().waitingFor;
     if (!enabled || live?.type !== "DeclareBlockers" || liveKey() !== key) return;
     if (useUiStore.getState().blockOffer?.key === key) return;
-
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const capacities = live.data.block_capacities ?? {};
-    const candidates = Object.fromEntries(
-      Object.entries(live.data.valid_block_targets).map(([id, targets]) => [id, targets.length]),
-    );
-    const prepare = (attempt: number) => {
-      getSharedAdapter()
-        .query("blockDraftRooms", capacities, candidates)
-        .then((rooms) => {
-          // The prompt, session or acting seat may have moved on while the worker ran.
-          if (cancelled || liveKey() !== key) return;
-          if (useUiStore.getState().blockOffer?.key === key) return;
-          const offer: BlockOffer = { key, prompt: live, rooms };
-          useUiStore.setState({ blockOffer: offer, blockerAssignments: new Map(), pendingBlocker: null });
-          drainQueuedBlockClicks(offer);
-        })
-        .catch((error: unknown) => {
-          if (cancelled) return;
-          if (attempt === RETRY_DELAYS_MS.length) console.error("Block draft rooms unavailable", error);
-          const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
-          retry = setTimeout(() => prepare(attempt + 1), delay);
-        });
-    };
-    prepare(0);
-    return () => {
-      cancelled = true;
-      if (retry !== undefined) clearTimeout(retry);
-    };
+    const offer: BlockOffer = { key, prompt: live, rooms: live.data.block_draft_rooms ?? {} };
+    useUiStore.setState({ blockOffer: offer, blockerAssignments: new Map(), pendingBlocker: null });
   }, [key, enabled]);
 }
 
@@ -277,36 +250,6 @@ export function applyBlockClick(offer: BlockOffer | null, objectId: ObjectId): v
     return;
   }
   if (ui.pendingBlocker !== null) toggleBlock(offer, ui.pendingBlocker, objectId);
-}
-
-const MAX_QUEUED_CLICKS = 16;
-let queuedClicks: { key: string; objectId: ObjectId }[] = [];
-
-/**
- * A click that lands before the worker has answered for the live prompt is not
- * lost: it is held for that exact prompt and applied, in order, the moment the
- * offer binds. Clicks for a prompt that has since changed are dropped.
- */
-export function queueBlockClick(objectId: ObjectId): void {
-  const key = liveKey();
-  const ui = useUiStore.getState();
-  // Only while the answer is genuinely outstanding: not once it is bound (an
-  // undo or another seat's turn suppresses edits on purpose).
-  if (key === null || ui.blockOffer?.key === key || ui.combatMode !== "blockers") return;
-  if (useGameStore.getState().pendingUndoId !== null || !getCanActForWaitingState()) return;
-  queuedClicks = queuedClicks.filter((click) => click.key === key).slice(-(MAX_QUEUED_CLICKS - 1));
-  queuedClicks.push({ key, objectId });
-}
-
-/** Drop every held click (the prompt they were made for is over; also between tests). */
-export function resetBlockClickQueue(): void {
-  queuedClicks = [];
-}
-
-function drainQueuedBlockClicks(offer: BlockOffer): void {
-  const due = queuedClicks.filter((click) => click.key === offer.key);
-  queuedClicks = [];
-  for (const click of due) applyBlockClick(offer, click.objectId);
 }
 
 /** Toggle one blocker -> attacker edge through {@link replaceBlockGroup}. */

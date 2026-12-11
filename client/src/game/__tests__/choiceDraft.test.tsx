@@ -7,21 +7,23 @@ import { useUiStore } from "../../stores/uiStore";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../test/factories/gameStateFactory";
 import { seedBlockRooms } from "../../test/helpers/gameStoreHelpers";
 import {
+  applyBlockClick,
   blockEditTargets,
   blockOfferKey,
   canPickBlocker,
   canToggleBlock,
   canSubmitBlockDraft,
   isLiveBlockOffer,
-  queueBlockClick,
-  resetBlockClickQueue,
   replaceBlockGroup,
   toggleBlock,
+  useBindBlockOffer,
   useBlockDraft,
-  usePrepareBlockOffer,
   type BlockPrompt,
 } from "../choiceDraft";
 
+// The rooms ride in the prompt, so the shared browser adapter must never be asked
+// for anything: a query that is withheld or fails (a cold or wedged second
+// runtime) cannot reach the draft.
 const queryMock = vi.hoisted(() => vi.fn());
 vi.mock("../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({ query: queryMock }),
@@ -33,6 +35,7 @@ vi.mock("../../adapter/wasm-adapter", () => ({
 //   102 Palace Guard      ("can block any number of creatures"):          unlimited,  rooms [3, 2, 1]
 //   103 a blocker with a published target list but no capacity row
 const ATTACKERS = [200, 201, 202];
+const ROOMS = { 100: [1], 101: [2, 1], 102: [3, 2, 1] };
 
 function prompt(overrides: Partial<Extract<WaitingFor, { type: "DeclareBlockers" }>["data"]> = {}): BlockPrompt {
   return {
@@ -42,6 +45,7 @@ function prompt(overrides: Partial<Extract<WaitingFor, { type: "DeclareBlockers"
       valid_blocker_ids: [100, 101, 102, 103],
       valid_block_targets: { "100": ATTACKERS, "101": ATTACKERS, "102": ATTACKERS, "103": ATTACKERS },
       block_capacities: { "100": 1, "101": 2, "102": null },
+      block_draft_rooms: ROOMS,
       ...overrides,
     },
   };
@@ -64,16 +68,13 @@ function setPrompt(next: BlockPrompt) {
   });
 }
 
-/** The live blocker prompt, reactively, as ActionButton passes it. */
-const ROOMS = { 100: [1], 101: [2, 1], 102: [3, 2, 1] };
-
 function held(blocker: number): number[] {
   return [...(useUiStore.getState().blockerAssignments.get(blocker) ?? [])].sort();
 }
 
 beforeEach(() => {
   queryMock.mockReset();
-  resetBlockClickQueue();
+  queryMock.mockReturnValue(new Promise(() => {}));
   act(() => {
     useUiStore.setState({
       combatMode: "blockers",
@@ -202,7 +203,7 @@ describe("the final submit check", () => {
   });
 
   it("keys an offer without throwing on a partial viewer interaction", () => {
-    expect(() => blockOfferKey(prompt(), 1, { canSubmit: true } as never)).not.toThrow();
+    expect(() => blockOfferKey(prompt(), 1, { canSubmit: true } as never, 0)).not.toThrow();
   });
 });
 
@@ -249,7 +250,7 @@ describe("an offer is only editable while it is live", () => {
 });
 
 describe("useBlockDraft", () => {
-  it("hands out no offer and no assignments until the worker has answered", () => {
+  it("hands out no offer and no assignments until the live prompt is bound", () => {
     act(() => useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200])]]) }));
     const { result } = renderHook(() => useBlockDraft());
 
@@ -282,100 +283,129 @@ describe("useBlockDraft", () => {
     expect(result.current.assignments.size).toBe(0);
   });
 
-  it("keys an offer by the session and the acting seat as well as the prompt", () => {
-    const base = blockOfferKey(prompt(), 1, null);
-    expect(blockOfferKey(prompt(), 1, null)).toBe(base);
-    expect(blockOfferKey(prompt(), 2, null)).not.toBe(base);
-    expect(blockOfferKey(prompt({ player: 1 }), 1, null)).not.toBe(base);
+  it("keys an offer by the session, the acting seat and the rewind as well as the prompt", () => {
+    const base = blockOfferKey(prompt(), 1, null, 0);
+    expect(blockOfferKey(prompt(), 1, null, 0)).toBe(base);
+    expect(blockOfferKey(prompt(), 2, null, 0)).not.toBe(base);
+    expect(blockOfferKey(prompt({ player: 1 }), 1, null, 0)).not.toBe(base);
+    expect(blockOfferKey(prompt(), 1, null, 1)).not.toBe(base);
   });
 });
 
-describe("usePrepareBlockOffer", () => {
-  const answer = {
-    100: Uint32Array.of(1),
-    101: Uint32Array.of(2, 1),
-    102: Uint32Array.of(3, 2, 1),
-  };
-
-  it("asks the engine once per offer with the published capacities and offered counts, then binds the rooms", async () => {
-    queryMock.mockResolvedValue(answer);
-    const live = prompt();
-    setPrompt(live);
-
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
-
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    expect(queryMock).toHaveBeenCalledWith(
-      "blockDraftRooms",
-      { "100": 1, "101": 2, "102": null },
-      { "100": 3, "101": 3, "102": 3, "103": 3 },
-    );
-    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
-
-    // Equal prompt, new object: no second query, offer stays.
-    setPrompt(prompt());
-    await act(async () => {});
-    expect(queryMock).toHaveBeenCalledTimes(1);
-    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
-  });
-
-  it("starts the draft empty and discards an answer the prompt has already moved past", async () => {
-    let resolveFirst: (rows: typeof answer) => void = () => {};
-    queryMock.mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }));
-    queryMock.mockResolvedValueOnce({ 100: Uint32Array.of(1) });
-    act(() => useUiStore.setState({ blockerAssignments: new Map([[101, new Set([200])]]) }));
-
-    renderHook(() => usePrepareBlockOffer(true));
-    setPrompt(prompt({ block_capacities: { "100": 1 } }));
-    await act(async () => {});
-    await act(async () => resolveFirst(answer));
+describe("useBindBlockOffer", () => {
+  it("binds the prompt's own rooms at once, without asking any engine", () => {
+    renderHook(() => useBindBlockOffer(true));
 
     const bound = useUiStore.getState().blockOffer;
-    expect(bound?.rooms).toEqual({ 100: Uint32Array.of(1) });
-    expect(bound?.key).toBe(blockOfferKey(useGameStore.getState().waitingFor as BlockPrompt, useGameStore.getState().gameSessionGeneration, null));
+    expect(bound?.rooms).toEqual(ROOMS);
+    expect(queryMock).not.toHaveBeenCalled();
+    const { result } = renderHook(() => useBlockDraft());
+    expect(result.current.offer).toBe(bound);
+  });
+
+  it("stages and completes a block while a second engine's answer is withheld", () => {
+    // The prompt arrives from the authority that delivered it (a socket, a P2P
+    // host, native); a query to the shared browser runtime would never answer.
+    renderHook(() => useBindBlockOffer(true));
+    const { result } = renderHook(() => useBlockDraft());
+
+    act(() => {
+      applyBlockClick(result.current.offer, 101);
+      applyBlockClick(result.current.offer, 200);
+      applyBlockClick(result.current.offer, 201);
+      applyBlockClick(result.current.offer, 202);
+    });
+
+    expect(held(101)).toEqual([200, 201]);
+    expect(canSubmitBlockDraft(result.current.offer, useUiStore.getState().blockerAssignments)).toBe(true);
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the offer and the staged blocks across an equal re-issue of the same decision", () => {
+    renderHook(() => useBindBlockOffer(true));
+    const bound = useUiStore.getState().blockOffer;
+    act(() => {
+      applyBlockClick(bound, 101);
+      applyBlockClick(bound, 200);
+    });
+
+    setPrompt(prompt());
+
+    expect(useUiStore.getState().blockOffer).toBe(bound);
+    expect(held(101)).toEqual([200]);
+  });
+
+  it("starts a new decision empty: staged blocks never carry into another prompt", () => {
+    renderHook(() => useBindBlockOffer(true));
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
+
+    setPrompt(prompt({ block_capacities: { "100": 1, "101": 1, "102": null }, block_draft_rooms: { 101: [1] } }));
+
+    expect(useUiStore.getState().blockOffer?.rooms).toEqual({ 101: [1] });
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
-  it("retries a rejected query and binds when the worker recovers", async () => {
-    vi.useFakeTimers();
-    queryMock.mockRejectedValueOnce(new Error("worker not ready")).mockResolvedValueOnce(answer);
+  it("does not carry a discarded decision's staged blocks through B -> C -> approved rewind to an equal B", () => {
+    renderHook(() => useBindBlockOffer(true));
+    // Seat 0 (B) stages Foriysian Brigade on one attacker.
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
+    expect(held(101)).toEqual([200]);
 
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
-    expect(useUiStore.getState().blockOffer).toBeNull();
+    // Seat 0's declaration is answered and the next defender (seat 1, C) is asked: another seat's prompt.
+    setPrompt(prompt({ player: 1, valid_block_targets: { "300": [201] }, valid_blocker_ids: [300], block_capacities: { "300": 1 }, block_draft_rooms: { 300: [1] } }));
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    // The takeback is approved: B's prompt returns equal to the one discarded, one rewind later.
+    act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
+    setPrompt(prompt());
 
-    expect(queryMock).toHaveBeenCalledTimes(2);
-    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
+    const restored = useUiStore.getState().blockOffer;
+    expect(restored?.rooms).toEqual(ROOMS);
+    expect(held(101)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
-  it("keeps retrying past the first few failures while the prompt is live", async () => {
-    vi.useFakeTimers();
-    queryMock
-      .mockRejectedValueOnce(new Error("down"))
-      .mockRejectedValueOnce(new Error("down"))
-      .mockRejectedValueOnce(new Error("down"))
-      .mockRejectedValueOnce(new Error("down"))
-      .mockRejectedValueOnce(new Error("down"))
-      .mockResolvedValueOnce(answer);
+  it("restarts on an approved rewind even when the restored prompt is equal and no other prompt came between", () => {
+    renderHook(() => useBindBlockOffer(true));
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
 
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => { await vi.advanceTimersByTimeAsync(400 + 1500 + 4000 + 4000 + 100); });
-    expect(useUiStore.getState().blockOffer).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
+    setPrompt(prompt());
 
-    expect(queryMock).toHaveBeenCalledTimes(6);
-    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
+    expect(held(101)).toEqual([]);
   });
 
-  it("the hook alone keeps the staged blocks when the seat momentarily cannot act (the component's own mode change still clears the selection)", async () => {
-    queryMock.mockResolvedValue(answer);
-    const { rerender } = renderHook(({ enabled }) => usePrepareBlockOffer(enabled), {
+  it("binds a prompt with no rooms as no room at all, never an unlimited grant", () => {
+    const legacy = prompt();
+    delete (legacy.data as { block_draft_rooms?: unknown }).block_draft_rooms;
+    setPrompt(legacy);
+    renderHook(() => useBindBlockOffer(true));
+
+    const bound = useUiStore.getState().blockOffer;
+    expect(bound?.rooms).toEqual({});
+    expect(canPickBlocker(bound, new Map(), 102)).toBe(false);
+    act(() => {
+      applyBlockClick(bound, 102);
+      applyBlockClick(bound, 200);
+    });
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(held(102)).toEqual([]);
+  });
+
+  it("the hook alone keeps the staged blocks when the seat momentarily cannot act (the component's own mode change still clears the selection)", () => {
+    const { rerender } = renderHook(({ enabled }) => useBindBlockOffer(enabled), {
       initialProps: { enabled: true },
     });
-    await act(async () => {});
     act(() => useUiStore.setState({ blockerAssignments: new Map([[101, new Set([200])]]) }));
 
     rerender({ enabled: false });
@@ -383,13 +413,10 @@ describe("usePrepareBlockOffer", () => {
     expect(held(101)).toEqual([200]);
     rerender({ enabled: true });
     expect(held(101)).toEqual([200]);
-    expect(queryMock).toHaveBeenCalledTimes(1);
   });
 
-  it("clears the offer when the blocker prompt ends", async () => {
-    queryMock.mockResolvedValue(answer);
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
+  it("clears the offer when the blocker prompt ends", () => {
+    renderHook(() => useBindBlockOffer(true));
     expect(useUiStore.getState().blockOffer).not.toBeNull();
 
     act(() => {
@@ -402,92 +429,23 @@ describe("usePrepareBlockOffer", () => {
   });
 });
 
-describe("a click before the engine has answered", () => {
-  const answer = {
-    100: Uint32Array.of(1),
-    101: Uint32Array.of(2, 1),
-    102: Uint32Array.of(3, 2, 1),
-  };
-
-  function deferred<T>() {
-    let resolve: (value: T) => void = () => {};
-    const promise = new Promise<T>((done) => { resolve = done; });
-    return { promise, resolve };
-  }
-
-  it("is held and applied in order when the offer binds, not dropped", async () => {
-    const reply = deferred<typeof answer>();
-    queryMock.mockReturnValueOnce(reply.promise);
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
-    expect(useUiStore.getState().blockOffer).toBeNull();
-
-    // t = 0: Foriysian Brigade, then two attackers, before the worker answers.
+describe("a click with no live offer", () => {
+  it("stages nothing and picks nothing", () => {
     act(() => {
-      queueBlockClick(101);
-      queueBlockClick(200);
-      queueBlockClick(202);
-      queueBlockClick(201);
+      applyBlockClick(null, 101);
+      applyBlockClick(null, 200);
     });
-    expect(held(101)).toEqual([]);
 
-    await act(async () => reply.resolve(answer));
-
-    expect(useUiStore.getState().pendingBlocker).toBe(101);
-    // Two rooms: the third attacker's click is refused exactly as it would be live.
-    expect(held(101)).toEqual([200, 202]);
-  });
-
-  it("is dropped when the prompt it was made for has changed before the answer", async () => {
-    const first = deferred<typeof answer>();
-    queryMock.mockReturnValueOnce(first.promise);
-    queryMock.mockResolvedValueOnce({ 101: Uint32Array.of(1) });
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
-
-    act(() => {
-      queueBlockClick(101);
-      queueBlockClick(200);
-    });
-    setPrompt(prompt({ block_capacities: { "100": 1, "101": 1, "102": null } }));
-    await act(async () => {});
-    await act(async () => first.resolve(answer));
-
-    expect(useUiStore.getState().blockOffer?.rooms).toEqual({ 101: Uint32Array.of(1) });
-    expect(held(101)).toEqual([]);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
-  });
-
-  it("is not replayed into a later, equal prompt once its own prompt has ended", async () => {
-    const first = deferred<typeof answer>();
-    queryMock.mockReturnValueOnce(first.promise);
-    queryMock.mockResolvedValueOnce(answer);
-    renderHook(() => usePrepareBlockOffer(true));
-    await act(async () => {});
-    act(() => {
-      queueBlockClick(101);
-      queueBlockClick(200);
-    });
-
-    // The prompt ends before the worker answers (Block with None), then the very same prompt returns (an undo).
-    act(() => {
-      useGameStore.setState({ waitingFor: buildPriorityWaitingFor({ data: { player: 0 } }) });
-    });
-    setPrompt(prompt());
-    await act(async () => {});
-    await act(async () => first.resolve(answer));
-
-    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
     expect(held(101)).toEqual([]);
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
-  it("is not held once the offer is bound (an undo or another seat's turn suppresses edits on purpose)", async () => {
+  it("is refused while an undo is pending, and nothing is replayed once it clears", () => {
     const offer = seedBlockRooms(ROOMS);
     act(() => useGameStore.setState({ pendingUndoId: 7 }));
 
     act(() => {
-      queueBlockClick(100);
+      applyBlockClick(offer, 100);
     });
     act(() => useGameStore.setState({ pendingUndoId: null }));
 

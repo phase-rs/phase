@@ -35,8 +35,8 @@ export function setGameStoreForTest({
 }
 
 /**
- * Bind the engine's block-draft rooms to the live `DeclareBlockers` prompt, as
- * `usePrepareBlockOffer` does after its worker query. Rooms are indexed by the
+ * Bind the given block-draft rooms to the live `DeclareBlockers` prompt, as
+ * `useBindBlockOffer` does with the prompt's own `block_draft_rooms`. Rooms are indexed by the
  * direct edges a blocker already holds (`block_draft_rooms` in the engine): a
  * blocker that may block two of two offered attackers is `[2, 1]`. Call it after
  * the prompt is in the store; a blocker without a row has no room.
@@ -48,7 +48,7 @@ export function seedBlockRooms(rooms: BlockRooms): BlockOffer {
     throw new Error("seedBlockRooms needs the DeclareBlockers prompt in the game store");
   }
   const offer: BlockOffer = {
-    key: blockOfferKey(prompt, game.gameSessionGeneration, game.viewerInteraction),
+    key: blockOfferKey(prompt, game.gameSessionGeneration, game.viewerInteraction, game.rewindCount),
     prompt,
     rooms,
   };

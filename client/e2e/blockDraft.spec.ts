@@ -5,8 +5,9 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
 // CR 509.1a + CR 101.1: a blocker cannot be declared blocking more creatures than it may block. The declare-blockers
-// draft asks the engine for each blocker's rooms (WASM `blockDraftRooms`) and refuses a click that would exceed them,
-// instead of letting the engine reject the whole declaration at Confirm.
+// draft reads each blocker's rooms from the prompt itself (`block_draft_rooms`, built by the engine) and refuses a click
+// that would exceed them, instead of letting the engine reject the whole declaration at Confirm. A Taunting Elf prompt
+// ("All creatures able to block this creature do so.") is drafted and completed the same way, from the prompt alone.
 //
 // State: the shipped Load Game State UI and the real WASM adapter, driven with real mouse clicks. Seat 0 defends with
 // Foriysian Brigade ("This creature can block an additional creature each combat."), Grizzly Bears and Palace Guard
@@ -39,6 +40,10 @@ const extraBlockers = (count: number | null, description: string) => ({
 });
 const brigadeStatic = extraBlockers(1, "~ can block an additional creature each combat.");
 const guardStatic = extraBlockers(null, "~ can block any number of creatures.");
+const tauntStatic = {
+  mode: { MustBeBlockedByAll: {} }, affected: { type: "SelfRef" }, modifications: [], condition: null,
+  affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false, description: "All creatures able to block ~ do so.",
+};
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [] as unknown[], replacements: [], keywords: [] };
 const creature = (name: string, generic: number, shards: string[], subtypes: string[], power: number, toughness: number, oracle_text: string | null, static_abilities: unknown[] = []) => ({
@@ -55,6 +60,7 @@ const database = {
     "Haste\nWhenever this creature attacks, defending player reveals the top card of their library. If it's a land card, that player puts it into their hand."),
   "dark confidant": creature("Dark Confidant", 1, ["Black"], ["Human", "Wizard"], 2, 1,
     "At the beginning of your upkeep, reveal the top card of your library and put that card into your hand. You lose life equal to its mana value."),
+  "taunting elf": creature("Taunting Elf", 0, ["Green"], ["Elf"], 0, 1, "All creatures able to block this creature do so.", [tauntStatic]),
   "llanowar elves": creature("Llanowar Elves", 0, ["Green"], ["Elf", "Druid"], 1, 1, "{T}: Add {G}."),
 };
 type Key = keyof typeof database;
@@ -65,6 +71,9 @@ const GUARD = 102;
 const LIONS = 200;
 const GUIDE = 201;
 const CONFIDANT = 202;
+// The Taunting Elf scenario: the Elf (200) and a Savannah Lions (201) attack; Grizzly Bears can block one.
+const ELF = 200;
+const SECOND = 201;
 // The pile scenario: three identical Savannah Lions attack beside Goblin Guide.
 const PILE = [200, 203, 204];
 
@@ -82,9 +91,17 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function blockState(seats: number, scenario: "mixed" | "pile" = "mixed") {
+type Scenario = "mixed" | "pile" | "taunt";
+
+function blockState(seats: number, scenario: Scenario = "mixed") {
   const withStatic = (statics: unknown[]) => ({ static_definitions: statics, base_static_definitions: statics });
-  const objects = scenario === "pile"
+  const objects = scenario === "taunt"
+    ? [
+      boardObject("grizzly bears", BEARS, 0),
+      boardObject("taunting elf", ELF, 1, { ...withStatic([tauntStatic]), tapped: true }),
+      boardObject("savannah lions", SECOND, 1, { tapped: true }),
+    ]
+    : scenario === "pile"
     ? [
       boardObject("foriysian brigade", BRIGADE, 0, withStatic([brigadeStatic])),
       boardObject("grizzly bears", BEARS, 0),
@@ -101,8 +118,15 @@ function blockState(seats: number, scenario: "mixed" | "pile" = "mixed") {
     ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
   for (let seat = 2; seat < seats; seat++) objects.push(boardObject("llanowar elves", 300 + seat, seat));
-  const attackers = scenario === "pile" ? [...PILE, GUIDE] : [LIONS, GUIDE, CONFIDANT];
-  const blockers = scenario === "pile" ? [BRIGADE, BEARS] : [BRIGADE, BEARS, GUARD];
+  const attackers = scenario === "taunt" ? [ELF, SECOND] : scenario === "pile" ? [...PILE, GUIDE] : [LIONS, GUIDE, CONFIDANT];
+  const blockers = scenario === "taunt" ? [BEARS] : scenario === "pile" ? [BRIGADE, BEARS] : [BRIGADE, BEARS, GUARD];
+  // What the engine publishes for each scenario: a blocker's limit (null for any number) and, built from it, the rooms
+  // left after each block it already holds.
+  const published = scenario === "taunt"
+    ? { capacities: { [BEARS]: 1 }, rooms: { [BEARS]: [1] } }
+    : scenario === "pile"
+    ? { capacities: { [BRIGADE]: 2, [BEARS]: 1 }, rooms: { [BRIGADE]: [2, 1], [BEARS]: [1] } }
+    : { capacities: { [BRIGADE]: 2, [BEARS]: 1, [GUARD]: null }, rooms: { [BRIGADE]: [2, 1], [BEARS]: [1], [GUARD]: [3, 2, 1] } };
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
@@ -112,13 +136,15 @@ function blockState(seats: number, scenario: "mixed" | "pile" = "mixed") {
     battlefield: objects.map((object) => object.id),
     stack: [], exile: [], command_zone: [], next_object_id: 5000,
     priority_player: 0, priority_passes: [],
-    // The prompt as the engine publishes it (protocol 88): each offered blocker's row, null for any number.
+    // The prompt as the engine publishes it: each offered blocker's limit and the rooms the draft is held to.
     waiting_for: {
       type: "DeclareBlockers",
       data: {
         player: 0, valid_blocker_ids: blockers,
         valid_block_targets: Object.fromEntries(blockers.map((blocker) => [blocker, attackers])),
-        block_capacities: scenario === "pile" ? { [BRIGADE]: 2, [BEARS]: 1 } : { [BRIGADE]: 2, [BEARS]: 1, [GUARD]: null },
+        ...(scenario === "taunt" ? { must_be_blocked_targets: { [BEARS]: [ELF] } } : {}),
+        block_capacities: published.capacities,
+        block_draft_rooms: published.rooms,
       },
     },
     priority_passing_modes: { 0: "FullControl" },
@@ -130,8 +156,41 @@ function blockState(seats: number, scenario: "mixed" | "pile" = "mixed") {
   };
 }
 
-async function loadPrompt(page: Page, seats: number, scenario: "mixed" | "pile" = "mixed") {
+// What the real engine commits, read at the worker boundary: every `BlockersDeclared` event it emits (the pairs it
+// accepted) and the waiting state it moved to. Nothing the UI draws stands in for either.
+interface EngineSpy { blocks: number[][][]; waiting: string[] }
+const spy = (page: Page) => page.evaluate(() => (window as unknown as { __engineSpy: EngineSpy }).__engineSpy);
+const committedBlocks = async (page: Page) => (await spy(page)).blocks;
+const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+async function loadPrompt(page: Page, seats: number, scenario: Scenario = "mixed") {
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    const seen: EngineSpy = { blocks: [], waiting: [] };
+    (window as unknown as { __engineSpy: EngineSpy }).__engineSpy = seen;
+    const walk = (value: unknown, depth: number) => {
+      if (depth > 12 || value === null || typeof value !== "object") return;
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item, depth + 1);
+        return;
+      }
+      const record = value as Record<string, unknown>;
+      if (record.type === "BlockersDeclared") {
+        const data = record.data as { assignments?: unknown } | undefined;
+        if (Array.isArray(data?.assignments)) seen.blocks.push(data.assignments.map((pair: number[]) => [pair[0], pair[1]]));
+      }
+      const waiting = record.waiting_for as { type?: unknown } | undefined;
+      if (waiting && typeof waiting.type === "string") seen.waiting.push(waiting.type);
+      for (const [key, inner] of Object.entries(record)) if (key !== "objects") walk(inner, depth + 1);
+    };
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener("message", (event: MessageEvent) => walk(event.data, 0));
+      }
+    } as typeof Worker;
+  });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   // Every card has an image (a blank one), so the full card face is drawn as it is with art.
   const imaged = Object.fromEntries(Object.entries(database).map(([key, { name }], index) => [key, {
@@ -218,10 +277,44 @@ for (const { name, viewport } of SETUPS) {
       await expect(confirm(page, 6)).toBeVisible();
       await frame("4-guard-any-number");
 
-      // The engine accepts the declaration it was offered: the prompt is gone.
+      // Precondition: the engine has committed nothing yet.
+      expect(await committedBlocks(page)).toEqual([]);
+
+      // The engine commits exactly the six staged pairs, not an empty or partial declaration.
       await confirm(page, 6).click();
+      await expect.poll(async () => (await committedBlocks(page)).map(sortedPairs)).toEqual([
+        sortedPairs([[BRIGADE, LIONS], [BRIGADE, GUIDE], [BEARS, LIONS], [GUARD, LIONS], [GUARD, GUIDE], [GUARD, CONFIDANT]]),
+      ]);
       await expect(page.getByRole("button", { name: "Block with None", exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+      expect((await spy(page)).waiting.at(-1)).not.toBe("DeclareBlockers");
+    });
+  }
+}
+
+// A required block is draftable and completable from the prompt alone: Taunting Elf ("All creatures able to block this
+// creature do so.") attacks beside Savannah Lions, Grizzly Bears is the only blocker. The browser holds no other source for
+// the rooms than the prompt, and the engine must commit the one block it requires.
+for (const { name, viewport } of SETUPS) {
+  for (const seats of [2, 4]) {
+    test(`${name}, ${seats} seats: the Taunting Elf's required block is staged from the prompt and the engine commits exactly it`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await loadPrompt(page, seats, "taunt");
+      await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
+      expect(await committedBlocks(page)).toEqual([]);
+
+      await click(page, BEARS);
+      await click(page, ELF);
+      await expect(confirm(page, 1)).toBeVisible();
+      // Grizzly Bears can block one creature: the second attacker is refused at the click.
+      await click(page, SECOND);
+      await expect(confirm(page, 1)).toBeVisible();
+      expect(await confirm(page, 2).count()).toBe(0);
+
+      await confirm(page, 1).click();
+      await expect.poll(async () => (await committedBlocks(page)).map(sortedPairs)).toEqual([[[BEARS, ELF]]]);
+      await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+      expect((await spy(page)).waiting.at(-1)).not.toBe("DeclareBlockers");
     });
   }
 }
