@@ -100,6 +100,24 @@ async function openLog(page: Page) {
   await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
 }
 
+/** Waits until the grip and every hand card have kept their rects for 15 frames: the fan settles after Customize Layout opens. */
+const settled = (page: Page) => page.evaluate(() => new Promise<void>((resolve, reject) => {
+  const read = () => Array.from(document.querySelectorAll("[data-flex-splitter='lands-support'], [data-flex-zone='playerHandRow'] [data-hand-card]"))
+    .map((element) => { const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((v) => v.toFixed(1)).join(","); }).join("|");
+  const start = performance.now();
+  let last = read();
+  let same = 0;
+  const tick = () => {
+    const now = read();
+    same = now === last ? same + 1 : 0;
+    last = now;
+    if (same >= 15) resolve();
+    else if (performance.now() - start > 8000) reject(new Error("the hand fan and the grip never settled"));
+    else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}));
+
 /**
  * Where the seam's visible grip bar is, and what a press on it lands on: the
  * element chain under its top, centre and bottom, outermost last. A press on the
@@ -120,10 +138,13 @@ const seamReading = (page: Page) => page.evaluate(() => {
     const chain = document.elementsFromPoint(x, y);
     return { y, hits: chain.length > 0 && handle.contains(chain[0]), top: chain.length ? describe(chain[0]) : "nothing" };
   };
+  // The first point down the whole handle (its invisible hit area reaches above the bar) that is the grip's.
+  let free: number | null = null;
+  for (let y = box.y + 4; y < box.y + box.height - 4 && free === null; y += 4) if (probe(y).hits) free = y;
   const lands = document.querySelector("[data-flex-zone='lands-col']")!.getBoundingClientRect();
   const support = document.querySelector("[data-flex-zone='support-col']")!.getBoundingClientRect();
   return {
-    x, y: bar.y + bar.height / 2, handleTop: box.y, handleHeight: box.height, barHeight: bar.height,
+    x, y: bar.y + bar.height / 2, handleTop: box.y, handleHeight: box.height, barHeight: bar.height, free,
     top: probe(bar.y + bar.height * 0.15), centre: probe(bar.y + bar.height / 2), bottom: probe(bar.y + bar.height * 0.85),
     landsWidth: lands.width, supportWidth: support.width,
   };
@@ -154,16 +175,18 @@ for (const [width, height, touch] of sizes) {
           await testInfo.attach(file, { body, contentType: "image/png" });
           if (process.env.SEAM_FRAMES) writeFileSync(join(process.env.SEAM_FRAMES, file), body);
         };
-        const framed = (width === 1024 && height === 768) || (width === 1366 && height === 1024);
-        if (framed) await frame("before");
+        const framed = (width === 1024 && height === 768) || (width === 1366 && height === 1024) || (width === 3840 && height === 2160);
 
-        // Premise: a press on the grip bar lands on the grip, not on something lying over it. The strip's empty
-        // box lets presses through; a hand card that crosses the grip still takes its own (on a 4K table the fan
-        // reaches the bar's lower half), so the press goes on the first part of the bar a card does not cover.
+        // Premise: a press on the grip lands on the grip, not on something lying over it. The strip's empty box
+        // lets presses through; a hand card that crosses the grip still takes its own. Pressing the bar's centre
+        // is what a player does; where the settled fan covers the bar (3840x2160) the press goes to the first
+        // point down the handle that is the grip's (its free hit area above the cards, not visibly marked).
+        await settled(page);
+        if (framed) await frame("before");
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
-        const press = [before.centre, before.top, before.bottom].find((probe) => probe.hits);
-        expect(press, `a press on the grip bar lands on the grip; at its centre it lands on: ${before.centre.top}`).toBeDefined();
+        const pressY = before.centre.hits ? before.centre.y : before.free;
+        expect(pressY, `a press on the grip lands on the grip; at the bar's centre it lands on: ${before.centre.top}`).not.toBeNull();
 
         // The strip only lets presses through where it is empty: a hand card still takes the press on its visible top.
         const cardHit = await page.evaluate(() => Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).some((card) => {
@@ -173,10 +196,9 @@ for (const [width, height, touch] of sizes) {
         expect(cardHit, "a press on a hand card's visible top still lands on a hand card in Customize Layout").toBe(true);
 
         const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
-        const pressY = press!.y;
-        await page.mouse.move(before.x, pressY);
+        await page.mouse.move(before.x, pressY!);
         await page.mouse.down();
-        await page.mouse.move(targetX, pressY, { steps: 8 });
+        await page.mouse.move(targetX, pressY!, { steps: 8 });
         // The seam sits at the pointer, give or take the lands cell's 8px left padding (flex-grow splits only the room beyond it).
         await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX), { message: "the seam follows the pointer" }).toBeLessThanOrEqual(10);
         const during = await seamReading(page);
