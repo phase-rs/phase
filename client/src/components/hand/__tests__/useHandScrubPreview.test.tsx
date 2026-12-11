@@ -878,7 +878,14 @@ describe("useHandScrubPreview", () => {
     render(<ScrubHarness onOpen={vi.fn()} />);
     act(() => useUiStore.getState().suppressCardReturnPreview("desktop-refusal"));
 
-    const release = liftHeldCard();
+    // A finger that stays down: moving away before the hold fires cancels it, as it always did.
+    const hand = screen.getByTestId("hand");
+    hand.getBoundingClientRect = () => rect(0, 200);
+    screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
+    screen.getByTestId("card-12").getBoundingClientRect = () => rect(70, 170);
+    const contact = { button: 0, clientX: 40, clientY: 100, isPrimary: true, pointerId: 8, pointerType: "touch" };
+    fireEvent.pointerDown(hand, contact);
+    act(() => vi.advanceTimersByTime(400));
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
 
@@ -886,7 +893,7 @@ describe("useHandScrubPreview", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(useUiStore.getState().inspectedObjectId).toBe(11);
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11 });
-    release();
+    fireEvent.pointerUp(hand, contact);
   });
 
   it("clears a hover-only preview when a deferred cast refusal starts the glide", async () => {
