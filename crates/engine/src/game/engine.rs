@@ -1949,8 +1949,9 @@ fn apply_action_boundary_core(
                     }));
                 }
             };
-            // CR 601.2h + CR 602.2b + CR 605.3b: a parked counter-cost root's subtree is
-            // finished and the root resumed before the action returns; when that made
+            // CR 601.2h + CR 602.2b + CR 605.3b + CR 730.3a: a parked cost-move
+            // root's subtree is finished and the root resumed before the action
+            // returns (the drain decides which roots are due); when that made
             // progress, its events join the convergence pass below.
             let resumed_parked_root = match resume_parked_cost_move_root_at_action_boundary(
                 state,
@@ -9982,7 +9983,7 @@ pub(crate) fn cost_includes_draw_instruction(cost: &crate::types::ability::Abili
 /// replacement subtree is still live: `resume_resolution_frames` advances one
 /// top frame per pass, so a subtree several frames deep needs several, and the
 /// root resumes in the pass that retires the last of it (a due root resumes
-/// mid-pass through `resume_due_counter_cost_root`; the cost-move drain admits
+/// mid-pass through `resume_due_cost_move_root`; the cost-move drain admits
 /// it at `PriorityBoundary`). Second (CR 117.2e + CR 614.6), a pass that leaves
 /// a copy owner or a post-replacement drain on top at priority: a substitute's
 /// retired drain or completed inner copy owner exposed it, and the work it
@@ -20160,9 +20161,10 @@ fn apply_non_priority_pass_action(
     )?
     .unwrap_or(waiting_for);
 
-    // CR 704.3 + CR 117.5 + CR 117.3c: a parked counter-cost root's subtree is
-    // finished and the root resumed before the pipeline below, so the activation
-    // is on the stack before the game checks state-based actions — no player
+    // CR 704.3 + CR 117.5 + CR 117.3c: a parked cost-move root's subtree is
+    // finished and the root resumed before the pipeline below (the drain decides
+    // which roots are due), so the activation is on the stack before the game
+    // checks state-based actions — no player
     // receives priority mid-activation (CR 602.2b + CR 601.2h), and triggers
     // those actions cause go on the stack above the activation (CR 603.3). Same
     // authority as the action boundary's call in `apply_action_boundary_core`.

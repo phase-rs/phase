@@ -1312,9 +1312,11 @@ fn merged_navigator_resumes_after_the_component_order_prompt() {
     let extra = &runner.state().extra_turns;
     assert_eq!(extra.len(), 1, "exactly one extra turn; got {extra:?}");
     assert_eq!(extra[0].player, P0);
+    let pile = library(&runner, P0);
+    let tail: Vec<&str> = pile.iter().rev().take(2).map(String::as_str).collect();
     assert_eq!(
-        library(&runner, P0).last().map(String::as_str),
-        Some(NAVIGATOR),
-        "the chosen order puts the Navigator at the bottom"
+        tail,
+        ["Timestream Navigator", "Sea-Dasher Octopus"],
+        "both components are at the bottom in the submitted order"
     );
 }
