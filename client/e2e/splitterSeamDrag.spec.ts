@@ -161,6 +161,13 @@ for (const [width, height, touch] of sizes) {
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
         expect(before.centre.hits, `a press at the grip bar's centre lands on: ${before.centre.top}`).toBe(true);
 
+        // The strip only lets presses through where it is empty: a hand card still takes the press on its visible top.
+        const cardHit = await page.evaluate(() => Array.from(document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")).some((card) => {
+          const box = card.getBoundingClientRect();
+          return document.elementsFromPoint(box.x + box.width / 2, box.y + box.height * 0.15)[0]?.closest("[data-hand-card]") != null;
+        }));
+        expect(cardHit, "a press on a hand card's visible top still lands on a hand card in Customize Layout").toBe(true);
+
         const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
         const pressY = before.centre.y;
         await page.mouse.move(before.x, pressY);
