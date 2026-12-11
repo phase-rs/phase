@@ -287,7 +287,7 @@ function CommanderCard({
       {/* Card image */}
       <div
         ref={nudgeRef}
-        className={`relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md transition-shadow duration-150 ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
       >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know

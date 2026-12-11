@@ -116,7 +116,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     >
       <div
         ref={nudgeRef}
-        className={`relative overflow-hidden rounded-lg transition-shadow duration-150 ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
       >
         {src ? (
           <CardFoilImage

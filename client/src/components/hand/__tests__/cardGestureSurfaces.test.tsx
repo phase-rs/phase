@@ -233,7 +233,11 @@ async function expectRefusalRose(card: Element) {
     drive(card, { x: 0, y: -120 });
     await waitFor(() => expect(dragDouble.animate).toHaveBeenCalledOnce());
     expect(adapter.submitAction).toHaveBeenCalledOnce();
-    expect([...card.querySelectorAll("[class]")].some((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE))).toBe(true);
+    // The edge lives on the card's own element tree (not a sibling) and takes no timeline of its
+    // own: a shadow transition would fade it in late and out after the card is already home.
+    const roseNodes = [...card.querySelectorAll("[class]")].filter((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE));
+    expect(roseNodes).toHaveLength(1);
+    expect(roseNodes[0].className).not.toMatch(/\btransition/);
   } finally {
     endGlide();
     await settle();
