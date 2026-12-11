@@ -3,7 +3,10 @@ use super::gap_diagnosis::diagnose_clause_gap;
 use super::lower::{
     rewrite_parent_target_to_last_created, target_filter_is_explicit_target_player_graveyard_card,
 };
-use super::sequence::{split_clause_sequence, starts_bare_and_clause};
+use super::sequence::{
+    split_clause_sequence, starts_bare_and_clause, BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+    CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE, UNREADABLE_DIG_FILTER,
+};
 use super::test_helpers::{
     boon_strings, collect_parsed_roots, collect_test_tree, expected_creature_target_match,
     outer_gap_names, unimplemented_name,
@@ -279,6 +282,380 @@ fn technomancer_total_mana_value_return_shape() {
             ..
         }
     ));
+}
+
+/// CR 202.3 + CR 608.2d: the one literal-budget grammar reads "or less" and
+/// "or greater" with a printed number, and leaves X and other aggregates
+/// unread.
+#[test]
+fn fixed_total_mana_value_budget_reads_a_literal_bound() {
+    assert_eq!(
+        super::search::parse_fixed_total_mana_value_budget(
+            "with total mana value 4 or less from among them"
+        ),
+        Ok((
+            " from among them",
+            ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::LE,
+                value: 4,
+            },
+        ))
+    );
+    assert_eq!(
+        super::search::parse_fixed_total_mana_value_budget("with total mana value 6 or greater"),
+        Ok((
+            "",
+            ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::GE,
+                value: 6,
+            },
+        ))
+    );
+    assert!(
+        super::search::parse_fixed_total_mana_value_budget("with total mana value x or less")
+            .is_err()
+    );
+    assert!(
+        super::search::parse_fixed_total_mana_value_budget("with total power 4 or less").is_err()
+    );
+}
+
+const BUDGETED_DIG_PROBE_PREFIX: &str = "When this creature enters, ";
+
+fn parse_budgeted_dig_probe(body: &str) -> ParsedAbilities {
+    parse_oracle_text(
+        &format!("{BUDGETED_DIG_PROBE_PREFIX}{body}"),
+        "Probe Creature",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    )
+}
+
+/// The same body as the first mode of a two-mode dies trigger (CR 700.2).
+fn parse_budgeted_dig_mode_probe(body: &str) -> ParsedAbilities {
+    let mut chars = body.chars();
+    let first = chars.next().expect("non-empty body").to_ascii_uppercase();
+    parse_oracle_text(
+        &format!(
+            "When this creature dies, choose one —\n• {first}{}\n• You gain 3 life.",
+            chars.as_str()
+        ),
+        "Probe Creature",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    )
+}
+
+fn trigger_execute_effects(parsed: &ParsedAbilities) -> Vec<&Effect> {
+    let mut effects = Vec::new();
+    collect_all_effects(
+        parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("trigger execute"),
+        &mut effects,
+    );
+    effects
+}
+
+fn unimplemented_names(effects: &[&Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Unimplemented { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_constrained_dig(effects: &[&Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Dig {
+                constraint: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+/// CR 608.2d + CR 107.1c: every budgeted keep shape the Dig cannot enforce
+/// fails closed with a typed receipt, and no constrained Dig survives it.
+/// No printed card has any of these budgeted shapes; the bodies are
+/// synthetic. Nearest printed cards: Michelangelo's Technique (exact count,
+/// mass, "or greater"); Birthing Ritual (intervening sacrifice); Wakanda
+/// Forever! (second keep); Smuggler's Surprise (milled set); Siphon Insight
+/// (exile face down); Follow the Lumarets ("instead" alternative); Planar
+/// Genesis (conditional second keep); Smelting Vat (dynamic bound). No
+/// printed card puts kept cards onto the battlefield and then exiles them.
+/// Where a row has a no-budget twin, the twin lowers without any
+/// Unimplemented, so the receipt comes from the budget alone. The exact,
+/// mass and "or greater" rows take their reach-guard from Michelangelo's
+/// Technique (`michelangelos_technique_lowers_to_budgeted_dig`).
+/// The conditional-second-keep and dynamic-bound rows pin existing fences.
+/// A budget in a keep position the dig reader binds no budget from (after
+/// "from among them", on an "<n> of them" keep, on a "milled this way"
+/// keep; nearest printed cards Deploy the Gatewatch, Thassa's Intervention
+/// and Random Encounter) is refused
+/// as an unreadable filter, both as a trigger and as a modal mode, and each
+/// such row has a no-budget twin.
+#[test]
+fn budgeted_dig_keep_refused_shapes_fail_closed() {
+    let rows: &[(&str, &str, &str, Option<&str>)] = &[
+        (
+            "exact count",
+            "look at the top eight cards of your library. Put two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "mass",
+            "look at the top eight cards of your library. Put all creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "or greater",
+            "look at the top eight cards of your library. Put up to two creature cards with total mana value 6 or greater from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "intervening sacrifice",
+            "look at the top seven cards of your library. Then you may sacrifice a creature. If you do, you may put any number of creature cards with total mana value 4 or less from among those cards onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Then you may sacrifice a creature. If you do, you may put any number of creature cards from among those cards onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        (
+            "second keep",
+            "look at the top seven cards of your library. Put a creature card from among them into your hand. Put up to two land cards with total mana value 4 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put a creature card from among them into your hand. Put up to two land cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        (
+            "milled set",
+            "mill four cards. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("mill four cards. Put up to two creature cards from among them onto the battlefield."),
+        ),
+        (
+            "exile face down",
+            "look at the top seven cards of your library. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield. Exile one of them face down.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put up to two creature cards from among them onto the battlefield. Exile one of them face down."),
+        ),
+        (
+            "exile them",
+            "look at the top seven cards of your library. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield, then exile them.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put up to two creature cards from among them onto the battlefield, then exile them."),
+        ),
+        (
+            "instead alternative",
+            "look at the top seven cards of your library. You may put a creature card from among them into your hand. If you control a Dragon, you may instead put up to two creature cards with total mana value 6 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. You may put a creature card from among them into your hand. If you control a Dragon, you may instead put up to two creature cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        // The existing conditional-second-keep fence runs before the budget is
+        // bound; its no-budget twin carries the same receipt.
+        (
+            "conditional second keep",
+            "look at the top seven cards of your library. Put a creature card from among them into your hand. If you control a Dragon, put up to two land cards with total mana value 4 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        // A dynamic bound (Smelting Vat's class) stays on the unreadable-filter
+        // refusal; the literal grammar never reads X.
+        (
+            "dynamic bound",
+            "look at the top eight cards of your library. Put up to two creature cards with total mana value X or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            UNREADABLE_DIG_FILTER,
+            None,
+        ),
+    ];
+    // Budget positions the dig reader binds no budget from.
+    let unread_positions: &[(&str, &str, &str)] = &[
+        (
+            "after from among",
+            "look at the top seven cards of your library. Put any number of creature cards from among them with total mana value 4 or less onto the battlefield and the rest on the bottom of your library in a random order.",
+            "look at the top seven cards of your library. Put any number of creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "of them",
+            "look at the top seven cards of your library. Put up to two of them with total mana value 4 or less onto the battlefield and the rest on the bottom of your library in a random order.",
+            "look at the top seven cards of your library. Put up to two of them onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "milled this way",
+            "mill four cards. Put up to two creature cards milled this way with total mana value 4 or less onto the battlefield.",
+            "mill four cards. Put up to two creature cards milled this way onto the battlefield.",
+        ),
+    ];
+
+    let assert_refused = |label: &str,
+                          parse: fn(&str) -> ParsedAbilities,
+                          body: &str,
+                          receipt: &str,
+                          plain_twin: Option<&str>| {
+        let parsed = parse(body);
+        let effects = trigger_execute_effects(&parsed);
+        assert!(
+            unimplemented_names(&effects)
+                .iter()
+                .any(|name| name == receipt),
+            "{label}: expected the {receipt} receipt, got {effects:?}"
+        );
+        assert!(
+            !has_constrained_dig(&effects),
+            "{label}: no constrained Dig may survive a refused shape, got {effects:?}"
+        );
+        if let Some(plain) = plain_twin {
+            let plain_parsed = parse(plain);
+            let plain_effects = trigger_execute_effects(&plain_parsed);
+            assert_eq!(
+                unimplemented_names(&plain_effects),
+                Vec::<String>::new(),
+                "{label}: the no-budget twin reaches the same pipeline without a receipt"
+            );
+        }
+    };
+
+    for (label, body, receipt, plain_twin) in rows {
+        assert_refused(label, parse_budgeted_dig_probe, body, receipt, *plain_twin);
+    }
+    for (label, body, plain_twin) in unread_positions {
+        assert_refused(
+            label,
+            parse_budgeted_dig_probe,
+            body,
+            UNREADABLE_DIG_FILTER,
+            Some(plain_twin),
+        );
+        assert_refused(
+            &format!("{label} (modal mode)"),
+            parse_budgeted_dig_mode_probe,
+            body,
+            UNREADABLE_DIG_FILTER,
+            Some(plain_twin),
+        );
+    }
+}
+
+/// CR 701.20e: Deploy the Gatewatch keeps up to two looked-at planeswalker
+/// cards with no budget, so its Dig carries no constraint.
+#[test]
+fn deploy_the_gatewatch_lowers_to_unbudgeted_dig() {
+    const DEPLOY_THE_GATEWATCH: &str = "Look at the top seven cards of your library. Put up to two planeswalker cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+    let parsed = parse_oracle_text(
+        DEPLOY_THE_GATEWATCH,
+        "Deploy the Gatewatch",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Spell)
+        .expect("spell ability");
+    let Effect::Dig {
+        count,
+        destination,
+        keep_count,
+        up_to,
+        filter,
+        rest_destination,
+        rest_order,
+        constraint,
+        ..
+    } = &*spell.effect
+    else {
+        panic!("expected a Dig, got {:?}", spell.effect);
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 7 });
+    assert_eq!(*destination, Some(Zone::Battlefield));
+    assert_eq!(*keep_count, Some(2));
+    assert!(*up_to);
+    assert_eq!(
+        *filter,
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Planeswalker],
+            controller: None,
+            properties: vec![],
+        })
+    );
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    assert_eq!(*constraint, None);
+    assert!(spell.target_constraints.is_empty());
+
+    let mut effects = Vec::new();
+    for ability in &parsed.abilities {
+        collect_all_effects(ability, &mut effects);
+    }
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
+}
+
+/// CR 701.20e + CR 608.2d + CR 202.3: Michelangelo's Technique keeps up to two
+/// looked-at creature cards whose mana values total 6 or less.
+#[test]
+fn michelangelos_technique_lowers_to_budgeted_dig() {
+    const MICHELANGELO: &str = "Sneak {3}{G} (You may cast this spell for {3}{G} if you also return an unblocked attacker you control to hand during the declare blockers step.)\nLook at the top eight cards of your library. Put up to two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.";
+    let parsed = parse_oracle_text(
+        MICHELANGELO,
+        "Michelangelo's Technique",
+        &["Sneak".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Spell)
+        .expect("spell ability");
+    let Effect::Dig {
+        count,
+        destination,
+        keep_count,
+        up_to,
+        filter,
+        rest_destination,
+        rest_order,
+        constraint,
+        ..
+    } = &*spell.effect
+    else {
+        panic!("expected a Dig, got {:?}", spell.effect);
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 8 });
+    assert_eq!(*destination, Some(Zone::Battlefield));
+    assert_eq!(*keep_count, Some(2));
+    assert!(*up_to);
+    assert_eq!(*filter, TargetFilter::Typed(TypedFilter::creature()));
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    assert_eq!(
+        *constraint,
+        Some(ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        })
+    );
+    assert!(spell.target_constraints.is_empty());
+
+    let mut effects = Vec::new();
+    for ability in &parsed.abilities {
+        collect_all_effects(ability, &mut effects);
+    }
+    for trigger in &parsed.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_all_effects(execute, &mut effects);
+        }
+    }
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
 /// SHAPE: explicitly synthetic selection-boundary fixture. CR 608.2c/d
@@ -773,10 +1150,11 @@ fn goat_post_extraction_body_anchors_each_other_player_scope() {
     );
 }
 
-/// CR 102.2 + CR 119.3 + CR 608.2c: without an immediately preceding owner
-/// antecedent, "each other player" stays on the generic existing opponent path.
+/// CR 102.3 + CR 119.3 + CR 608.2c: "each other player" means every player
+/// except the controller (teammates included in team games). This is distinct
+/// from "each opponent", which excludes teammates per CR 102.3.
 #[test]
-fn unanchored_each_other_player_remains_generic_opponent_scope() {
+fn each_other_player_scopes_to_all_except_controller() {
     let def = parse_effect_chain("each other player loses 1 life", AbilityKind::Spell);
     assert_attachment_chain_has_no_unimplemented(&def);
     assert!(matches!(
@@ -786,7 +1164,13 @@ fn unanchored_each_other_player_remains_generic_opponent_scope() {
             ..
         }
     ));
-    assert_eq!(def.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        def.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
 }
 
 #[test]
@@ -7081,14 +7465,16 @@ fn damage_each_player_scope_other_opponent() {
     );
 }
 
-/// "each other player" reduces to plain `Opponent` — outside trigger
-/// context "other" anaphors the controller, leaving only opponents.
-/// Syphon Soul class.
+/// "each other player" scopes to all players except the controller
+/// (CR 102.3: teammates included). Syphon Soul class.
 #[test]
 fn damage_each_player_scope_other_player() {
     assert_eq!(
         parse_damage_each_player_scope("each other player", false),
-        Some(PlayerFilter::Opponent)
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
     );
 }
 
@@ -40544,7 +40930,13 @@ fn strip_each_player_subject_still_strips_imperatives() {
 
     let (scope, result) =
         strip_each_player_subject("each other player sacrifices a creature", false);
-    assert_eq!(scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     assert_eq!(result, "sacrifice a creature");
 
     let (scope, result) = strip_each_player_subject("each player draws a card", false);
@@ -40826,7 +41218,13 @@ fn strip_each_player_subject_strips_leading_also() {
     assert_eq!(result, "draw a card");
 
     let (scope, result) = strip_each_player_subject("each other player also loses 2 life", false);
-    assert_eq!(scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     assert_eq!(result, "lose 2 life");
 }
 
@@ -40863,13 +41261,25 @@ fn strip_each_scope_who_cant_subject_matrix() {
     let (scope, body) =
         strip_each_scope_who_cant_subject("each other player who can't, discards a card")
             .expect("each other player who can't");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "discards a card");
 
     let (scope, body) =
         strip_each_scope_who_cant_subject("each other player who cannot discards a card")
             .expect("each other player who cannot");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "discards a card");
 
     // Case insensitivity via the nom_on_lower bridge.
@@ -41661,7 +42071,13 @@ fn strip_each_scope_who_does_subject_matrix() {
     let (scope, body) =
         strip_each_scope_who_does_subject("each other player who does, loses 1 life")
             .expect("each other player who does");
-    assert_eq!(scope, PlayerFilter::Opponent);
+    assert_eq!(
+        scope,
+        PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        }
+    );
     assert_eq!(body, "loses 1 life");
 
     let (scope, body) = strip_each_scope_who_does_subject("each player who does draws seven cards")
@@ -63131,6 +63547,55 @@ fn villainous_choice_supports_life_lost_restricted_all_players() {
 }
 
 #[test]
+fn villainous_choice_each_other_player_excludes_controller_includes_teammate() {
+    let ability = parse_effect_chain(
+        "Each other player who lost 3 or more life this turn faces a villainous choice — You draw a card, or that player discards a card.",
+        AbilityKind::Spell,
+    );
+
+    match &*ability.effect {
+        Effect::ChooseOneOf {
+            chooser,
+            branches,
+            kind,
+        } => {
+            assert_eq!(
+                *kind,
+                ChooseOneOfKind::Villainous,
+                "the villainous prefix must set the Villainous instruction kind"
+            );
+            // CR 102.3: "each other player" is every player except the
+            // controller — teammate-inclusive — expressed by composing
+            // existing filters: AllExcept over AnyOf[Controller, players
+            // below the threshold], not All (admits controller) and not
+            // Opponent (excludes teammates).
+            assert_eq!(
+                *chooser,
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::AnyOf {
+                        filters: vec![
+                            PlayerFilter::Controller,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::LifeLost {
+                                    player: PlayerScope::ScopedPlayer,
+                                    window: TurnWindow::ThisTurn,
+                                }),
+                                comparator: Comparator::LT,
+                                value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                            },
+                        ],
+                    }),
+                    relation: PlayerRelation::All,
+                }
+            );
+            assert_eq!(branches.len(), 2);
+        }
+        other => panic!("expected ChooseOneOf, got {other:?}"),
+    }
+}
+
+#[test]
 fn davros_token_then_restricted_villainous_choice_chain() {
     let ability = parse_effect_chain(
             "Create a 3/3 black Dalek artifact creature token with menace. Then each opponent who lost 3 or more life this turn faces a villainous choice — You draw a card, or that player discards a card.",
@@ -63330,14 +63795,21 @@ fn parse_effect_chain_each_other_player_defaults_sacrifice_to_scoped_player() {
         "each other player sacrifices a creature of their choice",
         AbilityKind::Spell,
     );
-    assert_eq!(ability.player_scope, Some(PlayerFilter::Opponent));
+    assert_eq!(
+        ability.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*ability.effect {
         Effect::Sacrifice { target, .. } => match target {
-            TargetFilter::Typed(tf) => assert_eq!(
-                tf.controller,
-                Some(ControllerRef::You),
-                "player-scoped sacrifice must restrict choices to the scoped player's creatures"
-            ),
+            TargetFilter::Typed(tf) => {
+                // CR 701.21a: the filter carries no controller because the actor
+                // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+                // sacrifice resolver still limits each player to permanents they control.
+                assert_eq!(tf.controller, None);
+            }
             other => panic!("expected Typed Sacrifice target, got {other:?}"),
         },
         other => panic!("expected Effect::Sacrifice, got {other:?}"),

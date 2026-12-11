@@ -25872,6 +25872,12 @@ pub enum Effect {
         /// form every existing card uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second_keep: Option<DigSecondKeep>,
+        /// CR 608.2d + CR 202.3: a constraint on the kept set as a whole ("any
+        /// number of nonland permanent cards with total mana value 4 or less from
+        /// among them"), checked when the keep is submitted. `None` when the keep
+        /// has no whole-set constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]
@@ -34425,7 +34431,7 @@ impl Effect {
     ///
     /// `name` is a stable snake_case *category* key — the coverage report
     /// groups parse gaps by it, so it must describe the pattern class
-    /// (e.g. `"dig_continuation"`, `"modal_mode_unsupported_qualifier"`),
+    /// (e.g. `"dig_continuation"`, `"dig_from_among_filter"`),
     /// never the raw Oracle text fragment. The unparsed text itself goes in
     /// `fragment`, which lands in `description` for diagnostics.
     pub fn unimplemented(name: impl Into<String>, fragment: impl Into<String>) -> Effect {
