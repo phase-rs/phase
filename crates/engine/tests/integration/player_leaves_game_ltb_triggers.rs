@@ -11,7 +11,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::zones::apply_resolved_zone_change;
 use engine::types::ability::{
-    DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+    TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::game_state::{DelayedTrigger, ReplacementChoiceKind, WaitingFor, ZoneDeparture};
@@ -140,6 +141,7 @@ fn install_delayed_watchers_on_owned_bear(board: &mut Board) {
         board.dies_or_exiled_marker,
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
 }
@@ -351,6 +353,7 @@ fn concession_with_a_phased_out_permanent_triggers_nothing_for_it() {
         filtered_leaves_marker,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SpecificObject { id: owned_bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
     runner
@@ -506,6 +509,7 @@ fn losing_to_zero_life_delayed_abilities_read_the_departure_as_leaving_the_game(
         dies_or_exiled,
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: bear },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
     );
 

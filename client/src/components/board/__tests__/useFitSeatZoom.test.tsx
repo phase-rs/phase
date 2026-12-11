@@ -1,0 +1,413 @@
+import { act, cleanup, render } from "@testing-library/react";
+import { useRef } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { PlayerArea } from "../PlayerArea.tsx";
+import { useFitSeatZoom } from "../useFitSeatZoom.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: null, isLoading: false, isRotated: false, isFlip: false }),
+}));
+
+/**
+ * The fit's scheduling, on a stand-in seat. The test DOM lays nothing out, so each element reports the rectangle in its
+ * `data-rect` ("x,y,width,height"), and a card placed past its row's right edge is a seat that does not fit.
+ */
+function Seat({ strayLand }: { strayLand: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFitSeatZoom(ref, true, "1,2");
+  return (
+    <div data-rect="0,0,200,200">
+      <div ref={ref} data-testid="content">
+        <div data-battlefield-row="creatures" data-rect="0,0,200,100">
+          <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
+        </div>
+        <div data-battlefield-row="lands" data-rect="0,100,200,100">
+          <div data-permanent-card="2" data-rect={strayLand ? "180,100,50,50" : "0,100,50,50"} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The opponent's pane as the board mounts it: rows built from the store's state. */
+function Pane() {
+  const gameState = useGameStore((s) => s.gameState);
+  return <PlayerArea playerId={1} mode="focused" splitOverview battlefieldView={buildPlayerBattlefieldView(gameState, 1, false)} />;
+}
+
+const pass = async (ms: number) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const [x, y, width, height] = (this.getAttribute("data-rect") ?? "0,0,0,0").split(",").map(Number);
+    return new DOMRect(x, y, width, height);
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("useFitSeatZoom", () => {
+  it("fits again when a card changes rows and the counts stay the same", async () => {
+    const { container, getByTestId } = render(<Seat strayLand={false} />);
+    await pass(5000);
+    const content = getByTestId("content");
+    expect(content.style.zoom).toBe("");
+    // The land becomes a creature: it moves to the creature row, where it does not fit.
+    const land = container.querySelector('[data-permanent-card="2"]')!;
+    land.setAttribute("data-rect", "180,0,50,50");
+    container.querySelector('[data-battlefield-row="creatures"]')!.appendChild(land);
+    await pass(5000);
+    expect(content.style.zoom).not.toBe("");
+  });
+
+  it("ends the measurement on an activation key, which then reaches the control on screen", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    const content = getByTestId("content");
+    expect(content.style.zoom).not.toBe("");
+    const button = content.querySelector("button")!;
+    const press = (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      button.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // Opening a pile can give the seat room: it is measured again, 900ms later.
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    expect(content.hasAttribute("data-seat-held")).toBe(true);
+    // The copy marks each card as a surface, for the hint that keeps clear of what is on screen.
+    expect(container.querySelectorAll("[data-seat-hold] [data-board-surface]")).toHaveLength(2);
+    const zoomed = content.style.zoom;
+    expect(press("Enter")).toBe(false);
+    expect(content.hasAttribute("data-seat-held")).toBe(false);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+    // Back at the size that was on screen; measured again later.
+    expect(content.style.zoom).toBe(zoomed || content.style.zoom);
+    expect(content.style.zoom).not.toBe("");
+  });
+
+  it("replays a press, release and click on the control on screen, and keeps focus off the picture", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    const content = getByTestId("content");
+    const button = content.querySelector("button")!;
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "click"]) button.addEventListener(type, (event) => seen.push(event.type));
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    expect(hold.querySelector("button")!.getAttribute("tabindex")).toBe("-1");
+    // The picture is over the button (and, as in the viewer's seat, its controls take pointers): a hit test answers the picture's
+    // button unless the whole picture is out of the way.
+    const picture = hold.querySelector("button")!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? button : picture));
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      hold.querySelector("button")!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    }
+    // Nothing reaches the control before the rows have settled back.
+    expect(seen).toEqual([]);
+    await pass(60);
+    expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+  });
+
+  it("ends the measurement when Tab is pressed from outside the seat, and when a press captured by the live control is released", async () => {
+    const { container } = render(<Seat strayLand />);
+    await pass(5000);
+    const hold = () => container.querySelector("[data-seat-hold]");
+    const open = async () => {
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", String(Math.random()));
+      await pass(910);
+      expect(hold()).not.toBeNull();
+    };
+    await open();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(hold()).toBeNull();
+    await pass(5000);
+    await open();
+    // The copy lets input through wherever the seat's own box would not take it.
+    expect((hold() as HTMLElement).style.pointerEvents).toBe("none");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(container.querySelector("button"));
+    hold()!.querySelector("button")!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    await pass(60);
+    // The live control holds the pointer, so the release never reaches the copy.
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    await pass(110);
+    expect(hold()).toBeNull();
+  });
+
+  it("lets go of the picture when the gesture is cancelled where nothing is hit", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    // The press reaches the real button; the cancel lands where nothing is hit, and is still owed to the button.
+    const live = getByTestId("content").querySelector("button")!;
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "pointercancel"]) live.addEventListener(type, (event) => seen.push(event.type));
+    vi.spyOn(document, "elementFromPoint").mockReturnValueOnce(live).mockReturnValue(null);
+    const button = hold.querySelector("button")!;
+    button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+    button.dispatchEvent(new MouseEvent("pointercancel", { bubbles: true }));
+    await pass(60);
+    expect(seen).toEqual(["pointerdown", "pointercancel"]);
+    await pass(60);
+    expect(container.querySelector("[data-seat-hold]")).toBeNull();
+    expect(getByTestId("content").hasAttribute("data-seat-held")).toBe(false);
+  });
+
+  describe("with a second finger on the picture", () => {
+    class Touch extends MouseEvent {
+      pointerId: number;
+      constructor(type: string, init: MouseEventInit & { pointerId?: number } = {}) {
+        super(type, init);
+        this.pointerId = init.pointerId ?? 0;
+      }
+    }
+    const setup = async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<Seat strayLand />);
+      await pass(5000);
+      const live = view.getByTestId("content").querySelector("button")!;
+      const seen: string[] = [];
+      for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) {
+        live.addEventListener(type, (event) => seen.push(`${event.type}:${(event as Touch).pointerId}`));
+      }
+      view.container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const hold = view.container.querySelector<HTMLElement>("[data-seat-hold]")!;
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : null));
+      const picture = hold.querySelector("button")!;
+      const touch = (type: string, pointerId: number) => picture.dispatchEvent(new Touch(type, { bubbles: true, cancelable: true, pointerId, clientX: 5, clientY: 5 }));
+      return { hold: () => view.container.querySelector("[data-seat-hold]"), seen, touch };
+    };
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("gives the first touch its click after a second touch has come and gone", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 2);
+      touch("click", 2);
+      await pass(300);
+      expect(hold(), "the second touch ended the first one's gesture").not.toBeNull();
+      touch("pointerup", 1);
+      touch("click", 1);
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointerup:1", "click:1"]);
+      expect(hold()).toBeNull();
+    });
+
+    it("leaves a cancelled first touch without a click, whatever the second touch did", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 2);
+      touch("click", 2);
+      await pass(300);
+      expect(hold(), "the second touch ended the first one's gesture").not.toBeNull();
+      touch("pointercancel", 1);
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointerup:2", "click:2", "pointercancel:1"]);
+      expect(hold()).toBeNull();
+    });
+
+    const lift = (pointerId: number) => window.dispatchEvent(new Touch("pointerup", { pointerId }));
+
+    it("gives the first touch its click when another pointer lifts off the picture before the rows have settled back", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerdown", 2);
+      lift(2);
+      await pass(60);
+      touch("pointerup", 1);
+      touch("click", 1);
+      // The pointer that left is called off on the control, so no long press goes on counting.
+      expect(seen).toEqual(["pointerdown:1", "pointerdown:2", "pointercancel:2", "pointerup:1", "click:1"]);
+      expect(hold(), "the lift before the replay began stranded the picture").toBeNull();
+    });
+
+    it("lets go of the picture once its only touch is cancelled past it", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      window.dispatchEvent(new Touch("pointercancel", { pointerId: 1 }));
+      await pass(300);
+      expect(hold()).toBeNull();
+    });
+
+    it("lets go of a finger whose lift was lost once the other has lifted", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      lift(2);
+      await pass(300);
+      expect(hold()).not.toBeNull();
+      await pass(4000);
+      expect(hold(), "one lift cancelled the watchdog for the other").toBeNull();
+    });
+
+    it("keeps the picture for a second finger that lands while an earlier release waits for its click", async () => {
+      const { hold, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerup", 1);
+      await pass(60);
+      await pass(50);
+      touch("pointerdown", 2);
+      await pass(100);
+      expect(hold(), "an earlier timer removed the picture under the second finger").not.toBeNull();
+    });
+
+    it("gives a click without a pointer id, made before the rows have settled back, to the gesture already released", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerdown", 2);
+      touch("pointerup", 1);
+      document.querySelector("[data-seat-hold] button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      await pass(300);
+      expect(hold(), "the click retired the finger that is still down").not.toBeNull();
+      touch("pointerup", 2);
+      touch("click", 2);
+      expect(seen.filter((entry) => entry.startsWith("click"))).toHaveLength(2);
+      expect(hold()).toBeNull();
+    });
+
+    it("replays two clicks of one pointer made before the rows have settled back", async () => {
+      const { hold, seen, touch } = await setup();
+      for (const type of ["pointerdown", "pointerup", "click", "pointerdown", "pointerup", "click"]) touch(type, 1);
+      await pass(60);
+      expect(seen).toEqual(["pointerdown:1", "pointerup:1", "click:1", "pointerdown:1", "pointerup:1", "click:1"]);
+      expect(hold()).toBeNull();
+    });
+
+    it("gives a click without a pointer id to the gesture already released", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      await pass(60);
+      touch("pointerdown", 2);
+      touch("pointerup", 1);
+      document.querySelector("[data-seat-hold] button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      expect(seen.filter((entry) => entry.startsWith("click"))).toHaveLength(1);
+      lift(2);
+      await pass(300);
+      expect(hold(), "the click retired the finger that is still down").toBeNull();
+    });
+  });
+
+  it("fits a mounted split pane again when Mutavault animates, and gives the size back when it stops", async () => {
+    // Mutavault: "{1}: This land becomes a 2/2 creature with all creature types until end of turn. It's still a land."
+    const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();
+    const state = (animated: boolean) => gameStateFactory.withPlayers(0, 1).withObjects(animated
+      ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
+      : mutavault).priority(0).build();
+    // A card is drawn at the zoom of the seat holding it, in a 200px pane that does not zoom. In the creature row it starts at 180px:
+    // it reaches the pane's edge (200.25px with the layout's rounding) only at a zoom of 200.25 / 230. In the lands row it fits at any zoom.
+    const zoomOf = (element: Element) => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        const zoom = (node as HTMLElement).style?.zoom;
+        if (zoom) return Number(zoom);
+      }
+      return 1;
+    };
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.matches("[data-permanent-card]")) {
+        const zoom = zoomOf(this);
+        return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 * zoom : 0, 0, 50 * zoom, 50 * zoom);
+      }
+      return new DOMRect(0, 0, 200, 200);
+    });
+    const largestFit = 200.25 / 230;
+    // The search from 0.85 (what a tilted corner is worth at most) to full size halves seven times.
+    const step = 0.15 / 2 ** 7;
+    useGameStore.setState({ gameState: state(false) });
+    const { container } = render(<Pane />);
+    const zoom = () => container.querySelector<HTMLElement>('[data-testid="player-area-1"] > [data-tap-through], [data-testid="player-area-1"] > .flex-col')!.style.zoom;
+    await pass(5000);
+    expect(zoom()).toBe("");
+    act(() => useGameStore.setState({ gameState: state(true) }));
+    expect(container.querySelector('[data-battlefield-row="creatures"] [data-permanent-card="7"]')).not.toBeNull();
+    await pass(5000);
+    // The largest size that fits, to the search's precision: not clipped, and no smaller than the card needs.
+    expect(Number(zoom()), "still clipped").toBeLessThanOrEqual(largestFit);
+    expect(Number(zoom()), "shrunk more than the card needs").toBeGreaterThan(largestFit - step - 1e-9);
+    const small = zoom();
+    await pass(5000);
+    expect(zoom()).toBe(small);
+    act(() => useGameStore.setState({ gameState: state(false) }));
+    await pass(5000);
+    expect(zoom()).toBe("");
+    await pass(5000);
+    expect(zoom()).toBe("");
+    useGameStore.setState({ gameState: null });
+  });
+
+  it.each([
+    ["let go past the picture before a quick one", { seen: true, held: false, later: false }],
+    ["let go past the picture before a held one", { seen: true, held: true, later: false }],
+    ["whose end was never seen before a quick one", { seen: false, held: false, later: false }],
+    ["already replayed, whose end was never seen, before a quick one", { seen: false, held: false, later: true }],
+  ])("calls off a card's press %s is replayed on the same card", async (_name, { seen, held, later }) => {
+    const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();
+    const state = (animated: boolean) => gameStateFactory.withPlayers(0, 1).withObjects(animated
+      ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
+      : mutavault).priority(0).build();
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.matches("[data-permanent-card]")) return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 : 0, 0, 50, 50);
+      return new DOMRect(0, 0, 200, 200);
+    });
+    useGameStore.setState({ gameState: state(true) });
+    const { container } = render(<Pane />);
+    await pass(5000);
+    // It stops being a creature: the seat is measured again behind its picture.
+    act(() => useGameStore.setState({ gameState: state(false) }));
+    await pass(920);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    const card = container.querySelector('[data-permanent-card="7"]')!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? card : hold));
+    const reached: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) card.addEventListener(type, () => reached.push(type));
+    const shown: (number | null)[] = [];
+    const unsubscribe = useUiStore.subscribe((now, before) => {
+      if (now.previewSticky && !before.previewSticky) shown.push(now.inspectedObjectId);
+    });
+    const mouse = (type: string, to: EventTarget) => to.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 }));
+    mouse("pointerdown", hold.firstElementChild!);
+    if (seen) mouse("pointerup", window);
+    if (later) await pass(60);
+    mouse("pointerdown", hold.firstElementChild!);
+    await pass(100);
+    expect(reached).toEqual(["pointerdown", "pointercancel", "pointerdown"]);
+    if (!held) {
+      mouse("pointerup", hold.isConnected ? hold.firstElementChild! : card);
+      mouse("click", hold.isConnected ? hold.firstElementChild! : card);
+    }
+    await pass(2000);
+    unsubscribe();
+    const selected = useUiStore.getState().selectedObjectId;
+    useUiStore.setState({ previewSticky: false, inspectedObjectId: null, selectedObjectId: null });
+    useGameStore.setState({ gameState: null });
+    // The first press shows nothing. The second does what it would alone: held, it opens the card's preview; let go, it selects it.
+    expect(shown).toEqual(held ? [7] : []);
+    expect(selected).toBe(held ? null : 7);
+    expect(reached.slice(3)).toEqual(held ? [] : ["pointerup", "click"]);
+  });
+});

@@ -941,11 +941,22 @@ fn queue_begin_game_abilities(state: &mut GameState) {
 
 /// CR 103.6: Drain beginning-of-game abilities after mulligans, prompting for
 /// optional abilities before the first turn receives priority.
+/// This is the single continuation for the queue, including after choice answers.
 pub fn resume_begin_game_abilities(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> WaitingFor {
     while let Some(pending) = state.pending_begin_game_abilities.pop() {
+        // CR 103.6a + CR 103.6b: The queued card must still be in that player's
+        // opening hand to enter the battlefield or be revealed (e.g. Devourer of
+        // Destiny may have been exiled by Gemstone Caverns' follow-up choice).
+        let source = state.objects.get(&pending.ability.source_id);
+        if !source.is_some_and(|card| {
+            state.object_in_players_zone(card, Zone::Hand, pending.ability.controller)
+        }) {
+            continue;
+        }
+
         // CR 103.6: Beginning-game abilities resolve after mulligans and
         // before the first turn receives priority. Seed a priority sentinel so
         // skipped or noninteractive abilities cannot leave the stale

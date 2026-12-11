@@ -252,7 +252,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -344,6 +344,7 @@ export const GameBoard = memo(function GameBoard({
           battlefieldView={playerBattlefieldView}
           playerId={myId}
           mode="full"
+          fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

@@ -1612,8 +1612,8 @@ mod tests {
     };
     use crate::game::zones::create_object;
     use crate::types::ability::{
-        DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
-        TriggerDefinition, TurnUpCostSource, WheneverEventExpiry,
+        DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+        TargetFilter, TriggerDefinition, TurnUpCostSource, WheneverEventExpiry,
     };
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::game_state::{
@@ -1908,6 +1908,7 @@ mod tests {
             state.delayed_triggers.push(DelayedTrigger::new(
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: TargetFilter::SpecificObject { id: watched },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 Box::new(dummy_delayed_ability(watched, PlayerId(0))),
                 PlayerId(0),

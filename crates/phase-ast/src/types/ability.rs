@@ -6662,7 +6662,9 @@ pub mod test_helpers {
     }
 }
 
-/// CR 603.7b: lifetime of a one-shot `WhenNextEvent` delayed trigger. CR 603.7b
+/// CR 603.7b: lifetime of a one-shot delayed trigger — carried by `WhenNextEvent`
+/// and by the four filter-based zone-change conditions (`WhenDies`,
+/// `WhenLeavesPlayFiltered`, `WhenEntersBattlefield`, `WhenDiesOrExiled`). CR 603.7b
 /// states a delayed triggered ability "will trigger only once—the next time its
 /// trigger event occurs—unless it has a stated duration, such as 'this turn.'"
 /// The firing semantics are identical (fire once on the next matching event);
@@ -6702,6 +6704,21 @@ impl DelayedTriggerLifetime {
     /// Serde skip-helper: `ThisTurn` is the default and is omitted from JSON.
     pub fn is_this_turn(&self) -> bool {
         matches!(self, DelayedTriggerLifetime::ThisTurn)
+    }
+
+    /// CR 603.7b: no stated duration. The serde default of the filter-based
+    /// zone-change conditions, whose pre-existing meaning is "waits for its event
+    /// on any turn" (the enum's own `#[default]` is `ThisTurn`, which those
+    /// fields must not inherit).
+    pub fn persistent() -> Self {
+        Self::Persistent
+    }
+
+    /// Serde skip-helper for the filter-based conditions: `Persistent` is their
+    /// default and is omitted from JSON, so every condition without a stated
+    /// duration serializes byte-identically.
+    pub fn is_persistent(&self) -> bool {
+        matches!(self, Self::Persistent)
     }
 }
 
@@ -6755,7 +6772,8 @@ impl NextTurnExpiryBoundary {
 /// duration so cleanup/purge can end the trigger at the right boundary.
 ///
 /// WheneverEvent-specific (turn-gated expiry, not the `ThisTurn`/`Persistent`/
-/// `Reflexive` set that `DelayedTriggerLifetime` carries for `WhenNextEvent`), so
+/// `Reflexive` set that `DelayedTriggerLifetime` carries for `WhenNextEvent` and the
+/// filter-based zone-change conditions), so
 /// it is a small dedicated enum rather than an overload of `DelayedTriggerLifetime`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WheneverEventExpiry {
@@ -6898,16 +6916,64 @@ pub enum DelayedTriggerCondition {
     /// CR 603.7: "when [object] dies" — fires on zone change to graveyard.
     /// Filter-based variant resolved at trigger check time (unlike WhenLeavesPlay
     /// which uses a specific object_id).
-    WhenDies { filter: TargetFilter },
+    WhenDies {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7: "when [object] leaves the battlefield" — filter-based variant
     /// that fires on any zone change from battlefield.
-    WhenLeavesPlayFiltered { filter: TargetFilter },
+    WhenLeavesPlayFiltered {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7: "when [object] enters the battlefield" — fires on zone change
     /// to battlefield.
-    WhenEntersBattlefield { filter: TargetFilter },
+    WhenEntersBattlefield {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// "when [object] dies or is exiled" — fires on zone change to graveyard OR exile.
     /// Filter-based variant resolved at trigger check time.
-    WhenDiesOrExiled { filter: TargetFilter },
+    WhenDiesOrExiled {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7b: "Whenever [event] this turn" — fires each time the event occurs
     /// until end of turn. Reuses existing trigger matching infrastructure via embedded
     /// TriggerDefinition. The embedded trigger's `execute` field should be `None` —
@@ -6959,6 +7025,29 @@ impl DelayedTriggerCondition {
             | Self::WhenDiesOrExiled { .. }
             | Self::WhenNextEvent { .. }
             | Self::WheneverEvent { .. } => false,
+        }
+    }
+
+    /// CR 603.7b: the stated duration of an event-anchored one-shot delayed
+    /// trigger — the single authority the runtime lifetime readers consult
+    /// (cleanup's CR 514.2 prune, the CR 603.12 creation-batch reflexive discard).
+    /// `None` for phase-anchored conditions (their named time occurs once) and
+    /// for the multi-fire `WheneverEvent`, whose stated duration is
+    /// `WheneverEventExpiry`.
+    pub fn one_shot_lifetime(&self) -> Option<DelayedTriggerLifetime> {
+        match self {
+            Self::WhenNextEvent { lifetime, .. }
+            | Self::WhenDies { lifetime, .. }
+            | Self::WhenLeavesPlayFiltered { lifetime, .. }
+            | Self::WhenEntersBattlefield { lifetime, .. }
+            | Self::WhenDiesOrExiled { lifetime, .. } => Some(*lifetime),
+            // An id-bound one-shot with no lifetime field states no duration.
+            Self::WhenLeavesPlay { .. } => Some(DelayedTriggerLifetime::Persistent),
+            Self::AtNextPhase { .. }
+            | Self::AtNextPhaseForPlayer { .. }
+            | Self::AtBeginningOfAddedPhase { .. }
+            | Self::AtBeginningOfGrantedTurn { .. }
+            | Self::WheneverEvent { .. } => None,
         }
     }
 
@@ -25789,6 +25878,12 @@ pub enum Effect {
         /// form every existing card uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second_keep: Option<DigSecondKeep>,
+        /// CR 608.2d + CR 202.3: a constraint on the kept set as a whole ("any
+        /// number of nonland permanent cards with total mana value 4 or less from
+        /// among them"), checked when the keep is submitted. `None` when the keep
+        /// has no whole-set constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]
@@ -34075,10 +34170,10 @@ impl Effect {
             {
                 return false;
             }
-            DelayedTriggerCondition::WhenDies { filter }
-            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-            | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-            | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
+            DelayedTriggerCondition::WhenDies { filter, .. }
+            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+            | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+            | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => Some(filter),
             DelayedTriggerCondition::AtNextPhase { .. }
             | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
             | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
@@ -34342,7 +34437,7 @@ impl Effect {
     ///
     /// `name` is a stable snake_case *category* key — the coverage report
     /// groups parse gaps by it, so it must describe the pattern class
-    /// (e.g. `"dig_continuation"`, `"modal_mode_unsupported_qualifier"`),
+    /// (e.g. `"dig_continuation"`, `"dig_from_among_filter"`),
     /// never the raw Oracle text fragment. The unparsed text itself goes in
     /// `fragment`, which lands in `description` for diagnostics.
     pub fn unimplemented(name: impl Into<String>, fragment: impl Into<String>) -> Effect {
@@ -57850,6 +57945,153 @@ mod ability_use_count_serde_tests {
             serde_json::from_str::<AbilityCondition>(&json).unwrap(),
             condition
         );
+    }
+}
+
+#[cfg(test)]
+mod delayed_trigger_lifetime_tests {
+    use super::*;
+
+    fn filter_condition(tag: &str, lifetime: DelayedTriggerLifetime) -> DelayedTriggerCondition {
+        let filter = TargetFilter::SelfRef;
+        match tag {
+            "WhenDies" => DelayedTriggerCondition::WhenDies { filter, lifetime },
+            "WhenLeavesPlayFiltered" => {
+                DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, lifetime }
+            }
+            "WhenEntersBattlefield" => {
+                DelayedTriggerCondition::WhenEntersBattlefield { filter, lifetime }
+            }
+            "WhenDiesOrExiled" => DelayedTriggerCondition::WhenDiesOrExiled { filter, lifetime },
+            other => panic!("not a filter-based zone-change condition: {other}"),
+        }
+    }
+
+    const FILTER_TAGS: [&str; 4] = [
+        "WhenDies",
+        "WhenLeavesPlayFiltered",
+        "WhenEntersBattlefield",
+        "WhenDiesOrExiled",
+    ];
+
+    /// CR 603.7b: a filter-based condition serialized before the lifetime axis
+    /// existed states no duration, so it must read back as `Persistent` — never
+    /// the enum's own `ThisTurn` default.
+    #[test]
+    fn filter_conditions_without_lifetime_deserialize_persistent() {
+        for tag in FILTER_TAGS {
+            let json = format!(r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}}}}"#);
+            let parsed: DelayedTriggerCondition = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                parsed,
+                filter_condition(tag, DelayedTriggerLifetime::Persistent),
+                "{tag}"
+            );
+        }
+    }
+
+    /// `Persistent` is omitted, so every condition without a stated duration
+    /// keeps its pre-existing JSON; `ThisTurn` is written and round-trips.
+    #[test]
+    fn persistent_lifetime_is_omitted_and_this_turn_round_trips() {
+        for tag in FILTER_TAGS {
+            let persistent = filter_condition(tag, DelayedTriggerLifetime::Persistent);
+            assert_eq!(
+                serde_json::to_string(&persistent).unwrap(),
+                format!(r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}}}}"#),
+            );
+
+            let this_turn = filter_condition(tag, DelayedTriggerLifetime::ThisTurn);
+            let json = serde_json::to_string(&this_turn).unwrap();
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}},"lifetime":"ThisTurn"}}"#
+                ),
+            );
+            assert_eq!(
+                serde_json::from_str::<DelayedTriggerCondition>(&json).unwrap(),
+                this_turn
+            );
+        }
+    }
+
+    /// The filter conditions' named `Persistent` default must not leak into
+    /// `WhenNextEvent`, whose absent `lifetime` still reads as `ThisTurn`.
+    #[test]
+    fn when_next_event_default_lifetime_is_unchanged() {
+        let persistent = DelayedTriggerCondition::WhenNextEvent {
+            trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+            or_trigger: None,
+            lifetime: DelayedTriggerLifetime::Persistent,
+        };
+        let mut json = serde_json::to_value(&persistent).unwrap();
+        assert_eq!(json["lifetime"], "Persistent");
+        json.as_object_mut().unwrap().remove("lifetime");
+        let parsed: DelayedTriggerCondition = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            parsed.one_shot_lifetime(),
+            Some(DelayedTriggerLifetime::ThisTurn)
+        );
+    }
+
+    /// CR 603.7b + CR 603.12: every condition answers the stated-duration
+    /// question; a lifetime field is passed through unchanged, including a
+    /// `Reflexive` on a filter-based condition.
+    #[test]
+    fn one_shot_lifetime_answers_every_condition() {
+        for lifetime in [
+            DelayedTriggerLifetime::ThisTurn,
+            DelayedTriggerLifetime::Persistent,
+            DelayedTriggerLifetime::Reflexive,
+        ] {
+            for tag in FILTER_TAGS {
+                assert_eq!(
+                    filter_condition(tag, lifetime).one_shot_lifetime(),
+                    Some(lifetime),
+                    "{tag}"
+                );
+            }
+            let next_event = DelayedTriggerCondition::WhenNextEvent {
+                trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+                or_trigger: None,
+                lifetime,
+            };
+            assert_eq!(next_event.one_shot_lifetime(), Some(lifetime));
+        }
+
+        assert_eq!(
+            DelayedTriggerCondition::WhenLeavesPlay {
+                object_id: ObjectId(1)
+            }
+            .one_shot_lifetime(),
+            Some(DelayedTriggerLifetime::Persistent)
+        );
+
+        let none_answers = [
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            DelayedTriggerCondition::AtNextPhaseForPlayer {
+                phase: Phase::End,
+                player: PlayerId(0),
+                gate: TurnGate::None,
+                binding: DelayedTriggerPlayerBinding::Controller,
+            },
+            DelayedTriggerCondition::AtBeginningOfAddedPhase {
+                phase: Phase::BeginCombat,
+                entry: None,
+            },
+            DelayedTriggerCondition::AtBeginningOfGrantedTurn {
+                phase: Phase::End,
+                turn: None,
+            },
+            DelayedTriggerCondition::WheneverEvent {
+                trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+                expiry: WheneverEventExpiry::EndOfTurn,
+            },
+        ];
+        for condition in none_answers {
+            assert_eq!(condition.one_shot_lifetime(), None, "{condition:?}");
+        }
     }
 }
 

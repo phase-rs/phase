@@ -1557,6 +1557,8 @@
       "subtitleExact_other": "Sélectionnez {{count}} cartes à placer {{destination}}",
       "subtitleUpTo_one": "Sélectionnez jusqu'à {{count}} carte à placer {{destination}}",
       "subtitleUpTo_other": "Sélectionnez jusqu'à {{count}} cartes à placer {{destination}}",
+      "subtitleManaValueUpTo_one": "Sélectionnez jusqu'à {{count}} carte d'une valeur de mana totale de {{value}} ou moins à placer {{destination}}",
+      "subtitleManaValueUpTo_other": "Sélectionnez jusqu'à {{count}} cartes d'une valeur de mana totale de {{value}} ou moins à placer {{destination}}",
       "destinationTop": "au-dessus de votre bibliothèque",
       "destinationBattlefield": "sur le champ de bataille",
       "destinationHand": "dans votre main",

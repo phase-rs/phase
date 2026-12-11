@@ -702,6 +702,7 @@ fn resolve_choose_any_number(
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     });
 
     events.push(GameEvent::EffectResolved {

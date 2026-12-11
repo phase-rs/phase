@@ -27401,6 +27401,12 @@ pub enum WaitingFor {
         /// construction (the second prompt selects from the remainder).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prior_kept: Vec<ObjectId>,
+        /// CR 608.2d + CR 202.3: whole-set constraint copied from Effect::Dig; the
+        /// DigChoice handler refuses a selection that breaks it before any card
+        /// moves. None on every prompt not raised from a constrained Effect::Dig
+        /// (including a second keep).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -75051,6 +75057,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),

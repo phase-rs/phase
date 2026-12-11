@@ -4805,6 +4805,39 @@ fn count_constraint(min: usize, max: usize) -> SelectionConstraint {
     }
 }
 
+/// CR 608.2d + CR 202.3: the client contract for a resolution-time chosen set
+/// under an optional whole-set constraint. An aggregate is projected only when
+/// the count cannot bind (an up-to choice whose maximum covers every offered
+/// card); otherwise the engine validates.
+fn chosen_set_selection_constraint(
+    constraint: Option<&ChooseFromZoneConstraint>,
+    up_to: bool,
+    max: usize,
+    offered: usize,
+) -> SelectionConstraint {
+    let min = if up_to { 0 } else { max };
+    match constraint {
+        None => count_constraint(min, max),
+        Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value })
+            if up_to && max >= offered =>
+        {
+            SelectionConstraint::Aggregate {
+                function: InteractionAggregateFunction::Sum,
+                property: InteractionObjectProperty::ManaValue,
+                comparator: comparator_dto(*comparator),
+                amount: *value,
+            }
+        }
+        Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
+        | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
+            SelectionConstraint::EngineValidatedCount {
+                min: min.min(u32::MAX as usize) as u32,
+                max: max.min(u32::MAX as usize) as u32,
+            }
+        }
+    }
+}
+
 /// The most objects a selection admits, or `None` when an aggregate bounds it
 /// by a property total rather than by a count. The read-side counterpart of
 /// [`count_constraint`]; [`selection_progress`] publishes it as
@@ -5393,12 +5426,18 @@ fn selection_projection(
             keep_count,
             up_to,
             source_id,
+            constraint,
             ..
         } => {
             let maximum = (*keep_count).min(selectable_cards.len());
             Some(SelectionProjection {
                 object_ids: selectable_cards.clone(),
-                constraint: count_constraint(if *up_to { 0 } else { maximum }, maximum),
+                constraint: chosen_set_selection_constraint(
+                    constraint.as_ref(),
+                    *up_to,
+                    maximum,
+                    selectable_cards.len(),
+                ),
                 confirm: ConfirmSemantics::Explicit,
                 intent: InteractionIntentCode::Keep,
                 action: SelectionAction::SelectCards,
@@ -5479,26 +5518,12 @@ fn selection_projection(
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            constraint: match constraint {
-                None => count_constraint(if *up_to { 0 } else { *count }, *count),
-                Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value })
-                    if *up_to && *count >= cards.len() =>
-                {
-                    SelectionConstraint::Aggregate {
-                        function: InteractionAggregateFunction::Sum,
-                        property: InteractionObjectProperty::ManaValue,
-                        comparator: comparator_dto(*comparator),
-                        amount: *value,
-                    }
-                }
-                Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-                | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
-                    SelectionConstraint::EngineValidatedCount {
-                        min: if *up_to { 0 } else { *count }.min(u32::MAX as usize) as u32,
-                        max: (*count).min(u32::MAX as usize) as u32,
-                    }
-                }
-            },
+            constraint: chosen_set_selection_constraint(
+                constraint.as_ref(),
+                *up_to,
+                *count,
+                cards.len(),
+            ),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
@@ -10493,12 +10518,12 @@ pub struct InteractionSubmitError {
     pub code: InteractionReasonCode,
 }
 
-/// Successful interaction submission. The action is the exact opaque response
-/// materialized by the engine and is available to trusted adapters solely for
-/// post-success replay recording.
+/// Successful interaction submission. The exact materialized response and its
+/// slot owner are available to trusted adapters for post-success replay recording.
 #[derive(Debug, Clone)]
 pub struct AppliedInteraction {
     pub action: GameAction,
+    pub semantic_owner: PlayerId,
     pub result: ActionResult,
 }
 
@@ -12876,7 +12901,11 @@ pub fn submit_interaction(
             code: InteractionReasonCode::ReducerRejected,
         },
     )?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 /// Submits an opaque interaction with stable rejection metadata. The legacy
@@ -12895,12 +12924,19 @@ pub fn submit_interaction_with_rejection(
             .semantic_owner,
     );
     let result = apply_interaction_with_rejection(state, actor, semantic_owner, action.clone())?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, resolve_dig, BudgetPile, P0,
+    };
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::game_state::{DistributionScope, DistributionUnit};
 
@@ -13125,6 +13161,63 @@ mod tests {
             assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Battlefield);
             assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Battlefield);
         }
+    }
+
+    /// CR 608.2d + CR 202.3: a budgeted dig keep projects the budget as a sum
+    /// the client can show when the count cannot bind; a bounded keep (or any
+    /// other whole-set constraint) is engine-validated within its count bounds,
+    /// and an unbudgeted keep keeps its plain count.
+    #[test]
+    fn budgeted_dig_choice_projects_the_budget_when_the_count_cannot_bind() {
+        let projected = |constraint, keep_count: Option<u32>| {
+            let BudgetPile {
+                mut state, source, ..
+            } = BudgetPile::new();
+            let mut effect = budget_dig(constraint);
+            let Effect::Dig { keep_count: k, .. } = &mut effect else {
+                unreachable!("budget_dig builds a Dig");
+            };
+            *k = keep_count;
+            resolve_dig(&mut state, source, effect);
+            let own = selection_projection(&state.waiting_for, &state, P0)
+                .unwrap()
+                .unwrap()
+                .constraint;
+            let filtered = visibility::filter_state_for_viewer(&state, P0);
+            let chooser_view = selection_projection(&filtered.waiting_for, &filtered, P0)
+                .unwrap()
+                .unwrap()
+                .constraint;
+            assert_eq!(own, chooser_view, "the chooser's view keeps the budget");
+            own
+        };
+
+        assert_eq!(
+            projected(Some(budget_le_4()), Some(u32::MAX)),
+            SelectionConstraint::Aggregate {
+                function: InteractionAggregateFunction::Sum,
+                property: InteractionObjectProperty::ManaValue,
+                comparator: AggregateComparator::AtMost,
+                amount: 4,
+            }
+        );
+        assert_eq!(
+            projected(Some(budget_le_4()), Some(2)),
+            SelectionConstraint::EngineValidatedCount { min: 0, max: 2 }
+        );
+        assert_eq!(
+            projected(
+                Some(ChooseFromZoneConstraint::DistinctCardTypes {
+                    categories: vec![CoreType::Artifact, CoreType::Creature],
+                }),
+                Some(u32::MAX),
+            ),
+            SelectionConstraint::EngineValidatedCount { min: 0, max: 5 }
+        );
+        assert_eq!(
+            projected(None, Some(u32::MAX)),
+            SelectionConstraint::Count { min: 0, max: 5 }
+        );
     }
 
     #[test]

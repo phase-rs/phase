@@ -13521,12 +13521,23 @@ fn delayed_trigger_condition_reads_filter_population(
 ) -> bool {
     use crate::types::ability::DelayedTriggerCondition;
     match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
-            filter::filter_operands_contain(filter, leaf)
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
         }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => filter::filter_operands_contain(filter, leaf),
         DelayedTriggerCondition::WheneverEvent { trigger, expiry: _ } => {
             trigger_matchers_read_filter_population(trigger, leaf)
         }
@@ -45138,6 +45149,7 @@ mod tests {
             source,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         };
         let reveal_top = |player: TargetFilter| Effect::RevealTop { player, count: 1 };
         let player = |id: u8| TargetRef::Player(PlayerId(id));
@@ -48553,12 +48565,13 @@ mod tests {
         AbilityCondition, AbilityDefinition, AbilityKind, AggregateFunction, BounceSelection,
         CardPredicateChoice, CastingPermission, ChoiceType, ChoiceValue, Chooser, ChosenAttribute,
         ChosenCounterCountCondition, Comparator, ContinuousModification, ControllerRef,
-        DamageChannel, DelayedTriggerCondition, Duration, EffectKind, EffectScope, FilterProp,
-        ManaSpendPermission, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
-        PlayerRelation, PlayerScope, PtValue, QuantityExpr, QuantityModification, QuantityRef,
-        ReplacementDefinition, RoundingMode, SpellContext, StaticDefinition, SubAbilityLink,
-        TapStateChange, TargetFilter, TargetRef, TargetSelectionMode, TriggerDefinition,
-        TypeFilter, TypedFilter, UnlessPayModifier, UntilCondition, ZoneOwner,
+        DamageChannel, DelayedTriggerCondition, DelayedTriggerLifetime, Duration, EffectKind,
+        EffectScope, FilterProp, ManaSpendPermission, ObjectProperty, ObjectScope,
+        PermissionGrantee, PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr,
+        QuantityModification, QuantityRef, ReplacementDefinition, RoundingMode, SpellContext,
+        StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TargetRef,
+        TargetSelectionMode, TriggerDefinition, TypeFilter, TypedFilter, UnlessPayModifier,
+        UntilCondition, ZoneOwner,
     };
     use crate::types::actions::GameAction;
     use crate::types::card::CardFace;
@@ -66841,6 +66854,7 @@ mod tests {
                     source: DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 }),
             ),
             (
@@ -66900,7 +66914,10 @@ mod tests {
             (
                 "CreateDelayedTrigger WhenDies.filter",
                 effect_row(|filter| Effect::CreateDelayedTrigger {
-                    condition: DelayedTriggerCondition::WhenDies { filter },
+                    condition: DelayedTriggerCondition::WhenDies {
+                        filter,
+                        lifetime: DelayedTriggerLifetime::Persistent,
+                    },
                     effect: Box::new(AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp)),
                     uses_tracked_set: false,
                 }),
@@ -68184,6 +68201,7 @@ mod tests {
                     source: crate::types::ability::DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 })),
             ),
             (
@@ -76811,6 +76829,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(sub)
@@ -78261,6 +78280,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(cast_sub);
@@ -83968,6 +83988,7 @@ mod parser_oracle_effect_tests {
                 source: crate::types::ability::DigSource::default(),
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
             Effect::ExileHaunting {
                 target: TargetFilter::Any,
