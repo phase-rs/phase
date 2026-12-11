@@ -104,9 +104,11 @@ fn declare_blockers_as(
     )
 }
 
-fn blocker_prompt(
-    runner: &GameRunner,
-) -> (PlayerId, Vec<ObjectId>, Vec<(ObjectId, Vec<ObjectId>)>) {
+/// The prompted defender, their valid blocker ids, and each blocker's valid
+/// targets. Factored out so the prompt helper's signature stays simple.
+type BlockerPromptView = (PlayerId, Vec<ObjectId>, Vec<(ObjectId, Vec<ObjectId>)>);
+
+fn blocker_prompt(runner: &GameRunner) -> BlockerPromptView {
     match &runner.state().waiting_for {
         WaitingFor::DeclareBlockers {
             player,
