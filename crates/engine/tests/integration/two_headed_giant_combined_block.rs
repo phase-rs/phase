@@ -1351,7 +1351,7 @@ fn split_block_triggers_becomes_blocked_once_per_attacker() {
     );
 }
 
-/// CR 509.3d + CR 805.10d: merging trigger inputs preserves per-blocker
+/// CR 509.3a + CR 805.10d: merging trigger inputs preserves per-blocker
 /// cardinality. Battle Strain ("Whenever a creature blocks, this
 /// enchantment deals 1 damage to that creature's controller") sees both
 /// teammates' blocks: two triggers (one per blocking creature), proving
