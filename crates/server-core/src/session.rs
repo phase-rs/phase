@@ -2295,11 +2295,21 @@ impl GameSession {
         let player = self
             .player_for_token(player_token)
             .ok_or_else(|| "Invalid player token".to_string())?;
+        self.forfeit_match(player, MatchForfeitCause::MatchConcede)
+    }
+
+    /// End this session's match as a forfeit by `player`. The caller is the
+    /// trusted transport boundary that established both the seat and the
+    /// cause; the engine decides the resulting match score and winner.
+    pub fn forfeit_match(
+        &mut self,
+        player: PlayerId,
+        cause: MatchForfeitCause,
+    ) -> Result<(u64, HandledAction), SessionActionError> {
         self.reject_if_ai_driver_faulted()?;
 
-        let events =
-            apply_trusted_match_forfeit(&mut self.state, player, MatchForfeitCause::MatchConcede)
-                .map_err(SessionActionError::RequestRejected)?;
+        let events = apply_trusted_match_forfeit(&mut self.state, player, cause)
+            .map_err(SessionActionError::RequestRejected)?;
         let takeback = self.takeback.observe_match_forfeit();
         let (legal_actions, spell_costs, by_object) = engine_legal_actions_full(&self.state);
         let auto_pass = auto_pass_recommended(&self.state, &legal_actions);

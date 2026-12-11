@@ -610,6 +610,83 @@ mod tests {
         assert!(dirty, "an unregister removes state and is persisted");
     }
 
+    /// The Worker hosts no games, so an entrant the broker authenticates is
+    /// still refused, with a reply correlated to their claim. A bad credential
+    /// is refused by the broker itself, for a different reason.
+    #[test]
+    fn an_authenticated_seat_claim_is_answered_with_a_correlated_refusal() {
+        const T0: f64 = 1_000_000.0;
+        let frame = |msg: &LobbyClientMessage| serde_json::to_string(msg).expect("frame encodes");
+        let reply = |b: &mut WasmBroker, msg: &LobbyClientMessage| {
+            let result: serde_json::Value =
+                serde_json::from_str(&b.handle("{}", &frame(msg), T0)).expect("call result");
+            assert!(result.get("reject").is_none(), "frame accepted: {result}");
+            result
+        };
+        let mut b = WasmBroker::new();
+        let (conn, _) = call(&mut b, "{}", &frame(&create_tournament_msg()), T0);
+        let created: ConnState = serde_json::from_str(&conn).expect("conn parses");
+        let code = created.organized_tournaments[0].clone();
+        let joined = reply(
+            &mut b,
+            &LobbyClientMessage::JoinTournament {
+                code: code.clone(),
+                player_key: "alice".into(),
+                display_name: "Alice".into(),
+            },
+        );
+        let token = find_string(&joined, "player_token").expect("the join returns a credential");
+
+        let claim = |player_token: String, id: u64| LobbyClientMessage::ClaimHostedSeat {
+            code: code.clone(),
+            player_token,
+            request_id: lobby_broker::protocol::TournamentRequestId(id),
+        };
+        let granted_identity = reply(&mut b, &claim(token, 7));
+        let stranger = reply(&mut b, &claim("not-a-token".into(), 8));
+        for (result, id) in [(&granted_identity, 7), (&stranger, 8)] {
+            let outbounds = result["outbounds"].as_array().expect("outbounds");
+            assert_eq!(outbounds.len(), 1, "exactly one answer: {result}");
+            let text = result.to_string();
+            assert!(text.contains("HostedSeatRefused"), "{text}");
+            assert_eq!(find_u64(result, "request_id"), Some(id));
+            assert_eq!(result["dirty"], false, "a claim writes nothing");
+        }
+        assert_eq!(
+            find_string(&granted_identity, "reason").as_deref(),
+            Some("This server does not host tournament games")
+        );
+        assert_ne!(
+            find_string(&stranger, "reason"),
+            find_string(&granted_identity, "reason")
+        );
+    }
+
+    /// The first value under `key` anywhere in a call result, looking through
+    /// frames the DTO carries as encoded JSON strings.
+    fn find(value: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get(key)
+                .cloned()
+                .or_else(|| map.values().find_map(|inner| find(inner, key))),
+            serde_json::Value::Array(items) => items.iter().find_map(|inner| find(inner, key)),
+            serde_json::Value::String(text) => serde_json::from_str(text)
+                .ok()
+                .filter(|inner: &serde_json::Value| inner.is_object())
+                .and_then(|inner| find(&inner, key)),
+            _ => None,
+        }
+    }
+
+    fn find_string(value: &serde_json::Value, key: &str) -> Option<String> {
+        find(value, key)?.as_str().map(str::to_string)
+    }
+
+    fn find_u64(value: &serde_json::Value, key: &str) -> Option<u64> {
+        find(value, key)?.as_u64()
+    }
+
     fn create_tournament_msg() -> LobbyClientMessage {
         LobbyClientMessage::CreateTournament {
             name: "Friday Night".into(),

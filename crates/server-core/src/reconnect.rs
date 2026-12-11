@@ -143,6 +143,16 @@ impl ReconnectManager {
         expired
     }
 
+    /// Whether `player`'s disconnect record has outlived its grace period, or
+    /// `None` when the seat has no record. The same boundary `check_expired`
+    /// and `attempt_reconnect` use.
+    pub fn grace_lapsed(&self, game_code: &str, player: PlayerId) -> Option<bool> {
+        let key = format!("{}:{}", game_code, player.0);
+        self.disconnected
+            .get(&key)
+            .map(|info| info.disconnect_time.elapsed() > info.grace_period)
+    }
+
     pub fn is_disconnected(&self, game_code: &str, player: PlayerId) -> bool {
         let key = format!("{}:{}", game_code, player.0);
         self.disconnected.contains_key(&key)

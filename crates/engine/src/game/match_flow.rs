@@ -366,6 +366,9 @@ pub fn apply_trusted_match_forfeit(
     // (no `apply` wraps it), and the revision is the clients' staleness key, so the forfeit
     // advances it itself.
     crate::game::public_state::bump_state_revision(state);
+    // For the same reason it reconciles the prompts itself: a finished match
+    // asks nobody for a decision, so the interrupted prompt's slot must go.
+    crate::game::interaction::ensure_interaction_authority(state);
 
     Ok(vec![GameEvent::GameOver {
         winner: Some(winner),
@@ -763,6 +766,39 @@ mod tests {
         card.card_type.core_types = vec![CoreType::Plane];
         card.card_type.subtypes = Vec::new();
         DeckEntry { card, count }
+    }
+
+    /// A forfeit interrupts whoever was being asked for a decision. No prompt
+    /// may outlive the match: deriving a viewer's interaction from the finished
+    /// state checks that the bound slots match it.
+    #[test]
+    fn a_trusted_match_forfeit_retires_the_interrupted_prompt() {
+        for cause in [
+            MatchForfeitCause::MatchConcede,
+            MatchForfeitCause::HostKick,
+            MatchForfeitCause::DisconnectedForfeit,
+        ] {
+            let mut state = GameState::new_two_player(7);
+            state.match_config.match_type = MatchType::Bo3;
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            crate::game::interaction::bind_interaction_authority(
+                &mut state,
+                crate::types::interaction::InteractionSessionId("forfeit-test".to_string()),
+            )
+            .expect("bind");
+            assert_eq!(
+                state.active_interaction_slots.len(),
+                1,
+                "reach guard: a player is being asked for a decision"
+            );
+
+            apply_trusted_match_forfeit(&mut state, PlayerId(1), cause).expect("forfeit");
+
+            assert!(state.active_interaction_slots.is_empty(), "{cause:?}");
+            crate::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
+        }
     }
 
     #[test]

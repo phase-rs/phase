@@ -22,11 +22,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::types::format::FormatConfig;
-use engine::types::match_config::{MatchConfig, MatchType};
+use engine::types::game_state::WaitingFor;
+use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::TournamentView;
 use lobby_broker::tournament::{HostablePairing, PairingId, TournamentManager, TournamentMeta};
@@ -34,7 +36,14 @@ use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
 use crate::deck_resolve::{self, deck_data_from_payload};
+use crate::reconnect::ReconnectManager;
 use crate::session::{FullSessionKey, GameSession, SessionManager};
+
+/// How long a hosted table may stand with no entrant ever attaching before it
+/// is reclaimed. Long enough for players polling between rounds to find their
+/// table, short enough that a no-show pairing does not hold one of the shared
+/// game slots.
+pub const UNCLAIMED_TABLE_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Binds hosted tournament pairings to the game sessions serving them. The
 /// tournament core is deliberately `game_code`-free (see `tournament.rs`
@@ -47,6 +56,13 @@ pub struct TournamentHostingManager {
     active_matches: HashMap<(String, PairingId), HostedMatch>,
     /// Pairings for which the server removed a live binding without a result.
     pending_rehosts: HashMap<String, HashSet<PairingId>>,
+    /// Pairings whose last table was reclaimed because no entrant ever
+    /// attached. The background re-host never serves these, so a no-show
+    /// pairing cannot refill the slot it just freed. An entrant's claim
+    /// ([`Self::reopen_reclaimed`]) or an accepted tournament action opens the
+    /// next table. There is deliberately no timed retry: hosting refreshes the
+    /// event's inactivity clock, so one would keep an abandoned event alive.
+    reclaimed: HashMap<String, HashSet<PairingId>>,
 }
 
 /// One live binding: the exact Full lifetime serving a pairing, and which
@@ -57,6 +73,100 @@ pub struct TournamentHostingManager {
 struct HostedMatch {
     key: FullSessionKey,
     seats: Vec<TournamentMatchSeat>,
+    hosted_at: Instant,
+}
+
+/// One live hosted table as the maintenance sweep examines it.
+#[derive(Debug, Clone)]
+pub struct HostedTable {
+    pub code: String,
+    pub pairing_id: PairingId,
+    pub key: FullSessionKey,
+    pub hosted_at: Instant,
+}
+
+/// Where one seat of a hosted table stands with its entrant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatPresence {
+    /// A socket holds the seat.
+    Attached,
+    /// The entrant left and may still return.
+    InGrace,
+    /// The entrant left and their reconnect grace ran out.
+    Lapsed,
+    /// No socket has held the seat since the table was created.
+    NeverAttached,
+}
+
+impl SeatPresence {
+    /// Read under `session`'s guard and the registry guard. A seat that leaves
+    /// always gets a disconnect record, and only a return consumes it, so a
+    /// disconnected seat without a record has never been attached.
+    fn read(session: &GameSession, reconnect: &ReconnectManager, player: PlayerId) -> Self {
+        if session
+            .connected
+            .get(usize::from(player.0))
+            .copied()
+            .unwrap_or(false)
+        {
+            return Self::Attached;
+        }
+        match reconnect.grace_lapsed(&session.game_code, player) {
+            Some(true) => Self::Lapsed,
+            Some(false) => Self::InGrace,
+            None => Self::NeverAttached,
+        }
+    }
+}
+
+/// What the maintenance sweep does with a live hosted table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableDisposition {
+    Keep,
+    /// The match is already over; its result still has to be recorded.
+    Decided {
+        winner: Option<PlayerId>,
+    },
+    /// `loser`'s grace ran out while their opponent is at the table.
+    Forfeit {
+        loser: PlayerId,
+    },
+    /// Everyone who attached is gone for good. No result; host it again.
+    Deserted,
+    /// Nobody attached in time. No result, and no background re-host.
+    Unclaimed,
+}
+
+impl TableDisposition {
+    /// Judge `session`, a table whose pairing is still being played and which
+    /// has stood for `age`. Call with both the session and registry guards
+    /// held, so no seat changes hands during the decision.
+    pub fn judge(session: &GameSession, reconnect: &ReconnectManager, age: Duration) -> Self {
+        if session.state.match_phase == MatchPhase::Completed {
+            let winner = match session.state.waiting_for {
+                WaitingFor::GameOver { winner } => winner,
+                _ => None,
+            };
+            return Self::Decided { winner };
+        }
+        let seats = [PlayerId(0), PlayerId(1)].map(|p| SeatPresence::read(session, reconnect, p));
+        Self::for_seats(seats, age)
+    }
+
+    /// Both seats, in `PlayerId` order. A forfeit needs an opponent at the
+    /// table: one who never came has not won, and one still inside their own
+    /// grace may yet return to win or lapse too, so that decision waits.
+    fn for_seats(seats: [SeatPresence; 2], age: Duration) -> Self {
+        use SeatPresence::{Attached, InGrace, Lapsed, NeverAttached};
+        match seats {
+            [Lapsed, Attached] => Self::Forfeit { loser: PlayerId(0) },
+            [Attached, Lapsed] => Self::Forfeit { loser: PlayerId(1) },
+            [Attached, _] | [_, Attached] | [InGrace, _] | [_, InGrace] => Self::Keep,
+            [Lapsed, _] | [_, Lapsed] => Self::Deserted,
+            [NeverAttached, NeverAttached] if age > UNCLAIMED_TABLE_TTL => Self::Unclaimed,
+            [NeverAttached, NeverAttached] => Self::Keep,
+        }
+    }
 }
 
 /// The game seat a tournament entrant holds in their live hosted match: what a
@@ -208,14 +318,65 @@ impl TournamentHostingManager {
         key: FullSessionKey,
         seats: Vec<TournamentMatchSeat>,
     ) {
+        self.active_matches.insert(
+            (code.to_string(), pairing_id),
+            HostedMatch {
+                key,
+                seats,
+                hosted_at: Instant::now(),
+            },
+        );
+        remove_pairing(&mut self.pending_rehosts, code, pairing_id);
+        remove_pairing(&mut self.reclaimed, code, pairing_id);
+    }
+
+    /// Every live hosted table, for the maintenance sweep.
+    pub fn tables(&self) -> Vec<HostedTable> {
         self.active_matches
-            .insert((code.to_string(), pairing_id), HostedMatch { key, seats });
-        if let Some(pending) = self.pending_rehosts.get_mut(code) {
-            pending.remove(&pairing_id);
-            if pending.is_empty() {
-                self.pending_rehosts.remove(code);
-            }
+            .iter()
+            .map(|((code, pairing_id), hosted)| HostedTable {
+                code: code.clone(),
+                pairing_id: *pairing_id,
+                key: hosted.key.clone(),
+                hosted_at: hosted.hosted_at,
+            })
+            .collect()
+    }
+
+    /// The seat `player_key` was given in the exact table `key`.
+    pub fn player_in_session(&self, key: &FullSessionKey, player_key: &str) -> Option<PlayerId> {
+        self.active_matches
+            .values()
+            .find(|hosted| hosted.key == *key)?
+            .seats
+            .iter()
+            .find(|seat| seat.player_key == player_key)
+            .map(|seat| seat.game_player)
+    }
+
+    /// Release the exact binding of a table nobody ever attached to, and hold
+    /// its pairing back from the background re-host.
+    pub fn reclaim_unclaimed(&mut self, retired: &FullSessionKey) -> Option<(String, PairingId)> {
+        let key = self.tournament_for_session(retired)?;
+        self.active_matches.remove(&key);
+        self.reclaimed
+            .entry(key.0.clone())
+            .or_default()
+            .insert(key.1);
+        Some(key)
+    }
+
+    /// An authenticated entrant of a reclaimed pairing has turned up: queue
+    /// the pairing for re-hosting. `false` when it was not reclaimed.
+    pub fn reopen_reclaimed(&mut self, code: &str, pairing_id: PairingId) -> bool {
+        if !remove_pairing(&mut self.reclaimed, code, pairing_id) {
+            return false;
         }
+        self.pending_rehosts
+            .entry(code.to_string())
+            .or_default()
+            .insert(pairing_id);
+        true
     }
 
     /// Release the exact binding of a game retired without a reported result.
@@ -275,6 +436,7 @@ impl TournamentHostingManager {
     /// reap.
     pub fn forget_tournament(&mut self, code: &str) -> Vec<FullSessionKey> {
         self.pending_rehosts.remove(code);
+        self.reclaimed.remove(code);
         let keys: Vec<(String, PairingId)> = self
             .active_matches
             .keys()
@@ -336,6 +498,22 @@ impl TournamentHostingManager {
         }
         spawns
     }
+}
+
+/// Remove one pairing from a per-tournament set, dropping an emptied set.
+fn remove_pairing(
+    sets: &mut HashMap<String, HashSet<PairingId>>,
+    code: &str,
+    pairing_id: PairingId,
+) -> bool {
+    let Some(set) = sets.get_mut(code) else {
+        return false;
+    };
+    let removed = set.remove(&pairing_id);
+    if set.is_empty() {
+        sets.remove(code);
+    }
+    removed
 }
 
 /// Legality-check → resolve decks → create → join → start the game for one
@@ -518,6 +696,95 @@ mod tests {
             mgr.submit_deck("T", &key, deck.clone(), env).expect("deck");
         }
         mgr
+    }
+
+    /// Every pair of seat presences, in both seat orders.
+    #[test]
+    fn a_table_is_judged_by_both_seats() {
+        use SeatPresence::{Attached, InGrace, Lapsed, NeverAttached};
+        use TableDisposition::{Deserted, Forfeit, Keep, Unclaimed};
+
+        let young = Duration::ZERO;
+        let old = UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
+        for (a, b, expected) in [
+            (Attached, Attached, Keep),
+            (Attached, InGrace, Keep),
+            // Waiting for a no-show, however long, is not a result.
+            (Attached, NeverAttached, Keep),
+            (InGrace, InGrace, Keep),
+            // The one still in grace may return and win, or lapse too.
+            (InGrace, Lapsed, Keep),
+            (InGrace, NeverAttached, Keep),
+            (Lapsed, Lapsed, Deserted),
+            // An opponent who never came has not won.
+            (Lapsed, NeverAttached, Deserted),
+        ] {
+            for age in [young, old] {
+                assert_eq!(TableDisposition::for_seats([a, b], age), expected);
+                assert_eq!(TableDisposition::for_seats([b, a], age), expected);
+            }
+        }
+        for age in [young, old] {
+            assert_eq!(
+                TableDisposition::for_seats([Lapsed, Attached], age),
+                Forfeit { loser: PlayerId(0) }
+            );
+            assert_eq!(
+                TableDisposition::for_seats([Attached, Lapsed], age),
+                Forfeit { loser: PlayerId(1) }
+            );
+        }
+        let nobody = [NeverAttached, NeverAttached];
+        assert_eq!(TableDisposition::for_seats(nobody, young), Keep);
+        assert_eq!(
+            TableDisposition::for_seats(nobody, UNCLAIMED_TABLE_TTL),
+            Keep
+        );
+        assert_eq!(TableDisposition::for_seats(nobody, old), Unclaimed);
+    }
+
+    /// A reclaimed pairing stays out of the background re-host until an
+    /// entrant reopens it, and a bind or the event's end clears the mark.
+    #[test]
+    fn a_reclaimed_pairing_is_rehosted_only_once_reopened() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 2);
+        let pairing_id = tournaments.get("T").expect("t").pairings[0].id;
+        let key = |generation: u64| FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation,
+        };
+        let mut hosting = TournamentHostingManager::new();
+
+        hosting.bind("T", pairing_id, key(1), Vec::new());
+        assert!(!hosting.reopen_reclaimed("T", pairing_id));
+        assert_eq!(hosting.reclaim_unclaimed(&key(2)), None);
+        assert_eq!(
+            hosting.reclaim_unclaimed(&key(1)),
+            Some(("T".to_string(), pairing_id))
+        );
+        assert_eq!(hosting.game_code_for("T", pairing_id), None);
+        assert!(hosting.pending_rehost_tournaments().is_empty());
+        // An accepted action may still host it.
+        assert_eq!(hosting.unserved_ready_matches("T", &tournaments).len(), 1);
+
+        assert!(hosting.reopen_reclaimed("T", pairing_id));
+        assert!(
+            !hosting.reopen_reclaimed("T", pairing_id),
+            "reopened only once"
+        );
+        assert_eq!(hosting.pending_rehost_matches("T", &tournaments).len(), 1);
+
+        hosting.bind("T", pairing_id, key(3), Vec::new());
+        hosting.reclaim_unclaimed(&key(3));
+        hosting.bind("T", pairing_id, key(4), Vec::new());
+        assert!(
+            !hosting.reopen_reclaimed("T", pairing_id),
+            "a new table clears the mark"
+        );
+        hosting.reclaim_unclaimed(&key(4));
+        hosting.forget_tournament("T");
+        assert!(!hosting.reopen_reclaimed("T", pairing_id));
     }
 
     /// An empty card database cannot legality-check or resolve the submitted
