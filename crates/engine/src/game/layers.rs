@@ -8178,24 +8178,30 @@ fn apply_pt_counter_modifications(
                 continue;
             }
 
+            // CR 122.1a + CR 613.4c: each counter adds its power and toughness
+            // change to the layer-7c total. A count is a `u32` and can pass
+            // `i32::MAX` (CR 701.10e: Vorel of the Hull Clade doubles it), so
+            // the sum is formed in `i64`: an `i32 × u32` product is below 2^63
+            // in magnitude and exact. The sum saturates only to keep the fold
+            // total; no board reaches it.
             let (power_delta, toughness_delta) = obj.counters.iter().fold(
-                (0i32, 0i32),
+                (0i64, 0i64),
                 |(power_total, toughness_total), (counter_type, count)| {
                     let Some((power, toughness)) = counter_type.power_toughness_delta() else {
                         return (power_total, toughness_total);
                     };
-                    let count = crate::game::arithmetic::u32_to_i32_saturating(*count);
+                    let count = i64::from(*count);
                     (
-                        power_total.saturating_add(power.saturating_mul(count)),
-                        toughness_total.saturating_add(toughness.saturating_mul(count)),
+                        power_total.saturating_add(i64::from(power) * count),
+                        toughness_total.saturating_add(i64::from(toughness) * count),
                     )
                 },
             );
             if power_delta != 0 {
-                layer_7c_totals.add_power(obj, i64::from(power_delta));
+                layer_7c_totals.add_power(obj, power_delta);
             }
             if toughness_delta != 0 {
-                layer_7c_totals.add_toughness(obj, i64::from(toughness_delta));
+                layer_7c_totals.add_toughness(obj, toughness_delta);
             }
         }
     }
@@ -18312,8 +18318,9 @@ mod tests {
         );
     }
 
-    /// CR 613.4c: A +1/+1 counter stack that overflows `u32 → i32` conversion
-    /// must saturate; the resulting P/T must remain positive.
+    /// CR 613.4c + CR 122.1a: A +1/+1 counter stack larger than `i32::MAX`
+    /// joins the layer-7c total exactly; the shown P/T saturates at
+    /// `i32::MAX` and stays positive.
     #[test]
     fn saturating_counter_conversion_keeps_creature_alive() {
         let mut state = setup();
