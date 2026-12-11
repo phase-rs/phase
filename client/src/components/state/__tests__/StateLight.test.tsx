@@ -130,7 +130,12 @@ describe("StateLight", () => {
       const selector = rule[1].trim();
       return selector.includes(".state-light") && selector.includes('[data-state-side="bottom"]');
     });
-    expect(bottomRules.length).toBeGreaterThan(0);
+    // Only the selectors this test knows may style the bottom side: a new one
+    // (a :not() form, a nested one, a per-tone override) must be added here on
+    // purpose, with its replay fallback checked, not slip in unseen.
+    const known = new Set([bottomSelector, emeraldSelector]);
+    const unknown = bottomRules.map((rule) => rule[1].trim()).filter((selector) => !known.has(selector));
+    expect(unknown).toEqual([]);
     for (const rule of bottomRules) {
       const fallback = rule[1].includes('data-state-tone="emerald"') ? "0px" : "8%";
       for (const match of rule[2].matchAll(/(?:^|;)\s*(bottom|height)\s*:\s*([^;]+)/g)) {

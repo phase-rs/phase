@@ -1053,8 +1053,15 @@ for (const [width, height, touch] of [
       // answer, so the reading does not depend on what the bar holds.
       const own = frame.style.width;
       frame.style.width = "100000px";
-      const room = frame.getBoundingClientRect().width;
+      const frameRoom = frame.getBoundingClientRect().width;
       frame.style.width = own;
+      // The slot's own content box, which does not depend on the frame's cap:
+      // a frame that clamps itself too early would otherwise pass as slot pressure.
+      const slotEl = document.querySelector("[data-player-bar-slot]")!;
+      const slotStyle = getComputedStyle(slotEl);
+      const slotContent = slotEl.clientWidth - Number.parseFloat(slotStyle.paddingLeft) - Number.parseFloat(slotStyle.paddingRight);
+      const room = Math.min(frameRoom, slotContent);
+      if (Math.abs(frameRoom - slotContent) > 1) throw new Error(`frame room ${frameRoom}px differs from the slot's content width ${slotContent}px`);
       const scale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale"));
       const touchTablet = matchMedia("(pointer: coarse) and (min-width: 700px) and (min-height: 700px)").matches;
       return { scale, touchTablet, bar: bar.getBoundingClientRect().width, slot: room };
