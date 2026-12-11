@@ -1320,7 +1320,7 @@ for (const { label, viewport, scale, cardHeight } of [
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  const row = await castOptPair(page, { viewport: { width: 390, height: 660 } });
+  const row = await castOptPair(page, { viewport: { width: 390, height: 620 } });
   // Both engine-cast Opts are in this one row.
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   const badge = row.getByTestId("stack-group-count");

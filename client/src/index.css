@@ -18,6 +18,186 @@
   @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) { @slot; }
 }
 
+/* On tall desktop boards the rail already has an explicit width: 344px
+   normally, 200px on tight-rail. Query that width instead of duplicating
+   the game's log/rail breakpoints or keying on seat count. */
+@media (min-width: 64rem) and (min-height: 900px) {
+  [data-mobile-action-right] {
+    container: corner-actions / inline-size;
+  }
+}
+
+.corner-action-panel {
+  --corner-gap: 4px;
+  --corner-pad: 8px;
+  --corner-primary-height: 36px;
+  --corner-secondary-height: var(--corner-primary-height);
+  --corner-target-width: 0px;
+
+  display: flex;
+  flex-direction: row-reverse;
+  gap: var(--corner-gap);
+  align-self: flex-end;
+  width: 270px;
+  max-width: min(100%, calc(100vw - 2 * var(--game-edge-right)));
+  height: calc(var(--corner-primary-height) + 2 * var(--corner-pad) + 2px);
+  flex: none;
+  padding: var(--corner-pad) 6px;
+
+  /* Main has 44px buttons on the tight desktop rail and on tablet touch. */
+  @variant tight-rail {
+    --corner-primary-height: 44px;
+    --corner-pad: 4px;
+  }
+  @media (pointer: coarse) and (min-width: 640px) and (min-height: 501px) {
+    --corner-primary-height: 44px;
+  }
+  @variant touch-tablet {
+    --corner-target-width: 44px;
+  }
+  @media (width < 64rem) and (orientation: portrait) {
+    /* 152px leaves room for three tablet targets (132px), both gaps
+       and the frame. Labels can break without adding a row of buttons. */
+    --corner-primary-height: 44px;
+    --corner-pad: 4px;
+    width: 100%;
+    padding-inline: 4px;
+  }
+  @media (width < 40rem) and (orientation: portrait) {
+    /* On 320px phones the left chip cluster's Manual hit area can reach
+       x=189px. Leave its 196px band clear without changing either dock. */
+    max-width: min(100%, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - var(--game-edge-right) - 12.25rem));
+  }
+  @media (width < 64rem) and (orientation: landscape) and (pointer: fine) {
+    /* Landscape has width for the labels, not the portrait inset. */
+    --corner-pad: 3px;
+  }
+  @media (max-height: 500px) {
+    --corner-primary-height: 28px;
+    --corner-pad: 4px;
+    width: min(100%, 240px);
+    border-radius: 8px;
+
+    @media (width < 40rem) and (orientation: portrait) {
+      --corner-primary-height: 44px;
+    }
+
+    @variant tight-rail {
+      /* The existing short, tight action column gives its buttons 48px. */
+      --corner-primary-height: 48px;
+    }
+  }
+}
+
+.corner-action-button {
+  min-width: var(--corner-target-width);
+  font-size: 10px;
+
+  @media (width < 40rem) and (orientation: portrait) {
+    /* Let Pass fit as a word when three controls share a phone row. */
+    padding-inline: 1px;
+  }
+
+  &:disabled {
+    isolation: isolate;
+    background-color: transparent;
+    border-color: transparent;
+    color: var(--corner-idle-ink);
+
+    /* Keep the original dimmed fill and edge, without also fading the label. */
+    &::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      z-index: -1;
+      border: 1px solid var(--corner-edge);
+      border-radius: inherit;
+      background-color: var(--corner-idle-fill);
+      opacity: 0.4;
+    }
+
+    &::after {
+      opacity: 0.4;
+    }
+  }
+}
+
+.corner-action-primary {
+  height: var(--corner-primary-height);
+  flex: 1.25 0 0px;
+}
+
+.corner-action-secondary {
+  display: flex;
+  gap: var(--corner-gap);
+  min-width: var(--corner-target-width);
+  height: var(--corner-secondary-height);
+  flex: 1 1 0px;
+
+  &:empty {
+    display: none;
+  }
+  &:has(> :nth-child(2)) {
+    min-width: calc(2 * var(--corner-target-width) + var(--corner-gap));
+    flex-grow: 2;
+  }
+  /* Extra engine offers share this lane; they cannot add a row, push out
+     the primary or shrink the other controls below a readable target. */
+  &:has(> :nth-child(3)) {
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    > .corner-action-secondary-button {
+      flex-basis: max(68px, (100% - var(--corner-gap)) / 2);
+      flex-shrink: 0;
+    }
+  }
+}
+
+.corner-action-secondary-button {
+  flex: 1 1 0px;
+}
+
+.corner-action-hint {
+  display: none;
+}
+
+@container corner-actions (min-width: 270px) {
+  .corner-action-panel {
+    --corner-gap: 4.5px;
+    --corner-primary-height: 42px;
+    --corner-secondary-height: 32px;
+    --corner-full-single: 28px;
+
+    /* The single full-width secondary is 4px shorter than the pair.
+       The pair uses that space at the top, keeping the primary docked. */
+    height: calc(14px + var(--corner-primary-height) + var(--corner-full-single) + var(--corner-gap));
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 2px 6px 6px;
+
+    @media (pointer: coarse) {
+      --corner-primary-height: 44px;
+      --corner-secondary-height: 44px;
+      --corner-full-single: 44px;
+    }
+  }
+  .corner-action-panel > .corner-action-primary {
+    flex: none;
+    font-size: 11px;
+  }
+  .corner-action-panel > .corner-action-secondary {
+    flex: none;
+
+    &:has(> :only-child) {
+      height: var(--corner-full-single);
+    }
+  }
+  .corner-action-hint {
+    display: block;
+  }
+}
+
 /* ============================================================================
    Design-system theme — the "modern client" redesign vocabulary, registered as
    Tailwind v4 @theme tokens so they generate first-class utilities

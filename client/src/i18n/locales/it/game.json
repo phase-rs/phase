@@ -239,6 +239,8 @@
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
     "pass": "Passa turno",
     "stopPassing": "Interrompi passaggio",
+    "passHint": "Passa la priorità",
+    "spaceKey": "Spazio",
     "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
     "autoPassing": "Passaggio automatico fino al passo finale...",
     "resolvingStack": "Risoluzione della pila..."
@@ -2923,6 +2925,8 @@
     "close": "Chiudi la finestra della decisione IA"
   },
   "status": {
+    "chooseAttackers": "Scegli attaccanti",
+    "passingTurn": "Passaggio del turno",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

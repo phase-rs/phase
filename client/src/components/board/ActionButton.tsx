@@ -12,7 +12,6 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
-import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
@@ -42,6 +41,38 @@ function getActionButtonMode(
   }
 
   return "hidden";
+}
+
+// The corner's priority controls are solid and stacked: what a press arms or
+// resolves in bulk sits above, the pass itself is the large button below. Their
+// colours are local so the shared game-button tones stay as they are.
+const CORNER_TONE = {
+  resolve: "[--corner-idle-fill:var(--color-emerald-600)] [--corner-edge:color-mix(in_oklab,var(--color-emerald-300)_50%,transparent)] [--corner-idle-ink:#c2c2c2] bg-[#006b48] text-white hover:bg-[#006f4a]",
+  step: "[--corner-idle-fill:var(--color-blue-600)] [--corner-edge:color-mix(in_oklab,var(--color-blue-300)_50%,transparent)] [--corner-idle-ink:#a4a4a4] [--corner-hint-opacity:.92] bg-blue-600 text-white hover:bg-[#246ad6]",
+  nextTurn: "[--corner-idle-fill:var(--color-amber-600)] [--corner-edge:color-mix(in_oklab,var(--color-amber-200)_60%,transparent)] [--corner-idle-ink:#c4c4c4] bg-[#934a00] text-white hover:bg-[#8c5500]",
+  secondary: "[--corner-idle-fill:var(--color-slate-700)] [--corner-edge:color-mix(in_oklab,white_20%,transparent)] [--corner-idle-ink:#858891] bg-slate-700 text-slate-50 hover:bg-slate-600",
+  stop: "[--corner-idle-fill:var(--color-orange-600)] [--corner-edge:color-mix(in_oklab,var(--color-orange-200)_60%,transparent)] [--corner-idle-ink:#a3a3a3] bg-[#cf3f00] text-white hover:bg-[#c65100]",
+} as const;
+
+const CORNER_SIZE = {
+  primary: "corner-action-primary flex-col",
+  secondary: "corner-action-secondary-button",
+} as const;
+
+function cornerButtonClass(
+  tone: keyof typeof CORNER_TONE,
+  size: keyof typeof CORNER_SIZE,
+  disabled: boolean,
+  className = "",
+): string {
+  return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
+}
+
+// Confirm Attackers ignores a press this soon after the selection appeared.
+const CONFIRM_AFTER_SELECT_MS = 350;
+
+function attackerSelectionKey(ids: readonly (number | string)[]): string {
+  return [...ids].map(String).sort().join(",");
 }
 
 export function ActionButton() {
@@ -77,6 +108,8 @@ export function ActionButton() {
   );
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
+  // When, and which selection, Attack with All last made.
+  const attackersChosenRef = useRef({ at: Number.NEGATIVE_INFINITY, key: "" });
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const assignBlocker = useUiStore((s) => s.assignBlocker);
@@ -256,6 +289,15 @@ export function ActionButton() {
   }
 
   function handleConfirmAttackers() {
+    // Attack with All turns into Confirm Attackers in the same place; a double
+    // activation or a held key must not answer the declaration the player has
+    // not yet seen.
+    // Only the selection Attack with All just made is guarded; a selection the
+    // player changed since (Clear Attackers, board clicks) is a fresh decision.
+    if (
+      attackerSelectionKey(selectedAttackers) === attackersChosenRef.current.key
+      && performance.now() - attackersChosenRef.current.at < CONFIRM_AFTER_SELECT_MS
+    ) return;
     if (isMultiTarget) {
       setShowTargetPicker(true);
       return;
@@ -329,35 +371,33 @@ export function ActionButton() {
   const actionBlocked = actionPending;
   const idle = mode === "hidden" && !isEndingTurn;
   const blocked = idle || actionBlocked;
-  const panelClassName =
-    "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px] tight-rail:w-full tight-rail:gap-2 tight-rail:p-1.5";
-  const primaryBaseClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
-  const secondaryBaseClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
-  // On a narrow table the lone pass buttons shrink. The spell window's row
-  // buttons already size by what they say, so they take only the 44px height.
-  const primaryButtonClass = `${primaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[6rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
-  const secondaryButtonClass = `${secondaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[4.5rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
+  const showIdle = idle && !isResolvingStack && !showsStackResolve && !showCancelButton;
+  const showStackPanel = showsStackResolve || (showIdle && stackLength > 0);
+  const showEmptyPanel =
+    (mode === "priority-empty" && !isEndingTurn && !isResolvingStack) || (showIdle && !showStackPanel);
+  const showPriorityPanel = showStackPanel || showEmptyPanel;
+  const primaryBlocked = (showStackPanel ? showIdle || actionBlocked : blocked) || passWithheld;
+  const priorityLabel = showStackPanel ? t("actionButton.resolve") : passLabel;
+  const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
-  // Three controls share the spell window's row, so each gives up its minimum
-  // width and takes room by what it says: equal shares wrapped "Pass turn" in a
-  // wider system font and made this row taller than the empty-stack one.
-  const rowButtonClass = "!min-w-0 flex-auto !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0 tight-rail:!min-h-11";
-  const passTurnButton = (rowClass?: string) => (
+  const passTurnButton = (
     <button
       disabled={blocked || autoPassRefused}
-      onClick={() => void dispatchPassTurn()}
-      aria-describedby={passToEndTooltipId}
-      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: rowClass ? `${secondaryBaseClass} ${rowClass}` : secondaryButtonClass })}`}
+      onClick={showIdle ? undefined : () => void dispatchPassTurn()}
+      aria-describedby={showIdle ? undefined : passToEndTooltipId}
+      className={cornerButtonClass("secondary", "secondary", blocked || autoPassRefused)}
     >
-      <span className="flex items-center gap-1">
-        {t("actionButton.pass")}
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+      <span>
+        {t("actionButton.pass")}{" "}
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="inline-block size-3 align-text-bottom" aria-hidden>
           <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
         </svg>
       </span>
-      <GameplayTooltip id={passToEndTooltipId} className="w-56">
-        {t("actionButton.passToEndTooltip")}
-      </GameplayTooltip>
+      {!showIdle && (
+        <GameplayTooltip id={passToEndTooltipId} className="w-56">
+          {t("actionButton.passToEndTooltip")}
+        </GameplayTooltip>
+      )}
     </button>
   );
   // While a Pass turn is held for a response the row stays an ordinary priority
@@ -366,50 +406,95 @@ export function ActionButton() {
     <button
       disabled={actionBlocked}
       onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-      className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass}` })}
+      className={cornerButtonClass("stop", "secondary", actionBlocked)}
     >
       {t("actionButton.stopPassing")}
     </button>
   );
-  const stackTurnControl = heldForResponse
+  const turnControl = showStackPanel && heldForResponse
     ? (cancelSeatCount ?? 0) > 0 ? stopPassingButton : null
-    : isEndingTurn ? null : passTurnButton(rowButtonClass);
+    : isEndingTurn ? null : passTurnButton;
+  // Compact rails keep the tooltip as the accessible description, rather
+  // than duplicating it in a second visible line.
+  const priorityHint = (
+    <span aria-hidden className="corner-action-hint text-[10px] font-medium opacity-[var(--corner-hint-opacity,0.8)]">
+      {priorityLabel !== t("advance.passPriority") && <span>{t("actionButton.passHint")}</span>}
+      <span className="[@media(pointer:coarse)]:hidden">
+        {priorityLabel !== t("advance.passPriority") && " · "}
+        {t("actionButton.spaceKey")}
+      </span>
+    </span>
+  );
+
+  const cancelAutoPassButton = (
+    <button
+      disabled={actionBlocked}
+      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      className={cornerButtonClass(
+        "stop",
+        showPriorityPanel ? "secondary" : "primary",
+        actionBlocked,
+      )}
+    >
+      {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.stopPassing")}
+    </button>
+  );
+  const autoPassNote = (
+    <div
+      role="status"
+      className={`corner-action-button ${showPriorityPanel ? CORNER_SIZE.secondary : CORNER_SIZE.primary} flex min-w-0 !flex-row items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 text-center font-semibold wrap-anywhere leading-tight text-amber-200`}
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="size-3 shrink-0 animate-spin" aria-hidden>
+        <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
+      </svg>
+      {t("actionButton.autoPassing")}
+    </div>
+  );
 
   return (
     <>
-      <div className={panelClassName} data-action-button-panel>
+      <div className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel>
         {mode === "combat-attackers" && (
           <>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                if (selectedAttackers.length > 0) {
-                  handleClearAttackers();
-                } else {
-                  selectAllAttackers(validAttackerIds);
-                }
-              }}
-              className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
-            >
-              {selectedAttackers.length > 0 ? t("actionButton.clearAttackers") : t("actionButton.attackWithAll")}
-            </button>
+            <div className="corner-action-secondary">
+              {selectedAttackers.length > 0 ? (
+                <button
+                  disabled={actionBlocked}
+                  onClick={handleClearAttackers}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {t("actionButton.clearAttackers")}
+                </button>
+              ) : (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => handleSkipConfirm("attackers")}
+                  className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                >
+                  {skipArmed === "attackers"
+                    ? t("actionButton.attackWithNoneConfirm")
+                    : t("actionButton.attackWithNone")}
+                </button>
+              )}
+            </div>
             {selectedAttackers.length > 0 ? (
               <button
                 disabled={actionBlocked}
                 onClick={handleConfirmAttackers}
-                className={gameButtonClass({ tone: "emerald", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                className={cornerButtonClass("resolve", "primary", actionBlocked)}
               >
                 {t("actionButton.confirmAttackers", { count: selectedAttackers.length })}
               </button>
             ) : (
               <button
                 disabled={actionBlocked}
-                onClick={() => handleSkipConfirm("attackers")}
-                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                onClick={() => {
+                  attackersChosenRef.current = { at: performance.now(), key: attackerSelectionKey(validAttackerIds) };
+                  selectAllAttackers(validAttackerIds);
+                }}
+                className={cornerButtonClass("resolve", "primary", actionBlocked)}
               >
-                {skipArmed === "attackers"
-                  ? t("actionButton.attackWithNoneConfirm")
-                  : t("actionButton.attackWithNone")}
+                {t("actionButton.attackWithAll")}
               </button>
             )}
           </>
@@ -419,26 +504,28 @@ export function ActionButton() {
           <>
             {blockerPairs.length > 0 ? (
               <>
+                <div className="corner-action-secondary">
+                  <button
+                    disabled={actionBlocked}
+                    onClick={handleClearBlockers}
+                    className={cornerButtonClass("secondary", "secondary", actionBlocked)}
+                  >
+                    {t("actionButton.resetBlocks")}
+                  </button>
+                </div>
                 <button
                   disabled={actionBlocked}
                   onClick={handleConfirmBlockers}
-                  className={gameButtonClass({ tone: "emerald", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                  className={cornerButtonClass("resolve", "primary", actionBlocked)}
                 >
                   {t("actionButton.confirmBlockers", { count: blockerPairs.length })}
-                </button>
-                <button
-                  disabled={actionBlocked}
-                  onClick={handleClearBlockers}
-                  className={gameButtonClass({ tone: "neutral", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
-                >
-                  {t("actionButton.resetBlocks")}
                 </button>
               </>
             ) : (
               <button
                 disabled={actionBlocked}
                 onClick={() => handleSkipConfirm("blockers")}
-                className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
+                className={cornerButtonClass("secondary", "primary", actionBlocked)}
               >
                 {skipArmed === "blockers"
                   ? t("actionButton.blockWithNoneConfirm")
@@ -453,163 +540,79 @@ export function ActionButton() {
           </>
         )}
 
-        {showsStackResolve && (
+        {showPriorityPanel && (
           <>
-            {!isResolvingStack && canCompanionToHand && (
-              <button
-                disabled={actionBlocked}
-                onClick={() => dispatchAction({ type: "CompanionToHand" })}
-                className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
-              >
-                {t("actionButton.companionToHand")}
-              </button>
-            )}
-            {/* CR 116.2c: pay a continuous effect's printed termination cost.
-                No timing gate — the engine offers this at any priority window
-                for as long as the effect lives and the cost is payable. */}
-            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
-              <button
-                key={offer.data.group}
-                disabled={actionBlocked}
-                onClick={() => dispatchAction(offer)}
-                className={gameButtonClass({
-                  tone: "amber",
-                  size: "md",
-                  disabled: actionBlocked,
-                  className: secondaryButtonClass,
-                })}
-              >
-                <span className="inline-flex items-center gap-1">
-                  {t("actionButton.endContinuousEffect", { source: offer.data.source_name })}
-                  <ManaCostSymbols cost={offer.data.cost} size="xs" />
-                </span>
-              </button>
-            ))}
-            {/* One row as wide and as tall as the two controls it replaces: a
-                second row grows the corner over the phase tiles, and a wrapping
-                panel would size itself to every control laid side by side. */}
-            <div className="flex w-[20.375rem] max-w-full items-stretch gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row max-sm:portrait:flex-wrap">
-              {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
-                  engine offer as the empty-stack button: a withheld offer
-                  (`pass_destination: null`) leaves nothing to send. */}
-              <button
-                disabled={actionBlocked || passWithheld}
-                onClick={() => dispatchAction({ type: "PassPriority" })}
-                aria-describedby={resolveTooltipId}
-                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryBaseClass} ${rowButtonClass} !grow-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
-              >
-                {t("actionButton.resolve")}
-                <GameplayTooltip id={resolveTooltipId}>
-                  {t("actionButton.resolveTooltip")}
-                </GameplayTooltip>
-              </button>
-              {stackTurnControl}
-              {!isResolvingStack && (
+            <div className="corner-action-secondary">
+              {turnControl}
+              {showStackPanel && !isResolvingStack && (
                 <button
-                  disabled={actionBlocked}
-                  onClick={() => {
-                    void dispatchResolveAll(playerId);
-                  }}
-                  aria-describedby={resolveAllTooltipId}
-                  className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass} group relative` })}
+                  disabled={showIdle || actionBlocked}
+                  onClick={showIdle ? undefined : () => void dispatchResolveAll(playerId)}
+                  aria-describedby={showIdle ? undefined : resolveAllTooltipId}
+                  className={cornerButtonClass("secondary", "secondary", showIdle || actionBlocked)}
                 >
                   {t("actionButton.resolveAll")}
-                  <GameplayTooltip id={resolveAllTooltipId}>
-                    {t("actionButton.resolveAllTooltip")}
-                  </GameplayTooltip>
+                  {!showIdle && (
+                    <GameplayTooltip id={resolveAllTooltipId}>
+                      {t("actionButton.resolveAllTooltip")}
+                    </GameplayTooltip>
+                  )}
                 </button>
               )}
-            </div>
-          </>
-        )}
-
-        {(mode === "priority-empty" || idle) && !isEndingTurn && !isResolvingStack && (
-          <>
-            {canCompanionToHand && !idle && (
-              <button
-                disabled={actionBlocked}
-                onClick={() => dispatchAction({ type: "CompanionToHand" })}
-                className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: secondaryButtonClass })}
-              >
-                {t("actionButton.companionToHand")}
-              </button>
-            )}
-            {/* CR 116.2c: pay a continuous effect's printed termination cost.
-                No timing gate — the engine offers this at any priority window
-                for as long as the effect lives and the cost is payable. */}
-            {!idle &&
-              endContinuousEffectOffers.map((offer) => (
+              {showCancelButton && cancelAutoPassButton}
+              {showAutoPassNote && autoPassNote}
+              {!idle && !isResolvingStack && canCompanionToHand && (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => dispatchAction({ type: "CompanionToHand" })}
+                  className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
+                >
+                  {t("actionButton.companionToHand")}
+                </button>
+              )}
+              {/* CR 116.2c: pay a continuous effect's printed termination cost.
+                  No timing gate — the engine offers this at any priority window
+                  for as long as the effect lives and the cost is payable. */}
+              {!idle && !isResolvingStack && endContinuousEffectOffers.map((offer) => (
                 <button
                   key={offer.data.group}
                   disabled={actionBlocked}
                   onClick={() => dispatchAction(offer)}
-                  className={gameButtonClass({
-                    tone: "amber",
-                    size: "md",
-                    disabled: actionBlocked,
-                    className: secondaryButtonClass,
-                  })}
+                  className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
                 >
-                  <span className="inline-flex items-center gap-1">
-                    {t("actionButton.endContinuousEffect", {
-                      source: offer.data.source_name,
-                    })}
+                  <span>
+                    {t("actionButton.endContinuousEffect", { source: offer.data.source_name })}{" "}
                     <ManaCostSymbols cost={offer.data.cost} size="xs" />
                   </span>
                 </button>
               ))}
-            {/* In idle (no priority), the "who/why" narration lives in
-                TurnStatusLine — rendering a disabled "Waiting" button here too
-                would duplicate it (and an empty/relabeled disabled control is
-                worse for screen readers). So show the actionable button only
-                when the local player actually has the priority window. */}
-            {!idle && (
-              <button
-                disabled={blocked || passWithheld}
-                onClick={() => dispatchAction({ type: "PassPriority" })}
-                aria-describedby={priorityTooltipId}
-                className={gameButtonClass({
-                  tone: "emerald",
-                  size: "md",
-                  disabled: blocked || passWithheld,
-                  className: `${primaryButtonClass} group relative ${attentionClass}`,
-                })}
-              >
-                {passLabel}
-                <GameplayTooltip id={priorityTooltipId}>
-                  {t("actionButton.priorityTooltip")}
-                </GameplayTooltip>
-              </button>
-            )}
-            {passTurnButton()}
+            </div>
+            <button
+              disabled={primaryBlocked}
+              onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
+              aria-describedby={showIdle ? undefined : priorityDescriptionId}
+              className={cornerButtonClass(
+                showIdle ? "secondary" : showStackPanel ? "resolve" : destination?.type === "NextTurn" ? "nextTurn" : "step",
+                "primary",
+                primaryBlocked,
+                attentionClass,
+              )}
+            >
+              {showIdle ? t("playerLatency.waiting") : priorityLabel}
+              {!showIdle && (
+                <>
+                  {priorityHint}
+                  <GameplayTooltip id={priorityDescriptionId}>
+                    {showStackPanel ? t("actionButton.resolveTooltip") : t("actionButton.priorityTooltip")}
+                  </GameplayTooltip>
+                </>
+              )}
+            </button>
           </>
         )}
 
-        {showAutoPassNote && (
-          <div
-            role="status"
-            className={`${primaryButtonClass} flex min-h-9 items-center justify-center gap-1.5 rounded-[8px] border border-amber-300/25 bg-amber-950/40 px-3 text-sm font-semibold text-amber-200`}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin" aria-hidden>
-              <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
-            </svg>
-            {t("actionButton.autoPassing")}
-          </div>
-        )}
-        {showCancelButton && (
-          <button
-            disabled={actionBlocked}
-            onClick={() => dispatchAction({ type: "CancelAutoPass" })}
-            className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: `${primaryButtonClass} animate-pulse` })}
-          >
-            <span className="flex items-center gap-1.5">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin">
-                <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
-              </svg>
-              {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.autoPassing")}
-            </span>
-          </button>
-        )}
+        {!showPriorityPanel && showAutoPassNote && autoPassNote}
+        {!showPriorityPanel && showCancelButton && cancelAutoPassButton}
       </div>
 
       {showTargetPicker && (
