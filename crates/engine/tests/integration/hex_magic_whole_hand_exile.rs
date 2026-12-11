@@ -16,6 +16,7 @@ use engine::ai_support::legal_actions;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{CastingPermission, Duration, PlayerScope};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -311,4 +312,87 @@ fn uba_mask_replaced_draws_do_not_take_hex_magics_permission() {
         !can_play_land(&runner, masked_land),
         "Uba Mask's permission ended with the turn the card was exiled"
     );
+}
+
+const ABUNDANCE: &str = "If you would draw a card, you may instead choose land or nonland and \
+reveal cards from the top of your library until you reveal a card of the chosen kind. Put that \
+card into your hand and put all other cards revealed this way on the bottom of your library in \
+any order.";
+
+/// CR 614.6 + CR 608.2c: Abundance's replacement is optional and asks for a
+/// choice, so its substitute stops on prompts in the middle of Hex Magic's
+/// draw, and its reveal publishes its own "revealed this way" set. Neither may
+/// take Hex Magic's set: the cards exiled from hand keep the permission, and
+/// the cards Abundance put into the hand instead of the draws get none of it.
+#[test]
+fn abundance_replaced_draws_do_not_take_hex_magics_permission() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Abundance", ABUNDANCE);
+
+    let hex = scenario
+        .add_spell_to_hand_from_oracle(P0, "Hex Magic", false, HEX_MAGIC)
+        .id();
+    let hand_a = scenario.add_card_to_hand(P0, "Hand A");
+    let hand_b = scenario.add_card_to_hand(P0, "Hand B");
+    for name in ["Filler 1", "Filler 2"] {
+        scenario.add_card_to_library_top(P0, name);
+        scenario.add_card_to_library_top(P1, name);
+    }
+    let revealed_2 = scenario.add_land_to_library_top(P0, "Revealed Land 2").id();
+    let revealed_1 = scenario.add_land_to_library_top(P0, "Revealed Land 1").id();
+
+    let mut runner = scenario.build();
+    // Accept Abundance for each draw and choose "Land" each time.
+    let outcome = runner
+        .cast(hex)
+        .replacement_choice(0)
+        .choose_option("Land")
+        .resolve();
+
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::Priority { .. }),
+        "resolution must complete, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert!(outcome.state().stack.is_empty());
+    // Reach guard: Abundance replaced both draws (no card was drawn) and put
+    // the two revealed lands into the hand.
+    assert!(
+        !outcome
+            .events()
+            .iter()
+            .any(|event| matches!(event, GameEvent::CardDrawn { .. })),
+        "Abundance must replace every draw"
+    );
+    outcome.assert_zone(&[hand_a, hand_b], Zone::Exile);
+    assert_eq!(p0_hand(&outcome), HashSet::from([revealed_1, revealed_2]));
+
+    for id in [hand_a, hand_b] {
+        assert!(
+            play_from_exile_granted_by(&outcome, id, hex)
+                .iter()
+                .any(|p| matches!(
+                    p,
+                    CastingPermission::PlayFromExile {
+                        granted_to: P0,
+                        duration: Duration::UntilEndOfNextTurnOf {
+                            player: PlayerScope::Controller
+                        },
+                        ..
+                    }
+                )),
+            "card {} exiled from hand must carry Hex Magic's until-next-turn permission, got {:?}",
+            id.0,
+            outcome.state().objects[&id].casting_permissions
+        );
+    }
+    for id in [revealed_1, revealed_2] {
+        assert!(
+            play_from_exile_granted_by(&outcome, id, hex).is_empty(),
+            "card {} Abundance revealed was not exiled by Hex Magic, got {:?}",
+            id.0,
+            outcome.state().objects[&id].casting_permissions
+        );
+    }
 }

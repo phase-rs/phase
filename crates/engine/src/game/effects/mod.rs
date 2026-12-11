@@ -5384,6 +5384,51 @@ fn finalize_awaiting_damage_result(
 /// instruction when the node parked behind it begins to resolve — the same amount,
 /// excess and recipient the instruction publishes when it completes without
 /// pausing (`resolve_chain_body`). `None` when `ability` awaits no such result.
+/// CR 608.2c + CR 614.6: pin the tracked-set readers after a draw to the set
+/// the chain already has open, before the draw begins.
+///
+/// A replaced draw never happens. Its substitute runs as its own chain
+/// (`engine_replacement::resolve_post_replacement_chain`), which may publish a
+/// set of its own at a higher id (Abundance's revealed cards) or stop on a
+/// prompt before the enclosing set can be handed back. Either way the
+/// `TrackedSetId(0)` sentinel would then name the substitute's cards. Hex
+/// Magic's "you may play cards exiled this way" names the cards its exile
+/// moved, so its grant is bound to that concrete set here, the way
+/// `ResolvedAbility::bind_tracked_set_sentinel_recursive` binds a
+/// cost-published set across the activation gap. When nothing replaces the
+/// draw, the draw unions into that same set, so the binding changes nothing.
+///
+/// CR 700.2: a later mode opens its own set, so the walk stops at a node of
+/// another mode. `None` when the node is not a draw, the chain has no open
+/// set, or no reader was rebound.
+fn pin_draw_continuation_to_chain_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    fn pin(node: &mut ResolvedAbility, set: TrackedSetId, mode: Option<usize>, rebound: &mut bool) {
+        if node.modal_instruction_ordinal != mode {
+            return;
+        }
+        let before = node.effect.clone();
+        node.effect.bind_tracked_set_sentinel(set);
+        *rebound |= node.effect != before;
+        for (_, child) in node.child_links_mut() {
+            pin(child, set, mode, rebound);
+        }
+    }
+    if !matches!(ability.effect, Effect::Draw { .. }) {
+        return None;
+    }
+    let set = state.chain_tracked_set_id?;
+    let mut owned = Box::new(ability.clone());
+    let mode = owned.modal_instruction_ordinal;
+    let mut rebound = false;
+    for (_, child) in owned.child_links_mut() {
+        pin(child, set, mode, &mut rebound);
+    }
+    rebound.then_some(owned)
+}
+
 fn publish_awaited_damage_result(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -30585,6 +30630,8 @@ fn resolve_chain_body(
     // conditions and quantities do.
     let awaited_damage_owned = publish_awaited_damage_result(state, ability);
     let ability = awaited_damage_owned.as_deref().unwrap_or(ability);
+    let draw_pinned_owned = pin_draw_continuation_to_chain_set(state, ability);
+    let ability = draw_pinned_owned.as_deref().unwrap_or(ability);
 
     let mut progress = ResolutionProgress::Complete;
     let mut tail_ownership = TailOwnership::Caller;
