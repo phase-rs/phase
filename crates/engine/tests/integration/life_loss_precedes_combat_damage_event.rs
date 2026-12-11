@@ -1320,7 +1320,7 @@ fn a_trampling_lifelinker_names_itself_on_the_one_gain_after_both_hits() {
 /// Bears and the other Grizzly Bears with Daybreak Chaplain (1/3, lifelink). Nothing reaches a
 /// player. CR 702.15e: each lifelink source's gain is a separate event; CR 510.2: the hits are
 /// simultaneous, so the order is the engine's report, not a rule. Observed: the hits on P0's
-/// creatures (the blockers', in the order the blockers were created) come first, then the hits
+/// creatures (the blockers', by ascending ObjectId) come first, then the hits
 /// on P1's creatures; each gain follows every hit, in the order its source's first lifelink hit
 /// was reported, so Chaplain's gain (P1, +1) precedes Child of Night's (P0, +2).
 #[test]

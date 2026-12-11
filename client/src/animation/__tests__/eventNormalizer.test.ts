@@ -1340,7 +1340,7 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
     });
 
     it("two seats on no shared side keep each gain with its own source's hits, whatever the order", () => {
-      // Seats 0 and 2 are independent (free-for-all pools [[0,1],[2,3]] join neither pair of
+      // Seats 0 and 2 are independent (Two-Headed Giant sides [[0,1],[2,3]] join neither pair of
       // gaining seats), so the Chaplain's earlier-presented exchange is no floor for Child's gain.
       const steps = normalizeEvents(combat(0, 2), { preEventState: withSides([[0, 1], [2, 3]]) });
 
