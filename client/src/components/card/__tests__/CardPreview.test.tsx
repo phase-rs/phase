@@ -6,9 +6,10 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { CardPreview } from "../CardPreview.tsx";
+import { GameCardPreview } from "../GameCardPreview.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
@@ -22,7 +23,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useEngineCardData: () => null,
-  useCardParseDetails: () => null,
+  useCardParseDetails: (name: string | null) => (name == null ? null : []),
   useCardRulings: () => [],
 }));
 
@@ -52,7 +53,9 @@ afterEach(() => {
   vi.clearAllMocks();
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
-  useGameStore.setState({ gameState: null, spellCosts: {}, legalActionsByObject: {} });
+  useGameStore.setState({
+    gameState: null, gameId: null, gameMode: null, spellCosts: {}, legalActionsByObject: {}, gameSessionGeneration: 0,
+  });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
   useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
@@ -871,6 +874,42 @@ describe("CardPreview card back sleeve", () => {
   });
 });
 
+describe("CardPreview report control through a restore", () => {
+  // A closing preview retains the old card, while reports read the current
+  // game's turn and mode. Replacing the game dismisses the inspection and clears
+  // Alt, but Alt can be pressed again while the preview is still closing: that
+  // exiting preview must not offer Report for a game it no longer belongs to.
+  const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
+  const reports = () => screen.queryAllByRole("button", { name: /report/i });
+
+  it("offers no report on the exiting preview when Alt is pressed after the game was replaced", () => {
+    useGameStore.setState({
+      gameState: gameStateWithObject(object),
+      spellCosts: {},
+      gameId: "game-a",
+      gameMode: "local",
+      gameSessionGeneration: 5,
+    });
+    useUiStore.setState({ inspectedObjectId: object.id, altHeld: true });
+    render(<GameCardPreview />);
+    // Reach guard: the parsed panel and its Report button show in the game the preview opened in.
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports().length).toBeGreaterThan(0);
+
+    act(() => {
+      useGameStore.setState({ gameState: gameStateWithObject(object), gameId: "game-b", gameSessionGeneration: 6 });
+    });
+    // The replacement dismisses the inspection and clears Alt.
+    expect(useUiStore.getState().altHeld).toBe(false);
+    act(() => useUiStore.setState({ altHeld: true }));
+
+    // The old preview is still on its way out and its parsed panel is showing again, without Report.
+    expect(document.querySelector("[data-card-preview]")).not.toBeNull();
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    expect(reports()).toHaveLength(0);
+  });
+});
+
 // A preview that outlives its game (a restore replaces the game while the preview closes)
 // must keep the fields it shows from that game: none of the rows below may switch to the
 // replacement game's value for the same object id. One row per battlefield footer field
@@ -909,7 +948,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     actions: [0],
   };
 
-  function open(position: Position) {
+  function open(position: Position, gameSessionGeneration = 5) {
     useGameStore.setState({
       gameState: buildGameState({
         objects: buildObjectMap(...position.objects),
@@ -927,7 +966,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
         })),
       },
       spellCosts: {},
-      gameSessionGeneration: 5,
+      gameSessionGeneration,
     });
   }
 
@@ -949,11 +988,113 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     const before = container.textContent;
 
     act(() => {
-      open({ ...old, ...replacement });
-      useGameStore.setState({ gameSessionGeneration: 6 });
+      open({ ...old, ...replacement }, 6);
     });
 
     expect(container.textContent).toBe(before);
+  });
+});
+
+// The static source behind a P/T bonus lives in two reads of the old game: the attribution map and
+// the object map that resolves each reference. The replacement keeps object 301 resolvable as a
+// different card, so reading either live changes the footer. Its own legal position: Walking
+// Ballista with one +1/+1 counter and its controller's Glorious Anthem: no combat, no prohibition on
+// its abilities, and only the activation payable without mana offered.
+describe("CardPreview keeps the source behind a P/T bonus through a restore", () => {
+  const ID = 409;
+  const SOURCE = 301;
+  // "Creatures you control get +1/+1."
+  const anthem = () => gameObjectFactory.withId(SOURCE).named("Glorious Anthem").enchantment().onBattlefield().params({
+    controller: 0, owner: 0,
+    static_definitions: [{
+      mode: "Continuous", affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }],
+    }],
+  }).build();
+  // "Creature tokens you control get +1/+1 and have vigilance." A different card under the other
+  // player: it gives Walking Ballista nothing, so no attribution is published for it.
+  const virtue = () => gameObjectFactory.withId(SOURCE).named("Intangible Virtue").enchantment().onBattlefield().params({
+    controller: 1, owner: 1,
+    static_definitions: [{
+      mode: "Continuous",
+      affected: { type: "Typed", type_filters: ["Creature"], controller: "You", properties: [{ type: "Token" }] },
+      modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }, { type: "AddKeyword", keyword: "Vigilance" }],
+    }],
+  }).build();
+  // Walking Ballista's two activated abilities (display fields only: the footer reads their
+  // description and cost): "{4}: Put a +1/+1 counter on this creature." and "Remove a +1/+1
+  // counter from this creature: It deals 1 damage to any target."
+  const abilities = [
+    {
+      description: "{4}: Put a +1/+1 counter on ~.",
+      effects: [], targets: [], cost: { type: "Mana", cost: { type: "Cost", shards: [], generic: 4 } },
+      timing: "AnyTime", kind: "Activated",
+    },
+    {
+      description: "Remove a +1/+1 counter from ~: It deals 1 damage to any target.",
+      effects: [], targets: [],
+      cost: { type: "RemoveCounter", counter_type: { type: "OfType", data: "P1P1" }, count: 1, selection: "SingleObject" },
+      timing: "AnyTime", kind: "Activated",
+    },
+  ] as const;
+  // Walking Ballista is printed 0/0 and entered on turn 1 with one +1/+1 counter
+  // through its entry replacement (CR 614.1c). The counter adds +1/+1 (CR 122.1a).
+  const ballista = (power: number) => gameObjectFactory.withId(ID).named("Walking Ballista").onBattlefield().params({
+    card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct"] },
+    counters: { P1P1: 1 }, power, toughness: power, base_power: 0, base_toughness: 0,
+    entered_battlefield_turn: 1, abilities: [...abilities],
+  }).build();
+
+  function open(under: "old" | "replacement", gameSessionGeneration: number) {
+    const first = under === "old";
+    useGameStore.setState({
+      gameState: gameStateFactory.withPlayers(0, 1).withObjects(ballista(first ? 2 : 1), first ? anthem() : virtue()).build({
+        attribution: first
+          ? {
+              [String(ID)]: {
+                by_layer: {
+                  ModifyPT: [0, 1].map((mod_index) => ({ type: "Static" as const, data: { source: SOURCE, def_index: 0, mod_index } })),
+                },
+              },
+            }
+          : {},
+        derived: { counter_display: { [ID]: { pills: [{ counter: "P1P1", count: 1 }] } } },
+      }),
+      // No mana is available, so the {4} ability is not offered; removing the counter costs none and is.
+      legalActionsByObject: {
+        [String(ID)]: [{ type: "ActivateAbility" as const, data: { source_id: ID, ability_index: 1 } }],
+      },
+      spellCosts: {},
+      gameSessionGeneration,
+    });
+  }
+  const preview = (generation: number) => (
+    <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={generation} position={{ x: 20, y: 20 }} />
+  );
+
+  it("keeps the old Glorious Anthem and its +1/+1 on the closing footer", () => {
+    open("old", 5);
+    const { container } = render(preview(5));
+    // Reach guard: the footer shows the bonus and its source before the restore.
+    expect(container.textContent).toMatch(/2\/2/);
+    expect(container.textContent).toMatch(/\+1\/\+1 from Glorious Anthem/);
+    const before = container.textContent;
+
+    act(() => {
+      open("replacement", 6);
+    });
+
+    expect(container.textContent).toBe(before);
+  });
+
+  it("shows the replacement game's P/T and attribution on a fresh inspection", () => {
+    open("old", 5);
+    open("replacement", 6);
+    const { container } = render(preview(6));
+
+    // One counter and no bonus: 1/1, and neither card is named as a source.
+    expect(container.textContent).toMatch(/1\/1/);
+    expect(container.textContent).not.toMatch(/2\/2|Glorious Anthem|Intangible Virtue/);
   });
 });
 
