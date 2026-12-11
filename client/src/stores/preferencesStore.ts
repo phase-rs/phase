@@ -753,7 +753,14 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           customThemeUrls: state.customThemeUrls.filter((e) => e.id !== id),
           ...(state.audioThemeId === id ? { audioThemeId: "planeswalker" } : {}),
         })),
-      setFullCardArtCrop: (enabled) => set({ fullCardArtCrop: enabled }),
+      // One "Art Crop" switch (Settings → Visual) drives every card surface:
+      // the battlefield tile (framed art crop) and the zoom/hand face (black
+      // art + text), so they never disagree.
+      setFullCardArtCrop: (enabled) =>
+        set({
+          fullCardArtCrop: enabled,
+          battlefieldCardDisplay: enabled ? "art_crop" : "full_card",
+        }),
       setBattlefieldCardDisplay: (display) => set({ battlefieldCardDisplay: display }),
       toggleFolderCollapsed: (id) =>
         set((state) => ({

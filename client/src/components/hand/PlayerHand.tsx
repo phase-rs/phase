@@ -1260,6 +1260,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         }`}
       >
         <CardImage
+          handArt
           cardName={cardName}
           ownerPrinting={ownerPrinting}
           foilObjectId={objectId}
