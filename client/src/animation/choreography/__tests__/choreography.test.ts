@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
 
-import type { GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
@@ -964,5 +964,91 @@ describe("a lifelink gain presented with the hits of its source", () => {
     // Reach-guard: both changes were presented (the step holds both).
     expect(calls.filter((call) => call.startsWith("float"))).toEqual(["float:2:#22c55e"]);
     expect(calls).toContain("particles.healEffect");
+  });
+});
+
+describe("a reciprocal pair's lifelink gains, replayed from the engine's report", () => {
+  // Two Harm's Way ("The next 2 damage that a source of your choice would deal to you and/or
+  // permanents you control this turn is dealt to any target instead.") send Child of Night's
+  // and Daybreak Chaplain's unblocked hits at each other. The combat resolver reports both
+  // redirected hits, then the two separate lifelink gains (CR 702.15e), in that order.
+  const CHILD_OF_NIGHT = 11;
+  const DAYBREAK_CHAPLAIN = 12;
+
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+  });
+
+  function replay(seats: number[], sides: number[][], childSeat: number, chaplainSeat: number) {
+    const state = gameStateFactory.withPlayers(...seats).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+    useGameStore.setState({ gameState: state, engineCommitEpoch: 1 });
+    const hit = (source: number, target: number, amount: number): GameEvent =>
+      ({ type: "DamageDealt", data: { source_id: source, target: { Object: target }, amount, is_combat: true } });
+    const gain = (source: number, seat: number, amount: number, total: number): GameEvent =>
+      ({ type: "LifeChanged", data: { player_id: seat, amount, new_total: { total }, damage_source: source } });
+    const steps = normalizeEvents([
+      hit(CHILD_OF_NIGHT, DAYBREAK_CHAPLAIN, 2),
+      hit(DAYBREAK_CHAPLAIN, CHILD_OF_NIGHT, 1),
+      gain(CHILD_OF_NIGHT, childSeat, 2, 22),
+      gain(DAYBREAK_CHAPLAIN, chaplainSeat, 1, childSeat === chaplainSeat || sides.some((side) => side.includes(chaplainSeat) && side.includes(childSeat)) ? 23 : 21),
+    ], { preEventState: state });
+    // Reach-guard: one exchange step holding both hits, then the gains in report order.
+    expect(steps).toHaveLength(1);
+    const { effects } = steps[0];
+    expect(effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "DamageDealt", "LifeChanged", "LifeChanged"]);
+
+    const calls: string[] = [];
+    const published: Array<[number, number | undefined]> = [];
+    const unsubscribe = useAnimationStore.subscribe((now, previous) => {
+      if (now.displayedLife === previous.displayedLife) return;
+      for (const [seat, reading] of now.displayedLife!.totals) {
+        if (previous.displayedLife?.totals.get(seat) !== reading) published.push([seat, reading.total]);
+      }
+    });
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 900, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic(calls, () => boardObjectElement()),
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    slams.impact = null;
+    for (const effect of effects) presentEffect(effect, context);
+    // Nothing is published before the delayed lead's slam lands.
+    expect(published).toEqual([]);
+    const impact = slams.impact as (() => void) | null;
+    expect(impact).not.toBeNull();
+    act(() => { impact!(); });
+    unsubscribe();
+    sfx.mockRestore();
+    return { published, calls };
+  }
+
+  it("two seats: both gains are published once, in the engine's order, with a delayed lead", () => {
+    const { published, calls } = replay([0, 1], [], 0, 0);
+
+    expect(published).toEqual([[0, 22], [0, 23]]);
+    expect(calls.filter((call) => call.startsWith("float:") && call.endsWith("#22c55e"))).toEqual([
+      "float:2:#22c55e",
+      "float:1:#22c55e",
+    ]);
+  });
+
+  it("four seats, one shared side: the side's two gains are published once each, in the engine's order", () => {
+    const { published } = replay([0, 1, 2, 3], [[0, 1], [2, 3]], 0, 1);
+
+    expect(published).toEqual([[0, 22], [1, 22], [0, 23], [1, 23]]);
+  });
+
+  it("four seats, independent pools: neither gain waits for the other's, and each is published once", () => {
+    // Seat 0 and seat 2 share no side, so the later gain (seat 2) lands with its own hit, ahead
+    // of seat 0's, and the HUD accepts both: their readings are different pools.
+    const { published } = replay([0, 1, 2, 3], [], 0, 2);
+
+    expect(published).toEqual([[2, 21], [0, 22]]);
   });
 });

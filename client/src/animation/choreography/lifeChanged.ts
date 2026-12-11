@@ -53,5 +53,5 @@ export const presentLifeChanged: Choreography = (effect, context) => {
       );
     }
     showLifeChange();
-  });
+  }, members);
 };

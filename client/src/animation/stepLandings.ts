@@ -112,12 +112,15 @@ export class StepLandings {
     return () => { entry.listeners.delete(listener); };
   }
 
-  presentLife(effect: StepEffect, paint: Listener): void {
+  /** `members` is the life pool the reading publishes to (the seat, or every seat of
+   * its shared side): an earlier-reported reading of the same pool lands first. */
+  presentLife(effect: StepEffect, paint: Listener, members?: readonly number[]): void {
     if (this.closed) return;
     const entry = this.lives.get(effect)!;
     entry.paint = paint;
     const event = effect.event;
     if (event.type !== "LifeChanged") return;
+    const release = this.afterEarlierReadings(effect, members ?? [event.data.player_id], () => this.land(entry));
     // A named gain follows ALL of its source's hits, whoever they hit: the engine
     // reports a gain after the hits of its source on the paths measured. A gain is
     // paired by its source, never by seat (a self-aimed lifelink hit gains and
@@ -138,11 +141,11 @@ export class StepLandings {
     }
     const cause = own ?? first;
     if (cause) {
-      this.whenHit(cause, () => this.land(entry));
+      this.whenHit(cause, release);
     } else {
       // Count once instead of rescanning a large flurry on every report.
       let remaining = 1;
-      const reported = () => { if (--remaining === 0) this.land(entry); };
+      const reported = () => { if (--remaining === 0) release(); };
       for (const hit of sourceHits.length > 0 ? sourceHits : this.hits.keys()) {
         if (this.hits.get(hit)!.landed) continue;
         remaining += 1;
@@ -150,6 +153,26 @@ export class StepLandings {
       }
       reported();
     }
+  }
+
+  /** The HUD rejects a reading older than one it already shows for the same pool, so a
+   * reading never lands before an earlier-reported reading of its pool in this step. The
+   * returned function is the reading's own release; `then` runs once both it and every such
+   * earlier reading have landed. Independent pools do not wait on each other. Waits only
+   * point at lower report positions, so they cannot cycle. */
+  private afterEarlierReadings(effect: StepEffect, members: readonly number[], then: Listener): Listener {
+    let remaining = 1;
+    const release = () => { if (--remaining === 0) then(); };
+    const order = effect.sourceEventOrder;
+    if (order === undefined) return release;
+    for (const [other, landing] of this.lives) {
+      const { event, sourceEventOrder } = other;
+      if (landing.landed || event.type !== "LifeChanged" || sourceEventOrder === undefined) continue;
+      if (sourceEventOrder >= order || !members.includes(event.data.player_id)) continue;
+      remaining += 1;
+      this.listen(landing, release);
+    }
+    return release;
   }
 
   whenSettled(listener: Listener): () => void {
