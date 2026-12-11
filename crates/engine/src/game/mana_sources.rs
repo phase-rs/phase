@@ -355,11 +355,10 @@ pub struct ManaSourceOption {
     /// True when the source object could produce two or more colors of mana.
     /// Used for `{Z}` cost payment.
     pub source_could_produce_two_or_more_colors: bool,
-    /// CR 605.3b — classification of this activation's penalty axis.
-    /// Single source of truth for auto-tap prioritization, penalty-free
-    /// shard reservation, AI life-cost scoring, and `UntapLandForMana`
-    /// undoability. Constructed by `scan_mana_abilities` via
-    /// `mana_ability_penalty`.
+    /// Engine penalty classification for this activation. Used for auto-tap
+    /// prioritization, penalty-free shard reservation, AI life-cost scoring,
+    /// and `UntapLandForMana` undoability. `scan_mana_abilities` computes it
+    /// with `object_mana_ability_penalty`.
     pub penalty: ManaSourcePenalty,
     /// CR 605.3b + CR 106.1a/b: Complete pre-chosen multi-mana sequence for a
     /// single activation. When `Some`, one activation of this ability produces
@@ -2791,11 +2790,11 @@ pub(crate) fn auto_tap_mana_options_gated(
     with_taps_for_mana_echo_options(state, controller, options, &sources)
 }
 
-/// CR 605.1a + CR 605.3 + CR 107.5 + CR 602.2b + CR 118.3a: Maximum *net* mana a
-/// single battlefield object can contribute — the largest net output of any one
-/// of its activatable `{T}` mana abilities (only one can be activated per tap),
-/// plus any `CR 605.1b + CR 106.12a` aura bonus, where net output is gross
-/// production minus the mana paid to activate.
+/// CR 605.1a + CR 605.3 + CR 602.2b + CR 118.3a: Maximum *net* mana a
+/// single battlefield object can contribute through one eligible tap-cost
+/// (CR 107.5) or unambiguous self-sacrifice mana ability. The estimate
+/// subtracts the activation's mana cost from gross production, floors the
+/// result at zero, and then adds any aura bonus (CR 605.1b + CR 106.12a).
 ///
 /// Counts multi-mana producers (Sol Ring, Ravnica bounce lands, `{T}: Add {C}
 /// for each ~`) at their full output instead of a flat one-mana-per-producer
