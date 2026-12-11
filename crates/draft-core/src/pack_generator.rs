@@ -391,7 +391,14 @@ fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Res
                 };
                 let positive = sheet.cards.iter().filter(|card| card.weight > 0);
                 let drawn = if sheet.fixed {
-                    positive.clone().map(|card| card.weight as usize).sum()
+                    // Weights are wire-supplied u64s (draft-wasm admits client
+                    // pools) and usize is 32 bits on wasm32. Saturate rather
+                    // than truncate or overflow: `drawn` only feeds
+                    // `saturating_sub(count)` and `min(overlap)`, so any total
+                    // past those bounds yields the same result.
+                    positive.clone().fold(0usize, |total, card| {
+                        total.saturating_add(usize::try_from(card.weight).unwrap_or(usize::MAX))
+                    })
                 } else if sheet.allow_duplicates && positive.clone().next().is_some() {
                     count
                 } else {
@@ -1276,6 +1283,42 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
 
         assert_eq!(select_sheet_cards(&mut rng, &sheet, 3), vec![0, 0, 1]);
+    }
+
+    #[test]
+    fn pruned_backfill_saturates_fixed_sheet_weights_past_usize() {
+        let mut pool = test_pool();
+        pool.sheets
+            .get_mut("common")
+            .unwrap()
+            .cards
+            .push(SheetCard {
+                name: "Crusade".to_string(),
+                ..make_sheet_cards("TST_removed", "TST", 1, Rarity::Common, 1).remove(0)
+            });
+        pool.sheets.get_mut("common").unwrap().total_weight = 21;
+        // An unchanged fixed sheet whose weights sum past `usize::MAX` on any
+        // target; the removal in "common" makes validation reach it.
+        let mut fixed_cards = make_sheet_cards("TST_fixed", "TST", 2, Rarity::Common, 1);
+        fixed_cards[0].weight = u64::MAX;
+        pool.sheets.insert(
+            "fixed".to_string(),
+            SheetDefinition {
+                total_weight: u64::MAX,
+                fixed: true,
+                cards: fixed_cards,
+                ..Default::default()
+            },
+        );
+        pool.pack_variants[0].contents.push(PackSlot {
+            slot: "fixed".to_string(),
+            count: 1,
+            choices: single_choice("fixed"),
+        });
+
+        assert_eq!(pool.exclude_removed_cards(), Ok(()));
+        assert_eq!(pool.sheets["common"].cards.len(), 20);
+        assert_eq!(pool.sheets["common"].total_weight, 20);
     }
 
     #[test]
