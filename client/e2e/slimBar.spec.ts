@@ -1064,6 +1064,52 @@ for (const [tone, spill] of [["amber", 0.08], ["rose", 0.08], ["emerald", 0]] as
   });
 }
 
+// The same fallback on the real replay route: the stand-alone viewer renders the
+// inline GameBoard, which never publishes `--wash-below`, in spectate mode, where
+// the seat at the bottom acting lights a bottom-side rose wash (data-state-act
+// "me"). The wash is measured against the board it sits in, so a rule scoped by
+// anything the real component emits (the actor, the tone, a spaced selector)
+// cannot hide from it.
+test("the replay board's lit bottom-side wash spills 8% of its board below it", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  const replay = {
+    format_version: 8,
+    header: {
+      format_config: native.format_config, match_config: { match_type: "Bo1" },
+      player_count: 2, first_player: 0, seed: 1, deck_data: null,
+    },
+    actions: [],
+  };
+  await page.goto("/replay");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "replay.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(replay)),
+  });
+  // Preconditions: the viewer is up with its board, and a wash is lit on the bottom side.
+  await expect(page.locator(".state-light").first()).toBeAttached();
+  const lit = page.locator('.state-light[data-state-lit="true"][data-state-side="bottom"]');
+  await expect(lit, "a bottom-side wash is lit on the replay board").toHaveCount(1);
+  const read = await lit.evaluate((wash) => {
+    const board = (wash as HTMLElement).offsetParent as HTMLElement;
+    const box = wash.getBoundingClientRect();
+    const own = board.getBoundingClientRect();
+    return {
+      tone: (wash as HTMLElement).dataset.stateTone, act: (wash as HTMLElement).dataset.stateAct,
+      published: getComputedStyle(wash).getPropertyValue("--wash-below").trim(),
+      spill: box.bottom - own.bottom, height: box.height, board: own.height,
+    };
+  });
+  test.info().annotations.push({ type: "replay wash", description: JSON.stringify(read) });
+  expect(read.published).toBe("");
+  expect(read.tone === "rose" || read.tone === "amber").toBe(true);
+  expect(read.board).toBeGreaterThan(300);
+  expect(Math.abs(read.spill - 0.08 * read.board)).toBeLessThanOrEqual(1);
+  expect(Math.abs(read.height - 0.58 * read.board)).toBeLessThanOrEqual(1);
+});
+
 // The bar's width follows the chrome scale like the rest of the chrome: 800px
 // times `--screen-scale`, and it gives way only to the slot it sits in.
 for (const [width, height, touch] of [

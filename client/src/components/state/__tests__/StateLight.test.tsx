@@ -118,7 +118,7 @@ describe("StateLight", () => {
     expect(emerald.get("height")).toBe("calc(58% + var(--wash-below, 0px))");
     // No later rule for the same selector may change those fallbacks.
     const bottomSelector = '.state-light[data-state-side="bottom"]';
-    const unquoted = (selector: string) => selector.replace(/["']/g, "");
+    const unquoted = (selector: string) => selector.replace(/["'\s]/g, "");
     everyRuleSets(bottomSelector, "bottom", "calc(0px - var(--wash-below, 8%))");
     everyRuleSets(bottomSelector, "height", "calc(50% + var(--wash-below, 8%))");
     const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
@@ -128,7 +128,8 @@ describe("StateLight", () => {
     // tone, may set a bottom-side position or height with a different fallback.
     const sheet = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
     const bottomRules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => {
-      // The browser matches `[a=b]` and `[a="b"]` alike, so compare unquoted.
+      // The browser matches `[a=b]`, `[a="b"]` and `[a = b]` alike, so compare
+      // with quotes and spaces removed.
       const selector = unquoted(rule[1].trim());
       return selector.includes(".state-light") && selector.includes("[data-state-side=bottom]");
     });
