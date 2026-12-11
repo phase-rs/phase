@@ -70,12 +70,21 @@ fn assert_no_devourer_trigger(runner: &GameRunner, devourer: ObjectId, player: P
     assert_eq!(state.waiting_for, WaitingFor::Priority { player });
 }
 
+/// Dream Devourer's printed Oracle text (MTGJSON), parsed in the positive case
+/// so a parser regression fails it independently of the committed fixture.
+const DREAM_DEVOURER: &str = "Each nonland card in your hand without foretell has foretell. \
+    Its foretell cost is equal to its mana cost reduced by {2}. (During your turn, you may pay \
+    {2} and exile it from your hand face down. Cast it on a later turn for its foretell cost.)\n\
+    Whenever you foretell a card, this creature gets +2/+0 until end of turn.";
+
 #[test]
 fn devourer_pumps_when_its_controller_foretells_and_ignores_the_later_cast() {
     let db = shared_card_db().expect("integration card database");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let devourer = scenario.add_real_card(P0, "Dream Devourer", Zone::Battlefield, db);
+    let devourer = scenario
+        .add_creature_from_oracle(P0, "Dream Devourer", 0, 3, DREAM_DEVOURER)
+        .id();
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
     let second_forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
