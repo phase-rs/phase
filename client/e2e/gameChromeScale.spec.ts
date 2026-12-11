@@ -3,7 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit.ts";
+import { expectBandsFillPanel, expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit.ts";
 
 // The saved-preference shapes this spec writes. Importing them from the store
 // would pull the whole app graph into the Node project's type check.
@@ -1849,6 +1849,21 @@ async function offersReachable(page: Page) {
       return box.top >= list.top - 0.5 && box.bottom <= list.bottom + 0.5 && box.top >= 0 && box.bottom <= window.innerHeight;
     });
     return { count: buttons.length, scrollable: offers.scrollHeight > offers.clientHeight + 1, reachable };
+  });
+}
+
+// The rail is a box-scalable widget: under a transform scale the panel's border and padding scale with it, and the
+// bands must still reach its inner edges. A check that mixed scaled boxes with unscaled padding failed above 1.14x.
+for (const railScale of [0.7, 1.5, 2]) {
+  test.describe(`corner panel at rail scale ${railScale}`, () => {
+    test.use({ viewport: { width: 1920, height: 1080 } });
+    test(`the primary and secondary bands reach the panel's inner edges`, async ({ page }) => {
+      await loadBoard(page, { layout: "split", logPanelLastChoice: "closed", scene: "tapped", railScale });
+      await expect(page.locator("[data-action-button-panel]")).toBeVisible();
+      const m = await measureCornerPanel(page);
+      expect(m.panel!.w / 270, "the panel is painted at the rail's scale").toBeCloseTo(railScale, 1);
+      expectBandsFillPanel(m);
+    });
   });
 }
 

@@ -94,8 +94,10 @@ export function measurePanel() {
     // The panel's own content edges (inside its border and padding), measured on the panel, not on any band or button.
     inner: panel ? (() => {
       const r = panel.getBoundingClientRect(), c = getComputedStyle(panel);
-      const left = r.left + Number.parseFloat(c.borderLeftWidth) + Number.parseFloat(c.paddingLeft);
-      const right = r.right - Number.parseFloat(c.borderRightWidth) - Number.parseFloat(c.paddingRight);
+      // The rail can sit under a transform scale, which scales the box but not the computed border and padding.
+      const k = (panel as HTMLElement).offsetWidth > 0 ? r.width / (panel as HTMLElement).offsetWidth : 1;
+      const left = r.left + k * (Number.parseFloat(c.borderLeftWidth) + Number.parseFloat(c.paddingLeft));
+      const right = r.right - k * (Number.parseFloat(c.borderRightWidth) + Number.parseFloat(c.paddingRight));
       return { left, right };
     })() : null,
     buttons: panel ? (Array.from(panel.querySelectorAll("button")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
@@ -135,13 +137,7 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
   expect(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
   expect(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
   const minFont = m.viewport.w >= 1024 ? 12 : 11;
-  const offers = m.rows.find((row) => row.kind === "offers");
-  const offerKeys = new Set((offers?.buttons ?? []).map((button) => `${button.box!.x},${button.box!.y}`));
-  const seen = (button: { box: Box | null }) => {
-    if (!offers || !offerKeys.has(`${button.box!.x},${button.box!.y}`)) return true;
-    const o = offers.box!, b = button.box!;
-    return b.y + b.h > o.y + 0.5 && b.y < o.y + o.h - 0.5;
-  };
+  const seen = shownInOffers(m);
   const shown = m.buttons.filter(seen);
   expect(shown.length, "some control is shown").toBeGreaterThan(0);
   for (const button of m.buttons) {
@@ -196,6 +192,28 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
     const a = shown[i].box!, b = shown[i + 1].box!;
     expect(b.y > a.y + 2 || (Math.abs(b.y - a.y) <= 2 && b.x >= a.x - 1), `"${shown[i].name}" then "${shown[i + 1].name}" reads in DOM order`).toBe(true);
   }
+  expectBandsFillPanel(m);
+  // The rail floats over the board by design, so battlefield cards under it are not a defect;
+  // the stack, the hand, the player's plate and dialogs must stay clear of it.
+  for (const other of m.others.filter((o) => ["playerHandRow", "stack", "stackPanel", "hud", "playerHud", "dialog"].includes(o.zone ?? ""))) {
+    expect(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
+  }
+}
+
+/** True for a button that is not an offer scrolled out of the offers list's visible rows. */
+function shownInOffers(m: PanelMeasure) {
+  const offers = m.rows.find((row) => row.kind === "offers");
+  const offerKeys = new Set((offers?.buttons ?? []).map((button) => `${button.box!.x},${button.box!.y}`));
+  return (button: { box: Box | null }) => {
+    if (!offers || !offerKeys.has(`${button.box!.x},${button.box!.y}`)) return true;
+    const o = offers.box!, b = button.box!;
+    return b.y + b.h > o.y + 0.5 && b.y < o.y + o.h - 0.5;
+  };
+}
+
+/** The panel is bands, top to bottom, each filling the panel's inner width. Safe under a rail transform scale. */
+export function expectBandsFillPanel(m: PanelMeasure) {
+  const seen = shownInOffers(m);
   // The panel is bands, top to bottom: engine offers, the primary, then the secondary row; each band starts below the one before,
   // and the primary and offer buttons fill their band's width. A row layout, or centred content-width buttons, fails here.
   const bands = ["offers", "primary", "secondary"]
@@ -208,18 +226,15 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
   // The primary is its own band (the band is the button), and an offers wrapper could be narrower than the panel, so each
   // band is measured against the panel's inner edges, which neither of them sets. A narrowed or centred band fails here.
   expect(m.inner, "the panel's inner edges are measured").not.toBeNull();
-  for (const band of bands.filter((row) => row.kind !== "secondary")) {
+  for (const band of bands) {
     expect(band.box!.x, `the ${band.kind} band reaches the panel's left inner edge`).toBeLessThanOrEqual(m.inner!.left + 1);
     expect(band.box!.x, `the ${band.kind} band starts at the panel's left inner edge`).toBeGreaterThanOrEqual(m.inner!.left - 1);
     expect(band.box!.x + band.box!.w, `the ${band.kind} band reaches the panel's right inner edge`).toBeGreaterThanOrEqual(m.inner!.right - 1);
     expect(band.box!.x + band.box!.w, `the ${band.kind} band ends at the panel's right inner edge`).toBeLessThanOrEqual(m.inner!.right + 1);
+    // Buttons share the secondary band side by side, so only the primary's and the offers' buttons each span it.
+    if (band.kind === "secondary") continue;
     for (const button of band.buttons.filter((entry) => seen(entry))) {
       expect(button.box!.w, `"${button.name}" fills the ${band.kind} band's width`).toBeGreaterThanOrEqual(band.box!.w - 1.5);
     }
-  }
-  // The rail floats over the board by design, so battlefield cards under it are not a defect;
-  // the stack, the hand, the player's plate and dialogs must stay clear of it.
-  for (const other of m.others.filter((o) => ["playerHandRow", "stack", "stackPanel", "hud", "playerHud", "dialog"].includes(o.zone ?? ""))) {
-    expect(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
   }
 }
