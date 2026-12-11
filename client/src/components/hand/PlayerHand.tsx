@@ -13,7 +13,7 @@ import { useCardGesture } from "../../hooks/useCardGesture.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
@@ -1096,7 +1096,7 @@ const HandCard = memo(function HandCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
     // A deliberate request: it waits out a refusal instead of being dropped.
-    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
   });
 
   // The open chooser's ring replaces the playable glow and selection ring: all
@@ -1389,7 +1389,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
     // A deliberate request: it waits out a refusal instead of being dropped.
-    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
   });
   const flightHidden = useFlightVeil(objectId);
   const choosing = useAbilityChoiceRing(objectId);

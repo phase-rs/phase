@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import type React from "react";
 
-import { useUiStore } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../stores/uiStore.ts";
 import type { PreviewPlacement } from "../stores/uiStore.ts";
 import { useLongPress } from "./useLongPress.ts";
 import type { ObjectId } from "../adapter/types.ts";
@@ -45,7 +45,14 @@ export function useInspectHoverProps() {
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback(() => {
       if (pressedIdRef.current != null) {
-        inspectObjectSticky(pressedIdRef.current, undefined, pressedPlacementRef.current);
+        inspectObjectSticky(
+          pressedIdRef.current,
+          undefined,
+          pressedPlacementRef.current,
+          undefined,
+          undefined,
+          hoverOwner(pressedIdRef.current),
+        );
       }
     }, [inspectObjectSticky]),
   );

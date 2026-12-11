@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import { useLongPress } from "./useLongPress.ts";
 import { useIsMobile } from "./useIsMobile.ts";
-import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore, type PreviewSource } from "../stores/uiStore.ts";
 
 /**
  * Combined mouse hover + touch long-press handlers for card preview.
@@ -24,7 +24,7 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     useCallback(() => {
       if (objectId != null) {
         // A deliberate press bypasses hover latency and survives a refusal return.
-        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource);
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource, hoverOwner(objectId));
       }
     }, [inspectObjectSticky, objectId, previewSource]),
   );

@@ -37,7 +37,7 @@ import {
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
 import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
@@ -569,7 +569,7 @@ export const PermanentCard = memo(function PermanentCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback(() => {
-      inspectObjectSticky(objectId);
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
     }, [inspectObjectSticky, objectId]),
   );
 
@@ -1229,7 +1229,7 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObjectSticky(objectId);
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
     } else {
       selectObject(isSelected ? null : objectId);
     }

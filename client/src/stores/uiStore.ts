@@ -155,6 +155,10 @@ const CLEARED_PREVIEW = {
   restoredInspection: false,
 } as const;
 
+/** The owner a pointer surface gives the requests made on card `id` (a long press, a click),
+ *  so that card's own hover leave, and only that, closes them. */
+export const hoverOwner = (id: ObjectId): string => `hover:${id}`;
+
 // Set while `leaveInspect` runs, and kept by the leave waiting out its grace period when the
 // card being left is the one whose preview is shown.
 let leavingCardId: ObjectId | null = null;
@@ -503,7 +507,8 @@ interface UiStoreActions {
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
   /** The pointer left card `id`: a hover leave that names its card. A request a refusal held
-   *  back outlasts the leave of any other card, but not the leave of the card it shows. */
+   *  back outlasts the leave of any card, except the leave of the pointer surface (`hoverOwner(id)`)
+   *  that made it: a log click for the same card is not that surface's. */
   leaveInspect: (id: ObjectId) => void;
   /** Ask for a preview from an interaction that means it (a click): shown at once, unless a
    *  refusal or a card release still being decided holds previews back, when it waits. */
@@ -787,7 +792,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // is cancelled if a new inspectObject(id) arrives in the same frame. Keep a
       // delayed show pending until this check resolves: cancelling it immediately
       // made a configured hover delay uniquely vulnerable to transient leaves.
-      if (leavingCardId !== null && leavingCardId === get().inspectedObjectId) pendingLeaveIsShownCards = true;
+      if (leavingCardId !== null && get().previewOwner === hoverOwner(leavingCardId)) pendingLeaveIsShownCards = true;
       if (pendingClearTimer != null) return; // already scheduled
       pendingClearTimer = setTimeout(() => {
         pendingClearTimer = null;
@@ -834,7 +839,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   requestInspect: (id, faceIndex, timing, placement = "cursor", source) => {
     const held = get().cardReturnPreviewOwners.size > 0 || get().cardGestureHoldOwners.size > 0;
-    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source);
+    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id));
     else get().inspectObject(id, faceIndex, timing, placement, source);
   },
 
