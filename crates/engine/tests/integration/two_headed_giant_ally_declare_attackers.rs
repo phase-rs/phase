@@ -589,6 +589,18 @@ fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
         },
     )
     .expect("the representative arms their own request");
+    assert!(
+        runner.state().phase_stop_hit(P0),
+        "reach: the Declare Attackers stop held at install time"
+    );
+    assert!(
+        runner
+            .state()
+            .pass_turn_shortcuts
+            .get(&P0)
+            .is_some_and(|record| record.consumed_step == Some(Phase::DeclareAttackers)),
+        "R10-F3: the install-time stop hit marks the step consumed"
+    );
 
     game_engine::apply(
         runner.state_mut(),

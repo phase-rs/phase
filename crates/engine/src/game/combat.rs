@@ -4267,31 +4267,45 @@ fn completion_probe_unusable(state: &GameState, candidate: &[(ObjectId, ObjectId
     })
 }
 
-/// Exact singleton, pair, then triple completion probes over `pairs`.
-/// Same-attacker pairs complete menace floors, cross-attacker pairs
-/// complete split shortfalls, and triples complete floor-3 boards —
-/// deterministically regardless of pair order, since the budgeted
-/// search below can burn its whole budget inside earlier illegal
-/// subtrees before ever probing a legal late combination.
-/// Quadruples and beyond go through the shared search.
+/// Exact singleton, pair, then triple completion probes over `pairs`,
+/// sharing one `budget` across all three phases (R10-F1: the triple
+/// phase is O(P^3) core validations). Same-attacker pairs complete
+/// menace floors, cross-attacker pairs complete split shortfalls, and
+/// triples complete floor-3 boards — deterministically regardless of
+/// pair order, since the budgeted search below can burn its whole
+/// budget inside earlier illegal subtrees before ever probing a legal
+/// late combination.
+/// Quadruples and beyond go through the shared search. Budget
+/// exhaustion returns false so callers fall through to that search,
+/// matching its conservative semantics.
 fn probe_singleton_pair_and_triple_completions(
     pairs: &[(ObjectId, ObjectId)],
     state: &GameState,
     accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut usize,
 ) -> bool {
-    if pairs
-        .iter()
-        .filter(|pair| !completion_probe_unusable(state, &[**pair]))
-        .any(|pair| accepts(&[*pair]))
-    {
-        return true;
+    for pair in pairs {
+        if *budget == 0 {
+            return false;
+        }
+        if completion_probe_unusable(state, &[*pair]) {
+            continue;
+        }
+        *budget -= 1;
+        if accepts(&[*pair]) {
+            return true;
+        }
     }
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
+            if *budget == 0 {
+                return false;
+            }
             let candidate = [pairs[i], pairs[j]];
             if completion_probe_unusable(state, &candidate) {
                 continue;
             }
+            *budget -= 1;
             if accepts(&candidate) {
                 return true;
             }
@@ -4300,10 +4314,14 @@ fn probe_singleton_pair_and_triple_completions(
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             for k in (j + 1)..pairs.len() {
+                if *budget == 0 {
+                    return false;
+                }
                 let candidate = [pairs[i], pairs[j], pairs[k]];
                 if completion_probe_unusable(state, &candidate) {
                     continue;
                 }
+                *budget -= 1;
                 if accepts(&candidate) {
                     return true;
                 }
@@ -4385,7 +4403,8 @@ fn defender_has_legal_completion(
     // Triples and beyond still need the universe: fall through to the
     // budgeted search below when the probes miss.
     if collect_block_declaration_requirements(&future, defender, &valid, &pairs).is_empty() {
-        if probe_singleton_pair_and_triple_completions(&pairs, state, &viable) {
+        let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+        if probe_singleton_pair_and_triple_completions(&pairs, state, &viable, &mut probe_budget) {
             return true;
         }
         let constraints = BlockDeclarationConstraints::build(&future, defender);
@@ -4404,7 +4423,8 @@ fn defender_has_legal_completion(
     let accepts = |candidate: &[(ObjectId, ObjectId)]| {
         viable(candidate) && constraints.score_with_state(&future, candidate) >= required
     };
-    if probe_singleton_pair_and_triple_completions(&pairs, state, &accepts) {
+    let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+    if probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget) {
         return true;
     }
     let mut chosen: Vec<(ObjectId, ObjectId)> = Vec::new();
@@ -4418,7 +4438,6 @@ fn defender_has_legal_completion(
     )
 }
 
-/// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
 /// Upper bound on the joint choice product a team-maximum search may
 /// enumerate. Boards past it fail open (current behavior); see below.
 const MAX_TEAM_MAX_CHOICE_PRODUCT: usize = 4096;
@@ -4468,10 +4487,33 @@ fn team_requirement_maximum(
     let mut scratch = state.clone();
     let all_defenders = defending_players_in_turn_order(&scratch);
     if let Some(combat) = scratch.combat.as_mut() {
+        // Mirror the defender-future setup (R10-F2): banked scoring and
+        // the leaf settle over live maps, so extra pairs land as edges
+        // with blocked flags plus band propagation — not just the
+        // declared list. Extra blockers are declarer-owned, disjoint
+        // from both landed and joint edges, so no edge double-lands.
         for &(blocker, attacker) in extra_committed {
+            let combined = combat.blocker_assignments.entry(attacker).or_default();
+            if !combined.contains(&blocker) {
+                combined.push(blocker);
+            }
+            let blocked_attackers = combat.blocker_to_attacker.entry(blocker).or_default();
+            if !blocked_attackers.contains(&attacker) {
+                blocked_attackers.push(attacker);
+            }
+            if let Some(info) = combat
+                .attackers
+                .iter_mut()
+                .find(|a| a.object_id == attacker)
+            {
+                info.blocked = true;
+            }
             if !combat.declared_block_pairs.contains(&(blocker, attacker)) {
                 combat.declared_block_pairs.push((blocker, attacker));
             }
+        }
+        if !extra_committed.is_empty() {
+            propagate_banding_block_state(combat);
         }
         // Strict final judgement: every defending seat decided, so no
         // shortfall defers anywhere in the joint legality below.
@@ -4696,6 +4738,7 @@ fn enforce_team_maximum_preservation(
     Ok(())
 }
 
+/// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
 pub fn validate_blockers_for_player(
     state: &GameState,
     player: PlayerId,
@@ -11469,6 +11512,34 @@ mod tests {
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::format::FormatConfig;
     use crate::types::identifiers::{CardId, ExtraPhaseId};
+
+    /// R10-F1: the exact completion probe shares one budget across the
+    /// singleton, pair, and triple phases — 20 pairs offer 1350 usable
+    /// candidates, so a budget of 100 admits exactly 100 validations
+    /// and exhaustion reports a miss (callers fall through to the
+    /// budgeted search).
+    #[test]
+    fn triple_probe_budget_caps_core_validations() {
+        use std::cell::Cell;
+        let state = GameState::new(FormatConfig::commander(), 3, 42);
+        let pairs: Vec<(ObjectId, ObjectId)> = (0..20u64)
+            .map(|i| (ObjectId(i), ObjectId(100 + i)))
+            .collect();
+        let calls = Cell::new(0usize);
+        let mut budget = 100usize;
+        let found = probe_singleton_pair_and_triple_completions(
+            &pairs,
+            &state,
+            &|_| {
+                calls.set(calls.get() + 1);
+                false
+            },
+            &mut budget,
+        );
+        assert!(!found, "exhaustion reports a miss for the fallthrough");
+        assert_eq!(calls.get(), 100, "exactly the budgeted validations run");
+        assert_eq!(budget, 0, "the budget is fully spent");
+    }
 
     /// CR 118.12a: pins the runtime combat-tax mode set against the parser-facing
     /// mode axis it is mirrored by.
