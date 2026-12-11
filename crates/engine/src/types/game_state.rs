@@ -59554,8 +59554,7 @@ mod tests {
         fn without_source(value: &mut serde_json::Value) -> bool {
             match value {
                 serde_json::Value::Object(map) => {
-                    map.remove("damage_source").is_some()
-                        || map.values_mut().any(without_source)
+                    map.remove("damage_source").is_some() || map.values_mut().any(without_source)
                 }
                 _ => false,
             }

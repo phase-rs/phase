@@ -809,7 +809,7 @@ fn attack_and_block(
 /// Child of Night: "Lifelink". Daybreak Chaplain: "Lifelink (Damage dealt by this creature also
 /// causes you to gain that much life.)" CR 702.15e: sources with lifelink that deal damage at the
 /// same time cause separate life gain events, so each source gets its own gain, naming it,
-/// reported after that source's hit and before the player's combat damage aggregate (CR 510.2).
+/// reported after that source's hit and before the player's combat damage aggregate (the order the engine reports, not a rule).
 #[test]
 fn two_lifelink_attackers_cause_two_gains_each_naming_its_source() {
     let mut scenario = GameScenario::new();

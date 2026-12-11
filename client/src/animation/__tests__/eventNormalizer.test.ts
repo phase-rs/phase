@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameEvent, StackEntry } from "../../adapter/types";
-import { buildStackEntry } from "../../test/factories/gameStateFactory";
+import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
 import { normalizeEvents } from "../eventNormalizer";
 import {
@@ -1084,7 +1084,7 @@ function gainsIn(steps: AnimationStep[]) {
 }
 
 /** One defender's flurry: `sources` each hit `playerId` once for 1, and the batch's aggregate
- *  (CR 510.2) follows every hit and every gain. */
+ *  follows every hit and every gain (the order the engine reports, not a rule). */
 function flurryHits(sources: number[], playerId: number): GameEvent[] {
   return sources.flatMap((sourceId) => [damageLoss(sourceId, playerId, -1), combatPlayerDamage(sourceId, playerId)]);
 }
@@ -1340,6 +1340,37 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
 
       const presented = steps.flatMap(lifeChangesOf).filter((change) => change.amount > 0);
       expect(presented.map((change) => change.new_total)).toEqual([{ total: 22 }, { total: 23 }]);
+    });
+  });
+
+  describe("C14: a gain is held behind the loss of a seat that shares its life pool (CR 810.9)", () => {
+    // Four seats. Seat 0's Child of Night (2/1 lifelink) hits seat 1 and seat 3's Flying Men
+    // (1/1 flying) hits seat 2, so the engine reports Child's hit loss, then seat 2's loss,
+    // then Child's gain on seat 0. The gain joins Child's hit step, which is before the step
+    // that shows seat 2's loss. If seats 0 and 2 share one pool (Two-Headed Giant) that loss
+    // lowered the total the gain builds on, so the loss is shown first; if they do not, it is not.
+    const events = (): GameEvent[] => [
+      damageLoss(CHILD, 1, -2, 18), combatPlayerDamage(CHILD, 1, 2),
+      damageLoss(FLYING_MEN, 2, -1, 19), combatPlayerDamage(FLYING_MEN, 2, 1),
+      lifelinkGain(CHILD, 2, 0, 21),
+    ];
+    const withSides = (sides: number[][]) => gameStateFactory.withPlayers(0, 1, 2, 3).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+    const gainStep = (steps: AnimationStep[]) => gainsIn(steps).map(({ stepIndex }) => stepIndex);
+
+    it("moves the gain behind a teammate's loss when seats 0 and 2 share a pool", () => {
+      const steps = normalizeEvents(events(), { preEventState: withSides([[0, 2], [1, 3]]) });
+
+      expect(steps).toHaveLength(2);
+      expect(gainStep(steps)).toEqual([1]);
+    });
+
+    it("leaves the gain with its source's hit when the other seat shares no pool with it", () => {
+      const steps = normalizeEvents(events(), { preEventState: withSides([[0, 1], [2, 3]]) });
+
+      expect(steps).toHaveLength(2);
+      expect(gainStep(steps)).toEqual([0]);
     });
   });
 

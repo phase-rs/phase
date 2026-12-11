@@ -941,8 +941,8 @@ function isNamedGain({ event }: StepEffect): boolean {
  *  `recordDisplayedLife`), so a gain placed ahead of one would be lost.
  *
  *  Changes that can share a total: the same seat; seats the engine's `shared_life`
- *  puts on one side (CR 810.9, Two-Headed Giant); and, with no team data to say
- *  otherwise, any other gain. A gain found ahead of such a change moves to the end of
+ *  puts on one side (CR 810.9, Two-Headed Giant); and any other seat's gain
+ *  (a gain on another seat may share a total the data does not show, so it is held back too). A gain found ahead of such a change moves to the end of
  *  that change's step. It only ever moves later, so it still follows its source's hits,
  *  and nothing is dropped. Only named gains move, so every other effect keeps its place. */
 function holdNamedGainsInReportOrder(
