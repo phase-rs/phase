@@ -20807,7 +20807,14 @@ one on the bottom of your library.";
         use engine::game::scenario::P1;
         use engine::types::actions::PrecastCopyShortcutResponse;
 
-        let mut runner = precast_responder_window(GameScenario::new());
+        // CR 732.2b: P1 may shorten only where it has a different game choice, so it holds
+        // a printed Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") and a
+        // Mountain to cast it with.
+        let mut scenario = GameScenario::new();
+        let db = shared_integration_card_db();
+        scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+        let mut runner = precast_responder_window(scenario);
         let WaitingFor::RespondToPrecastCopyShortcut {
             epoch,
             ref breakpoint_ids,
@@ -25514,9 +25521,16 @@ one on the bottom of your library.";
                     epoch,
                     response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                 };
+                // The engine now refuses a Shorten where P1 has no different game choice
+                // (CR 732.2b), so the validated contract drops it; the public breakpoint stays.
                 assert_eq!(
                     contract_actions(state, P1),
-                    vec![accept.clone(), shorten.clone()]
+                    if bolt {
+                        vec![accept.clone(), shorten.clone()]
+                    } else {
+                        vec![accept.clone()]
+                    },
+                    "bolt={bolt}"
                 );
                 let expected = if bolt { shorten } else { accept };
                 for seed in 0..3 {
@@ -25541,7 +25555,13 @@ one on the bottom of your library.";
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             assert_eq!(fallback_action(&state, &config, &contract), Some(accept()));
 
-            let runner = precast_responder_window(GameScenario::new());
+            // CR 732.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
+            // any target.") and a Mountain, so its Shorten is admitted and issued.
+            let mut scenario = GameScenario::new();
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
             let precast = runner.state();
             let contract = AiDecisionContract::issue(precast, P1);
             assert_eq!(

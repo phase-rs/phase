@@ -539,10 +539,18 @@ fn a_controlled_offer_still_refuses_an_unauthorized_submitter_and_a_stale_route(
 }
 
 /// CR 732.2b-c: every responder answers after a shorten and the selected
-/// prefix replays exactly once at the end.
+/// prefix replays exactly once at the end. P1 holds a printed Lightning Bolt
+/// ("Lightning Bolt deals 3 damage to any target.") and a Mountain, so it has a
+/// different game choice to name; P2 holds nothing and only accepts.
 #[test]
 fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
-    let (mut runner, chain, _) = setup_shortcut(3);
+    let (mut runner, chain) = setup_shortcut_holding(3, |seat| {
+        if seat == P1 {
+            BOLT_AND_MOUNTAIN
+        } else {
+            NOTHING
+        }
+    });
     let epoch = cast_to_offer(&mut runner, chain);
     runner
         .act(GameAction::PrecastCopyShortcut {
@@ -584,7 +592,7 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
             },
         })
         .expect("P1 may select its own engine-issued breakpoint");
-    let (p2_epoch, p2_breakpoint) = match runner.state().waiting_for.clone() {
+    let p2_epoch = match runner.state().waiting_for.clone() {
         WaitingFor::RespondToPrecastCopyShortcut {
             player,
             epoch,
@@ -594,7 +602,7 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
             assert_eq!(player, P2, "a shorter does not skip later responders");
             assert!(remaining_players.is_empty());
             assert_eq!(breakpoint_ids.len(), 1);
-            (epoch, breakpoint_ids[0])
+            epoch
         }
         other => panic!("expected P2 response after P1 shortens, got {other:?}"),
     };
@@ -610,11 +618,9 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
     let result = runner
         .act(GameAction::PrecastCopyShortcut {
             epoch: p2_epoch,
-            response: PrecastCopyShortcutResponse::Shorten {
-                breakpoint_id: p2_breakpoint,
-            },
+            response: PrecastCopyShortcutResponse::Accept,
         })
-        .expect("the final responder may choose its own later boundary");
+        .expect("the final responder accepts, so P1's prefix is the one replayed");
     assert!(result
         .events
         .iter()
@@ -632,6 +638,92 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
             response: PrecastCopyShortcutResponse::Accept,
         })
         .is_err());
+}
+
+/// CR 732.2b: P1 holds a payable Lightning Bolt ("Lightning Bolt deals 3 damage
+/// to any target.") and a Mountain; P2 holds nothing. P1 shortens, P2 has only a
+/// pass at its own breakpoint so its Shorten is refused and its answer stays
+/// open, then P2's Accept takes P1's earlier prefix. Removing or loosening the
+/// gate for a later responder flips P2's Shorten to `Ok`; the gate runs before
+/// any state write, so the refused Shorten leaves P1's Shorten standing.
+#[test]
+fn precast_a_refused_shorten_leaves_an_earlier_shorten_standing() {
+    let (mut runner, chain) = setup_shortcut_holding(3, |seat| {
+        if seat == P1 {
+            BOLT_AND_MOUNTAIN
+        } else {
+            NOTHING
+        }
+    });
+    let epoch = cast_to_offer(&mut runner, chain);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Propose { route_id: epoch },
+        })
+        .expect("proposer declares the issued route");
+
+    let WaitingFor::RespondToPrecastCopyShortcut {
+        player,
+        breakpoint_ids,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected P1's response window");
+    };
+    assert_eq!(player, P1);
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint_ids[0],
+            },
+        })
+        .expect("P1 holds a castable Lightning Bolt, a different choice");
+
+    // Positive reach-guard: the window moved on to P2 with its own issued breakpoint.
+    let WaitingFor::RespondToPrecastCopyShortcut {
+        player,
+        breakpoint_ids,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("expected P2's response window after P1 shortens");
+    };
+    assert_eq!(player, P2);
+    assert_eq!(breakpoint_ids.len(), 1);
+    let before = runner.state().waiting_for.clone();
+    assert!(
+        runner
+            .act(GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten {
+                    breakpoint_id: breakpoint_ids[0],
+                },
+            })
+            .is_err(),
+        "P2 has nothing but a pass at its own breakpoint"
+    );
+    assert_eq!(runner.state().waiting_for, before, "P2's answer stays open");
+
+    runner
+        .act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Accept,
+        })
+        .expect("accepting stays available");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 },
+        "P1's earlier shorten still stands"
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+    assert!(runner.state().priority_passes.contains(&P0));
+    assert!(!runner.state().priority_passes.contains(&P1));
+    assert!(
+        runner.act(GameAction::PassPriority).is_err(),
+        "P1 still owes a different choice (CR 732.2c)"
+    );
 }
 
 /// What an opponent holds at its response window: Lightning Bolt ("Lightning
@@ -1685,10 +1777,13 @@ fn chain_turn(worst_fears: bool) -> (GameRunner, ObjectId) {
     for seat in [P1, P2] {
         scenario.with_library_top(seat, &["Swamp", "Swamp", "Swamp"]);
     }
-    scenario.add_bolt_to_hand(P1);
     for _ in 0..8 {
         scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
     }
+    // P1's different choice at its breakpoint (CR 732.2b): a printed Lightning Bolt ("Lightning Bolt
+    // deals 3 damage to any target.") and a Red basic, added after the Swamps that pay for Worst Fears.
+    scenario.add_basic_land(P1, engine::types::mana::ManaColor::Red);
+    scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
     let fears = scenario.add_real_card(P1, "Worst Fears", Zone::Hand, db);
     let mut runner = scenario.build();
     pass_until(&mut runner, |state| main_phase_of(state, P1));

@@ -106,7 +106,9 @@ pub trait CandidateFilter {
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
 /// - CR 732.2b: a loop-shortcut responder's `Shorten` at a place `shorten_refusal`
-///   refuses.
+///   refuses, and a pre-cast responder's `Shorten` at a breakpoint where that
+///   seat has no different game choice (the pre-cast answer is validated by
+///   simulation, so the reducer's refusal removes it from the legal actions).
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
 /// the four named sub-filters originally planned: `ManaAvailabilityFilter`,

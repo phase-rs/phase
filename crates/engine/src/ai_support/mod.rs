@@ -1747,7 +1747,7 @@ pub fn has_meaningful_priority_action(state: &GameState, actions: &[GameAction])
 /// layers flushed, plus that state's flat priority actions. Mirrors
 /// `game::engine`'s `no_living_player_has_meaningful_priority_action` recipe,
 /// scoped to the single polled player.
-pub fn shortcut_probe(
+fn shortcut_probe(
     state: &GameState,
     polled_player: PlayerId,
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
@@ -1761,6 +1761,18 @@ pub fn shortcut_probe(
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
     (probe, actions)
+}
+
+/// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// proposed for it (CR 117.3d), counted as a meaningful priority action; standalone mana does not
+/// count.
+///
+/// SINGLE AUTHORITY: the loop path's `extend_shorten_run` and the pre-cast path's
+/// `names_a_different_choice` both ask this, so the two shortcut families refuse a Shorten that
+/// names no different choice by one rule.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    let (probe, actions) = shortcut_probe(at, seat);
+    has_meaningful_priority_action(probe.state(), &actions)
 }
 
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later

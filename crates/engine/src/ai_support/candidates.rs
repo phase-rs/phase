@@ -4192,7 +4192,9 @@ pub fn candidate_actions_broad_with_probe(
             ),
         ],
         // CR 732.2b: the pre-cast route is accepted, or shortened at a breakpoint issued to this
-        // responder.
+        // responder. Every issued breakpoint is a candidate here; the legality filter keeps only
+        // the Shortens the reducer admits (it refuses one where the responder has no different
+        // game choice), as it does for a loop responder.
         WaitingFor::RespondToPrecastCopyShortcut {
             player,
             epoch,

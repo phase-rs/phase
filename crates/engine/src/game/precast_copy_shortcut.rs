@@ -159,6 +159,17 @@ pub(super) fn handle(
                     "Pre-cast shortcut breakpoint is not issued to this responder".to_string(),
                 ));
             };
+            // CR 732.2b: a responder may shorten only where they will make a different game
+            // choice. Refusing keeps their answer open, because CR 732.2c would otherwise strand
+            // them at a priority they may not pass (`blocks_pass`); `engine::respond_step` does the
+            // same for a loop. No state is written before this gate.
+            if !names_a_different_choice(state, &offer, &breakpoint)? {
+                return Err(EngineError::InvalidAction(format!(
+                    "Pre-cast shortcut breakpoint {}: {}",
+                    breakpoint.id,
+                    super::engine::ShortenRefusal::NoDifferentChoice.reason()
+                )));
+            }
             let mut updated = offer;
             // CR 732.2c: a later responder still gets to answer, but cannot
             // replace an earlier actual pass boundary. Prefix order is APNAP
@@ -360,11 +371,7 @@ fn preflight_route(
         return false;
     }
 
-    let mut trial = state.clone();
-    trial.precast_shortcut_runtime.materializing = true;
-    trial.precast_shortcut_runtime.offer = None;
-    trial.precast_shortcut_runtime.suppressed_cast = Some(spell_id);
-    crate::game::public_state::sync_waiting_for(&mut trial, &priority_for(caster));
+    let mut trial = route_scratch(state, caster, spell_id);
     let offer = PrecastShortcutOfferRuntime {
         caster,
         spell_id,
@@ -585,25 +592,76 @@ fn materialize(
     shortened: Option<PrecastShortcutBreakpoint>,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let mut work = state.clone();
-    work.precast_shortcut_runtime.materializing = true;
-    work.precast_shortcut_runtime.offer = None;
-    work.precast_shortcut_runtime.suppressed_cast = Some(offer.spell_id);
-    crate::game::public_state::sync_waiting_for(&mut work, &priority_for(offer.caster));
-
     if let Some(breakpoint) = shortened {
-        replay_prefix(&mut work, offer, &breakpoint, events)?;
-        work.precast_shortcut_runtime.materializing = false;
-        work.precast_shortcut_runtime.must_diverge = Some(breakpoint.owner);
-        *state = work;
+        *state = shortened_boundary(state, offer, &breakpoint, events)?;
         return Ok(state.waiting_for.clone());
     }
 
+    let mut work = route_scratch(state, offer.caster, offer.spell_id);
     drive_full_route(&mut work, offer, events)?;
     work.precast_shortcut_runtime.materializing = false;
     work.precast_shortcut_runtime.offer = None;
     *state = work;
     Ok(state.waiting_for.clone())
+}
+
+/// The private clone the shortcut drives: no live offer, this cast suppressed, `caster` at priority.
+fn route_scratch(state: &GameState, caster: PlayerId, spell_id: ObjectId) -> GameState {
+    let mut work = state.clone();
+    work.precast_shortcut_runtime.materializing = true;
+    work.precast_shortcut_runtime.offer = None;
+    work.precast_shortcut_runtime.suppressed_cast = Some(spell_id);
+    crate::game::public_state::sync_waiting_for(&mut work, &priority_for(caster));
+    work
+}
+
+/// CR 732.2c: the state a shortened route commits: the prefix replayed through the normal reducer,
+/// stopped at the breakpoint owner's priority, with the owner's divergence latch armed.
+///
+/// `materialize` commits this state and `names_a_different_choice` probes it, so both build the
+/// boundary here.
+fn shortened_boundary(
+    state: &GameState,
+    offer: &PrecastShortcutOfferRuntime,
+    breakpoint: &PrecastShortcutBreakpoint,
+    events: &mut Vec<GameEvent>,
+) -> Result<GameState, EngineError> {
+    let mut work = route_scratch(state, offer.caster, offer.spell_id);
+    replay_prefix(&mut work, offer, breakpoint, events)?;
+    work.precast_shortcut_runtime.materializing = false;
+    work.precast_shortcut_runtime.must_diverge = Some(breakpoint.owner);
+    Ok(work)
+}
+
+/// CR 732.2b: a responder shortens by "naming a place where they will make a game choice that's
+/// different than what's been proposed"; the proposal has each responder pass (CR 117.3d). The
+/// breakpoint owner's seat is probed (the semantic owner, never the CR 723.5 submitter) on the
+/// boundary built by `shortened_boundary`.
+///
+/// Both build the boundary with `shortened_boundary`, so the probe sees the state `materialize`
+/// commits whenever this responder's breakpoint is the one kept (the smallest prefix). For a
+/// responder whose place is later than an earlier Shorten, the probe evaluates that responder's own
+/// named place, which `materialize` does not commit. The probe also holds `SimulationProbeGuard`
+/// and the real replay does not.
+///
+/// CR 732.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
+/// CR 605.3a let a player activate a mana ability whenever they have priority; read literally a
+/// mana tap is an action. The Mountain-only refusal is therefore not CR-derived: it is the
+/// committed test's reading and the loop authority `has_different_priority_choice`'s (via
+/// `has_meaningful_priority_action`), under which a mana tap with nothing to spend it on changes
+/// nothing.
+fn names_a_different_choice(
+    state: &GameState,
+    offer: &PrecastShortcutOfferRuntime,
+    breakpoint: &PrecastShortcutBreakpoint,
+) -> Result<bool, EngineError> {
+    // The probe is hypothetical: no loop detection or play-trace recording (`in_simulation_probe`).
+    let _probe = super::engine::SimulationProbeGuard::enter();
+    let boundary = shortened_boundary(state, offer, breakpoint, &mut Vec::new())?;
+    Ok(crate::ai_support::has_different_priority_choice(
+        &boundary,
+        breakpoint.owner,
+    ))
 }
 
 fn replay_prefix(
