@@ -21,8 +21,8 @@
 //!
 //! On a Mindslaver turn the request, its record, the yields and the published
 //! hand-back all belong to the player who answers for the controlled seat (CR
-//! 723.5): the Mindslaver tests below `pass_turn_publishes_nothing_for_a_standard_seat`
-//! drive that through the public actions only.
+//! 723.5): the tests in the "Pass turn on a Mindslaver turn" section drive that
+//! through the public actions only.
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
@@ -1967,8 +1967,9 @@ fn pass_turn_publishes_nothing_for_a_standard_seat() {
 /// and one Soul Warden ("Whenever another creature enters, you gain 1 life.").
 ///
 /// The recurrence needs five rounds of one trigger with no spell, ability or
-/// land of a player's between them (`priority::note_pass` forgets the chain
-/// otherwise), so the chain is the upkeep token makers' triggers: each of the
+/// land of a player's between them (a spell or ability on the stack makes
+/// `priority::note_pass` forget the chain, and so does any other action at the
+/// action boundary, a land play included), so the chain is the upkeep token makers' triggers: each of the
 /// five Saprolings fires the Warden once, one batch at a time. Plays public
 /// passes from P0's main phase to P1's upkeep, where P2's five upkeep triggers
 /// are on the stack and P1 holds priority, and returns the runner, the Warden
@@ -2060,7 +2061,8 @@ fn controlled_recurring_upkeep(db: &CardDatabase) -> (GameRunner, ObjectId, usiz
 }
 
 /// CR 723.5: only the player who answers for the controlled seat arms its Pass
-/// turn. P1 and P2 are refused, and nothing was stored by the refusals; P0's
+/// turn (P1 is the seat the controller answers for, and P2 is no authorized
+/// submitter of P1's window). P1 and P2 are refused, and nothing was stored by the refusals; P0's
 /// request lands on the controlled seat as a reaction-aware record installed by
 /// P0, and P1, with no response of its own, has its first window passed.
 fn arm_through_the_controller(runner: &mut GameRunner) {
@@ -2311,8 +2313,9 @@ fn assert_released_to_the_controller(runner: &GameRunner) {
 /// trigger spend the record. The fifth round, the trigger from the last
 /// Saproling, is handed back to the seat that answers for P1: the runner
 /// returns P1's window, the controller's view names the trigger, and no other
-/// seat is told. This is the engine's recurrence rule (not a comprehensive
-/// rule): a standing request does not run a trigger loop by itself, CR 732.2a.
+/// seat is told. This is the engine's own recurrence rule (`pass_turn_hands_back`),
+/// not a comprehensive rule: a standing request passes four rounds of one
+/// opposing trigger and hands the fifth back.
 /// The controller's own explicit pass of the window then ends the round.
 #[test]
 fn pass_turn_armed_through_the_controller_is_handed_back_to_the_controller() {
@@ -2397,7 +2400,9 @@ fn a_controlled_seats_own_yield_leaves_the_recurring_trigger_handed_back() {
 /// trigger on, the record still spends its four rounds and the fifth is passed
 /// like the others, with or without P1's own yield beside it. And yielded at the
 /// held window itself, the published recommendation flips with nothing else
-/// moving: P0 is told to pass and no trigger is named.
+/// moving: P0 is told to pass and no trigger is named. The runner half asserts
+/// an absence (no hand-back), so the hold that this board produces without a
+/// yield is pinned by the first test of this section, on the same board and seed.
 #[test]
 fn the_controllers_yield_passes_the_recurring_trigger_for_the_controlled_seat() {
     let Some(db) = shared_card_db() else { return };
