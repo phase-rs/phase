@@ -83,6 +83,10 @@ export function ResizeHandle({
       aria-label="Resize"
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      // A cancelled pointer (touch taken over by a scroll or system gesture)
+      // ends the drag exactly as a release does; otherwise the next move over
+      // the grip would keep resizing from the stale start.
+      onPointerCancel={handlePointerUp}
       className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (

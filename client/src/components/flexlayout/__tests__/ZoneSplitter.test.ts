@@ -226,4 +226,23 @@ describe("saved grid boundary", () => {
       else Reflect.deleteProperty(window, "innerWidth");
     }
   });
+
+  it("stops resizing when the pointer is cancelled, so a later move leaves the band alone", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const before = usePreferencesStore.getState().flexLayout.gridBands.top;
+    fireEvent.pointerDown(separator, { pointerId: 3, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 530 });
+    const dragged = usePreferencesStore.getState().flexLayout.gridBands.top;
+    expect(dragged).not.toEqual(before);
+
+    // The browser takes the touch over: only a cancel arrives, no pointerup.
+    fireEvent.pointerCancel(separator, { pointerId: 3, clientY: 530 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 600 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual(dragged);
+  });
 });

@@ -57,6 +57,9 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      // A cancelled pointer ends the drag like a release; otherwise the next move over the
+      // separator would resize from the stale origin with no button down.
+      onPointerCancel={handlePointerUp}
       className="group fixed inset-x-0 z-[71] flex h-6 -translate-y-1/2 cursor-row-resize touch-none items-center justify-center"
       style={{ top }}
     >

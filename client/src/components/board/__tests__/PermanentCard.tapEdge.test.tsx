@@ -338,6 +338,25 @@ describe("PermanentCard tap edges", () => {
     expect(representative?.getAttribute("data-test-rotate")).toBe(age <= 1000 ? JSON.stringify([0, 95, 90]) : "90");
   });
 
+  it.each([100, 101])("replays a tap for a card that remounts only within the 100 ms window, age=%s ms", (age) => {
+    const island = useGameStore.getState().gameState!.objects[7];
+    const card = { ...island, id: 12, tapped: false };
+    publish([card], []);
+    // The card paints once (so its last seen state is known) and leaves the board view.
+    render(<PermanentCard objectId={12} />).unmount();
+
+    act(() => publish([{ ...card, tapped: true }], [{ type: "PermanentTapped", data: { object_id: 12 } }]));
+    act(() => vi.advanceTimersByTime(age));
+    const { container } = render(<PermanentCard objectId={12} />);
+
+    // A fresh mount takes the short window, not the 1,000 ms one a mounted card gets.
+    // The card itself is still on screen when the window has passed, so an empty
+    // container cannot satisfy the "no replay" side.
+    expect(container.querySelector('[data-permanent-card="12"]')).not.toBeNull();
+    expect(container.querySelector("[data-tap-flash]") !== null).toBe(age <= 100);
+    expect(drawn.turns.length > 0).toBe(age <= 100);
+  });
+
   it("does not animate a tap and untap before a single React commit", () => {
     const { container } = render(<GroupedLands />);
     act(() => {
