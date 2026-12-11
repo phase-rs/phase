@@ -8,13 +8,16 @@
 //! creatures."), and High Ground ("Each creature you control can block an
 //! additional creature each combat.").
 
-use engine::game::combat::{validate_blockers_for_player, AttackTarget};
+use engine::game::combat::{block_draft_rooms, validate_blockers_for_player, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::{DebugAction, GameAction};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use std::collections::HashMap;
+
+const P2: PlayerId = PlayerId(2);
 
 const FORIYSIAN_BRIGADE: &str = "This creature can block an additional creature each combat.";
 const PALACE_GUARD: &str = "This creature can block any number of creatures.";
@@ -287,5 +290,211 @@ fn high_ground_stacks_cumulatively_with_a_creatures_own_grant() {
         )
         .is_err(),
         "Brigade blocking 4 attackers exceeds its published cumulative capacity"
+    );
+}
+
+/// The rooms table for one published capacity: entry `n` is how many more
+/// attackers the blocker may take once it already holds `n` direct edges.
+#[test]
+fn block_draft_rooms_table() {
+    let cases: [(Option<u32>, u32, Vec<u32>); 9] = [
+        (Some(1), 3, vec![1]),
+        (Some(2), 3, vec![2, 1]),
+        (Some(3), 3, vec![3, 2, 1]),
+        (Some(5), 3, vec![3, 2, 1]),
+        (None, 3, vec![3, 2, 1]),
+        (None, 0, vec![]),
+        (Some(2), 0, vec![]),
+        (Some(0), 3, vec![]),
+        (Some(2), 1, vec![1]),
+    ];
+    for (capacity, candidates, expected) in cases {
+        assert_eq!(
+            block_draft_rooms(capacity, candidates),
+            expected,
+            "capacity {capacity:?} over {candidates} offered attackers"
+        );
+    }
+}
+
+/// Palace Guard, Foriysian Brigade and an ordinary Grizzly Bears: the rooms
+/// the draft is offered allow exactly the declarations the validator accepts,
+/// for every count of attackers a blocker could be given.
+#[test]
+fn rooms_agree_with_the_declaration_validator() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let attackers: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        .collect();
+    let brigade = scenario
+        .add_creature_from_oracle(P1, "Foriysian Brigade", 2, 4, FORIYSIAN_BRIGADE)
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(P1, "Palace Guard", 1, 4, PALACE_GUARD)
+        .id();
+    let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+
+    let mut runner = scenario.build();
+    drive_to_declare_attackers(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: attackers
+                .iter()
+                .map(|id| (*id, AttackTarget::Player(P1)))
+                .collect(),
+            bands: vec![],
+        })
+        .expect("declaring attackers should succeed");
+    drive_to_declare_blockers(&mut runner);
+
+    let capacities = block_capacities(&runner);
+    let targets = valid_block_targets(&runner);
+    for (blocker, expected) in [(bear, vec![1]), (brigade, vec![2, 1]), (guard, vec![3, 2, 1])] {
+        let offered = u32::try_from(targets[&blocker].len()).unwrap();
+        let rooms = block_draft_rooms(capacities[&blocker], offered);
+        assert_eq!(rooms, expected, "rooms for {blocker:?}");
+        for count in 1..=attackers.len() {
+            let declared: Vec<_> = attackers[..count].iter().map(|&a| (blocker, a)).collect();
+            let accepted = validate_blockers_for_player(runner.state(), P1, &declared).is_ok();
+            assert_eq!(
+                accepted,
+                count <= rooms.len(),
+                "{blocker:?} blocking {count} attackers: the validator and the offered rooms must agree"
+            );
+        }
+    }
+}
+
+/// Three seats: P0 attacks P1 with two creatures and P2 with three. Each
+/// defender's own prompt publishes only its own blockers' capacities over
+/// only the attackers aimed at that seat, and the rooms follow.
+#[test]
+fn each_defender_seat_is_offered_its_own_rooms() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let at_p1: Vec<ObjectId> = (0..2)
+        .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        .collect();
+    let at_p2: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        .collect();
+    let brigade = scenario
+        .add_creature_from_oracle(P1, "Foriysian Brigade", 2, 4, FORIYSIAN_BRIGADE)
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(P2, "Palace Guard", 1, 4, PALACE_GUARD)
+        .id();
+    let bear = scenario.add_creature(P2, "Grizzly Bears", 2, 2).id();
+
+    let mut runner = scenario.build();
+    drive_to_declare_attackers(&mut runner);
+    let attacks = at_p1
+        .iter()
+        .map(|id| (*id, AttackTarget::Player(P1)))
+        .chain(at_p2.iter().map(|id| (*id, AttackTarget::Player(P2))))
+        .collect();
+    runner
+        .act(GameAction::DeclareAttackers { attacks, bands: vec![] })
+        .expect("declaring attackers should succeed");
+
+    let mut seen: HashMap<PlayerId, (HashMap<ObjectId, Option<u32>>, Vec<(ObjectId, Vec<u32>)>)> =
+        HashMap::new();
+    for _ in 0..64 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers {
+                player,
+                valid_block_targets,
+                block_capacities,
+                ..
+            } => {
+                let rooms = valid_block_targets
+                    .iter()
+                    .map(|(blocker, offered)| {
+                        let offered = u32::try_from(offered.len()).unwrap();
+                        (*blocker, block_draft_rooms(block_capacities[blocker], offered))
+                    })
+                    .collect();
+                seen.insert(player, (block_capacities, rooms));
+                runner
+                    .act(GameAction::DeclareBlockers { assignments: vec![] })
+                    .expect("declaring no blockers must succeed");
+            }
+            WaitingFor::Priority { .. } => {
+                if seen.len() == 2 {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+
+    let (p1_capacities, p1_rooms) = &seen[&P1];
+    assert_eq!(*p1_capacities, HashMap::from([(brigade, Some(2))]));
+    assert_eq!(*p1_rooms, vec![(brigade, vec![2, 1])]);
+
+    let (p2_capacities, p2_rooms) = &seen[&P2];
+    assert_eq!(
+        *p2_capacities,
+        HashMap::from([(guard, None), (bear, Some(1))])
+    );
+    let mut p2_rooms = p2_rooms.clone();
+    p2_rooms.sort();
+    let mut expected = vec![(guard, vec![3, 2, 1]), (bear, vec![1])];
+    expected.sort();
+    assert_eq!(p2_rooms, expected);
+}
+
+/// A blocker prompt parked before `block_capacities` existed restores with an
+/// empty map. Every restore path reissues each blocker's capacity, so the
+/// offered rooms do not collapse to "no additions" for the Brigade and Guard.
+#[test]
+fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
+    let mut scenario = GameScenario::new_n_player(2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let attackers: Vec<ObjectId> = (0..3)
+        .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        .collect();
+    let brigade = scenario
+        .add_creature_from_oracle(P1, "Foriysian Brigade", 2, 4, FORIYSIAN_BRIGADE)
+        .id();
+    let guard = scenario
+        .add_creature_from_oracle(P1, "Palace Guard", 1, 4, PALACE_GUARD)
+        .id();
+    let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+
+    let mut runner = scenario.build();
+    drive_to_declare_attackers(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: attackers
+                .iter()
+                .map(|id| (*id, AttackTarget::Player(P1)))
+                .collect(),
+            bands: vec![],
+        })
+        .expect("declaring attackers should succeed");
+    drive_to_declare_blockers(&mut runner);
+    let published = block_capacities(&runner);
+    assert_eq!(
+        published,
+        HashMap::from([(brigade, Some(2)), (guard, None), (bear, Some(1))]),
+        "reach guard: the live prompt publishes all three rows"
+    );
+
+    let mut save =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert!(save["state"]["waiting_for"]["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("block_capacities")
+        .is_some());
+    let legacy: PersistedGameState = serde_json::from_value(save).unwrap();
+    let restored = GameRunner::from_state(legacy.into_game_state().unwrap());
+    assert_eq!(
+        block_capacities(&restored),
+        published,
+        "the restored prompt reissues every published capacity"
     );
 }

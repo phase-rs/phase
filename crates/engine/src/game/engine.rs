@@ -2855,6 +2855,13 @@ pub(crate) fn finalize_persisted_restore(
     // finalization below.
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
+    // CR 509.1a + CR 101.1: a blocker prompt saved before it published
+    // `block_capacities` restores with an empty map, which the client reads
+    // as "no grant". Rebuild it from the single builder so every restore path
+    // (not only the browser's) re-issues each blocker's published capacity.
+    if let WaitingFor::DeclareBlockers { player, .. } = state.waiting_for {
+        state.waiting_for = super::combat::build_declare_blockers_waiting_for(state, player);
+    }
     finalize_display_state(state);
     Ok(())
 }

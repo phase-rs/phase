@@ -4373,7 +4373,8 @@ fn validate_blockers_core(
     }
 
     // CR 509.1a + CR 101.1: Enforce per-blocker limit on how many attackers it can block
-    // (extra_block_limit / block_capacity own the ExtraBlockers arithmetic).
+    // (block_capacity owns the ExtraBlockers grant; block_draft_slots owns the
+    // arithmetic the published block-draft rooms also use).
     {
         for (&blocker_id, &num_blocked) in &attackers_per_blocker {
             if num_blocked <= 1 {
@@ -4383,11 +4384,13 @@ fn validate_blockers_core(
                 .objects
                 .get(&blocker_id)
                 .ok_or_else(|| format!("Blocker {:?} not found during limit check", blocker_id))?;
-            let max_allowed = extra_block_limit(state, blocker);
-            if num_blocked > max_allowed {
+            let capacity = block_capacity(state, blocker);
+            if block_draft_slots(capacity, 0, num_blocked) < num_blocked {
                 return Err(format!(
                     "{:?} is blocking {} attackers but can only block {}",
-                    blocker_id, num_blocked, max_allowed
+                    blocker_id,
+                    num_blocked,
+                    capacity.unwrap_or(u32::MAX)
                 ));
             }
         }
@@ -9064,8 +9067,9 @@ fn ring_bearer_unblockable_by_greater_power(
 /// `ExtraBlockers { count: Some(n) }` raises the limit by `n`; `count: None`
 /// lets it block any number, so there is no numeric ceiling. The counts of
 /// every active `ExtraBlockers` static are summed; an unlimited one wins.
-/// Single authority for both `extra_block_limit` (the declaration-validator's
-/// numeric form) and `block_capacities` (the prompt's display projection).
+/// Single authority for the declaration validator (`extra_block_limit`,
+/// `block_draft_slots`) and `block_capacities` (the published prompt rows the
+/// block-draft rooms are asked about).
 fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     let mut total: u32 = 1;
     // CR 702.26b + CR 604.1: `active_static_definitions` owns the gating.
@@ -9078,6 +9082,35 @@ fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     Some(total)
 }
 
+/// CR 509.1a + CR 101.1: how many more of `candidates` offered attackers a
+/// blocker may take on once `retained` of its direct declarations are already
+/// held. The one arithmetic behind both the declaration validator and the
+/// published block-draft rooms, so they cannot disagree.
+///
+/// CR 702.22h: a block propagated to a band-mate is not an additional
+/// declaration by the blocker, so only direct edges count as `retained`.
+fn block_draft_slots(capacity: Option<u32>, retained: u32, candidates: u32) -> u32 {
+    capacity
+        .unwrap_or(candidates)
+        .min(candidates)
+        .saturating_sub(retained)
+}
+
+/// Remaining slots indexed by the number of retained direct edges: entry `n`
+/// is what the blocker may still add when it already holds `n` of the offered
+/// attackers. Trailing zero entries are omitted, so the length is the most
+/// attackers it can hold.
+///
+/// `capacity` is one blocker's published row of
+/// `WaitingFor::DeclareBlockers::block_capacities`: `None` is the explicit
+/// "any number" grant. A blocker with no published row has no grant and the
+/// caller must not ask for it (the client treats it as no additions).
+pub fn block_draft_rooms(capacity: Option<u32>, candidates: u32) -> Vec<u32> {
+    (0..block_draft_slots(capacity, 0, candidates))
+        .map(|retained| block_draft_slots(capacity, retained, candidates))
+        .collect()
+}
+
 /// The numeric form of [`block_capacity`] the declaration checks use:
 /// `u32::MAX` stands in for "any number" so callers can compare without
 /// unwrapping an `Option`.
@@ -9086,10 +9119,10 @@ fn extra_block_limit(state: &GameState, blocker: &GameObject) -> u32 {
 }
 
 /// CR 509.1a + CR 101.1: for each key of `valid_block_targets`, that
-/// creature's block limit — `None` for any number. Display-only: the client
-/// renders it directly as the block-count stepper's ceiling; the declaration
-/// validator's own authority is `extra_block_limit`, computed from the same
-/// [`block_capacity`].
+/// creature's block limit — `None` for any number. A present row (even
+/// `None`) is the grant; a creature with no row has no grant. The client turns
+/// a row into draft rooms through [`block_draft_rooms`]; the declaration
+/// validator reads the same [`block_capacity`] through [`block_draft_slots`].
 fn block_capacities(
     state: &GameState,
     valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,

@@ -1740,6 +1740,25 @@ pub fn max_deck_copies_for_format(name: &str, format_config: JsValue) -> JsValue
     })
 }
 
+/// Remaining block-draft room per retained direct assignment for one blocker's
+/// published capacity (CR 509.1a + CR 101.1). Delegates to
+/// `engine::game::combat::block_draft_rooms`; this bridge only decodes the
+/// capacity. `null` is the explicit "any number" grant; anything that is not a
+/// `u32` (an absent row arrives as `undefined`) grants no room, so the answer
+/// is empty. An `Option<u32>` parameter would coerce `undefined` to `None` and
+/// turn a missing row into an unlimited one, which is why this takes a raw value.
+#[wasm_bindgen(js_name = blockDraftRooms)]
+pub fn block_draft_rooms(capacity: JsValue, candidates: u32) -> Vec<u32> {
+    let capacity = if capacity.is_null() {
+        None
+    } else if let Ok(limit) = serde_wasm_bindgen::from_value::<u32>(capacity) {
+        Some(limit)
+    } else {
+        return Vec::new();
+    };
+    engine::game::combat::block_draft_rooms(capacity, candidates)
+}
+
 /// The longest match structure `format` may be played as; the lobby offers Bo3 only when this is Bo3.
 #[wasm_bindgen(js_name = bestOfThreeCeilingForFormat)]
 pub fn best_of_three_ceiling_for_format(format: JsValue) -> JsValue {
