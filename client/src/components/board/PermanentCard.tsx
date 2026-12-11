@@ -61,7 +61,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
-import { KEEP_DECO_TAP_SIZE, KEEP_SCALED_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
   objectId: number;
