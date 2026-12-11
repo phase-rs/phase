@@ -6,7 +6,6 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
-  isLiveBlockOffer,
   queueBlockClick,
   useBlockDraft,
   usePrepareBlockOffer,
@@ -257,8 +256,6 @@ export function ActionButton() {
   }
 
   function handleConfirmBlockers() {
-    // Only the draft held against the live offer is submitted.
-    if (!isLiveBlockOffer(offer)) return;
     dispatchAction({
       type: "DeclareBlockers",
       data: { assignments: blockerPairs },
