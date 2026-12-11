@@ -13511,6 +13511,7 @@ fn install_match(runner: &mut GameRunner, match_type: MatchType, mode: LoopDetec
     runner.state_mut().set_match_config(MatchConfig {
         match_type,
         loop_detection: mode,
+        ..Default::default()
     });
 }
 
