@@ -26,7 +26,13 @@ use crate::game::deck_loading::DeckList;
 /// Version 8 makes `PriorityPassingMode::AutoPass` pass over new opposing stack
 /// objects. Versions 2–7 stopped there, so `ReplayPlayer` rejects an older
 /// recording that selects Auto-pass instead of replaying it into other windows.
-pub const REPLAY_FORMAT_VERSION: u32 = 8;
+/// Version 9 records the seat named by an interaction or ordinary AI priority
+/// pass. Older untyped passes are rejected when they could replay with different
+/// attribution. Verified AI passes already carried their owner.
+pub const REPLAY_FORMAT_VERSION: u32 = 9;
+
+/// First format version that records the named owner of a priority pass.
+pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
 
 /// First format version recorded with Auto-pass as a full pass.
 pub const FULL_AUTO_PASS_FORMAT_VERSION: u32 = 8;
@@ -74,10 +80,9 @@ pub struct RecordedAction {
     pub seq: u32,
     pub actor: PlayerId,
     pub action: GameAction,
-    /// Distinguishes an ordinary submitted action from an AI pass that was
-    /// admitted through the current decision contract and therefore starts or
-    /// continues the engine-owned stack recheck session. Missing means the
-    /// legacy ordinary-action spelling.
+    /// Distinguishes a bare submission from a named pass or a verified AI
+    /// pass that carries stack continuation authority. Missing means the
+    /// ordinary-action spelling.
     #[serde(default, skip_serializing_if = "RecordedActionKind::is_submitted")]
     pub kind: RecordedActionKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -107,6 +112,11 @@ pub enum RecordedActionKind {
     #[default]
     Submitted,
     VerifiedAiPriorityPass {
+        semantic_owner: PlayerId,
+    },
+    /// An interaction slot or AI proposal named this seat. Playback re-enters
+    /// `apply_interaction` with that owner (CR 723.5 + CR 805.5b).
+    OwnedPriorityPass {
         semantic_owner: PlayerId,
     },
 }
@@ -168,6 +178,16 @@ impl ReplayLog {
         action: GameAction,
         events: &[GameEvent],
     ) {
+        self.push_recorded_action(actor, action, RecordedActionKind::Submitted, events);
+    }
+
+    fn push_recorded_action(
+        &mut self,
+        actor: PlayerId,
+        action: GameAction,
+        kind: RecordedActionKind,
+        events: &[GameEvent],
+    ) {
         let seq = self.actions.len() as u32;
         let pile_disclosures = events
             .iter()
@@ -180,7 +200,7 @@ impl ReplayLog {
             seq,
             actor,
             action,
-            kind: RecordedActionKind::Submitted,
+            kind,
             pile_disclosures,
         });
     }
@@ -190,14 +210,40 @@ impl ReplayLog {
     /// the current decision contract, preserving session/private-state and
     /// revision behavior exactly.
     pub fn push_verified_ai_priority_pass(&mut self, actor: PlayerId, semantic_owner: PlayerId) {
-        let seq = self.actions.len() as u32;
-        self.actions.push(RecordedAction {
-            seq,
+        self.push_verified_ai_priority_pass_with_events(actor, semantic_owner, &[]);
+    }
+
+    pub fn push_verified_ai_priority_pass_with_events(
+        &mut self,
+        actor: PlayerId,
+        semantic_owner: PlayerId,
+        events: &[GameEvent],
+    ) {
+        self.push_recorded_action(
             actor,
-            action: GameAction::PassPriority,
-            kind: RecordedActionKind::VerifiedAiPriorityPass { semantic_owner },
-            pile_disclosures: Vec::new(),
-        });
+            GameAction::PassPriority,
+            RecordedActionKind::VerifiedAiPriorityPass { semantic_owner },
+            events,
+        );
+    }
+
+    /// Records a named pass without the verified-AI stack continuation.
+    pub fn push_owned_priority_pass(&mut self, actor: PlayerId, semantic_owner: PlayerId) {
+        self.push_owned_priority_pass_with_events(actor, semantic_owner, &[]);
+    }
+
+    pub fn push_owned_priority_pass_with_events(
+        &mut self,
+        actor: PlayerId,
+        semantic_owner: PlayerId,
+        events: &[GameEvent],
+    ) {
+        self.push_recorded_action(
+            actor,
+            GameAction::PassPriority,
+            RecordedActionKind::OwnedPriorityPass { semantic_owner },
+            events,
+        );
     }
 
     /// Records the transport-owned consumption of an already-ready Resolve All
@@ -249,5 +295,24 @@ mod tests {
                 semantic_owner: PlayerId(0)
             }
         ));
+    }
+
+    #[test]
+    fn owned_pass_round_trips_and_bare_pass_omits_kind() {
+        let mut log = ReplayLog::new(header());
+        log.push_owned_priority_pass(PlayerId(0), PlayerId(1));
+        log.push_action(PlayerId(0), GameAction::PassPriority);
+
+        let json = serde_json::to_value(&log).expect("replay serializes");
+        assert_eq!(json["actions"][0]["kind"]["type"], "OwnedPriorityPass");
+        assert!(json["actions"][1].get("kind").is_none());
+        let restored: ReplayLog = serde_json::from_value(json).expect("replay deserializes");
+        assert_eq!(
+            restored.actions[0].kind,
+            RecordedActionKind::OwnedPriorityPass {
+                semantic_owner: PlayerId(1),
+            }
+        );
+        assert_eq!(restored.actions[1].kind, RecordedActionKind::Submitted);
     }
 }

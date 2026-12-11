@@ -5114,10 +5114,10 @@ fn trigger_definition_contains_event_target(trigger: &TriggerDefinition) -> bool
 
 fn delayed_condition_contains_event_target(condition: &DelayedTriggerCondition) -> bool {
     match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => {
             target_filter_contains_event_target(filter)
         }
         DelayedTriggerCondition::WheneverEvent { trigger, .. } => {
