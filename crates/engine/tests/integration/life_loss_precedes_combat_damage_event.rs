@@ -731,8 +731,11 @@ fn shape(events: &[GameEvent]) -> Vec<String> {
         .collect()
 }
 
-/// CR 120.3f + CR 702.15b + CR 702.15e: the gain is the result of its source's damage, so it
-/// names that source and is reported after EVERY hit of that source in the action.
+/// CR 120.3f + CR 702.15b: the gain is the result of its source's damage, so it names that
+/// source; CR 702.15e makes each lifelink source's gain a separate event. Observed engine
+/// behavior on the paths measured here: the gain is reported after EVERY hit of that source
+/// in the action. A gain settled inline before its hit is possible in principle; the client
+/// then falls back to merging it as it always did.
 fn assert_gain_follows_its_hits(events: &[GameEvent], gain: &Gain) {
     let source = gain
         .3

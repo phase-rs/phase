@@ -951,6 +951,9 @@ export function normalizeEvents(
   let boundary = 0;
   const openStep = () => (steps.length > boundary ? steps[steps.length - 1] : undefined);
   let destructionTail: { step: AnimationStep; until: number } | null = null;
+  // The step the previous named lifelink gain of this batch went to (-1: none yet). A step
+  // before `boundary` is never searched, so a stale index below it never wins.
+  let lastNamedGainStep = -1;
   // Losses waiting for the step of the hit that causes them, by that hit's index.
   // Whatever consumes a hit takes its losses into the same step.
   const heldLosses = new Map<number, StepEffect[]>();
@@ -1027,12 +1030,19 @@ export function normalizeEvents(
     // gaining seat is not the damaged seat, so the seat plays no part in the search.
     // With no such step (a gain resumed after a choice, whose hits were reported by
     // an earlier action) it falls through to the merge below, nothing dropped.
+    // Placement is monotone: a gain never goes to a step before the previous named gain's.
+    // A blocker's return joins its attacker's earlier step, so two gains reported in order
+    // can find their sources' hits in the opposite order; the later reading must not be
+    // presented before the earlier one (animationStore rejects it as stale). Its source's
+    // hits are then in that step or earlier, so it still lands after them.
     if (event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0) {
-      let hitStep: AnimationStep | undefined;
-      for (let stepIndex = steps.length - 1; stepIndex >= boundary && !hitStep; stepIndex--) {
-        if (steps[stepIndex].effects.some(({ event: other }) => isGainOfSource(event, other))) hitStep = steps[stepIndex];
+      let hitStepIndex = -1;
+      for (let stepIndex = steps.length - 1; stepIndex >= boundary && hitStepIndex === -1; stepIndex--) {
+        if (steps[stepIndex].effects.some(({ event: other }) => isGainOfSource(event, other))) hitStepIndex = stepIndex;
       }
-      if (hitStep) {
+      if (hitStepIndex !== -1) {
+        const hitStep = steps[Math.max(hitStepIndex, lastNamedGainStep)];
+        lastNamedGainStep = Math.max(hitStepIndex, lastNamedGainStep);
         hitStep.effects.push(effect);
         hitStep.duration = stepDuration(hitStep.effects);
         continue;

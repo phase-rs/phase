@@ -1251,6 +1251,45 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f, CR 702.15e)"
       .toEqual([[-GROUPED_COMBAT_DAMAGE_THRESHOLD, expect.any(Number)], [1, 3], [-2, undefined]]);
   });
 
+  describe("C12: gains reported in order are presented in order", () => {
+    // Seat 1 defends with Daybreak Chaplain (1/3, lifelink, id 21) and Vampire Nighthawk
+    // (2/3, flying, lifelink, deathtouch, id 23). The Nighthawk blocks the FIRST attacker (31),
+    // the Chaplain the SECOND (32). The engine reports both attackers' hits, then the blockers'
+    // returns in blocker-id order (21, 23); each return joins its attacker's earlier step, so
+    // the Chaplain's hits sit in a LATER step than the Nighthawk's. The gains come Chaplain
+    // (+1, 21), then Nighthawk (+2, 23).
+    const CHAPLAIN = 21;
+    const NIGHTHAWK = 23;
+    const FIRST_ATTACKER = 31;
+    const SECOND_ATTACKER = 32;
+    const combat = (chaplainSeat: number, nighthawkSeat: number): GameEvent[] => [
+      creatureHit(FIRST_ATTACKER, NIGHTHAWK, 2), creatureHit(SECOND_ATTACKER, CHAPLAIN, 2),
+      creatureHit(CHAPLAIN, SECOND_ATTACKER, 1), creatureHit(NIGHTHAWK, FIRST_ATTACKER, 2),
+      lifelinkGain(CHAPLAIN, 1, chaplainSeat, 21), lifelinkGain(NIGHTHAWK, 2, nighthawkSeat, 23),
+    ];
+
+    it.each([
+      ["separate totals", 1, 1],
+      ["a shared Two-Headed Giant total", 1, 2],
+    ])("%s: the 21 reading is never presented after the 23 reading", (_name, chaplainSeat, nighthawkSeat) => {
+      const steps = normalizeEvents(combat(chaplainSeat, nighthawkSeat));
+
+      // Reach-guard: two combats, two steps, the Chaplain's hits in the later one.
+      expect(steps).toHaveLength(2);
+      const hitSteps = [CHAPLAIN, NIGHTHAWK].map((source) =>
+        steps.findIndex((step) => step.effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === source)));
+      expect(hitSteps).toEqual([1, 0]);
+
+      const gains = gainsIn(steps);
+      expect(gains.map(({ change }) => change.new_total)).toEqual([{ total: 21 }, { total: 23 }]);
+      expect(gains.map(({ stepIndex }) => stepIndex)).toEqual([1, 1]);
+      // Each gain still follows its own source's hits: never before them.
+      for (const { stepIndex, change } of gains) {
+        expect(stepIndex).toBeGreaterThanOrEqual(hitSteps[change.damage_source === CHAPLAIN ? 0 : 1]);
+      }
+    });
+  });
+
   it("C11: two gains of one source id on one seat both follow its hits, and net when collapsed", () => {
     const events = [combatPlayerDamage(CHILD, 1, 2), combatPlayerDamage(FLYING_MEN, 1, 1),
       lifelinkGain(CHILD, 2, 0, 22), lifelinkGain(CHILD, 3, 0, 25)];

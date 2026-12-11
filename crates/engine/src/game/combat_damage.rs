@@ -6165,7 +6165,9 @@ mod tests {
             "one lifelink source must gain life once for the batch total (2+3), \
              not once per damaged target, and the gain names that source"
         );
-        // CR 702.15e: the one gain follows both of its source's hits.
+        // CR 702.15e: one source's damage to several recipients causes one gain event. The
+        // engine reports that gain after both of its source's hits on this path (observed
+        // ordering, not a rule: the rules do not order the events' reporting).
         let gain_index = events
             .iter()
             .position(|e| matches!(e, GameEvent::LifeChanged { amount, .. } if *amount > 0))

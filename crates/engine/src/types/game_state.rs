@@ -59544,11 +59544,46 @@ mod tests {
         };
         let wire = serde_json::to_value(&parked).expect("a parked gain serializes");
         let ProposedEvent::LifeGain { damage_source, .. } =
-            serde_json::from_value(wire).expect("a parked gain decodes")
+            serde_json::from_value(wire.clone()).expect("a parked gain decodes")
         else {
             panic!("a parked LifeGain stays a LifeGain");
         };
         assert_eq!(damage_source.0, Some(ObjectId(7)));
+
+        // A gain parked by an older save has no `damage_source` key; it decodes unreported.
+        fn without_source(value: &mut serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(map) => {
+                    map.remove("damage_source").is_some()
+                        || map.values_mut().any(without_source)
+                }
+                _ => false,
+            }
+        }
+        let mut old_save = wire;
+        assert!(
+            without_source(&mut old_save),
+            "reach-guard: the named gain wrote the key: {old_save}"
+        );
+        let ProposedEvent::LifeGain { damage_source, .. } =
+            serde_json::from_value(old_save).expect("a parked gain with no source decodes")
+        else {
+            panic!("a parked LifeGain stays a LifeGain");
+        };
+        assert_eq!(damage_source.0, None);
+
+        // An unnamed proposed gain writes no key.
+        let unnamed_wire = serde_json::to_value(ProposedEvent::LifeGain {
+            player_id: PlayerId(1),
+            amount: 3,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource::default(),
+        })
+        .expect("an unnamed parked gain serializes");
+        assert!(
+            !without_source(&mut unnamed_wire.clone()),
+            "an unnamed parked gain omits the key: {unnamed_wire}"
+        );
     }
 
     /// Registration surface 1's save-compat property for the parked
