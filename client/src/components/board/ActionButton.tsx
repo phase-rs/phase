@@ -66,7 +66,7 @@ function cornerButtonClass(
   disabled: boolean,
   className = "",
 ): string {
-  return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
+  return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight [overflow-wrap:normal] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
 }
 
 export function ActionButton() {
@@ -363,6 +363,10 @@ export function ActionButton() {
   const priorityLabel = showStackPanel ? t("actionButton.resolve") : passLabel;
   const priorityDescriptionId = showStackPanel ? resolveTooltipId : priorityTooltipId;
 
+  const passWordList = t("actionButton.pass").split(" ");
+  const passLast = passWordList.pop() ?? "";
+  const passWords = { head: passWordList.length > 0 ? `${passWordList.join(" ")} ` : "", last: passLast };
+
   const passTurnButton = (
     <button
       disabled={blocked || autoPassRefused}
@@ -371,10 +375,14 @@ export function ActionButton() {
       className={cornerButtonClass("secondary", "secondary", blocked || autoPassRefused)}
     >
       <span>
-        {t("actionButton.pass")}{" "}
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="inline-block size-3 align-text-bottom" aria-hidden>
-          <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
-        </svg>
+        {passWords.head}
+        {/* The arrow stays with the last word, so it never wraps onto a line alone. */}
+        <span className="whitespace-nowrap">
+          {passWords.last}{" "}
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="inline-block size-3 align-text-bottom" aria-hidden>
+            <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
+          </svg>
+        </span>
       </span>
       {!showIdle && (
         <GameplayTooltip id={passToEndTooltipId} className="w-56">
@@ -425,7 +433,7 @@ export function ActionButton() {
   const autoPassNote = (
     <div
       role="status"
-      className={`corner-action-button ${showPriorityPanel ? CORNER_SIZE.secondary : CORNER_SIZE.primary} flex min-w-0 !flex-row items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 text-center font-semibold wrap-anywhere leading-tight text-amber-200`}
+      className={`corner-action-button ${showPriorityPanel ? CORNER_SIZE.secondary : CORNER_SIZE.primary} flex min-w-0 !flex-row items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 text-center font-semibold [overflow-wrap:normal] leading-tight text-amber-200`}
     >
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="size-3 shrink-0 animate-spin" aria-hidden>
         <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
@@ -477,19 +485,16 @@ export function ActionButton() {
           className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
           title={label}
         >
-          <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-0.5">
-            {/* The full label names the button for assistive tech and shows where it fits. The
-                compact Pass turn row has room for the source only, so it shows that and the cost. */}
-            <span className="corner-action-offer-text corner-action-offer-full min-w-0">{label}</span>
-            <span className="corner-action-offer-text corner-action-offer-short min-w-0" aria-hidden>{offer.data.source_name}</span>
+          <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-1">
+            {/* Every offer is its own full-width row: the whole name wraps at spaces
+                and the cost sits beside it, so neither is ever cut. */}
+            <span className="corner-action-offer-text min-w-0">{label.replace(/\s+—$/, "\u00a0—")}</span>
             <ManaCostSymbols cost={offer.data.cost} size="xs" className="inline-flex shrink-0 items-center gap-0.5" />
           </span>
         </button>
       );
     }),
   ];
-  const separateOfferRows = engineOffers.length > 0
-    && engineOffers.length + Number(!!turnControl) + Number(!!resolveAllButton) + Number(!!autoPassControl) > 2;
 
   return (
     <>
@@ -579,6 +584,7 @@ export function ActionButton() {
 
         {showPriorityPanel && (
           <>
+            {engineOffers.length > 0 && <div className="corner-action-offers">{engineOffers}</div>}
             <button
               disabled={primaryBlocked}
               onClick={showIdle ? undefined : () => dispatchAction({ type: "PassPriority" })}
@@ -604,9 +610,7 @@ export function ActionButton() {
               {turnControl}
               {resolveAllButton}
               {autoPassControl}
-              {!separateOfferRows && engineOffers}
             </div>
-            {separateOfferRows && <div className="corner-action-offers">{engineOffers}</div>}
           </>
         )}
 

@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit.ts";
 
 // The saved-preference shapes this spec writes. Importing them from the store
 // would pull the whole app graph into the Node project's type check.
@@ -283,14 +284,17 @@ const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, inde
 
 // Post-resolution Licids with payable termination costs, with or without
 // the Invasion trigger on the stack. WASM projects the offers on restore.
-function withLicids(state: ReturnType<typeof boardState>, count: 1 | 2 | 3) {
+function withLicids(state: ReturnType<typeof boardState>, count: number) {
   const licids = ([
     { key: "calming licid", color: "White" },
     { key: "convulsing licid", color: "Red" },
     { key: "calming licid", color: "White" },
+    { key: "convulsing licid", color: "Red" },
+    { key: "calming licid", color: "White" },
+    { key: "convulsing licid", color: "Red" },
   ] as const).slice(0, count);
   const effects = licids.map(({ key, color }, index) => {
-    const targetId = 102 + index;
+    const targetId = 102 + (index % 3);
     const source = boardObject(key, 141 + index, 0, "Battlefield", {
       tapped: true,
       attached_to: { type: "Object", data: targetId },
@@ -367,7 +371,7 @@ async function loadBoard(page: Page, {
   dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
   commandZoneDisplay?: "inline" | "compact";
   logPanelLastChoice?: "open" | "closed";
-  licidCount?: 1 | 2 | 3;
+  licidCount?: number;
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
@@ -1799,140 +1803,148 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
 
-for (const { width, height, touch, logPanelLastChoice, panelSize } of [
-  { width: 1920, height: 1080, touch: false, logPanelLastChoice: "closed", panelSize: [270, 88.5] },
-  { width: 1180, height: 820, touch: true, logPanelLastChoice: "closed", panelSize: [270, 62] },
-  { width: 1180, height: 820, touch: true, logPanelLastChoice: "open", panelSize: [200, 54] },
-] as const) {
-  test.describe(`${width}x${height} ${touch ? "touch" : "desktop"}, log ${logPanelLastChoice}`, () => {
-    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
-    for (const count of [1, 2] as const) {
-      test(`${count} secondary actions keep the approved panel size`, async ({ page }) => {
-        await loadBoard(page, { layout: "split", scene: count === 1 ? "tapped" : "stack-creature", logPanelLastChoice });
-        const panel = page.locator("[data-action-button-panel]");
-        const lane = panel.locator(".corner-action-secondary");
-        await expect(lane.getByRole("button")).toHaveCount(count);
-        const { width, height } = (await panel.boundingBox())!;
-        expect([width, height]).toEqual(panelSize);
-        expect((await lane.boundingBox())!.height).toBe(touch ? 44 : count === 1 ? 28 : 32);
-      });
-    }
+// ---- The corner action panel: one column of rows in reading order (engine offers,
+// the primary action, then the secondary row), one height per row kind, labels that
+// wrap only at spaces. Every view below is measured, not eyeballed: no word breaks
+// across lines, no clipped or overflowing label, nothing overlapping, the panel inside
+// the viewport, equal heights in a row, and 44px targets on touch.
+type CornerView = {
+  name: string; width: number; height: number; touch: boolean; log: "open" | "closed";
+  /** The empty-stack (two row) panel. */
+  panel: [number, number];
+  primary: number; secondary: number; offer: number; gap: number;
+  /** Offer rows shown before the list scrolls. */
+  offerRows: number;
+  /** Also run the six-offer and German checks here. */
+  deep?: boolean;
+  /** The 152px portrait rail stacks the secondary buttons in one column. */
+  portrait?: boolean;
+};
+const cornerViews: CornerView[] = [
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, deep: true },
+  { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
+  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
+  { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
+  { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "768x1024", width: 768, height: 1024, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, portrait: true },
+  { name: "820x1180", width: 820, height: 1180, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, deep: true, portrait: true },
+];
 
-    for (const licidCount of [1, 2, 3] as const) {
-      test(`${licidCount + 2} secondary actions grow upward by one row per offer`, async ({ page, context }) => {
-        const board = { layout: "split", scene: "stack-creature", logPanelLastChoice } as const;
-        const measure = async (boardPage: Page, count?: typeof licidCount) => {
-          await loadBoard(boardPage, { ...board, licidCount: count });
-          const log = boardPage.getByRole("region", { name: "Game log panel", exact: true });
-          if (logPanelLastChoice === "open") await expect(log).toBeVisible();
-          else await expect(log).toBeHidden();
-          await expect(boardPage.locator("[data-stack-entry]")).toHaveCount(1);
-          const panel = boardPage.locator("[data-action-button-panel]");
-          await expect(panel.getByRole("button")).toHaveCount((count ?? 0) + 3);
-          await expect(panel.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(count ?? 0);
-          return panel.evaluate((element, touch) => {
-            const bounds = element.getBoundingClientRect();
-            const rect = (button: Element) => button.getBoundingClientRect().toJSON() as DOMRect;
-            const actions = Array.from(element.querySelectorAll("button"), (button) => {
-              const box = rect(button);
-              const label = button.querySelector(".corner-action-offer-text") ?? button;
-              // Check the centre and the inside of each edge without focusing or scrolling.
-              const x = box.left + box.width / 2;
-              const y = box.top + box.height / 2;
-              return {
-                box,
-                checks: {
-                  inView: box.left >= Math.max(0, bounds.left) && box.right <= Math.min(innerWidth, bounds.right)
-                    && box.top >= Math.max(0, bounds.top) && box.bottom <= Math.min(innerHeight, bounds.bottom),
-                  hit: [[x, y], [box.left + 2, y], [box.right - 2, y], [x, box.top + 2], [x, box.bottom - 2]]
-                    .every(([left, top]) => button.contains(document.elementFromPoint(left, top))),
-                  targetFits: !touch || (box.width >= 44 && box.height >= 44),
-                  labelFits: label.scrollWidth <= label.clientWidth,
-                },
-              };
-            });
-            const handClear = Array.from(document.querySelectorAll('[data-flex-zone="playerHandRow"] [data-object-id]'))
-              .every((card) => {
-                const box = card.getBoundingClientRect();
-                return box.right <= bounds.left || box.left >= bounds.right
-                  || box.bottom <= bounds.top || box.top >= bounds.bottom;
-              });
-            return { panel: rect(element), actions, handClear };
-          }, touch);
-        };
-
-        const basePage = await context.newPage();
-        const base = await measure(basePage);
-        await basePage.close();
-        const grown = await measure(page, licidCount);
-        const baseBoxes = base.actions.map(({ box }) => box);
-        const boxes = grown.actions.map(({ box }) => box);
-        const firstNormal = baseBoxes[0];
-        const primary = boxes.at(-1)!;
-        expect([base.panel.width, base.panel.height]).toEqual(panelSize);
-        expect(grown.panel.width).toBe(base.panel.width);
-        expect(primary.bottom).toBe(baseBoxes.at(-1)!.bottom);
-        expect(grown.handClear, "the panel clears the hand").toBe(true);
-        for (const [index, { checks }] of grown.actions.entries()) {
-          expect.soft(checks, `action ${index + 1}`).toEqual({
-            inView: true, hit: true, targetFits: true, labelFits: true,
-          });
-        }
-
-        // Keep both pass controls and the primary in exactly the same slots.
-        expect(boxes.slice(licidCount)).toEqual(baseBoxes);
-        const rowHeight = boxes[0].height;
-        const pitch = (grown.panel.height - base.panel.height) / licidCount;
-        expect(rowHeight).toBe(firstNormal.height);
-        expect(pitch - rowHeight).toBeGreaterThanOrEqual(3);
-        expect(pitch - rowHeight).toBeLessThanOrEqual(6);
-        for (const [index, offer] of boxes.slice(0, licidCount).entries()) {
-          const next = boxes[index + 1];
-          expect(offer.left).toBe(Math.min(firstNormal.left, primary.left));
-          expect(offer.right).toBe(Math.max(baseBoxes[1].right, primary.right));
-          expect(offer.height).toBe(rowHeight);
-          expect(next.top - offer.top).toBe(pitch);
-        }
-      });
-    }
+/** Every offer, scrolled into view in turn, is inside the offer list and on screen. */
+async function offersReachable(page: Page) {
+  return page.evaluate(() => {
+    const offers = document.querySelector(".corner-action-offers");
+    if (!offers) return null;
+    const buttons = Array.from(offers.querySelectorAll("button")) as HTMLElement[];
+    const reachable = buttons.map((button) => {
+      button.scrollIntoView({ block: "nearest" });
+      const box = button.getBoundingClientRect(), list = offers.getBoundingClientRect();
+      return box.top >= list.top - 0.5 && box.bottom <= list.bottom + 0.5 && box.top >= 0 && box.bottom <= window.innerHeight;
+    });
+    return { count: buttons.length, scrollable: offers.scrollHeight > offers.clientHeight + 1, reachable };
   });
 }
 
-for (const { width, height, touch, panelSize } of [
-  { width: 1280, height: 480, touch: false, panelSize: [240, 38] },
-  { width: 1180, height: 820, touch: true, panelSize: [270, 62] },
-  { width: 900, height: 740, touch: false, panelSize: [270, 44] },
-  { width: 1024, height: 768, touch: false, panelSize: [200, 54] },
-  { width: 1920, height: 1080, touch: false, panelSize: [270, 88.5] },
-  { width: 820, height: 1180, touch: true, panelSize: [152, 54] },
-] as const) {
-  test.describe(`${width}x${height}${touch ? " touch" : ""}`, () => {
-    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
-    test("Pass turn and a payable Licid fit the empty-stack panel", async ({ page }) => {
-      await loadBoard(page, { layout: "split", scene: "tapped", licidCount: 1, logPanelLastChoice: "closed" });
-      await expect(page.locator("[data-stack-entry]")).toHaveCount(0);
-      const panel = page.locator("[data-action-button-panel]");
-      const lane = panel.locator(".corner-action-secondary");
-      await expect(lane.getByRole("button")).toHaveCount(2);
-      await expect(lane.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
-      const offer = lane.getByRole("button", { name: /^End Calming Licid's effect/ });
-      await expect(offer).toBeEnabled();
-      const { width, height } = (await panel.boundingBox())!;
-      expect([width, height]).toEqual(panelSize);
-      const { inside, hit } = await offer.evaluate((button) => {
-        const box = button.getBoundingClientRect();
-        const label = button.querySelector(":scope > span")!;
-        const text = label.getBoundingClientRect();
-        return {
-          inside: text.top >= box.top && text.bottom <= box.bottom && text.left >= box.left && text.right <= box.right
-            && label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight,
-          hit: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
-        };
-      });
-      expect(inside, "the offer label and mana glyph stay inside the button").toBe(true);
-      expect(hit, "the offer takes the pointer at its centre").toBe(true);
-      await expect(offer).toHaveAttribute("title", /^End Calming Licid's effect/);
+for (const view of cornerViews) {
+  test.describe(`corner panel ${view.name}, log ${view.log}`, () => {
+    test.use({ viewport: { width: view.width, height: view.height }, hasTouch: view.touch, isMobile: view.touch });
+    const heights = (m: Awaited<ReturnType<typeof measureCornerPanel>>) => Object.fromEntries(
+      (["primary", "secondary", "offers"] as const).map((kind) => [
+        kind, [...new Set(m.rows.filter((row) => row.kind === kind).flatMap((row) => row.buttons.map((b) => b.box!.h)))],
+      ]));
+    const expectSize = (m: Awaited<ReturnType<typeof measureCornerPanel>>, offers: number) => {
+      const shown = Math.min(offers, view.offerRows);
+      // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
+      const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
+      expect(m.panel!.w).toBeCloseTo(view.panel[0], 1);
+      expect(m.panel!.h, `${offers} offer rows: ${shown} shown`).toBeCloseTo(view.panel[1] + shown * (view.offer + view.gap) + stacked, 1);
+      const h = heights(m);
+      expect(h.primary).toEqual([view.primary]);
+      expect(h.secondary).toEqual([view.secondary]);
+      expect(h.offers).toEqual(offers > 0 ? [view.offer] : []);
+    };
+    const load = async (page: Page, options: Parameters<typeof loadBoard>[1]) => {
+      await loadBoard(page, { layout: "split", logPanelLastChoice: view.log, ...options });
+      // The region's name is localized; the English boards prove the log state.
+      if (options?.language !== "de") {
+        const log = page.getByRole("region", { name: "Game log panel", exact: true });
+        if (view.log === "open") await expect(log).toBeVisible();
+        else await expect(log).toBeHidden();
+      }
+      await expect(page.locator("[data-action-button-panel]")).toBeVisible();
+      return measureCornerPanel(page);
+    };
+
+    test("empty-stack window: Begin Combat over Pass turn, the fixed two-row size", async ({ page }) => {
+      const m = await load(page, { scene: "tapped" });
+      expect(m.rows.map((row) => row.kind)).toEqual(["primary", "secondary"]);
+      expectSize(m, 0);
+      expectCleanPanel(m, { touch: view.touch });
     });
+
+    test("spell window with two offers: offers, Resolve, then Pass turn and Resolve All", async ({ page }) => {
+      const m = await load(page, { scene: "stack-creature", licidCount: 2 });
+      expect(m.rows.map((row) => row.kind)).toEqual(["offers", "primary", "secondary"]);
+      expect(m.rows[2].buttons.map((b) => b.text)).toEqual(["Pass turn", "Resolve All"]);
+      expect(m.rows[0].buttons.map((b) => b.text), "the whole offer name, with its dash").toEqual(["End Calming Licid's effect —", "End Convulsing Licid's effect —"]);
+      expectSize(m, 2);
+      expectCleanPanel(m, { touch: view.touch });
+    });
+
+    test("declaring attackers keeps the two-row size", async ({ page }) => {
+      const m = await load(page, { scene: "attackers" });
+      expect(m.rows.map((row) => row.kind)).toEqual(["primary", "secondary"]);
+      expect(m.rows[0].buttons[0].text).toBe("Attack with None");
+      expect(m.rows[1].buttons[0].text).toBe("Attack with All");
+      expectSize(m, 0);
+      expectCleanPanel(m, { touch: view.touch });
+      await page.locator(".corner-action-secondary button").first().click();
+      const picked = await measureCornerPanel(page);
+      expect(picked.rows[0].buttons[0].text).toMatch(/^Confirm Attackers/);
+      expect(picked.rows[1].buttons[0].text).toBe("Clear Attackers");
+      expectSize(picked, 0);
+      expectCleanPanel(picked, { touch: view.touch });
+    });
+
+    if (view.deep) {
+      test("six offers: the list scrolls a whole row at a time and every offer is reachable", async ({ page }) => {
+        const m = await load(page, { scene: "tapped", licidCount: 6 });
+        expect(m.rows.map((row) => row.kind)).toEqual(["offers", "primary", "secondary"]);
+        expect(m.rows[0].buttons).toHaveLength(6);
+        expectSize(m, 6);
+        const offersBox = m.rows[0].box!;
+        const shownRows = m.rows[0].buttons.filter((b) => b.box!.y + b.box!.h <= offersBox.y + offersBox.h + 0.5 && b.box!.y >= offersBox.y - 0.5);
+        expect(shownRows, "whole rows only: none is half cut").toHaveLength(view.offerRows);
+        expectCleanPanel(m, { touch: view.touch });
+        const reach = (await offersReachable(page))!;
+        // Six rows show whole where the screen is tall enough; on the short ones the list scrolls.
+        expect(reach.scrollable).toBe(view.offerRows < 6);
+        expect(reach.reachable).toEqual([true, true, true, true, true, true]);
+      });
+
+      test("German labels: the companion offer and the spell window", async ({ page }) => {
+        const companion = await load(page, { scene: "tapped", companion: true, language: "de" });
+        expect(companion.rows[0].buttons[0].text).toBe("Gefährte auf die Hand");
+        expectCleanPanel(companion, { touch: view.touch });
+      });
+      test("German labels: the Licid offers keep their whole names", async ({ page }) => {
+        const offers = await load(page, { scene: "tapped", licidCount: 2, language: "de" });
+        expect(offers.rows[0].buttons.map((b) => b.text)).toEqual(["Effekt von Calming Licid beenden —", "Effekt von Convulsing Licid beenden —"]);
+        expectCleanPanel(offers, { touch: view.touch });
+      });
+      test("German labels: Resolve, Resolve All and Pass turn", async ({ page }) => {
+        const spell = await load(page, { scene: "stack-creature", language: "de" });
+        expect(spell.rows[1].buttons.map((b) => b.text)).toEqual(["Zug abgeben", "Alles auflösen"]);
+        expectCleanPanel(spell, { touch: view.touch });
+      });
+    }
   });
 }
 
@@ -1963,7 +1975,8 @@ test.describe("touch tablet", () => {
 // A system font wider than the one this runs with (DejaVu Sans) wrapped "Pass
 // turn" and made the spell window's corner taller than the empty-stack one, so
 // the corner moved when the stack emptied. The extra letter spacing stands in
-// for that font: the panel and every control keep the size they had.
+// for that font: the panel and every control keep the size they had, and no
+// word breaks or overflows.
 test("a wider font keeps the spell window's panel and controls the same size", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
   await loadBoard(page, { seats: 4, scene: "stack-creature", layout: "split" });
@@ -1975,13 +1988,16 @@ test("a wider font keeps the spell window's panel and controls the same size", a
     controls: await controls.evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height)),
   });
   const before = await measure();
-  // The full two-row panel on this board: 32px secondaries over a 42px primary.
-  expect(before.panel).toBeCloseTo(88.5, 0);
-  expect(before.controls).toEqual([32, 32, 42]);
+  // The full two-row panel on this board: the 44px primary over 36px secondaries.
+  expect(before.panel).toBeCloseTo(98.5, 0);
+  expect(before.controls).toEqual([44, 36, 36]);
   await page.addStyleTag({ content: "[data-action-button-panel] button { letter-spacing: 0.12em; }" });
   expect(await measure()).toEqual(before);
+  expectCleanPanel(await measureCornerPanel(page), { touch: false });
 });
 
+// The short, tight rail (1024x480 with the log closed, 1280x480 with it docked): every
+// scene fits two rows of 48px buttons inside the 200px panel.
 for (const { viewport, logOpen } of [
   { viewport: { width: 1024, height: 480 }, logOpen: false },
   { viewport: { width: 1280, height: 480 }, logOpen: true },
@@ -2002,47 +2018,24 @@ for (const { viewport, logOpen } of [
         await expect(panel.getByRole("button", { name: "Attack with All", exact: true })).toBeVisible();
         await expect(panel.getByRole("button", { name: "Attack with None", exact: true })).toBeVisible();
       }
-      const bounds = (await panel.boundingBox())!;
-      // This must remain the 200px rail, not a wider panel or another row.
-      expect(bounds.width).toBeCloseTo(200, 0);
-      const expectSeparated = (boxes: { x: number; width: number }[]) => {
-        const ordered = [...boxes].sort((a, b) => a.x - b.x);
-        for (const [index, box] of ordered.entries()) {
-          const next = ordered[index + 1];
-          if (next) expect(box.x + box.width).toBeLessThanOrEqual(next.x + 0.6);
-        }
+      const check = async () => {
+        const m = await measureCornerPanel(page);
+        // This must remain the 200px rail, not a wider panel.
+        expect(m.panel!.w).toBeCloseTo(200, 0);
+        for (const button of m.buttons) expect(button.box!.h).toBe(48);
+        expectCleanPanel(m, { touch: false });
       };
-      const boxes = await controls.evaluateAll((buttons) => buttons.map((button) => {
-        const { x, y, width, height } = button.getBoundingClientRect();
-        return { x, y, width, height };
-      }));
-      expectSeparated(boxes);
-      for (const box of boxes) {
-        expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
-        expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
-        expect(box.y).toBeGreaterThanOrEqual(bounds.y - 0.6);
-        expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height + 0.6);
-        expect(box.height).toBe(48);
-        expect(box.y).toBeCloseTo(boxes[0].y, 1);
-      }
+      await check();
       if (scene === "attackers") {
         await panel.getByRole("button", { name: "Attack with All", exact: true }).click();
         await expect(panel.getByRole("button", { name: "Clear Attackers", exact: true })).toBeVisible();
         // The selected-attacker set must fit as well, not just the empty one.
-        for (const box of await controls.all()) {
-          const selected = (await box.boundingBox())!;
-          expect(selected.x).toBeGreaterThanOrEqual(bounds.x - 0.6);
-          expect(selected.x + selected.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.6);
-          expect(selected.height).toBe(48);
-        }
-        expectSeparated(await controls.evaluateAll((buttons) => buttons.map((button) => {
-          const { x, width } = button.getBoundingClientRect();
-          return { x, width };
-        })));
+        await check();
       }
     });
   }
 }
+
 
 test("4-seat split, normal motion: a first-run hint due as the last stack entry resolves is never painted over the opponent's creature that entry taps into its band", async ({ page }) => {
   const viewport = { width: 1600, height: 1200 };
@@ -2208,7 +2201,7 @@ for (const { change, portrait, landscape } of orientationCases) test(`a first-ru
   // footprint's prediction a covering on the wide-rail board.
   const lowest = wide.rowsBottom - wide.top + 8;
   const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 8;
-  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(16);
+  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(8);
   const dy = Math.round((lowest + highest) / 2);
   await openCustomizeLayout(page);
   await dragRail(page, dy);
@@ -2702,148 +2695,6 @@ for (const seats of [2, 4] as const) {
     });
   }
 }
-
-// An engine offer ("End Calming Licid's effect", "Companion to Hand") shares the
-// compact row with Pass turn. Its label must stay readable and inside its button
-// without changing the panel, the primary button or the row's two-button width.
-// The sizes below are what the rail painted before the offer label was reworked. A portrait
-// tablet has no docked log, so its panel is the same with the log open or closed.
-const offerRowSizes = [
-  { name: "1024x768t", log: "closed", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
-  { name: "1024x768t", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
-  { name: "1180x820t", log: "closed", panel: [270, 62], primary: [105.53, 44], secondaryHeight: 44, pairWidth: 142.47 },
-  { name: "1180x820t", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
-  { name: "1280x480", log: "closed", panel: [240, 38], primary: [94, 28], secondaryHeight: 28, pairWidth: 124 },
-  { name: "1280x480", log: "open", panel: [200, 58], primary: [78.61, 48], secondaryHeight: 48, pairWidth: 99.39 },
-  { name: "1366x768", log: "closed", panel: [270, 54], primary: [105.53, 36], secondaryHeight: 36, pairWidth: 142.47 },
-  { name: "1366x768", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
-  { name: "768x1024t", log: "closed", panel: [152, 54], primary: [46, 44], secondaryHeight: 44, pairWidth: 88 },
-  { name: "820x1180t", log: "closed", panel: [152, 54], primary: [46, 44], secondaryHeight: 44, pairWidth: 88 },
-  { name: "900x740t", log: "closed", panel: [270, 62], primary: [105.53, 44], secondaryHeight: 44, pairWidth: 142.47 },
-] as const;
-
-/** The label's painted text, from where each character sits against the clip the button gives it. */
-async function paintedLabel(button: Locator) {
-  return button.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    const labels = Array.from(el.querySelectorAll<HTMLElement>(".corner-action-offer-text")).filter((label) => {
-      const style = getComputedStyle(label);
-      return style.display !== "none" && style.clipPath === "none" && label.getBoundingClientRect().width > 2;
-    });
-    const label = labels[0];
-    const rect = label.getBoundingClientRect();
-    const node = document.createTreeWalker(label, NodeFilter.SHOW_TEXT).nextNode() as Text;
-    const left = Math.max(rect.left, box.left), right = Math.min(rect.right, box.right);
-    const top = Math.max(rect.top, box.top), bottom = Math.min(rect.bottom, box.bottom);
-    const range = document.createRange();
-    let painted = 0;
-    for (let index = 0; index < node.length; index++) {
-      range.setStart(node, index);
-      range.setEnd(node, index + 1);
-      const char = range.getClientRects()[0];
-      if (!char || char.width === 0) { painted++; continue; }
-      const x = (char.left + char.right) / 2, y = (char.top + char.bottom) / 2;
-      if (x >= left && x <= right && y >= top && y <= bottom) painted++;
-    }
-    // A cut line ends in an ellipsis, which stands where the last painted character was.
-    const painted_ = painted < node.length ? Math.max(painted - 1, 0) : painted;
-    const glyphs = Array.from(el.querySelectorAll(".corner-action-offer-label svg, .corner-action-offer-label img"));
-    const inside = (r: DOMRect) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5;
-    return {
-      text: node.data, painted: painted_,
-      labelInside: inside(rect), glyphsInside: glyphs.every((glyph) => inside(glyph.getBoundingClientRect())),
-      glyphCount: glyphs.length,
-      buttonClips: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
-    };
-  });
-}
-
-for (const size of offerRowSizes) {
-  const [width, height] = size.name.replace("t", "").split("x").map(Number);
-  const touch = size.name.endsWith("t");
-  test.describe(`${size.name}, log ${size.log}: a compact offer label stays readable`, () => {
-    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
-    for (const kind of ["licid", "companion", "companion in German"] as const) {
-      test(`${kind}: label, row and panel sizes`, async ({ page }) => {
-        await loadBoard(page, {
-          layout: "split", scene: "tapped", logPanelLastChoice: size.log,
-          ...(kind === "licid" ? { licidCount: 1 as const } : { companion: true }),
-          language: kind === "companion in German" ? "de" : "en",
-        });
-        const panel = page.locator("[data-action-button-panel]");
-        const lane = panel.locator(".corner-action-secondary");
-        await expect(lane.getByRole("button")).toHaveCount(2);
-        if (kind !== "companion in German") {
-          const log = page.getByRole("region", { name: "Game log panel", exact: true });
-          if (size.log === "open") await expect(log).toBeVisible();
-          else await expect(log).toBeHidden();
-        }
-        const pass = lane.getByRole("button").first();
-        const offer = lane.getByRole("button").last();
-        const primary = panel.locator(".corner-action-primary");
-        const panelBox = (await panel.boundingBox())!;
-        expect([panelBox.width, panelBox.height], "panel size is the approved one").toEqual(size.panel);
-        const primaryBox = (await primary.boundingBox())!;
-        expect(primaryBox.width).toBeCloseTo(size.primary[0], 1);
-        expect(primaryBox.height).toBe(size.primary[1]);
-        const passBox = (await pass.boundingBox())!;
-        const offerBox = (await offer.boundingBox())!;
-        expect(passBox.height).toBe(size.secondaryHeight);
-        expect(offerBox.height).toBe(size.secondaryHeight);
-        expect(passBox.width + offerBox.width, "the two buttons still fill the same row").toBeCloseTo(size.pairWidth, 1);
-        expect(passBox.width, "Pass turn keeps a 44px target").toBeGreaterThanOrEqual(44);
-        expect(offerBox.width, "the offer is at least as wide as Pass turn").toBeGreaterThanOrEqual(passBox.width - 0.1);
-
-        const label = await paintedLabel(offer);
-        expect(label.labelInside, "the label stays inside the button").toBe(true);
-        expect(label.glyphsInside, "the cost glyphs stay inside the button").toBe(true);
-        expect(label.buttonClips, "nothing overflows the button").toBe(false);
-        expect(label.painted, `"${label.text}" shows at least eight characters`).toBeGreaterThanOrEqual(8);
-        if (kind === "licid") {
-          // The source name, whole, and its cost: not "End Cal…".
-          expect(label.text).toBe("Calming Licid");
-          expect(label.painted).toBe(label.text.length);
-          expect(label.glyphCount).toBeGreaterThan(0);
-          await expect(offer).toHaveAccessibleName(/^End Calming Licid's effect/);
-          await expect(offer).toHaveAttribute("title", /^End Calming Licid's effect/);
-        } else {
-          expect(label.text).toBe(kind === "companion" ? "Companion to Hand" : "Gefährte auf die Hand");
-          await expect(offer).toHaveAttribute("title", label.text);
-        }
-        if (kind !== "companion in German") {
-          const passFit = await pass.evaluate((el) => ({ clips: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight }));
-          expect(passFit.clips, "Pass turn fits its button").toBe(false);
-          expect((await pass.innerText()).replace(/\s+/g, " ")).toMatch(/^Pass turn/);
-        }
-      });
-    }
-  });
-}
-
-test.describe("1920x1080: the full rail keeps the whole offer label and an equal split", () => {
-  test.use({ viewport: { width: 1920, height: 1080 } });
-  for (const kind of ["licid", "companion"] as const) {
-    test(kind, async ({ page }) => {
-      await loadBoard(page, {
-        layout: "split", scene: "tapped", logPanelLastChoice: "closed",
-        ...(kind === "licid" ? { licidCount: 1 as const } : { companion: true }),
-      });
-      const panel = page.locator("[data-action-button-panel]");
-      const lane = panel.locator(".corner-action-secondary");
-      const pass = lane.getByRole("button").first();
-      const offer = lane.getByRole("button").last();
-      const panelBox = (await panel.boundingBox())!;
-      expect([panelBox.width, panelBox.height]).toEqual([270, 88.5]);
-      const [passBox, offerBox] = [(await pass.boundingBox())!, (await offer.boundingBox())!];
-      expect(offerBox.width).toBeCloseTo(passBox.width, 1);
-      expect([passBox.height, offerBox.height]).toEqual([32, 32]);
-      const label = await paintedLabel(offer);
-      expect(label.text).toBe(kind === "licid" ? "End Calming Licid's effect —" : "Companion to Hand");
-      expect(label.painted).toBe(label.text.length);
-      expect(label.buttonClips).toBe(false);
-    });
-  }
-});
 
 // The attack target picker is a full-screen dialog. It is portaled to the body: left inside the
 // rail's layout-contained box it would fill the rail, not the screen.

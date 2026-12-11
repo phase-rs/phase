@@ -27,77 +27,82 @@
   }
 }
 
+/* The corner action panel is a column of rows in reading order (DOM order is
+   visual order): engine offers (one full-width row each), the secondary row
+   (Pass turn, Resolve All and the like), then the primary action docked at the
+   corner. Rows have one height per kind, so the panel is as tall as its rows
+   and the same row count is always the same size. Labels wrap only at spaces. */
 .corner-action-panel {
   --corner-gap: 4px;
-  --corner-pad: 8px;
-  --corner-primary-height: 36px;
-  --corner-secondary-height: var(--corner-primary-height);
+  --corner-pad: 6px;
+  --corner-primary-height: 44px;
+  --corner-secondary-height: 40px;
+  --corner-offer-height: 40px;
+  --corner-offer-rows: 4;
+  --corner-font: 11px;
   --corner-target-width: 0px;
+  /* The two-row panel: padding, the 1px border, the primary, the gap and one secondary row. */
+  --corner-rest-height: calc(2 * var(--corner-pad) + 2px + var(--corner-primary-height) + var(--corner-gap) + var(--corner-secondary-height));
 
   display: flex;
-  /* The primary button is first in the DOM, so Tab reaches it first as on main. */
-  flex-direction: row;
+  flex-direction: column;
+  justify-content: flex-end;
   gap: var(--corner-gap);
   align-self: flex-end;
   width: 270px;
   max-width: min(100%, calc(100vw - 2 * var(--game-edge-right)));
-  height: calc(var(--corner-primary-height) + 2 * var(--corner-pad) + 2px);
   flex: none;
-  padding: var(--corner-pad) 6px;
+  min-height: var(--corner-rest-height);
+  padding: var(--corner-pad);
 
-  /* Main has 44px buttons on the tight desktop rail and on tablet touch. */
-  @variant tight-rail {
-    --corner-primary-height: 44px;
-    --corner-pad: 4px;
+  /* 12px text where the viewport is desktop-sized, as on main. */
+  @media (min-width: 40rem) {
+    --corner-font: 12px;
   }
-  @media (pointer: coarse) and (min-width: 640px) and (min-height: 501px) {
+  @media (pointer: coarse) {
     --corner-primary-height: 44px;
-  }
-  @variant touch-tablet {
+    --corner-secondary-height: 44px;
+    --corner-offer-height: 44px;
     --corner-target-width: 44px;
   }
+  /* The 200px tight rail gives its buttons 48px, as main does. */
+  @variant tight-rail {
+    --corner-primary-height: 48px;
+    --corner-secondary-height: 48px;
+    --corner-offer-height: 48px;
+  }
   @media (width < 64rem) and (orientation: portrait) {
-    /* 152px leaves room for three tablet targets (132px), both gaps
-       and the frame. Labels can break without adding a row of buttons. */
-    --corner-primary-height: 44px;
-    --corner-pad: 4px;
     width: 100%;
     padding-inline: 4px;
+    /* 142px of button holds three 12px lines of a long offer name. */
+    --corner-offer-height: 56px;
   }
   @media (width < 40rem) and (orientation: portrait) {
     /* On 320px phones the left chip cluster's Manual hit area can reach
        x=189px. Leave its 196px band clear without changing either dock. */
     max-width: min(100%, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - var(--game-edge-right) - 12.25rem));
   }
-  @media (width < 64rem) and (orientation: landscape) and (pointer: fine) {
-    /* Landscape has width for the labels, not the portrait inset. */
-    --corner-pad: 3px;
+  /* All six offers show on a tall screen; on shorter ones the list shows four (three on the shortest)
+     and scrolls a row at a time, so the panel never grows over the stack. */
+  @media (min-height: 900px) {
+    --corner-offer-rows: 6;
+  }
+  @media (max-height: 640px) {
+    --corner-offer-rows: 3;
   }
   @media (max-height: 500px) {
-    --corner-primary-height: 28px;
-    --corner-pad: 4px;
-    width: min(100%, 240px);
+    width: min(100%, 270px);
     border-radius: 8px;
-
-    @media (width < 40rem) and (orientation: portrait) {
-      --corner-primary-height: 44px;
-    }
-
-    @variant tight-rail {
-      /* The existing short, tight action column gives its buttons 48px. */
-      --corner-primary-height: 48px;
-    }
   }
 }
 
 .corner-action-button {
   min-width: var(--corner-target-width);
-  font-size: 10px;
-
-  @media (width < 40rem) and (orientation: portrait) {
-    /* Let Pass fit as a word when three controls share a phone row. */
-    padding-inline: 1px;
-  }
+  font-size: var(--corner-font);
+  line-height: 1.2;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
 
   &:disabled {
     isolation: isolate;
@@ -124,80 +129,55 @@
 }
 
 .corner-action-primary {
-  height: var(--corner-primary-height);
-  flex: 1.25 0 0px;
+  min-height: var(--corner-primary-height);
+  flex: none;
+}
+
+/* A lone primary (Stop passing, Block with None, the auto-pass note) has no second row: it
+   fills the panel, which keeps the size of the two-row panel, so nothing above the rail moves
+   as the turn goes on and no dead space opens up under or over short content. */
+.corner-action-panel:not(:has(> .corner-action-secondary)) > .corner-action-primary {
+  flex: 1 1 auto;
 }
 
 .corner-action-secondary {
   display: flex;
   gap: var(--corner-gap);
-  min-width: var(--corner-target-width);
-  height: var(--corner-secondary-height);
-  flex: 1 1 0px;
+  flex: none;
 
   &:empty {
     display: none;
   }
-  &:has(> :nth-child(2)) {
-    min-width: calc(2 * var(--corner-target-width) + var(--corner-gap));
-    flex-grow: 2;
+
+  /* 152px rails fit one button per row at a readable size. */
+  @media (width < 64rem) and (orientation: portrait) {
+    flex-direction: column;
   }
 }
 
 .corner-action-secondary-button {
   flex: 1 1 0px;
-}
-
-/* Leave the normal controls on the last flex line; engine offers grow above it. */
-.corner-action-panel:has(> .corner-action-offers) {
-  height: auto;
-  flex-wrap: wrap-reverse;
+  min-height: var(--corner-secondary-height);
 }
 
 .corner-action-offers {
   display: flex;
-  flex: 0 0 100%;
+  flex: none;
   flex-direction: column;
   gap: var(--corner-gap);
+  /* Six offers must stay reachable on a short screen: past the visible rows
+     the list scrolls, a whole row at a time, so no row rests half cut. */
+  max-height: calc(var(--corner-offer-rows) * var(--corner-offer-height) + (var(--corner-offer-rows) - 1) * var(--corner-gap));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
 
   > button {
     flex: none;
-    height: var(--corner-secondary-height);
-
-    @media (pointer: coarse) {
-      min-height: 44px;
-    }
+    min-height: var(--corner-offer-height);
+    scroll-snap-align: start;
   }
-
-  .corner-action-offer-text {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-}
-
-/* Two 11px lines fit even the 28px secondary, with room for the mana glyph. */
-.corner-action-secondary .corner-action-offer-label .corner-action-offer-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  line-height: 11px;
-}
-
-/* An engine offer beside Pass turn in the compact row. The row is as wide as it
-   was; the offer takes the larger share, and Pass turn keeps a 44px target. */
-.corner-action-offer {
-  container: corner-offer / inline-size;
-}
-
-.corner-action-secondary > .corner-action-offer {
-  flex-grow: 1.5;
-  padding-inline: 3px;
-}
-
-.corner-action-secondary:has(> .corner-action-offer) > :not(.corner-action-offer) {
-  min-width: max(44px, var(--corner-target-width));
 }
 
 .corner-action-offer-label {
@@ -205,102 +185,29 @@
   max-width: 100%;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 4px;
 }
 
-/* The full label is the accessible name; where the row is compact the visible
-   text is the effect's source, which is what tells two offers apart. */
-.corner-action-offer-full {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.corner-action-offers .corner-action-offer-full {
-  position: static;
-  width: auto;
-  height: auto;
-  clip-path: none;
-}
-
-.corner-action-offers .corner-action-offer-short {
-  display: none;
-}
-
-/* Too narrow for the name beside its cost: the cost goes under the name. */
-@container corner-offer (max-width: 52px) {
-  .corner-action-offer-label {
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  /* With no cost row under it, a plain label has the height for a third line. */
-  .corner-action-secondary .corner-action-offer-label.corner-action-offer-plain .corner-action-offer-text {
-    -webkit-line-clamp: 3;
-  }
+.corner-action-offer-text {
+  min-width: 0;
 }
 
 .corner-action-hint {
   display: none;
 }
 
+/* Tall desktop rails are wide enough for the hint line and roomier rows. */
 @container corner-actions (min-width: 270px) {
   .corner-action-panel {
     --corner-gap: 4.5px;
-    --corner-primary-height: 42px;
-    --corner-secondary-height: 32px;
-    --corner-full-single: 28px;
-
-    /* The single full-width secondary is 4px shorter than the pair.
-       The pair uses that space at the top, keeping the primary docked. */
-    height: calc(14px + var(--corner-primary-height) + var(--corner-full-single) + var(--corner-gap));
-    flex-direction: column-reverse;
-    justify-content: flex-start;
-    padding: 2px 6px 6px;
+    --corner-pad: 6px;
+    --corner-secondary-height: 36px;
+    --corner-offer-height: 36px;
 
     @media (pointer: coarse) {
-      --corner-primary-height: 44px;
       --corner-secondary-height: 44px;
-      --corner-full-single: 44px;
+      --corner-offer-height: 44px;
     }
-  }
-  .corner-action-panel > .corner-action-primary {
-    flex: none;
-    font-size: 11px;
-  }
-  .corner-action-panel:has(> .corner-action-offers) {
-    flex-wrap: nowrap;
-  }
-  .corner-action-offers {
-    flex: none;
-  }
-  .corner-action-panel > .corner-action-secondary {
-    flex: none;
-
-    &:has(> :only-child) {
-      height: var(--corner-full-single);
-    }
-  }
-  /* The full-width rail has room for the whole label and an equal split. */
-  .corner-action-secondary > .corner-action-offer {
-    flex-grow: 1;
-    padding-inline: 0.375rem;
-  }
-  .corner-action-secondary:has(> .corner-action-offer) > :not(.corner-action-offer) {
-    min-width: var(--corner-target-width);
-  }
-  .corner-action-secondary .corner-action-offer-label .corner-action-offer-full {
-    position: static;
-    width: auto;
-    height: auto;
-    clip-path: none;
-    white-space: normal;
-  }
-  .corner-action-secondary .corner-action-offer-label .corner-action-offer-short {
-    display: none;
   }
   .corner-action-hint {
     display: block;

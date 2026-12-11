@@ -1,0 +1,197 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { expect, type Page } from "@playwright/test";
+
+/** Runs in the page: boxes and text measurements of the corner panel. */
+export function measurePanel() {
+  const rect = (el: Element | null) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  };
+  const panel = document.querySelector("[data-action-button-panel]");
+  const textNodes = (root: Element) => {
+    const out: Text[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const node = n as Text;
+      if (!node.textContent?.trim()) continue;
+      if (node.parentElement?.closest("[role=tooltip]")) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      if (range.getClientRects().length === 0) continue;
+      out.push(node);
+    }
+    return out;
+  };
+  const buttonInfo = (el: HTMLElement) => {
+    const br = el.getBoundingClientRect();
+    const words: { word: string; lines: number; outside: boolean }[] = [];
+    const tops = new Set<number>();
+    for (const node of textNodes(el)) {
+      const text = node.textContent ?? "";
+      for (const m of text.matchAll(/\S+/g)) {
+        const range = document.createRange();
+        range.setStart(node, m.index!);
+        range.setEnd(node, m.index! + m[0].length);
+        const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0);
+        const rowTops = new Set(rects.map((r) => Math.round(r.top / 4)));
+        for (const r of rects) tops.add(Math.round(r.top));
+        const outside = rects.some((r) => r.left < br.left - 0.5 || r.right > br.right + 0.5 || r.top < br.top - 0.5 || r.bottom > br.bottom + 0.5);
+        words.push({ word: m[0], lines: rowTops.size, outside });
+      }
+    }
+    const lineTops = Array.from(tops).sort((a, b) => a - b).reduce<number[]>((acc, t) => (acc.length && t - acc[acc.length - 1] < 5 ? acc : [...acc, t]), []);
+    const cs = getComputedStyle(el);
+    return {
+      name: el.getAttribute("aria-label") || el.innerText.replace(/\s+/g, " ").trim(),
+      title: el.getAttribute("title"),
+      text: el.innerText.replace(/\s+/g, " ").trim(),
+      box: rect(el),
+      fontSize: cs.fontSize,
+      scrollW: el.scrollWidth, clientW: el.clientWidth, scrollH: el.scrollHeight, clientH: el.clientHeight,
+      overflowX: el.scrollWidth > el.clientWidth, overflowY: el.scrollHeight > el.clientHeight,
+      lineCount: lineTops.length,
+      brokenWords: words.filter((w) => w.lines > 1).map((w) => w.word),
+      outsideWords: words.filter((w) => w.outside).map((w) => w.word),
+      disabled: (el as HTMLButtonElement).disabled === true,
+      glyphs: Array.from(el.querySelectorAll("svg, img")).filter((g) => !g.closest("[role=tooltip]")).map((g) => {
+        const r = g.getBoundingClientRect();
+        const wordRects: DOMRect[] = [];
+        for (const node of textNodes(el)) {
+          const range = document.createRange(); range.selectNodeContents(node);
+          wordRects.push(...Array.from(range.getClientRects()).filter((q) => q.width > 0));
+        }
+        const overlapsText = wordRects.some((q) => r.left < q.right - 0.5 && r.right > q.left + 0.5 && r.top < q.bottom - 0.5 && r.bottom > q.top + 0.5);
+        return { w: r.width, h: r.height, inside: r.left >= br.left - 0.5 && r.right <= br.right + 0.5 && r.top >= br.top - 0.5 && r.bottom <= br.bottom + 0.5, overlapsText };
+      }),
+    };
+  };
+  const rows = panel ? Array.from(panel.children).map((child) => {
+    const kind = child.classList.contains("corner-action-offers") ? "offers" : child.classList.contains("corner-action-secondary") ? "secondary"
+      : child.classList.contains("corner-action-primary") ? "primary" : "other";
+    const buttons = child.tagName === "BUTTON" ? [child as HTMLElement] : Array.from(child.querySelectorAll("button")) as HTMLElement[];
+    return { kind, box: rect(child), scroll: { scrollH: child.scrollHeight, clientH: child.clientHeight }, buttons: buttons.map(buttonInfo),
+      text: child.tagName !== "BUTTON" && buttons.length === 0 ? (child as HTMLElement).innerText.replace(/\s+/g, " ").trim() : undefined };
+  }) : [];
+  const right = document.querySelector("[data-mobile-action-right]");
+  const active = document.activeElement;
+  const logRegion = document.querySelector('[aria-label="Game log panel"]');
+  const hits: { x: number; y: number; label: string | null }[] = [];
+  for (const el of (panel ? Array.from(panel.querySelectorAll("button")) : []) as HTMLElement[]) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0) continue;
+    for (const [x, y] of [[r.x + r.width / 2, r.y + r.height / 2], [r.x + 3, r.y + r.height / 2], [r.x + r.width - 3, r.y + r.height / 2], [r.x + r.width / 2, r.y + 3], [r.x + r.width / 2, r.y + r.height - 3]]) {
+      const hit = document.elementFromPoint(x, y)?.closest("button") ?? null;
+      hits.push({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, label: hit ? (hit.getAttribute("aria-label") || (hit as HTMLElement).innerText.replace(/\s+/g, " ").trim()) : null });
+    }
+  }
+  return {
+    hits,
+    viewport: { w: window.innerWidth, h: window.innerHeight },
+    panel: rect(panel), right: rect(right), rows,
+    buttons: panel ? (Array.from(panel.querySelectorAll("button")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
+    panelStyle: panel ? (() => { const c = getComputedStyle(panel); return { paddingTop: c.paddingTop, gap: c.rowGap, border: c.borderTopWidth }; })() : null,
+    activeInfo: active ? { tag: active.tagName, text: (active as HTMLElement).innerText?.replace(/\s+/g, " ").trim(), fv: active.matches(":focus-visible"), boxShadow: getComputedStyle(active).boxShadow, outline: getComputedStyle(active).outlineStyle, box: rect(active) } : null,
+    others: panel ? Array.from(document.querySelectorAll("[data-stack-entry], [data-object-id], [data-hud-plate], [role=dialog]")).filter((e) => !panel.contains(e) && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden" && getComputedStyle(e).display !== "none").map((e) => ({ tag: e.tagName, id: e.getAttribute("data-object-id") ?? (e.hasAttribute("data-stack-entry") ? "stack-entry" : e.getAttribute("role") ?? e.getAttribute("data-testid")), zone: e.closest("[data-flex-zone]")?.getAttribute("data-flex-zone") ?? (e.hasAttribute("data-stack-entry") ? "stack" : e.hasAttribute("data-hud-plate") ? "hud" : e.getAttribute("role")), box: rect(e) })) : [],
+    neighbors: right && panel ? Array.from(right.querySelectorAll("*")).filter((e) => !panel.contains(e) && !e.contains(panel) && e.children.length === 0 && e.getBoundingClientRect().width > 0 && getComputedStyle(e).visibility !== "hidden").slice(0, 40).map((e) => ({ tag: e.tagName, text: ((e as HTMLElement).innerText ?? "").slice(0, 30), box: rect(e) })) : [],
+    logVisible: !!logRegion && (logRegion as HTMLElement).offsetParent !== null,
+    // Elements other than the panel's own that sit in the rail column.
+    railSiblings: right ? Array.from(right.querySelectorAll("[data-action-button-panel]")).length : 0,
+  };
+}
+
+
+export type PanelMeasure = ReturnType<typeof measurePanel>;
+type Box = { x: number; y: number; w: number; h: number };
+
+const intersects = (a: Box, b: Box, tolerance = 1) =>
+  a.x < b.x + b.w - tolerance && b.x < a.x + a.w - tolerance && a.y < b.y + b.h - tolerance && b.y < a.y + a.h - tolerance;
+
+export async function measureCornerPanel(page: Page): Promise<PanelMeasure> {
+  return page.evaluate(measurePanel);
+}
+
+/**
+ * The defects Howard's review named, as asserts: no mid-word break, no clipped or
+ * overflowing label, text at least as large as main's, nothing overlapping, the
+ * panel inside the viewport, equal heights in a row, and 44px coarse targets.
+ * Engine offers past the visible rows sit inside their scroller, which clips them
+ * a whole row at a time; they are checked after they are scrolled into view.
+ */
+export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean }) {
+  const panel = m.panel!;
+  expect(panel, "the panel exists").not.toBeNull();
+  expect(panel.x, "panel inside the viewport (left)").toBeGreaterThanOrEqual(-0.5);
+  expect(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
+  expect(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
+  expect(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
+  const minFont = m.viewport.w >= 1024 ? 12 : 11;
+  const offers = m.rows.find((row) => row.kind === "offers");
+  const offerKeys = new Set((offers?.buttons ?? []).map((button) => `${button.box!.x},${button.box!.y}`));
+  const seen = (button: { box: Box | null }) => {
+    if (!offers || !offerKeys.has(`${button.box!.x},${button.box!.y}`)) return true;
+    const o = offers.box!, b = button.box!;
+    return b.y + b.h > o.y + 0.5 && b.y < o.y + o.h - 0.5;
+  };
+  const shown = m.buttons.filter(seen);
+  expect(shown.length, "some control is shown").toBeGreaterThan(0);
+  for (const button of m.buttons) {
+    const name = button.name;
+    expect(button.brokenWords, `"${name}": no word breaks across lines`).toEqual([]);
+    expect(button.outsideWords, `"${name}": every word is inside its button`).toEqual([]);
+    // 1px is the disabled button's dimmed fill, drawn over its own border; no text is ever outside (above).
+    expect(button.scrollW, `"${name}" does not overflow sideways`).toBeLessThanOrEqual(button.clientW + 1);
+    expect(button.scrollH, `"${name}" does not overflow vertically`).toBeLessThanOrEqual(button.clientH + 1);
+    expect(Number.parseFloat(button.fontSize), `"${name}" text size`).toBeGreaterThanOrEqual(minFont);
+    for (const glyph of button.glyphs) {
+      expect(glyph.inside, `"${name}": glyph inside the button`).toBe(true);
+      expect(glyph.overlapsText, `"${name}": glyph does not cover text`).toBe(false);
+    }
+    if (/^Pass turn/.test(button.text)) expect(button.lineCount, "Pass turn stays on one line").toBe(1);
+  }
+  for (const button of shown) {
+    const b = button.box!;
+    expect(b.x, `"${button.name}" inside the panel`).toBeGreaterThanOrEqual(panel.x - 0.5);
+    expect(b.x + b.w).toBeLessThanOrEqual(panel.x + panel.w + 0.5);
+    expect(b.y).toBeGreaterThanOrEqual(panel.y - 0.5);
+    expect(b.y + b.h).toBeLessThanOrEqual(panel.y + panel.h + 0.5);
+    if (touch) {
+      expect(b.w, `"${button.name}" is a 44px target wide`).toBeGreaterThanOrEqual(43.5);
+      expect(b.h, `"${button.name}" is a 44px target tall`).toBeGreaterThanOrEqual(43.5);
+    }
+  }
+  // Whatever the tree says, the pointer at the centre and just inside each edge of every shown button lands on that button.
+  // A disabled button takes no pointer by design (the corner's disabled look), so only live ones are hit-tested.
+  for (const button of shown.filter((entry) => !entry.disabled)) {
+    const b = button.box!;
+    const points = [[b.x + b.w / 2, b.y + b.h / 2], [b.x + 3, b.y + b.h / 2], [b.x + b.w - 3, b.y + b.h / 2], [b.x + b.w / 2, b.y + 3], [b.x + b.w / 2, b.y + b.h - 3]];
+    for (const [x, y] of points) {
+      const hit = m.hits.find((entry) => entry.x === Math.round(x * 10) / 10 && entry.y === Math.round(y * 10) / 10);
+      expect(hit?.label, `the pointer at ${x.toFixed(0)},${y.toFixed(0)} lands on "${button.name}"`).toBe(button.name);
+    }
+  }
+  for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
+    expect(intersects(shown[i].box!, shown[j].box!), `"${shown[i].name}" and "${shown[j].name}" do not overlap`).toBe(false);
+  }
+  for (const row of m.rows.filter((r) => r.kind === "secondary" && r.buttons.length > 1)) {
+    const tops = new Set(row.buttons.map((b) => Math.round(b.box!.y * 10)));
+    const lefts = new Set(row.buttons.map((b) => Math.round(b.box!.x * 10)));
+    const widths = new Set(row.buttons.map((b) => Math.round(b.box!.w * 10)));
+    const heights = new Set(row.buttons.map((b) => Math.round(b.box!.h * 10)));
+    // Side by side they share one top; on a 152px portrait rail they stack, sharing one left edge and width.
+    expect(tops.size === 1 || (lefts.size === 1 && widths.size === 1), "buttons of the secondary row sit side by side or stack in one column").toBe(true);
+    expect(heights.size, "buttons of a row share one height").toBe(1);
+  }
+  // DOM order is reading order: each next control is below, or to the right on the same row.
+  for (let i = 0; i + 1 < shown.length; i++) {
+    const a = shown[i].box!, b = shown[i + 1].box!;
+    expect(b.y > a.y + 2 || (Math.abs(b.y - a.y) <= 2 && b.x >= a.x - 1), `"${shown[i].name}" then "${shown[i + 1].name}" reads in DOM order`).toBe(true);
+  }
+  // The rail floats over the board by design, so battlefield cards under it are not a defect;
+  // the stack, the hand, the player's plate and dialogs must stay clear of it.
+  for (const other of m.others.filter((o) => ["playerHandRow", "stack", "stackPanel", "hud", "playerHud", "dialog"].includes(o.zone ?? ""))) {
+    expect(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
+  }
+}

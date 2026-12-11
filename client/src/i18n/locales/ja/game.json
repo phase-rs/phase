@@ -238,7 +238,7 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "pass": "ターンをパス",
-    "stopPassing": "自動パスを停止",
+    "stopPassing": "自動パス停止",
     "passHint": "優先権をパス",
     "spaceKey": "Space",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
