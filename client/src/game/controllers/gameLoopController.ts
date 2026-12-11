@@ -169,7 +169,12 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
       // escapes as an unhandled rejection: a P2P guest sitting in auto-pass now
       // rejects on `action_rejected` / `action_failed` / host disconnect AND on
       // the guest adapter's submission timeout (`SUBMISSION_TIMEOUT_MS`).
-      void dispatchAction({ type: "PassPriority" }, getPlayerId(), { automated: true })
+      void dispatchAction({ type: "PassPriority" }, getPlayerId(), {
+        automated: true,
+        onCardGestureDrop: () => {
+          if (offered === key && attempts > 0) attempts -= 1;
+        },
+      })
         .catch(() => undefined)
         .finally(() => {
           submitting = false;

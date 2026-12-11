@@ -742,7 +742,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
-    if (get().cardReturnPreviewOwners.size > 0) return;
+    // Deliberate requests survive a refusal; GameCardPreview hides them until
+    // the return settles. Hover requests are still discarded by inspectObject.
     previewRequestCount += 1;
     cancelPreviewTimers();
     set({
@@ -925,9 +926,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     // A refusal is not a mouseleave: neither a pinned preview nor a hover
     // under the pointer should survive, and a delayed hover must not reappear.
     cancelPreviewTimers();
-    const owners = new Set(get().cardReturnPreviewOwners);
-    owners.add(owner);
-    set({ ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners });
+    set((state) => {
+      const owners = new Set(state.cardReturnPreviewOwners);
+      owners.add(owner);
+      // Entering suppression clears the old preview. A later overlapping
+      // return must not clear a deliberate request made during suppression.
+      return state.cardReturnPreviewOwners.size === 0
+        ? { ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners }
+        : { cardReturnPreviewOwners: owners };
+    });
   },
   releaseCardReturnPreview: (owner) =>
     set((state) => {

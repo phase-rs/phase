@@ -234,7 +234,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                       ref={closeRef}
                       type="button"
                       onClick={() => setOpen(false)}
-                      className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20 touch-tablet:min-h-11 touch-tablet:min-w-11"
+                      className="rounded-lg px-3 py-1 text-xs font-medium text-white/70 hover:bg-white/10 active:bg-white/20 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     >
                       {t("common:actions.close")}
                     </button>

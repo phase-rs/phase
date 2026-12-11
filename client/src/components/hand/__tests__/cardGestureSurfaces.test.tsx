@@ -129,6 +129,8 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildCommanderGameObject, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { ZONE_THEME } from "../../../viewmodel/zoneAffordance.ts";
+import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { GameLogPanel } from "../../log/GameLogPanel.tsx";
 import { CommanderCardZone } from "../../zone/CommanderCardZone.tsx";
 import { CompanionFanCard } from "../CompanionFanCard.tsx";
 import { PlayerHand } from "../PlayerHand.tsx";
@@ -190,6 +192,25 @@ async function settle(): Promise<void> {
 
 function castSpell(objectId: number): GameAction {
   return { type: "CastSpell", data: { object_id: objectId, card_id: 1, targets: [] } };
+}
+
+function suspendNextReturn() {
+  let finish!: () => void;
+  const animation = Object.assign(
+    new Promise<undefined>((resolve) => { finish = () => resolve(undefined); }),
+    { stop: () => finish() },
+  );
+  dragDouble.animate.mockReturnValueOnce(animation);
+  return finish;
+}
+
+function suspendRefusalGlide(card: Element) {
+  Object.defineProperty(card, "animate", {
+    configurable: true,
+    value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+  });
+  dragDouble.scope.current = card;
+  return suspendNextReturn();
 }
 
 let adapter = buildEngineAdapterMock();
@@ -284,6 +305,7 @@ describe("hand card surface", () => {
     action = castSpell(HAND_CARD),
     phase = "PreCombatMain",
     battlefield = [],
+    besideHand,
   }: {
     disabled?: boolean;
     offered?: boolean;
@@ -291,6 +313,7 @@ describe("hand card surface", () => {
     action?: GameAction;
     phase?: GameState["phase"];
     battlefield?: GameObject[];
+    besideHand?: ReactNode;
   } = {}): Element {
     const state = gameStateFactory
       .withPlayers({ id: 0, hand: [HAND_CARD], graveyard: [] }, 1)
@@ -302,7 +325,7 @@ describe("hand card surface", () => {
       legalActions: offered ? [action] : [],
       legalActionsByObject: offered ? { [String(HAND_CARD)]: [action] } : {},
     });
-    const { container } = render(<PlayerHand interactionDisabled={disabled} />);
+    const { container } = render(<><PlayerHand interactionDisabled={disabled} />{besideHand}</>);
     return container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
   }
 
@@ -420,8 +443,8 @@ describe("hand card surface", () => {
     const card = setup({ card: ninja, action, phase: "DeclareBlockers", battlefield: [attacker] });
     drive(card, { x: 0, y: -120 });
     await settle();
-    expect(useUiStore.getState().pendingAbilityChoice).toMatchObject({ objectId: HAND_CARD, actions: [action] });
-    expect(adapter.submitAction).not.toHaveBeenCalled();
+    expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: HAND_CARD, actions: [action] });
+    expect(adapter.submitAction.mock.calls).toHaveLength(0);
   });
 
   it("plays a Forest directly on release", async () => {
@@ -476,6 +499,76 @@ describe("hand card surface", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
   });
 
+  it("keeps hover closed when a plain press pauses and resumes a refused glide", async () => {
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+    const card = setup({ offered: false });
+    const finishGlide = suspendRefusalGlide(card);
+    drive(card, { x: 0, y: -120 });
+    await settle();
+
+    const finishResumedReturn = suspendNextReturn();
+    try {
+      fireEvent.pointerDown(card, contact);
+      await settle();
+      expect(dragDouble.animate.mock.calls).toHaveLength(1);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(null);
+
+      fireEvent.pointerUp(card, contact);
+      await settle();
+      expect(dragDouble.animate.mock.calls).toHaveLength(2);
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(null);
+    } finally {
+      finishGlide();
+      finishResumedReturn();
+      await settle();
+    }
+
+    fireEvent.mouseLeave(card);
+    fireEvent.mouseEnter(card);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
+  });
+
+  it("shows a clicked log card after a refused glide without replaying a hover", async () => {
+    const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
+    const { logPanelOpen } = useUiStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    const card = setup({ offered: false, besideHand: <><GameLogPanel /><GameCardPreview /></> });
+    act(() => useGameStore.setState({
+      logHistory: [{
+        seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack",
+        segments: [
+          { type: "Text", value: "Cast " },
+          { type: "CardName", value: { object_id: 42, name: "Lightning Bolt" } },
+        ],
+        presentation: { importance: "Essential", tone: "Informational", boundary: "None", visibility: "Public" },
+      }],
+    }));
+    const finishGlide = suspendRefusalGlide(card);
+    try {
+      drive(card, { x: 0, y: -120 });
+      await settle();
+
+      fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
+      fireEvent.mouseEnter(card);
+      expect(document.querySelector("[data-card-preview]")).toBe(null);
+
+      finishGlide();
+      await settle();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+    } finally {
+      finishGlide();
+      await settle();
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        useUiStore.setState({ logPanelOpen });
+        usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice });
+      });
+    }
+  });
+
   it("keeps an unoffered card's sideways drag a plain reorder, with no shake", async () => {
     const card = setup({ offered: false });
     const shake = vi.fn();
@@ -504,8 +597,11 @@ describe("hand card surface", () => {
 });
 
 describe("wing card surface", () => {
-  function setup({ disabled = false } = {}): Element {
-    const wing = gameObjectFactory.instant().withId(WING_CARD).inGraveyard().named("Think Twice").build();
+  function setup({
+    disabled = false,
+    wing = gameObjectFactory.instant().withId(WING_CARD).inGraveyard().named("Think Twice").build(),
+    action = castSpell(WING_CARD),
+  } = {}): Element {
     const handCard = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Shock").build();
     const state = gameStateFactory
       .withPlayers({ id: 0, hand: [HAND_CARD], graveyard: [WING_CARD] }, 1)
@@ -513,8 +609,8 @@ describe("wing card surface", () => {
       .build();
     seed({
       state,
-      legalActions: [castSpell(WING_CARD)],
-      legalActionsByObject: { [String(WING_CARD)]: [castSpell(WING_CARD)] },
+      legalActions: [action],
+      legalActionsByObject: { [String(WING_CARD)]: [action] },
     });
     const { container } = render(<PlayerHand interactionDisabled={disabled} />);
     return container.querySelector(`[data-zone-fan-card][data-object-id="${WING_CARD}"]`)!;
@@ -549,6 +645,19 @@ describe("wing card surface", () => {
     drive(wing, { x: 0, y: -80 });
     await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledTimes(1));
     expect(adapter.submitAction).toHaveBeenCalledWith(castSpell(WING_CARD), 0);
+  });
+
+  it("submits a lone Unearth offer on a flick with activation confirmation off", async () => {
+    const zombie = gameObjectFactory.creature(2, 1).withId(WING_CARD).inGraveyard().named("Dregscape Zombie")
+      .withCost(["B"], 1).build({
+        abilities: [{ effect: { type: "ChangeZone" }, consumes_source: false, description: "Unearth {B}" }],
+      });
+    const action: GameAction = { type: "ActivateAbility", data: { source_id: WING_CARD, ability_index: 0 } };
+    const wing = setup({ wing: zombie, action });
+    drive(wing, { x: 0, y: -80 });
+    await settle();
+    expect(useUiStore.getState().pendingAbilityChoice).toBe(null);
+    expect(adapter.submitAction.mock.calls).toEqual([[action, 0]]);
   });
 
   it("shows a refused play's rose edge while the wing card is still offered", async () => {

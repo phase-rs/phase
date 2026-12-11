@@ -236,10 +236,10 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   /**
    * Bring the card home. Only the gesture that owns the pose may animate it: an
    * older one arriving during a newer drag releases nothing but its own hold.
+   * Resuming a paused refusal keeps its preview suppressed until settlement.
    */
   const returnToRest = useCallback((gesture: CardGesture) => {
     endHold(gesture.owner);
-    useUiStore.getState().releaseCardReturnPreview(gesture.owner);
     if (gestureRef.current !== gesture) return;
     apply({ type: "cancel" });
     const element = scope.current;

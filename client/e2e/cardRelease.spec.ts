@@ -201,6 +201,24 @@ test.describe("iPad portrait, touch targets", () => {
   });
 });
 
+test.describe("short phone, touch targets", () => {
+  test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
+
+  test("the drawer's close button and both selects hit at least 44 by 44", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+    const dialog = '[role="dialog"]';
+    await expect(page.locator(dialog)).toBeVisible();
+    for (const selector of [`${dialog} button:text-is("Close")`, `${dialog} select >> nth=0`, `${dialog} select >> nth=1`]) {
+      // A visible drawer can still be sliding into the viewport.
+      await expect.poll(async () => {
+        const { width, height } = await pressable(page, selector);
+        return width >= 44 && height >= 44;
+      }).toBe(true);
+    }
+  });
+});
+
 test.describe("desktop card return while the pointer stays at the drop point", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 

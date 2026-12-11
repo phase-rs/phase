@@ -250,7 +250,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
    * existing choice modal and there is no dispatch to settle.
    */
   const commitPlay = useCallback(
-    async (objectId: number): Promise<DispatchOutcome | null> => {
+    async (objectId: number, source: "hand" | "wing"): Promise<DispatchOutcome | null> => {
       const plan = planPlay(objectId);
       if (!plan) return { status: "refused", error: new Error("No playable action") };
       inspectObject(null);
@@ -258,8 +258,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
         return null;
       }
-      if (!isPlayOrCastAction(plan.action)) {
-        // A dispatch plan has exactly one offer; non-casts need explicit choice on release.
+      if (source === "hand" && !isPlayOrCastAction(plan.action)) {
+        // A hand release must not auto-activate a lone non-cast offer.
         setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: [plan.action] });
         return null;
       }
@@ -267,6 +267,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     },
     [planPlay, inspectObject, setPendingAbilityChoice],
   );
+  const commitHandPlay = useCallback((objectId: number) => commitPlay(objectId, "hand"), [commitPlay]);
+  const commitWingPlay = useCallback((objectId: number) => commitPlay(objectId, "wing"), [commitPlay]);
 
   const isMobileHandCardPlayable = useCallback(
     (objectId: number) => hasPriority && playableObjectIds.has(objectId),
@@ -285,7 +287,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     isPlayable: isMobileHandCardPlayable,
     canReleaseToCast: canReleaseMobileHandCardToCast,
     // The hook owns the held pose until settlement, including a refusal glide.
-    onReleaseToCast: (objectId: number) => commitPlay(objectId),
+    onReleaseToCast: commitHandPlay,
   });
 
   const previewManaPayment = useCallback((objectId: number) => {
@@ -734,7 +736,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
                 isSelected={selectedCardId === obj.id}
                 slimBar={slimBar}
                 expanded={expanded}
-                commitPlay={commitPlay}
+                commitPlay={commitWingPlay}
                 disabled={interactionDisabled}
                 onDragStart={previewManaPayment}
                 onDragStop={handleDragStop}
@@ -780,7 +782,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
               isMobile={isMobile}
               stormCopyCount={prospectiveStormCounts[String(obj.id)]}
               onDecideRelease={decideHandRelease}
-              commitPlay={commitPlay}
+              commitPlay={commitHandPlay}
               commitReorder={commitHandReorder}
               disabled={interactionDisabled}
               onDrag={handleDrag}
@@ -820,7 +822,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
                 isSelected={selectedCardId === obj.id}
                 slimBar={slimBar}
                 expanded={expanded}
-                commitPlay={commitPlay}
+                commitPlay={commitWingPlay}
                 disabled={interactionDisabled}
                 onDragStart={previewManaPayment}
                 onDragStop={handleDragStop}
