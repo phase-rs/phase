@@ -26,8 +26,8 @@
  *   ./scripts/build-wasm.sh wasm-dev   # (or the PowerShell equivalent)
  *   cd client && pnpm exec vitest run --config vitest.integration.config.ts \
  *     --coverage.enabled=false src/adapter/__tests__/landManualManaPaymentWasm.integration.test.ts
- * CI runs this file only in the `draft-match-wasm-proof` job, from the explicit
- * list in .github/workflows/ci.yml.
+ * Run this file explicitly with the isolated Vitest config above. The hosted
+ * `draft-match-wasm-proof` job uses an explicit list that omits this file.
  */
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
