@@ -130,6 +130,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
   // Use dispatchAction (animation pipeline) instead of store dispatch
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const requestInspect = useUiStore((s) => s.requestInspect);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const setMobileHandOpen = useUiStore((s) => s.setMobileHandOpen);
   const isMobile = useIsMobile();
@@ -528,9 +530,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       if (!hasPriority) return;
 
       setSelectedCardId(objectId);
-      inspectObject(objectId, undefined, "hover", "cursor", "playerHand");
+      requestInspect(objectId, undefined, "hover", "cursor", "playerHand");
     },
-    [isMobile, hasPriority, inspectObject, setMobileHandOpen],
+    [isMobile, hasPriority, requestInspect, setMobileHandOpen],
   );
 
   const handleCardDoubleClick = useCallback(
@@ -607,9 +609,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const handleMouseEnter = useCallback((id: number) => {
     inspectObject(id, undefined, "hover", "cursor", "playerHand");
   }, [inspectObject]);
-  const handleMouseLeave = useCallback(() => {
-    inspectObject(null);
-  }, [inspectObject]);
+  const handleMouseLeave = useCallback((id: number) => {
+    leaveInspect(id);
+  }, [leaveInspect]);
 
   if (!player || !objects) return null;
 
@@ -977,7 +979,7 @@ interface HandCardProps {
   onClick: (objectId: number, e?: React.MouseEvent) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: () => void;
+  onMouseLeave: (id: number) => void;
 }
 
 const HandCard = memo(function HandCard({
@@ -1220,7 +1222,7 @@ const HandCard = memo(function HandCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={isMobile ? undefined : onMouseLeave}
+      onMouseLeave={isMobile ? undefined : () => onMouseLeave(objectId)}
       data-hand-held-source={isMobileDragged || undefined}
       aria-hidden={isMobileDragged || undefined}
       className={`relative leading-[0] select-none ${
@@ -1343,7 +1345,7 @@ interface ZoneFanCardProps {
   onClick: (objectId: number, e?: React.MouseEvent) => void;
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
-  onMouseLeave: () => void;
+  onMouseLeave: (id: number) => void;
 }
 
 // A castable graveyard/exile card sitting in the hand fan's wing. It mirrors
@@ -1482,7 +1484,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
         if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
       }}
-      onMouseLeave={onMouseLeave}
+      onMouseLeave={() => onMouseLeave(objectId)}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
         marginLeft, zIndex: lifted ? GAME_Z.handActive : restingZ,

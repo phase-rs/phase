@@ -155,11 +155,17 @@ const CLEARED_PREVIEW = {
   restoredInspection: false,
 } as const;
 
+// Set while `leaveInspect` runs, and kept by the leave waiting out its grace period when the
+// card being left is the one whose preview is shown.
+let leavingCardId: ObjectId | null = null;
+let pendingLeaveIsShownCards = false;
+
 function cancelPreviewTimers(): void {
   if (pendingClearTimer != null) {
     clearTimeout(pendingClearTimer);
     pendingClearTimer = null;
   }
+  pendingLeaveIsShownCards = false;
   cancelPendingShow();
 }
 
@@ -496,6 +502,18 @@ interface UiStoreActions {
   /** Close the preview, or the held-back request, that `owner` asked for, and nothing
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
+  /** The pointer left card `id`: a hover leave that names its card. A request a refusal held
+   *  back outlasts the leave of any other card, but not the leave of the card it shows. */
+  leaveInspect: (id: ObjectId) => void;
+  /** Ask for a preview from an interaction that means it (a click): shown at once, unless a
+   *  refusal or a card release still being decided holds previews back, when it waits. */
+  requestInspect: (
+    id: ObjectId,
+    faceIndex?: number,
+    timing?: "hover" | "immediate",
+    placement?: PreviewPlacement,
+    source?: PreviewSource,
+  ) => void;
   dismissPreview: () => void;
   setAltHeld: (held: boolean) => void;
   setShiftHeld: (held: boolean) => void;
@@ -769,9 +787,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // is cancelled if a new inspectObject(id) arrives in the same frame. Keep a
       // delayed show pending until this check resolves: cancelling it immediately
       // made a configured hover delay uniquely vulnerable to transient leaves.
+      if (leavingCardId !== null && leavingCardId === get().inspectedObjectId) pendingLeaveIsShownCards = true;
       if (pendingClearTimer != null) return; // already scheduled
       pendingClearTimer = setTimeout(() => {
         pendingClearTimer = null;
+        const leftShownCard = pendingLeaveIsShownCards;
+        pendingLeaveIsShownCards = false;
         // Alt PINS the preview (frozen in place — see CardPreview's cursor-follow
         // effect). While pinned, a mouseleave must not dismiss it, so the user can
         // traverse the gap from the card to the panel and click "Report a Problem"
@@ -779,7 +800,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         if (get().altHeld) return;
         // A request a refusal held back outlasts the leave of any card (a leave names no card);
         // its own surface closes it by owner, and a later hover replaces it.
-        if (get().restoredInspection && get().previewSticky) return;
+        if (get().restoredInspection && get().previewSticky && !leftShownCard) return;
         // Keep the preview (and finish a delay that already elapsed) when the
         // pointer is still over an inspectable card. Ask the browser for its own
         // `:hover` element rather than sampling elementFromPoint() against a
@@ -800,6 +821,21 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         set(CLEARED_PREVIEW);
       }, 50);
     }
+  },
+
+  leaveInspect: (id) => {
+    leavingCardId = id;
+    try {
+      get().inspectObject(null);
+    } finally {
+      leavingCardId = null;
+    }
+  },
+
+  requestInspect: (id, faceIndex, timing, placement = "cursor", source) => {
+    const held = get().cardReturnPreviewOwners.size > 0 || get().cardGestureHoldOwners.size > 0;
+    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source);
+    else get().inspectObject(id, faceIndex, timing, placement, source);
   },
 
   closePreviewOf: (owner) => {

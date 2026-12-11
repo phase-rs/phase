@@ -12,6 +12,8 @@ interface Loose {
   inspectObject(...args: unknown[]): void;
   inspectObjectSticky(...args: unknown[]): void;
   closePreviewOf(owner: string): boolean;
+  leaveInspect(id: number): void;
+  requestInspect(...args: unknown[]): void;
   suppressCardReturnPreview(owner: string, options?: object): void;
   releaseCardReturnPreview(owner: string): void;
   previewRequestMark(): number;
@@ -149,6 +151,8 @@ describe("the preview ordering matrix", () => {
     | ["sticky", Card, string?]
     | ["enter", Card, string?]
     | ["leave"]
+    | ["leaveOf", Card]
+    | ["request", Card]
     | ["close", string]
     | ["suppress", string, boolean?]
     | ["release", string]
@@ -165,6 +169,8 @@ describe("the preview ordering matrix", () => {
           case "sticky": state().inspectObjectSticky(ID[event[1]], 0, "cursor", undefined, event[2] ? "stack" : undefined, event[2]); break;
           case "enter": state().inspectObject(ID[event[1]], undefined, "immediate", "cursor", event[2] ? "stack" : undefined, event[2]); break;
           case "leave": state().inspectObject(null); break;
+          case "leaveOf": state().leaveInspect(ID[event[1]]); break;
+          case "request": state().requestInspect(ID[event[1]], undefined, "immediate", "cursor"); break;
           case "close": state().closePreviewOf(event[1]); break;
           case "suppress": state().suppressCardReturnPreview(event[1], event[2] ? { restoreRequestsSince: mark } : undefined); break;
           case "release": state().releaseCardReturnPreview(event[1]); break;
@@ -209,6 +215,14 @@ describe("the preview ordering matrix", () => {
       [["suppress", "r"], ["sticky", "B"], ["release", "r"]], { id: ID.B, sticky: true }],
     ["overlapping refusals keep the latest request until the last ends",
       [["suppress", "r1"], ["sticky", "A"], ["suppress", "r2"], ["release", "r1"], ["sticky", "B"], ["release", "r2"]], { id: ID.B, sticky: true }],
+    ["a restored long press closes when the pointer leaves its own card",
+      [["mark"], ["sticky", "P"], ["suppress", "r", true], ["release", "r"], ["leaveOf", "P"], ["flush"]], nothing],
+    ["a restored long press survives the leave of another card",
+      [["mark"], ["sticky", "P"], ["suppress", "r", true], ["release", "r"], ["leaveOf", "H"], ["flush"]], { id: ID.P, sticky: true }],
+    ["a click during the refusal is a request that waits",
+      [["suppress", "r"], ["request", "H"], ["release", "r"]], { id: ID.H, sticky: true }],
+    ["a click with nothing held back is an ordinary hover",
+      [["request", "H"]], { id: ID.H, sticky: false }],
     ["after the refusal an ordinary hover and leave close as usual",
       [["suppress", "r"], ["sticky", "A"], ["release", "r"], ["enter", "H"], ["leave"], ["flush"]], nothing],
   ])("%s", (_name, events, expected) => {

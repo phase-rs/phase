@@ -35,6 +35,7 @@ import type { ObjectId } from "../adapter/types.ts";
  */
 export function useInspectHoverProps() {
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
   // Which card most recently began a press — lets the single shared long-press
@@ -88,7 +89,7 @@ export function useInspectHoverProps() {
         // On touch the finger-lift fires a leave, which would wipe the sticky
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
-        inspectObject(null);
+        leaveInspect(id);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a
       // stopPropagation here swallows the post-long-press click without the
@@ -104,6 +105,6 @@ export function useInspectHoverProps() {
       // still over the card (choice modals, zone lists).
       "data-card-hover": true,
     }),
-    [armLongPress, cancelLongPress, firedRef, inspectObject, longPressHandlers],
+    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers],
   );
 }

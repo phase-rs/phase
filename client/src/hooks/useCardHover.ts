@@ -16,6 +16,7 @@ import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
  */
 export function useCardHover(objectId: number | null, previewSource?: PreviewSource) {
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const isMobile = useIsMobile();
 
@@ -54,8 +55,8 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     // The touch guard matters most here: on a tablet the finger-lift fires a
     // leave, which would wipe the sticky preview the long-press just opened.
     if (e.pointerType === "touch") return;
-    inspectObject(null);
-  }, [cancelLongPress, inspectObject]);
+    leaveInspect(objectId);
+  }, [cancelLongPress, leaveInspect, objectId]);
 
   // `data-card-hover` is required for usePreviewDismiss's `:hover` poll —
   // without this attribute the 300ms dismiss loop clears the preview while the
