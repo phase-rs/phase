@@ -787,11 +787,7 @@ fn parse_replacement_line_inner(
     }
 
     // --- Token creation replacement: "if one or more tokens would be created..." ---
-    if nom_primitives::scan_contains(&lower, "tokens would be created")
-        || nom_primitives::scan_contains(&lower, "token would be created")
-        || nom_primitives::scan_contains(&lower, "would create one or more tokens")
-        || nom_primitives::scan_contains(&lower, "would create a token")
-    {
+    if names_token_creation_event(&lower) {
         // CR 614.1a + CR 614.4: Moonlit Meditation's "the first time … each turn"
         // copy-of-host substitution must be tried first — its specific antecedent
         // tag cannot steal Jinnie ("if you would create…") or Doubling Season
@@ -14209,6 +14205,40 @@ fn parse_first_time_token_copy_of_host_replacement(
             .mode(ReplacementMode::Optional { decline: None })
             .description(original_text.to_string()),
     )
+}
+
+/// CR 614.1a + CR 111.1: does this clause name a token-creation event as the event
+/// it replaces ("if one or more tokens would be created", "if an effect would
+/// create one or more tokens")? The single gate for both token-replacement routes:
+/// a printed static (`parse_replacement_line`) and a resolution-installed
+/// replacement (`oracle_effect::parse_token_creation_replacement_effect`, Kaya,
+/// Geist Hunter −2). The shape builder `parse_token_replacement` scans for
+/// multiplier/halving phrases anywhere, so it must never run on a clause this
+/// rejects.
+pub(crate) fn names_token_creation_event(lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |i| {
+        alt((
+            value(
+                (),
+                (
+                    alt((
+                        tag::<_, _, OracleError<'_>>("tokens"),
+                        tag::<_, _, OracleError<'_>>("token"),
+                    )),
+                    tag(" would be created"),
+                ),
+            ),
+            value(
+                (),
+                (
+                    tag::<_, _, OracleError<'_>>("would create "),
+                    alt((tag("one or more tokens"), tag("a token"))),
+                ),
+            ),
+        ))
+        .parse(i)
+    })
+    .is_some()
 }
 
 /// CR 614.1a: Parse token creation replacement effects.
