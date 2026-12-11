@@ -26412,9 +26412,6 @@ fn parse_graveyard_possessive(input: &str) -> OracleResult<'_, Option<PlayerRela
 /// any player without changing subject control.
 fn graveyard_owner_scope(possessive: Option<PlayerRelation>) -> Option<ControllerRef> {
     match possessive {
-        // CR 102.3: "each other player" is every player except the
-        // controller; for graveyard-owner scope there is no possessive
-        // reading, so fail closed to no restriction.
         None | Some(PlayerRelation::All) => None,
         Some(PlayerRelation::Controller) => Some(ControllerRef::You),
         Some(PlayerRelation::Opponent) => Some(ControllerRef::Opponent),
