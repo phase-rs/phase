@@ -24,6 +24,7 @@ const nativeDefaults = envelope.data.state;
 // WASM projection, not an injected derived map, must publish the Enchant badge.
 const enchantLand = { Enchant: { type: "Typed", type_filters: ["Land"], controller: null, properties: [] } };
 const enchantOpponentArtifact = { Enchant: { type: "Typed", type_filters: ["Artifact"], controller: "Opponent", properties: [] } };
+const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } };
 // "stack-creature": the same Invasion trigger on the stack, targeting the last
 // opponent's Grizzly Bears instead of a Pithing Needle. "lands-only": each
 // opponent controls only its Forest. "commanders": each opponent has only its
@@ -198,6 +199,18 @@ const database = {
     oracle_text: "+2: Each player draws a card.\n−1: Target player draws a card.\n−10: Target player mills twenty cards.",
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "calming licid": {
+    name: "Calming Licid", mana_cost: { type: "Cost", generic: 2, shards: ["White"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Licid"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+  "convulsing licid": {
+    name: "Convulsing Licid", mana_cost: { type: "Cost", generic: 2, shards: ["Red"] },
+    card_type: { supertypes: [], core_types: ["Creature"], subtypes: ["Licid"] },
+    power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
   "invasion of kamigawa": {
     name: "Invasion of Kamigawa", mana_cost: { type: "Cost", generic: 3, shards: ["Blue"] },
     card_type: { supertypes: [], core_types: ["Battle"], subtypes: ["Siege"] },
@@ -233,6 +246,8 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "relic bind": { cardId: 7, color: ["Blue"] },
   "isamaru, hound of konda": { cardId: 8, color: ["White"] },
   "jace beleren": { cardId: 9, color: ["Blue"] },
+  "calming licid": { cardId: 10, color: ["White"] },
+  "convulsing licid": { cardId: 11, color: ["Red"] },
 };
 
 function boardObject(
@@ -266,11 +281,56 @@ function boardObject(
 const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
   boardObject("forest", 200 + seat * 20 + index, seat, "Library")));
 
+// Post-resolution Licids with payable termination costs. WASM projects the
+// offers from these saved effects while the Invasion trigger is on the stack.
+function stackWithLicids(count: 1 | 2) {
+  const state = boardState(4, false, "stack-creature");
+  const licids = ([
+    { key: "calming licid", color: "White" },
+    { key: "convulsing licid", color: "Red" },
+  ] as const).slice(0, count);
+  const effects = licids.map(({ key, color }, index) => {
+    const targetId = 102 + index;
+    const source = boardObject(key, 141 + index, 0, "Battlefield", {
+      tapped: true,
+      attached_to: { type: "Object", data: targetId },
+    });
+    state.objects[source.id] = source;
+    const target = { ...state.objects[targetId], attachments: [source.id] };
+    state.objects[targetId] = target;
+    state.battlefield.push(source.id);
+    return {
+      id: index + 1, source_id: source.id, source_name: source.name, controller: 0,
+      timestamp: source.timestamp, duration: "UntilHostLeavesPlay",
+      affected: { type: "SpecificObject", id: source.id },
+      affected_recipient: { object_id: source.id, incarnation: 0 },
+      modifications: [
+        { type: "SetCardTypes", core_types: ["Enchantment"] },
+        { type: "AddSubtype", subtype: "Aura" },
+        { type: "AddKeyword", keyword: enchantCreature },
+      ],
+      end_permission: { group: index + 1, cost: { type: "Cost", generic: 0, shards: [color] } },
+    };
+  });
+  return {
+    ...state,
+    players: state.players.map((player) => player.id === 0 ? {
+      ...player,
+      mana_pool: { mana: licids.map(({ color }, index) => ({
+        color, source_id: 0, pip_id: index + 1, snow: false, restrictions: [],
+      })) },
+    } : player),
+    transient_continuous_effects: effects,
+    next_continuous_effect_id: count + 1,
+    next_end_effect_group_id: count + 1,
+  };
+}
+
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay,
-  logPanelLastChoice,
+  logPanelLastChoice, licidCount,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -283,6 +343,7 @@ async function loadBoard(page: Page, {
   dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
   commandZoneDisplay?: "inline" | "compact";
   logPanelLastChoice?: "open" | "closed";
+  licidCount?: 1 | 2;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -315,7 +376,8 @@ async function loadBoard(page: Page, {
   }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, withBattle, scene, auraCount, attachmentZone)));
+  const state = licidCount ? stackWithLicids(licidCount) : boardState(seats, withBattle, scene, auraCount, attachmentZone);
+  await page.getByRole("textbox").fill(JSON.stringify(state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
@@ -1700,6 +1762,53 @@ for (const { dock, surface } of commandDockCases) test(`4-seat split, ${dock} co
   expect(returned.y).toBeLessThan(clear + 16);
   expect(await cardTakesTapAtCentre(target)).toBe(true);
 });
+
+for (const { width, height, touch } of [
+  { width: 1920, height: 1080, touch: false },
+  { width: 1180, height: 820, touch: true },
+]) {
+  test.describe(`${width}x${height} ${touch ? "touch" : "desktop"}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+    for (const count of [1, 2] as const) {
+      test(`each of ${count + 2} secondary actions on a live stack is reachable and the panel keeps its size`, async ({ page }) => {
+        await loadBoard(page, { layout: "split", scene: "stack-creature", licidCount: count });
+        await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
+        const panel = page.locator("[data-action-button-panel]");
+        const lane = panel.locator(".corner-action-secondary");
+        await expect(lane.getByRole("button")).toHaveCount(count + 2);
+        await expect(lane.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(count);
+        const sizeBefore = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+        // The lane holds two buttons in view and scrolls for the rest; focus (Tab) brings a button into view.
+        const buttons = lane.getByRole("button");
+        const reached: Array<{ label: string; fullyVisible: boolean; centerHit: boolean; targetFits: boolean }> = [];
+        for (let index = 0; index < count + 2; index += 1) {
+          await buttons.nth(index).focus();
+          reached.push(...(await lane.evaluate((lane, [focusIndex, touch]) => {
+            const panelBounds = lane.closest("[data-action-button-panel]")!.getBoundingClientRect();
+            const laneBounds = lane.getBoundingClientRect();
+            const button = lane.querySelectorAll("button")[focusIndex as number];
+            const { left, top, right, bottom, width, height } = button.getBoundingClientRect();
+            return [{
+              label: button.innerText,
+              fullyVisible: left >= Math.max(0, panelBounds.left, laneBounds.left) - 0.5
+                && top >= Math.max(0, panelBounds.top, laneBounds.top) - 0.5
+                && right <= Math.min(innerWidth, panelBounds.right, laneBounds.right) + 0.5
+                && bottom <= Math.min(innerHeight, panelBounds.bottom, laneBounds.bottom) + 0.5,
+              centerHit: button.contains(document.elementFromPoint(left + width / 2, top + height / 2)),
+              targetFits: !touch || (width >= 44 && height >= 44),
+            }];
+          }, [index, touch] as const)));
+        }
+        for (const { label, ...control } of reached) {
+          expect.soft(control, label).toEqual({ fullyVisible: true, centerHit: true, targetFits: true });
+        }
+        const sizeAfter = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+        expect(sizeAfter).toEqual(sizeBefore);
+        expect(sizeBefore).toEqual(touch ? [270, 62] : [270, 88.5]);
+      });
+    }
+  });
+}
 
 // On a touch tablet every pass control is at least a 44px target in both axes.
 test.describe("touch tablet", () => {
