@@ -1159,7 +1159,7 @@ test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no ca
 });
 
 // An open pile wraps inside itself when it is wider than its line. At 380px four cards fit a line upright but not with every tilt's
-// room, so that room is not kept, and every piece keeps its line; at 552px every piece keeps its line with that room, so nothing moves.
+// room, so that room is not kept, and every piece keeps its line (at 478px only a gap of about 7.5px does that); at 552px every piece keeps its line with that room, so nothing moves.
 test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped grid keeps every line", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadSandbox(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13, tappedCreatures: [], extras: { group: "expanded" } });
@@ -1177,7 +1177,7 @@ test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped 
     }, id);
     await tapThroughMenu(page, id, command);
   };
-  for (const [inner, roomy, tapped] of [[380, false, 4], [552, true, 5]] as const) {
+  for (const [inner, roomy, tapped] of [[380, false, 4], [478, false, 3], [552, true, 5]] as const) {
     await grid.evaluate((scroll, width) => {
       (scroll as HTMLElement).style.width = `${width + scroll.getBoundingClientRect().width - scroll.clientWidth + 8}px`;
     }, inner);

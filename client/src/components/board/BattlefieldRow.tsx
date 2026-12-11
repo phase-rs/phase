@@ -213,7 +213,10 @@ export function BattlefieldRow({
     // tapped cards'. A piece wider than the row wraps inside itself, which this packing cannot place: no answer then.
     const widths = (tilts: "none" | "tapped" | "all") =>
       items.map(({ cards, tapped }) => cards * faceWidth + { none: 0, tapped, all: cards }[tilts] * 2 * perSide + (cards - 1) * pileGap);
-    const room = available - 0.5;
+    // The width the pieces wrap in, with its fraction (the parent's client width is rounded).
+    const rowCss = getComputedStyle(row);
+    const inner = parseFloat(rowCss.width) - (parseFloat(rowCss.paddingLeft) || 0) - (parseFloat(rowCss.paddingRight) || 0);
+    const room = inner > 0 ? inner + 0.01 : available - 0.5;
     const linesOf = (wide: number[], gap: number) => {
       const lines: number[][] = [];
       let used = 0;
