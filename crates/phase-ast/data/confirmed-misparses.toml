@@ -2518,7 +2518,6 @@ face = [
   { key = "wondrous crucible", class = "dropped_qualifier", clauses = ["Copy it. You may cast the copy without paying its mana cost."] },
   { key = "wood sage", class = "dropped_qualifier", clauses = ["{T}: Choose a creature card name.", "Reveal the top four cards of your library and put all of them with that name into your hand."] },
   { key = "woodlurker mimic", class = "trigger_wrong", clauses = ["Whenever you cast a spell that's both black and green,"] },
-  { key = "words of wisdom", class = "wrong_player", clauses = ["then each other player draws a card."] },
   { key = "world queller", class = "wrong_object", clauses = ["If you do, each player sacrifices a permanent of their choice of that type."] },
   { key = "world war hulk", class = "wrong_duration", clauses = ["I — The next red or green creature spell you cast this turn can be cast without paying its mana cost.", "and it gains trample."] },
   { key = "wormfang crab", class = "missing_effect", clauses = ["When this creature enters, an opponent chooses a permanent you control other than this creature and exiles it."] },
