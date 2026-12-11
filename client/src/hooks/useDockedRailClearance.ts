@@ -36,8 +36,15 @@ export function useDockedRailClearance(layoutRef: RefObject<HTMLDivElement | nul
     const applyFit = (next: number) => {
       if (Math.abs(next - fit) < 0.0001) return;
       fit = next;
-      if (fit === 1) rail.style.removeProperty("scale");
-      else rail.style.scale = String(fit);
+      // The side controls portaled into the rail counter this fit, as they do
+      // the saved scale, so a fitted rail never shrinks their 44px targets.
+      if (fit === 1) {
+        rail.style.removeProperty("scale");
+        rail.style.removeProperty("--rail-fit");
+      } else {
+        rail.style.scale = String(fit);
+        rail.style.setProperty("--rail-fit", String(fit));
+      }
     };
     let lastLeft = 0;
     let lastRight = 0;

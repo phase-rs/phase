@@ -251,7 +251,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
     <div
       data-player-hud-side-controls=""
       data-placement={sideControlsDocked ? "rail" : "side"}
-      style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale})` } : undefined}
+      style={sideControlsDocked ? { zoom: `calc(var(--screen-scale) / ${railScale} / var(--rail-fit, 1))` } : undefined}
       className={`pointer-events-none z-20 flex w-max ${slimBar ? "flex-col-reverse" : "flex-col"} gap-1 [&>*]:pointer-events-auto touch-tablet:gap-[22px] touch-tablet:pr-2 touch-tablet:[&>button]:relative touch-tablet:[&>button]:after:absolute touch-tablet:[&>button]:after:left-0 touch-tablet:[&>button]:after:-right-2 touch-tablet:[&>button]:after:top-[calc(50%_-_22px)] touch-tablet:[&>button]:after:bottom-[calc(50%_-_22px)] touch-tablet:[&>button]:after:content-[''] ${
         sideControlsDocked ? "relative items-end touch-tablet:py-[11px]" : `absolute left-full ml-1 items-start ${slimBar ? "bottom-0 touch-tablet:pb-[11px]" : "top-1/2 -translate-y-1/2"}`
       }`}

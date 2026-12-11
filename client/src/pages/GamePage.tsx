@@ -1604,7 +1604,7 @@ function GamePageContent({
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
-    : { "--card-w": "calc(clamp(45px, 4.5vw, 70px) * var(--screen-scale))", "--card-h": "calc(clamp(63px, 6.3vw, 98px) * var(--screen-scale))" };
+    : { "--card-w": "max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw))", "--card-h": "max(clamp(63px, 6.3vw, 98px), min(9.07vh, 5.11vw))" };
   const pileSize = isMobile
     ? { width: "38px", height: "53px" }
     : { width: "var(--card-w)", height: "var(--card-h)" };

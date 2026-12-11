@@ -31,7 +31,7 @@ async function openReplay(page: Page, display: "full_card" | "art_crop") {
   await page.addInitScript((display) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
-      state: { language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", cardDisplay: display },
+      state: { language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", battlefieldCardDisplay: display },
     }));
   }, display);
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -52,11 +52,14 @@ const sizes = (page: Page) => page.evaluate(() => {
     return width;
   };
   const lands = document.querySelector("[data-flex-zone='lands-col']")!;
+  const support = document.querySelector("[data-flex-zone='support-col']")!;
   return {
     cardBase: probe(document.body, "--card-base"),
     artCropBase: probe(document.body, "--art-crop-base"),
     landCard: probe(lands, "--card-w"),
     landArtCrop: probe(lands, "--art-crop-w"),
+    supportCard: probe(support, "--card-w"),
+    supportArtCrop: probe(support, "--art-crop-w"),
   };
 });
 
@@ -74,5 +77,7 @@ for (const display of ["full_card", "art_crop"] as const) {
     // The lands column's cards follow: twice their 1080p size, as on main.
     expect(large.landCard / base.landCard).toBeGreaterThan(1.95);
     expect(large.landArtCrop / base.landArtCrop).toBeGreaterThan(1.95);
+    expect(large.supportCard / base.supportCard).toBeGreaterThan(1.95);
+    expect(large.supportArtCrop / base.supportArtCrop).toBeGreaterThan(1.95);
   });
 }

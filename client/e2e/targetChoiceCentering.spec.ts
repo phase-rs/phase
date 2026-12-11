@@ -148,6 +148,8 @@ for (const controlled of [false, true]) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 65, { steps: 8 });
     await page.mouse.up();
     await page.keyboard.press("Escape");
+    // The band's seam really moved, so the bar staying put is a result.
+    await expect.poll(async () => Math.abs((await splitter.boundingBox())!.y - box.y)).toBeGreaterThan(40);
     await expect.poll(async () => {
       const after = await placement(page);
       return { ...after, barDocked: after.plateTop === before.plateTop && after.plateHeight === before.plateHeight, clear: after.gap >= 7 };
@@ -204,6 +206,11 @@ test("choices stay clear of the prompt when the plate is dragged to sit level wi
   await page.mouse.up();
   await page.keyboard.press("Escape");
   await expect.poll(async () => Math.abs((await page.locator(bottomHud).boundingBox())!.y - wanted)).toBeLessThan(6);
+  // The plate really sits across the prompt's height: the premise that puts the
+  // row just above it on top of the instruction when the clamp is missing.
+  const landed = (await page.locator(bottomHud).boundingBox())!;
+  expect(landed.y).toBeLessThan(prompt.y + prompt.height);
+  expect(landed.y + landed.height).toBeGreaterThan(prompt.y);
   // Judged once the choices have followed the plate, not on the frame before.
   await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
   await page.waitForTimeout(500);
