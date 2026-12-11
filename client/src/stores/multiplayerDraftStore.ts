@@ -818,7 +818,8 @@ function bindTerminalPresentation(set: SetFn, signal?: AbortSignal, ownerLifetim
   const clear = () => {
     if (terminalPresentation !== presentation) return;
     clearTerminalPresentation();
-    set(initialState);
+    // The match runtime can outlive the coordinator that left this view.
+    if (!useMultiplayerDraftStore.getState().matchAdapter) set(initialState);
   };
   const presentation = { ownerLifetime, signal, unbind: () => signal?.removeEventListener("abort", clear) };
   terminalPresentation = presentation;
@@ -839,7 +840,7 @@ export function scopeDraftPodTerminalPresentation(signal: AbortSignal, joinedVis
       bindTerminalPresentation(set, signal, terminalPresentation.ownerLifetime);
     } else {
       clearTerminalPresentation();
-      set(initialState);
+      if (!useMultiplayerDraftStore.getState().matchAdapter) set(initialState);
     }
   }
 }
@@ -4707,6 +4708,20 @@ export const useMultiplayerDraftStore = create<
       assertCurrent();
       controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
       assertCurrent();
+      if (handle.coordinatorDeparted) {
+        // Recovery committed after the coordinator retired. The game route
+        // now owns teardown of this exact runtime.
+        const adapter = runtime.adapter;
+        const matchController = controller;
+        signal?.addEventListener("abort", () => {
+          if (get().matchAdapter === adapter) {
+            disposeMatchAdapter(set);
+            set(initialState);
+          } else if (useGameStore.getState().adapter === adapter) {
+            disposeCapturedMatchRuntime(adapter, matchController);
+          }
+        }, { once: true });
+      }
       set({ matchAdapter: runtime.adapter, phase: "matchInProgress" });
       return { status: "started", gameId };
     } catch (err) {

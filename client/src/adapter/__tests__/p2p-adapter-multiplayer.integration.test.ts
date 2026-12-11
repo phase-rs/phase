@@ -2063,8 +2063,23 @@ it.each([
           gameId, adapter: expect.any(P2PHostAdapter), gameState: { players: expect.anything() },
         }));
         await vi.waitFor(() => expect(page?.getByTestId("table-wash-host")).toBeInTheDocument());
-        expect(page.getByRole("button", { name: "Browser Back" })).toHaveAttribute("data-pathname", `/game/${gameId}`);
+        const back = page.getByRole("button", { name: "Browser Back" });
+        expect(back).toHaveAttribute("data-pathname", `/game/${gameId}`);
+        const adapter = useGameStore.getState().adapter;
+        expect(useMultiplayerDraftStore.getState().matchAdapter).toBe(adapter);
         expect(destroyMatch).not.toHaveBeenCalled();
+        const ownedAtRelease = vi.fn(() => useMultiplayerDraftStore.getState().matchAdapter);
+        destroyMatch.mockImplementationOnce(ownedAtRelease);
+
+        await act(async () => { back.click(); });
+        expect(back).toHaveAttribute("data-pathname", "/");
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(ownedAtRelease).toHaveReturnedWith(adapter);
+        expect(useGameStore.getState()).toMatchObject({ gameId: null, adapter: null, gameState: null });
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ phase: "idle", matchAdapter: null });
+        store.reset();
+        expect(destroyMatch).toHaveBeenCalledOnce();
+        expect(destroyPod).toHaveBeenCalledOnce();
         return;
       }
       if (concedesBeforeInstall) {
