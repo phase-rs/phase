@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -81,7 +81,7 @@ async function load(page: Page, seats: number) {
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none",
         multiplayerBoardLayout: layout, multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
-        logPanelLastChoice: "closed", dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
+        logPanelLastChoice: "closed", dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
       },
     }));
@@ -99,22 +99,31 @@ async function openLog(page: Page) {
   await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
 }
 
-/** What the press at the seam's centre lands on, and where the seam is. */
+/**
+ * Where the seam's visible grip bar is, and what a press on it lands on: the
+ * element chain under its top, centre and bottom, outermost last. A press on the
+ * bar is the seam's when the handle contains the topmost element there.
+ */
 const seamReading = (page: Page) => page.evaluate(() => {
   const handle = document.querySelector("[data-flex-splitter='lands-support']")!;
   const box = handle.getBoundingClientRect();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  const top = document.elementFromPoint(x, y);
-  const describe = (element: Element | null) => element === null ? "nothing" : `${element.tagName.toLowerCase()}${
-    element.getAttribute("data-flex-zone") ? `[data-flex-zone=${element.getAttribute("data-flex-zone")}]` : ""}${
-    element.getAttribute("data-debug-label") ? `[${element.getAttribute("data-debug-label")}]` : ""}`;
+  const bar = (handle.firstElementChild ?? handle).getBoundingClientRect();
+  const x = bar.x + bar.width / 2;
+  const describe = (element: Element) => {
+    const kinds = ["data-hand-card", "data-player-hand", "data-hand-lift", "data-flex-splitter", "data-player-bar-slot"]
+      .filter((name) => element.hasAttribute(name) || element.closest(`[${name}]`) !== null);
+    const zone = element.closest("[data-flex-zone]")?.getAttribute("data-flex-zone");
+    return `${element.tagName.toLowerCase()}${zone ? ` in ${zone}` : ""}${kinds.length ? ` (${kinds.join(",")})` : ""}`;
+  };
+  const probe = (y: number) => {
+    const chain = document.elementsFromPoint(x, y);
+    return { y, hits: chain.length > 0 && handle.contains(chain[0]), top: chain.length ? describe(chain[0]) : "nothing" };
+  };
   const lands = document.querySelector("[data-flex-zone='lands-col']")!.getBoundingClientRect();
   const support = document.querySelector("[data-flex-zone='support-col']")!.getBoundingClientRect();
   return {
-    x, y, width: box.width, height: box.height,
-    hits: handle.contains(top),
-    covering: handle.contains(top) ? "the seam" : `${describe(top)} inside ${describe(top?.closest("[data-flex-zone]") ?? null)}`,
+    x, y: bar.y + bar.height / 2, handleTop: box.y, handleHeight: box.height, barHeight: bar.height,
+    top: probe(bar.y + bar.height * 0.15), centre: probe(bar.y + bar.height / 2), bottom: probe(bar.y + bar.height * 0.85),
     landsWidth: lands.width, supportWidth: support.width,
   };
 });
@@ -136,19 +145,25 @@ for (const [width, height, touch] of sizes) {
         await page.keyboard.press("Control+Shift+L");
         const splitter = page.locator("[data-game-board-column] [data-flex-splitter='lands-support']");
         await expect(splitter).toBeVisible();
-        const frames = process.env.SEAM_FRAMES;
-        const frame = (name: string) => frames ? page.screenshot({ path: join(frames, `${width}x${height}-${log}-${name}.png`), animations: "disabled" }) : Promise.resolve(undefined);
+        // Frames always go to the test's output (kept with the run's results); SEAM_FRAMES also copies them to a folder.
+        const frame = async (name: string) => {
+          const file = `${width}x${height}-${log}-${name}.png`;
+          const body = await page.screenshot({ animations: "disabled" });
+          await testInfo.attach(file, { body, contentType: "image/png" });
+          if (process.env.SEAM_FRAMES) writeFileSync(join(process.env.SEAM_FRAMES, file), body);
+        };
         await frame("before");
 
-        // Premise: the press lands on the seam, not on something lying over it.
+        // Premise: a press on the grip bar lands on the grip, not on something lying over it.
         const before = await seamReading(page);
         await testInfo.attach("seam before", { body: JSON.stringify(before), contentType: "application/json" });
-        expect(before.covering, "what a press at the seam's centre lands on").toBe("the seam");
+        expect(before.centre.hits, `a press at the grip bar's centre lands on: ${before.centre.top}`).toBe(true);
 
         const targetX = before.x + Math.min(before.supportWidth, before.landsWidth) * 0.25;
-        await page.mouse.move(before.x, before.y);
+        const pressY = before.centre.y;
+        await page.mouse.move(before.x, pressY);
         await page.mouse.down();
-        await page.mouse.move(targetX, before.y, { steps: 8 });
+        await page.mouse.move(targetX, pressY, { steps: 8 });
         const during = await seamReading(page);
         await frame("during");
         await page.mouse.up();
