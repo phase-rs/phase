@@ -1492,19 +1492,20 @@ mod tests {
         // A second delayed trigger from the same source at the same time,
         // doing something else, reads differently, and an ability with its
         // own text is quoted.
-        let mut draw = ResolvedAbility::new(
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
+        let mut sacrifice = ResolvedAbility::new(
+            Effect::Unimplemented {
+                name: "test".to_string(),
+                description: None,
             },
             vec![],
             source,
             PlayerId(0),
         );
-        draw.description = Some("Draw a card.".to_string());
+        sacrifice.description =
+            Some("Sacrifice the creature at the beginning of the next end step.".to_string());
         state.delayed_triggers.push(DelayedTrigger::new(
             DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-            Box::new(draw),
+            Box::new(sacrifice),
             PlayerId(0),
             source,
             true,
@@ -1512,7 +1513,7 @@ mod tests {
         let board = rendered(&state, PlayerId(1));
         assert!(
             board.contains(
-                "- from Sneak Attack (controlled by Player 0): At Next Phase (Phase: End) — Draw a card.\n"
+                "- from Sneak Attack (controlled by Player 0): At Next Phase (Phase: End) — Sacrifice the creature at the beginning of the next end step.\n"
             ),
             "{board}"
         );
@@ -1946,6 +1947,13 @@ mod tests {
             "Filigree Racer".to_string(),
             Zone::Battlefield,
         );
+        let pyromancer = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(1),
+            "Prodigal Pyromancer".to_string(),
+            Zone::Battlefield,
+        );
         let bolt = create_object(
             &mut state,
             CardId(2),
@@ -2000,14 +2008,15 @@ mod tests {
                 provenance: None,
             },
         });
-        let mut activated = inert(racer);
-        activated.description = Some("{2}: This Vehicle gets +1/+0.".to_string());
+        let mut activated = inert(pyromancer);
+        activated.description =
+            Some("{T}: This creature deals 1 damage to any target.".to_string());
         state.stack.push_back(StackEntry {
             id: ObjectId(9001),
-            source_id: racer,
+            source_id: pyromancer,
             controller: PlayerId(1),
             kind: StackEntryKind::ActivatedAbility {
-                source_id: racer,
+                source_id: pyromancer,
                 ability: activated,
             },
         });
@@ -2015,7 +2024,7 @@ mod tests {
         let board = rendered(&state, PlayerId(1));
         assert!(
             board.contains(
-                "1. Activated ability of Filigree Racer (controlled by You): {2}: This Vehicle gets +1/+0.\n"
+                "1. Activated ability of Prodigal Pyromancer (controlled by You): {T}: This creature deals 1 damage to any target.\n"
             ),
             "{board}"
         );
@@ -2030,62 +2039,92 @@ mod tests {
             "{board}"
         );
         assert!(!board.contains(". Filigree Racer (controlled"), "{board}");
+        assert!(
+            !board.contains(". Prodigal Pyromancer (controlled"),
+            "{board}"
+        );
     }
 
     /// What a stack entry has locked in reads beside it: its chosen modes,
     /// its targets and how it was cast, from the engine's stack projection.
     #[test]
     fn a_stack_entry_states_its_modes_targets_and_paid_facts() {
-        use engine::types::ability::{Effect, ResolvedAbility};
+        use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
         use engine::types::game_state::{StackEntry, StackEntryKind};
 
         let mut state = GameState::new(FormatConfig::standard(), 2, 3);
-        let spell = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Kozilek's Return".to_string(),
-            Zone::Stack,
-        );
-        let entry = StackEntry {
-            id: spell,
-            source_id: spell,
-            controller: PlayerId(0),
-            kind: StackEntryKind::Spell {
-                card_id: CardId(1),
-                ability: Some(Box::new(ResolvedAbility::new(
-                    Effect::Unimplemented {
-                        name: "test".to_string(),
-                        description: None,
-                    },
-                    vec![engine::types::ability::TargetRef::Player(PlayerId(1))],
-                    spell,
-                    PlayerId(0),
-                ))),
-                casting_variant: Default::default(),
-                actual_mana_spent: 0,
-            },
+        let mut cast = |name: &str, targets: Vec<TargetRef>| {
+            let id = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Stack,
+            );
+            let entry = StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(0),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: Some(Box::new(ResolvedAbility::new(
+                        Effect::Unimplemented {
+                            name: "test".to_string(),
+                            description: None,
+                        },
+                        targets,
+                        id,
+                        PlayerId(0),
+                    ))),
+                    casting_variant: Default::default(),
+                    actual_mana_spent: 0,
+                },
+            };
+            state.stack.push_back(entry.clone());
+            entry
         };
-        state.stack.push_back(entry.clone());
-        let mut detail = derive_views(&state, None)
-            .stack_entry_details
-            .remove(&spell)
-            .expect("the engine projects every stack entry");
-        detail.selected_mode_labels = vec!["Deal 2 damage".to_string(), "Draw".to_string()];
-        detail.paid = vec![
+        let command = cast("Kolaghan's Command", vec![TargetRef::Player(PlayerId(1))]);
+        let chord = cast("Chord of Calling", Vec::new());
+        let chalice = cast("Everflowing Chalice", Vec::new());
+        let mut details = derive_views(&state, None).stack_entry_details;
+        let mut detail = |entry: &StackEntry| {
+            details
+                .remove(&entry.id)
+                .expect("the engine projects every stack entry")
+        };
+        let line = |entry: &StackEntry, detail: &StackEntryDisplay| {
+            stack_entry_line(&state, entry, Some(detail), PlayerId(1))
+        };
+
+        let mut modal = detail(&command);
+        modal.selected_mode_labels = vec![
+            "Target player discards a card.".to_string(),
+            "Kolaghan's Command deals 2 damage to any target.".to_string(),
+        ];
+        assert_eq!(
+            line(&command, &modal),
+            "Kolaghan's Command (controlled by Player 0) [modes: Target player discards a \
+             card.; Kolaghan's Command deals 2 damage to any target.; targeting You]"
+        );
+        let mut convoked = detail(&chord);
+        convoked.paid = vec![
             StackPaidFactView::XValue { value: 3 },
-            StackPaidFactView::Kicked { count: 2 },
             StackPaidFactView::Convoked { count: 1 },
         ];
         assert_eq!(
-            stack_entry_line(&state, &entry, Some(&detail), PlayerId(1)),
-            "Kozilek's Return (controlled by Player 0) [modes: Deal 2 damage; Draw; \
-             targeting You; X = 3; kicked 2 times; convoked with 1]"
+            line(&chord, &convoked),
+            "Chord of Calling (controlled by Player 0) [X = 3; convoked with 1]"
+        );
+        let mut kicked = detail(&chalice);
+        kicked.paid = vec![StackPaidFactView::Kicked { count: 2 }];
+        assert_eq!(
+            line(&chalice, &kicked),
+            "Everflowing Chalice (controlled by Player 0) [kicked 2 times]"
         );
         // With no projection the entry still reads by name and controller.
         assert_eq!(
-            stack_entry_line(&state, &entry, None, PlayerId(1)),
-            "Kozilek's Return (controlled by Player 0)"
+            stack_entry_line(&state, &command, None, PlayerId(1)),
+            "Kolaghan's Command (controlled by Player 0)"
         );
     }
 
@@ -2359,6 +2398,36 @@ mod tests {
             board.contains("Simic Guildgate | Land — every land type | "),
             "{board}"
         );
+    }
+
+    /// Without a card database the engine's creature-type list holds only
+    /// the loaded decks' types, so a creature printed with all of them still
+    /// reads its printed type line.
+    #[test]
+    fn a_printed_type_line_is_not_read_as_every_creature_type() {
+        use engine::types::card_type::CoreType;
+
+        let mut state = GameState::new(FormatConfig::standard(), 2, 3);
+        state.all_creature_types = ["Elf", "Warrior"].map(str::to_string).to_vec();
+        let warrior = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Elvish Warrior".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let object = state.objects.get_mut(&warrior).expect("created");
+            object.card_types.core_types = vec![CoreType::Creature];
+            object.card_types.subtypes = state.all_creature_types.clone();
+            object.base_card_types = object.card_types.clone();
+        }
+        let board = rendered(&state, PlayerId(1));
+        assert!(
+            board.contains("Elvish Warrior | Creature — Elf Warrior | "),
+            "{board}"
+        );
+        assert!(!board.contains("every creature type"), "{board}");
     }
 
     #[test]

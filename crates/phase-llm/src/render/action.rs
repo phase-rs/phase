@@ -1696,7 +1696,9 @@ mod tests {
             Zone::Battlefield,
         );
         let text =
-            "{1}, {T}, Sacrifice this land: Destroy target nonbasic land an opponent controls.";
+            "{1}, {T}, Sacrifice this land: Destroy target nonbasic land an opponent controls. \
+             That player may search their library for a basic land card, put it onto the \
+             battlefield, then shuffle. You create a Treasure token.";
         let mut definition = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Unimplemented {
@@ -1747,14 +1749,16 @@ mod tests {
             selection: Default::default(),
             source_id: Some(roc),
             description: Some(
-                "Whenever this creature attacks, tap up to one target creature defending player controls."
+                "Whenever this creature attacks, you may pay {E}{E}. If you do, put a +1/+1 \
+                 counter on it and tap up to one target creature defending player controls."
                     .to_string(),
             ),
         };
         assert_eq!(
             describe_decision(&state),
             "Trigger Target Selection for Aetherstorm Roc's triggered ability: Whenever this \
-             creature attacks, tap up to one target creature defending player controls."
+             creature attacks, you may pay {E}{E}. If you do, put a +1/+1 counter on it and tap \
+             up to one target creature defending player controls."
         );
     }
 
@@ -2095,7 +2099,7 @@ mod tests {
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Bludgeon".to_string(),
+            "Bonesplitter".to_string(),
             Zone::Battlefield,
         );
         state
@@ -2153,7 +2157,7 @@ mod tests {
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Bludgeon".to_string(),
+            "Bonesplitter".to_string(),
             Zone::Battlefield,
         );
         state
@@ -2181,7 +2185,7 @@ mod tests {
         let base = describe_waiting_for(&state.waiting_for);
         assert_eq!(
             describe_decision(&state),
-            format!("{base} for Bludgeon's Equip ({{1}}) ability")
+            format!("{base} for Bonesplitter's Equip ({{1}}) ability")
         );
 
         let snapshot = state.objects[&sword].snapshot_public_characteristics();
@@ -2189,7 +2193,7 @@ mod tests {
         state.lki_cache.insert(sword, snapshot);
         assert_eq!(
             describe_decision(&state),
-            format!("{base} for Bludgeon's activated ability")
+            format!("{base} for Bonesplitter's activated ability")
         );
     }
 
