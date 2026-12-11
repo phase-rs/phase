@@ -950,6 +950,55 @@ fn riddles_elects_a_chooser_then_preserves_the_partition_when_the_chooser_leaves
 }
 
 #[test]
+fn riddles_publishes_both_printed_faces_to_the_chooser() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Riddles in the Dark", Zone::Hand, fixture());
+    let revealed = scenario.add_real_card(P0, "Bala Ged Recovery", Zone::Library, fixture());
+    let concealed = seed(&mut scenario, 3);
+    mana(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    let cards = runner
+        .state()
+        .library_of(P0)
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+    partition(&mut runner, P0, &cards, &concealed);
+
+    let state = runner.state();
+    let projected = filter_state_for_viewer(state, P1);
+    assert!(matches!(
+        &projected.waiting_for,
+        WaitingFor::SeparatePilesChoice { player, current, .. }
+            if *player == P1 && current.pile_a.iter().copied().eq([ObjectId(0); 3])
+    ));
+    for id in &cards {
+        assert_eq!(projected.objects[id].name, HIDDEN_CARD_NAME);
+    }
+    assert!(!projected.public_revealed_cards.contains(&revealed));
+
+    let views = derive_filtered_views(state, &projected, Some(P1));
+    let display = views.private_library_pile.expect("chooser's pile display");
+    let identity = ["Bala Ged Recovery // Bala Ged Sanctuary"];
+    assert_eq!(display.face_down_count, 3);
+    assert_eq!(display.face_up_names, identity);
+    assert_eq!(
+        views
+            .stack_revealed_cards
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        identity,
+    );
+    choose(&mut runner, P1, PileSide::B);
+    assert_zones(&runner, &[revealed], Zone::Hand);
+    finished(&runner);
+}
+
+#[test]
 fn stack_pile_publication_sorts_names_independently_of_object_ids() {
     for names in [["Island", "Mountain"], ["Mountain", "Island"]] {
         let mut scenario = GameScenario::new();

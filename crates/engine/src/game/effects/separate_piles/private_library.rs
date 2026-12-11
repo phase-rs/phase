@@ -9,6 +9,7 @@ use crate::types::ability::{
     LibraryTopDisclosure, PileChooser, PileSeparator, PileSource, ResolvedAbility, TargetRef,
 };
 use crate::types::actions::GameAction;
+use crate::types::card::LayoutKind;
 use crate::types::events::{GameEvent, LibraryPileDisclosure, LibraryPileOperation};
 use crate::types::game_state::{
     BatchCompletion, GameState, LibraryPlacementContinuation, PendingBatchDeliveries,
@@ -219,22 +220,39 @@ fn bind_chooser(state: &mut GameState, player: PlayerId) {
 }
 
 /// CR 701.20a: Publish these exact face-up occurrences without position or order.
+/// CR 712.6: Include both printed faces in the catalog name of a double-faced card.
 pub(crate) fn public_pile_names<'a>(
     state: &GameState,
     cards: impl IntoIterator<Item = &'a ObjectIncarnationRef>,
 ) -> Vec<String> {
-    let mut names: Vec<_> = cards
+    let mut faces: Vec<_> = cards
         .into_iter()
         .filter_map(|card| {
-            state
-                .objects
-                .get(&card.object_id)
-                .filter(|object| object.incarnation == card.incarnation)
-                .map(|object| object.name.clone())
+            let object = state.objects.get(&card.object_id)?;
+            if object.incarnation != card.incarnation {
+                return None;
+            }
+            let back = object
+                .back_face
+                .as_ref()
+                .filter(|back| {
+                    matches!(
+                        back.layout_kind,
+                        Some(LayoutKind::Transform | LayoutKind::Modal)
+                    )
+                })
+                .map(|back| back.name.as_str());
+            Some((&object.name, back))
         })
         .collect();
-    names.sort();
-    names
+    faces.sort_unstable();
+    faces
+        .into_iter()
+        .map(|(front, back)| match back {
+            Some(back) => format!("{front} // {back}"),
+            None => front.clone(),
+        })
+        .collect()
 }
 
 fn partition_disclosure(
