@@ -272,7 +272,7 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.mouse.up();
   // Beside the slim bar the rail stops growing where the bar would no longer
   // hold its controls (the board here is 704px wide), so the grip's 2x lands
-  // between 1x and 2x; the dock then fits that painted footprint itself.
+  // between 1x and 2x.
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
