@@ -123,5 +123,19 @@ describe("StateLight", () => {
     const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
     everyRuleSets(emeraldSelector, "bottom", "calc(0px - var(--wash-below, 0px))");
     everyRuleSets(emeraldSelector, "height", "calc(58% + var(--wash-below, 0px))");
+    // And no rule of any other shape, such as one more specific for a single
+    // tone, may set a bottom-side position or height with a different fallback.
+    const sheet = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bottomRules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => {
+      const selector = rule[1].trim();
+      return selector.includes(".state-light") && selector.includes('[data-state-side="bottom"]');
+    });
+    expect(bottomRules.length).toBeGreaterThan(0);
+    for (const rule of bottomRules) {
+      const fallback = rule[1].includes('data-state-tone="emerald"') ? "0px" : "8%";
+      for (const match of rule[2].matchAll(/(?:^|;)\s*(bottom|height)\s*:\s*([^;]+)/g)) {
+        expect(match[2].replace(/\s+/g, " ").trim(), `${rule[1].trim()} ${match[1]}`).toContain(`var(--wash-below, ${fallback})`);
+      }
+    }
   });
 });

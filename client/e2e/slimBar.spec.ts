@@ -1027,6 +1027,8 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
   expect(await paintReachesEdge()).toBe(true);
   await page.getByRole("button", { name: "Reset layout", exact: true }).click();
   await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeLessThanOrEqual(1);
+  // Reset gives the lower band back too, not only the upper track.
+  await expect.poll(async () => Math.abs((await lowerRoom()) - defaultRoom)).toBeLessThanOrEqual(1);
   await page.waitForTimeout(500);
   expect(await gap()).toBeLessThanOrEqual(1);
   expect(await paintReachesEdge()).toBe(true);
@@ -1037,7 +1039,7 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
 for (const [width, height, touch] of [
   [1024, 768, false], [1180, 820, true], [1366, 1024, true], [1366, 768, false], [1440, 900, false],
   [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
-  [1920, 1080, true], [2560, 1440, true], [3840, 2160, true],
+  [1600, 900, false], [1600, 900, true], [1920, 1080, true], [2560, 1440, true], [3840, 2160, true],
 ] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
   test.use({ hasTouch: touch });
   for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {
@@ -1062,7 +1064,9 @@ for (const [width, height, touch] of [
     const nominal = (touch ? 970 : 800) * read.scale;
     // Where the table is far wider than the bar, only the nominal width will do:
     // a frame that clamps itself would otherwise be its own oracle.
-    if (width >= 1600) expect(Math.abs(read.bar - nominal)).toBeLessThanOrEqual(1);
+    // At 1600 the open log can legitimately take the room, so there the nominal
+    // width is asserted only where the slot has it to give.
+    if (width >= 1920 || read.slot >= nominal) expect(Math.abs(read.bar - nominal)).toBeLessThanOrEqual(1);
     const expected = Math.min(nominal, read.slot);
     test.info().annotations.push({ type: "bar, scale, room", description: `${read.bar}px, ${read.scale}, ${read.slot}px` });
     expect(Math.abs(read.bar - expected)).toBeLessThanOrEqual(1);
