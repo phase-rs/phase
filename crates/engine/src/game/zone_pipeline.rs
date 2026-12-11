@@ -9870,7 +9870,7 @@ pub(crate) fn entering_aura_hosts(
         state,
         object_id,
         entrant,
-        AuraHostBoard::for_token_batch(state, object_id, co_entrants),
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // Read live by the act half: for these seams the stored object IS the
         // entrant, and this preserves their exact pre-existing behaviour.
         EnteringAuraEntrant::Stored,
@@ -9899,7 +9899,7 @@ pub(crate) fn entering_aura_hosts_projected(
         state,
         object_id,
         entrant,
-        AuraHostBoard::for_token_batch(state, object_id, co_entrants),
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // The whole point of the projected entry point: the act half must judge
         // CR 701.3a legality against this object, not against the id's stored
         // one, or CR 303.4f can offer a host CR 701.3b then refuses to attach to.
@@ -9915,9 +9915,9 @@ pub(crate) fn entering_aura_hosts_projected(
 fn paused_entry_aura_board<'s>(
     state: &'s GameState,
     aura_id: ObjectId,
-    entrant_is_token: bool,
+    entrant: &GameObject,
 ) -> AuraHostBoard<'s> {
-    if entrant_is_token {
+    if entrant.is_token {
         let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
             state,
             aura_id,
@@ -9942,36 +9942,35 @@ pub(crate) fn entering_aura_hosts_paused_entry(
     object_id: ObjectId,
 ) -> EnteringAuraHosts {
     if let Some(entry) = state.liminal_entries.get(&object_id) {
-        let entrant = entry.object.projected().clone();
-        let board = paused_entry_aura_board(state, object_id, entrant.is_token);
+        let entrant = entry.object.projected();
         return entering_aura_hosts_with(
             state,
             object_id,
-            &entrant,
-            board,
+            entrant,
+            || paused_entry_aura_board(state, object_id, entrant),
             EnteringAuraEntrant::Projected(Box::new(entrant.clone())),
         );
     }
     let Some(entrant) = state.objects.get(&object_id) else {
         return EnteringAuraHosts::NotApplicable;
     };
-    let board = paused_entry_aura_board(state, object_id, entrant.is_token);
     entering_aura_hosts_with(
         state,
         object_id,
         entrant,
-        board,
+        || paused_entry_aura_board(state, object_id, entrant),
         EnteringAuraEntrant::Stored,
     )
 }
 
-/// Shared body of [`entering_aura_hosts`] and [`entering_aura_hosts_projected`],
-/// parameterized by which object the act half must judge legality against.
-fn entering_aura_hosts_with(
-    state: &GameState,
+/// Shared body of [`entering_aura_hosts`], [`entering_aura_hosts_projected`],
+/// and [`entering_aura_hosts_paused_entry`], parameterized by how the pre-entry
+/// board is built and which object the act half must judge legality against.
+fn entering_aura_hosts_with<'s>(
+    state: &'s GameState,
     object_id: ObjectId,
     entrant: &GameObject,
-    host_board: AuraHostBoard<'_>,
+    make_host_board: impl FnOnce() -> AuraHostBoard<'s>,
     authority: EnteringAuraEntrant,
 ) -> EnteringAuraHosts {
     let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
@@ -10000,7 +9999,10 @@ fn entering_aura_hosts_with(
     // projection, which is where a controller-changing entry effect lands first.
     let controller = entrant.controller;
     // CR 303.4f + CR 614.12: judged on the board before the entry event; a
-    // permanent entering at the same time is never a host.
+    // permanent entering at the same time is never a host. Built only after
+    // confirming the entrant is an unattached battlefield Aura so non-Aura
+    // entrants never clone or flush a pre-entry board.
+    let host_board = make_host_board();
     EnteringAuraHosts::Hosts {
         legal_targets: legal_aura_attachment_targets(
             &host_board,
@@ -10200,8 +10202,8 @@ pub(crate) fn attach_chosen_entering_aura_host(
 /// wrote), or a card's paused logical zone-change group. `None` when that board
 /// is the live state, or no paused entry holds the Aura.
 fn paused_entry_judged_on(state: &GameState, aura_id: ObjectId) -> Option<Box<GameState>> {
-    let entrant_is_token = state.objects.get(&aura_id)?.is_token;
-    paused_entry_aura_board(state, aura_id, entrant_is_token).into_judged_on()
+    let entrant = state.objects.get(&aura_id)?;
+    paused_entry_aura_board(state, aura_id, entrant).into_judged_on()
 }
 
 #[cfg(test)]

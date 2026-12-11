@@ -13532,12 +13532,8 @@ fn find_entry_copy_targets_on_entry_board(
     // on the board before its entry event — a permanent entering in the same
     // event (a token of the same batch, or a card of the same simultaneous
     // entry, delivered earlier or not) is never a copy source.
-    let mut co_entrants = super::effects::token_copy::entering_token_co_entrants(state, entrant);
-    for id in super::zone_pipeline::simultaneous_entrants_of(state, entrant) {
-        if id != entrant && !co_entrants.contains(&id) {
-            co_entrants.push(id);
-        }
-    }
+    let mut co_entrants = super::zone_pipeline::simultaneous_entrants_of(state, entrant);
+    co_entrants.retain(|id| *id != entrant);
     let board = entry_board.map_or_else(
         || super::filter::pre_entry_board(state, &co_entrants),
         std::borrow::Cow::Borrowed,
