@@ -276,6 +276,28 @@ describe("useFitSeatZoom", () => {
       expect(hold(), "an earlier timer removed the picture under the second finger").not.toBeNull();
     });
 
+    it("gives a click without a pointer id, made before the rows have settled back, to the gesture already released", async () => {
+      const { hold, seen, touch } = await setup();
+      touch("pointerdown", 1);
+      touch("pointerdown", 2);
+      touch("pointerup", 1);
+      document.querySelector("[data-seat-hold] button")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+      await pass(300);
+      expect(hold(), "the click retired the finger that is still down").not.toBeNull();
+      touch("pointerup", 2);
+      touch("click", 2);
+      expect(seen.filter((entry) => entry.startsWith("click"))).toHaveLength(2);
+      expect(hold()).toBeNull();
+    });
+
+    it("replays two clicks of one pointer made before the rows have settled back", async () => {
+      const { hold, seen, touch } = await setup();
+      for (const type of ["pointerdown", "pointerup", "click", "pointerdown", "pointerup", "click"]) touch(type, 1);
+      await pass(60);
+      expect(seen).toEqual(["pointerdown:1", "pointerup:1", "click:1", "pointerdown:1", "pointerup:1", "click:1"]);
+      expect(hold()).toBeNull();
+    });
+
     it("gives a click without a pointer id to the gesture already released", async () => {
       const { hold, seen, touch } = await setup();
       touch("pointerdown", 1);

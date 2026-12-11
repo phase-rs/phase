@@ -1139,7 +1139,10 @@ test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no ca
   await page.setViewportSize({ width: 3840, height: 2160 });
   const board = { seats: 3, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13 } as const;
   const grid = page.locator('[data-card-swing-clip] [data-battlefield-row="creatures"] [data-permanent-card]');
-  const places = () => grid.evaluateAll((cards) => cards.map((card) => [card.getAttribute("data-permanent-card"), Math.round((card as HTMLElement).getBoundingClientRect().x + (card as HTMLElement).getBoundingClientRect().width / 2)]));
+  const places = () => grid.evaluateAll((cards) => cards.map((card) => {
+    const { x, y, width, height } = card.getBoundingClientRect();
+    return { id: card.getAttribute("data-permanent-card"), x: x + width / 2, y: y + height / 2 };
+  }));
   await loadBoard(page, { ...board, tappedCreatures: [] });
   await page.waitForTimeout(4000);
   const untapped = await places();
@@ -1148,11 +1151,15 @@ test("3840x2160 3 seats focused, 13 creatures: a roomy creature grid moves no ca
   await page.waitForTimeout(4000);
   await expect(page.locator("[data-card-swing-clip] [data-tap-angle]").first()).toBeVisible();
   const tapped = await places();
-  expect(tapped.filter(([, x], index) => Math.abs((x as number) - (untapped[index][1] as number)) > 1)).toEqual([]);
+  expect(tapped.map((card) => card.id)).toEqual(untapped.map((card) => card.id));
+  expect(tapped.filter((card, i) => Math.abs(card.x - untapped[i].x) > 1)).toEqual([]);
+  // The whole grid may step down for the tilt's room above it, but no card changes line.
+  const step = tapped[0].y - untapped[0].y;
+  expect(tapped.filter((card, i) => Math.abs(card.y - untapped[i].y - step) > 1)).toEqual([]);
 });
 
 // An open pile wraps inside itself when it is wider than its line. At 380px four cards fit a line upright but not with every tilt's
-// room, so the row closes its gaps and the pile keeps its line; at 552px every piece keeps its line with that room, so nothing moves.
+// room, so that room is not kept, and every piece keeps its line; at 552px every piece keeps its line with that room, so nothing moves.
 test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped grid keeps every line", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadSandbox(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 13, tappedCreatures: [], extras: { group: "expanded" } });
@@ -1188,12 +1195,12 @@ test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped 
     expect(after.map((card) => card.id)).toEqual(before.map((card) => card.id));
     expect(new Set(lines(after.filter((card) => card.pile))).size, `the pile keeps its line at ${inner}px`).toBe(1);
     const lineOf = (of: typeof before) => of.map((card) => [...new Set(lines(of))].findIndex((y) => Math.abs(y - card.y) < 10));
+    expect(lineOf(after), `every card keeps its line at ${inner}px`).toEqual(lineOf(before));
     if (!roomy) {
       await tap(viewerCreature(tapped), "Untap");
       await page.waitForTimeout(2500);
       continue;
     }
-    expect(lineOf(after), "every card keeps its line").toEqual(lineOf(before));
     expect(after.filter((card, i) => Math.abs(card.x - before[i].x) > 1).map((card) => card.id), "no card moves").toEqual([]);
   }
 });
@@ -1363,6 +1370,10 @@ test.describe("narrow split board", () => {
       const seen: string[] = [];
       (window as unknown as { seen: string[] }).seen = seen;
       for (const type of ["click", "pointercancel"]) button.addEventListener(type, () => seen.push(type));
+      // What reaches the rest of the live seat: the second pointer's press.
+      button.closest('[data-testid="player-area-1"]')!.addEventListener("pointerdown", (event) => {
+        if (!event.isTrusted && !button.contains(event.target as Node)) seen.push(`second ${(event as PointerEvent).pointerType}`);
+      });
     });
     let width = 768;
     // A refit held open, and where its copy shows the launcher and another place of the seat.
@@ -1401,7 +1412,7 @@ test.describe("narrow split board", () => {
     await touch("touchCancel", []);
     await frames();
     await expect(hold).toHaveCount(0);
-    expect((await seen()).filter((type) => type === "click")).toEqual([]);
+    expect(await seen(), "both presses reached the seat, and the first was called off").toEqual(["second touch", "pointercancel"]);
     await expect(launcher).not.toHaveAttribute("aria-expanded", "true");
     await page.waitForTimeout(4000);
 
@@ -1421,6 +1432,6 @@ test.describe("narrow split board", () => {
     await frames();
     await expect(hold).toHaveCount(0);
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
-    expect((await seen()).filter((type) => type === "click"), "the drawer opens once").toEqual(["click"]);
+    expect(await seen(), "the mouse's press reached the seat, and the drawer opens once").toEqual(["second mouse", "click"]);
   });
 });

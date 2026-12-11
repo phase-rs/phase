@@ -179,7 +179,9 @@ export function BattlefieldRow({
   // A row of lands, support or planeswalkers, and a fixed-size creature grid, has room for tapping when every slot's tilt fits
   // beside its siblings at the size it is drawn. (The measured creature row answers this in its size solve below.)
   const [lineHasRoom, setLineHasRoom] = useState(false);
-  const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, items: [] as number[], angle: 0, artCrop: false, uniform: false });
+  // The gap a fixed-size grid without that room closes to while something is tapped; null keeps its own.
+  const [tapGapPx, setTapGapPx] = useState<number | null>(TIGHT_GAP_PX);
+  const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, items: [] as { cards: number; tapped: number }[], angle: 0, artCrop: false, uniform: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
     const parent = row?.parentElement;
@@ -200,29 +202,35 @@ export function BattlefieldRow({
     const faceWidth = parseFloat(getComputedStyle(face).width) || face.offsetWidth;
     const slot = faceWidth + 2 * perSide;
     // An open pile spaces its own cards more closely than the row spaces the rest.
-    const gaps = Math.max(0, slots - 1 - pileGaps) * ROW_GAP_PX + pileGaps * PILE_GAP_PX;
-    // The line each item (a card, or an open pile, which wraps as one piece) lands on when every card is `width` wide.
-    // A piece wider than the row wraps inside itself, which this packing cannot place: no answer then.
-    const lineOf = (width: number) => {
+    // Both gaps are in rem.
+    const rem = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
+    const rowGap = ROW_GAP_PX * rem;
+    const pileGap = PILE_GAP_PX * rem;
+    const gaps = Math.max(0, slots - 1 - pileGaps) * rowGap + pileGaps * pileGap;
+    // The line each piece (a card, or an open pile, which wraps as one piece) lands on, with the room of every tilt or only of the
+    // tapped cards'. A piece wider than the row wraps inside itself, which this packing cannot place: no answer then.
+    const linesOf = (tilts: "none" | "tapped" | "all", gap: number) => {
       let line = 0;
       let used = 0;
       const lines: number[] = [];
-      for (const cards of items) {
-        const wide = cards * width + (cards - 1) * PILE_GAP_PX;
+      for (const { cards, tapped } of items) {
+        const wide = cards * faceWidth + { none: 0, tapped, all: cards }[tilts] * 2 * perSide + (cards - 1) * pileGap;
         if (wide > available - 0.5) return null;
-        if (used > 0 && used + ROW_GAP_PX + wide > available - 0.5) {
+        if (used > 0 && used + gap + wide > available - 0.5) {
           line++;
           used = wide;
-        } else used += (used > 0 ? ROW_GAP_PX : 0) + wide;
+        } else used += (used > 0 ? gap : 0) + wide;
         lines.push(line);
       }
-      return lines;
+      return lines.join();
     };
-    const roomy = lineOf(slot);
-    const bare = lineOf(faceWidth);
-    // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves every item on the line it was on.
-    const wrappedRoom = fixedSize === true && uniform && fanPx === 0 && roomy !== null && bare !== null && bare.some((line) => line > 0)
-      && roomy.join() === bare.join();
+    const upright = fixedSize === true && uniform && fanPx === 0 ? linesOf("none", rowGap) : null;
+    // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves every piece on the line it was on.
+    const wrappedRoom = upright !== null && upright.includes("1") && linesOf("all", rowGap) === upright;
+    // Without it, the gaps close by the least that keeps every piece on its line, and all the way if none does.
+    let gap = rowGap;
+    while (upright !== null && gap > TIGHT_GAP_PX && linesOf("tapped", gap) !== upright) gap = Math.max(TIGHT_GAP_PX, Math.ceil(gap) - 1);
+    setTapGapPx(upright === null ? TIGHT_GAP_PX : gap === rowGap ? null : gap);
     setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
   });
 
@@ -313,7 +321,7 @@ export function BattlefieldRow({
   const openPileGaps = renderedGroups.reduce((sum, { group, renderMode }) => sum + (renderMode === "expanded" ? group.ids.length - 1 : 0), 0);
   lineRef.current = {
     slots: totalVisibleCardSlots, extraPx: totalVisibleStagger + dividerPx, pileGaps: openPileGaps, angle: tapAngleNow, artCrop: isArtCrop,
-    items: renderedGroups.map(({ group, renderMode }) => visibleCardSlotCount(renderMode, group)),
+    items: renderedGroups.map(({ group, renderMode }, i) => ({ cards: visibleCardSlotCount(renderMode, group), tapped: tappedGroups[i].faces })),
     uniform: totalVisibleStagger + dividerPx === 0 && totalVisibleSlotWidth === totalVisibleCardSlots,
   };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
@@ -321,12 +329,12 @@ export function BattlefieldRow({
   if (rowType === "creatures" && fixedSize) {
     // Inherit card size from the parent's CSS vars; wrap top-down and let the
     // parent scroll. A small tilt's room comes out of the gaps, so tapping does
-    // not cost a card its place on the line; a quarter turn keeps them.
+    // not move a card to another line; a quarter turn keeps them.
     creatureWrap = true;
     // A single fitting line, or a wrapped grid of uniform faces, with room for
     // every tilt keeps its gaps, so a tap moves no card. An expanded pile wraps
     // as one piece, which the wrapped-room check packs like any other.
-    if (anyTapped && !tapRoom && tapAngleNow <= 45) rowStyle = { columnGap: `${TIGHT_GAP_PX}px` };
+    if (anyTapped && !tapRoom && tapAngleNow <= 45 && tapGapPx !== null) rowStyle = { columnGap: `${tapGapPx}px` };
   } else if (rowType === "creatures") {
     if (containerSize && containerSize.height > 0) {
       // Measure-based sizing: fill available space

@@ -140,19 +140,27 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       busy = false;
       schedule("relax");
     };
-    // Each finger (or the mouse) is a gesture of its own: what its press landed on, whether it has been let go, and whether that was
-    // past the copy before its press could be replayed. The copy stays up until every gesture has ended, so a second touch can
-    // neither end the first nor lose its own tap.
-    const gestures = new Map<number, { pressed: Element | null; released: boolean; lost: boolean }>();
-    let lastPointer = 0;
+    // Each press of a finger or the mouse is a gesture of its own: what it landed on, whether it has been let go, and whether that
+    // was past the copy before it could be replayed. The copy stays up until every gesture has ended, so a second touch can neither
+    // end the first nor lose its own tap.
+    type Gesture = { id: number; pressed: Element | null; released: boolean; lost: boolean };
+    const gestures = new Set<Gesture>();
+    // The gesture each pointer is in, as its events arrive; they are replayed later.
+    const current = new Map<number, Gesture>();
     // Whether the rows have settled back and the queued gestures have been replayed.
     let settled = false;
-    // A click that names no gesture (a mouse event has no pointer id) belongs to one already released if there is one, else to the
-    // latest press.
-    const pointerOf = (event: Event) => {
-      const id = (event as PointerEvent).pointerId;
-      if (typeof id === "number" && (event.type.startsWith("pointer") || gestures.has(id))) return id;
-      return [...gestures].find(([, gesture]) => gesture.released)?.[0] ?? lastPointer;
+    // Whether an event of ours is on its way to a live control.
+    let replaying = false;
+    const gestureOf = (event: Event) => {
+      const own = current.get((event as PointerEvent).pointerId);
+      if (own || event.type.startsWith("pointer")) return own;
+      // A click that names no gesture (a mouse event has no pointer id) belongs to one already released, else to the latest press.
+      const all = [...current.values()];
+      return all.find((gesture) => gesture.released) ?? all.at(-1);
+    };
+    const end = (gesture: Gesture) => {
+      gestures.delete(gesture);
+      if (current.get(gesture.id) === gesture) current.delete(gesture.id);
     };
     // One timer ends the copy, and only once the replay has begun: when every gesture is released the click that follows is still
     // to come (a short grace), otherwise a release may have been lost (a long watchdog). Any press or release starts it over.
@@ -163,29 +171,33 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         abandon();
         return;
       }
-      const released = [...gestures.values()].every((gesture) => gesture.released);
+      const released = [...gestures].every((gesture) => gesture.released);
       endTimer = window.setTimeout(abandon, released ? 100 : SETTLE_MS * 4);
     };
+    // Whether what happens at `at` reaches the control that was pressed.
+    const reaches = (at: EventTarget | null, pressed: Element) =>
+      at instanceof Node && (pressed.closest("[data-permanent-card], a, button, input, select, textarea, [tabindex]") ?? pressed).contains(at);
     // A control whose press ended somewhere else is told so, or its long press would go on counting.
-    const cancelPress = (id: number, pressed: Element | null) => {
+    const cancelPress = ({ id, pressed }: Gesture) => {
+      replaying = true;
       pressed?.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: id }));
+      replaying = false;
     };
     // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
     const onWindowEnd = (event: PointerEvent) => {
-      const id = pointerOf(event);
-      const gesture = gestures.get(id);
+      const gesture = replaying ? undefined : gestureOf(event);
       if (!gesture) return;
-      // Nothing is pressed yet: the press is still queued, and is cancelled once it has been replayed.
+      // Nothing is pressed yet: the press is still queued, and is called off once it has been replayed.
       if (!settled) {
         gesture.lost = true;
+        current.delete(gesture.id);
         return;
       }
-      const at = event.target instanceof Element && content.contains(event.target) ? event.target : null;
-      const own = at && gesture.pressed && (at.contains(gesture.pressed) || gesture.pressed.contains(at));
+      const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
       if (own && event.type === "pointerup") gesture.released = true;
       else {
-        gestures.delete(id);
-        if (!own) cancelPress(id, gesture.pressed);
+        end(gesture);
+        if (!own) cancelPress(gesture);
       }
       rearm();
     };
@@ -201,6 +213,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       window.removeEventListener("pointerup", onWindowEnd);
       window.removeEventListener("pointercancel", onWindowEnd);
       gestures.clear();
+      current.clear();
       settled = false;
       window.clearTimeout(endTimer);
       window.clearTimeout(settleTimer);
@@ -245,64 +258,65 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // A press on the copy restores the seat beneath it. Once the rows have settled back, the whole gesture (press, moves, release,
       // click or context menu) is replayed in order on what is under the finger, so a hold or a touch tooltip behaves as it would
       // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
-      const queue: { event: MouseEvent; id: number }[] = [];
+      const queue: { event: MouseEvent; gesture?: Gesture }[] = [];
       let arming = false;
-      const replay = (event: MouseEvent, id: number) => {
+      const replay = (event: MouseEvent, gesture?: Gesture) => {
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
         const hit = document.elementFromPoint(event.clientX, event.clientY);
         held.style.display = "flex";
         const under = hit && !held.contains(hit) ? hit : null;
-        const gesture = gestures.get(id);
+        const pressed = gesture?.pressed ?? null;
         // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
         const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
-        const target = follows ? gesture?.pressed ?? under : under ?? (event.type === "pointerup" ? gesture?.pressed ?? null : null);
+        const target = follows ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
         if (event.type === "pointerdown" && gesture) gesture.pressed = under;
         if (target) {
           if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
+          replaying = true;
           target.dispatchEvent(new ("pointerId" in event ? PointerEvent : MouseEvent)(event.type, event));
+          replaying = false;
         }
         // What was pressed may have ended the trial itself.
         if (cover !== held) return;
-        if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") {
-          gestures.delete(id);
-          rearm();
-        } else if (event.type === "pointerup") {
-          if (gesture) gesture.released = true;
-          if (target && gesture?.pressed && !gesture.pressed.contains(target) && !target.contains(gesture.pressed)) cancelPress(id, gesture.pressed);
-          rearm();
-        }
+        if (event.type === "pointerup" && gesture && pressed && target && !reaches(target, pressed)) cancelPress(gesture);
+        if (gesture && (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel")) end(gesture);
+        if (event.type !== "pointermove") rearm();
       };
       const route = (event: Event) => {
         const mouse = event as MouseEvent;
-        const id = pointerOf(event);
         event.stopPropagation();
         if (event.type !== "pointermove" && event.type !== "pointerup" && event.type !== "pointercancel") event.preventDefault();
         if (event.type === "pointerdown") {
-          lastPointer = id;
-          gestures.set(id, { pressed: null, released: false, lost: false });
-          if (settled) {
-            // Another finger: the copy stays for it too.
-            rearm();
-          } else if (!arming) {
+          const id = (event as PointerEvent).pointerId;
+          const before = current.get(id);
+          if (before) end(before);
+          const gesture = { id, pressed: null, released: false, lost: false };
+          current.set(id, gesture);
+          gestures.add(gesture);
+          if (!settled && !arming) {
             arming = true;
             restore(held.dataset.zoom ?? "");
             // The rows may have begun to solve for the trial size: give them a moment to settle back.
             settleTimer = window.setTimeout(() => {
               settled = true;
-              for (const queued of queue.splice(0)) if (cover === held) replay(queued.event, queued.id);
+              for (const queued of queue.splice(0)) if (cover === held) replay(queued.event, queued.gesture);
               if (cover !== held) return;
-              for (const [id, gesture] of [...gestures]) {
+              for (const gesture of [...gestures]) {
                 if (!gesture.lost) continue;
-                gestures.delete(id);
-                cancelPress(id, gesture.pressed);
+                end(gesture);
+                cancelPress(gesture);
               }
               rearm();
             }, 50);
           }
         }
-        if (settled) replay(mouse, id);
-        else queue.push({ event: mouse, id });
+        // Whose event it is, and what it says of the gesture, is settled in the order events arrive, replayed yet or not.
+        const gesture = gestureOf(event);
+        if (gesture && event.type === "pointerup") gesture.released = true;
+        if (gesture && (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel")) current.delete(gesture.id);
+        if (settled) replay(mouse, gesture);
+        else queue.push({ event: mouse, gesture });
       };
       window.addEventListener("pointerup", onWindowEnd);
       window.addEventListener("pointercancel", onWindowEnd);
