@@ -6194,8 +6194,8 @@ fn defender_runs<T, F: FnMut(Vec<PinnedDecision>) -> Option<DefenderRun<T>>>(
     kept: DefenderRun<T>,
     run: &mut F,
 ) -> DefenderRun<T> {
-    // CR 104.1: a kept run that wins for its proposer ends the game, past which no declaration has
-    // a repetition to offer.
+    // CR 104.1 + CR 104.2a: a kept run that ends the game with its proposer winning is not walked;
+    // a run that reaches further wins later or not at all.
     if kept.winner.is_some() {
         return kept;
     }
