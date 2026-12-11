@@ -23,6 +23,7 @@ export function CampaignMatchTracker({ launch }: { launch: CampaignLaunch }) {
   const over = useGameStore((s) => s.waitingFor?.type === "GameOver");
   const started = useRef(false);
   const [settled, setSettled] = useState(false);
+  const resultPath = launch.tournament ? `/campaign/${launch.saveId}/tournament` : `/campaign/${launch.saveId}/quick?result=${launch.matchId}`;
   const objectives = useCampaignStore((s) => s.saves.find((x) => x.id === launch.saveId)?.activeMatch?.objectives);
   const events = useGameStore((s) => s.eventHistory);
   const life = useGameStore((s) => s.gameState?.players.find((p) => p.id === LOCAL_SEAT)?.life);
@@ -74,10 +75,10 @@ export function CampaignMatchTracker({ launch }: { launch: CampaignLaunch }) {
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[60] flex justify-center">
       <button
         type="button"
-        onClick={() => navigate(`/campaign/${launch.saveId}/quick?result=${launch.matchId}`)}
+        onClick={() => navigate(resultPath)}
         className="pointer-events-auto rounded-lg border border-amber-300/60 bg-amber-500/90 px-5 py-2 text-sm font-semibold text-black shadow-lg hover:bg-amber-400"
       >
-        {t("quick.viewResult")}
+        {t(launch.tournament ? "tournament.viewResult" : "quick.viewResult")}
       </button>
     </div>
   );

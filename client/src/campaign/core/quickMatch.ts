@@ -4,6 +4,8 @@ import type { EnemyDeck } from "./enemyDeck";
 import { drawObjectives, objectiveGold, objectiveWildcards, settleObjectives } from "./objectives";
 import { hashSeed } from "./rng";
 import { spoilOffer } from "./spoils";
+import { resolveRound, tournamentPrize } from "./tournament";
+import { grantBoosters } from "./sealed";
 import type { ActiveMatch, CampaignSave, GoldBreakdown, MatchRecord, MatchResult, MatchStats, PendingSpoil } from "./types";
 
 /** Gold multiplier of a difficulty, never below {@link QUICK_MATCH.minMultiplier}. */
@@ -59,7 +61,7 @@ export interface StartQuickMatchInput {
  */
 export function startQuickMatch(save: CampaignSave, input: StartQuickMatchInput): CampaignSave {
   const objectives = drawObjectives(hashSeed(`${save.id}:objectives:${save.quick.matchesStarted}`));
-  const activeMatch: ActiveMatch = { ...input, objectives };
+  const activeMatch: ActiveMatch = { ...input, objectives, tournament: null };
   return {
     ...save,
     activeMatch,
@@ -96,6 +98,7 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
   if (!match || match.id !== input.matchId) return { save, record: null };
 
   const result: MatchResult = input.abandoned ? "loss" : input.result;
+  if (match.tournament) return finishTournamentMatch(save, match, result, input);
   const objectives = settleObjectives({
     objectives: match.objectives,
     result,
@@ -141,6 +144,48 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
     },
     record,
   };
+}
+
+/**
+ * A tournament match pays no gold of its own (the prize is the payment), has no
+ * objectives or spoils and does not count as a quick match. Its result moves the
+ * bracket on; a loss (or leaving) ends the player's run and pays the placement.
+ */
+function finishTournamentMatch(
+  save: CampaignSave,
+  match: ActiveMatch,
+  result: MatchResult,
+  input: FinishQuickMatchInput,
+): FinishQuickMatchOutput {
+  const record: MatchRecord = {
+    id: match.id,
+    endedAt: input.endedAt,
+    result,
+    abandoned: input.abandoned,
+    deckId: match.deckId,
+    deckName: match.deckName,
+    format: "limited",
+    enemySet: match.enemy.setCode,
+    enemyColors: match.enemy.colors,
+    difficulty: match.difficulty,
+    tournament: true,
+    gold: { base: 0, firstWin: 0, objectives: 0, multiplier: 1, total: 0 },
+    stats: input.stats,
+    objectives: [],
+    spoilsOffered: false,
+  };
+  const before = save.tournament;
+  const base: CampaignSave = { ...save, activeMatch: null, history: [record, ...save.history].slice(0, QUICK_MATCH.historyLimit) };
+  if (!before || before.id !== match.tournament?.id || before.status !== "playing") return { save: base, record };
+
+  const after = resolveRound(save.id, before, result === "win");
+  if (after.status !== "finished" || !after.placement) return { save: { ...base, tournament: after }, record };
+  const prize = tournamentPrize(after.tier, after.placement);
+  const paid = grantBoosters(
+    { ...base, gold: base.gold + prize.gold, tournament: { ...after, prize } },
+    Array<string>(prize.boosters).fill(after.prizeEdition),
+  );
+  return { save: paid, record };
 }
 
 /**

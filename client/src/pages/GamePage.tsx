@@ -3324,9 +3324,9 @@ export function GameOverScreen({
       return;
     }
     // A campaign match is settled once; a rematch is a new quick match chosen on the campaign screen.
-    const campaignSaveId = loadActiveGame()?.campaign?.saveId;
-    if (searchParams.get("source") === "campaign" && campaignSaveId) {
-      navigate(`/campaign/${campaignSaveId}/quick`);
+    const campaignLaunch = loadActiveGame()?.campaign;
+    if (searchParams.get("source") === "campaign" && campaignLaunch) {
+      navigate(`/campaign/${campaignLaunch.saveId}/${campaignLaunch.tournament ? "tournament" : "quick"}`);
       return;
     }
     const newId = crypto.randomUUID();

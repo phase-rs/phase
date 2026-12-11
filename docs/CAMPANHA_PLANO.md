@@ -91,7 +91,7 @@ Uma carta é elegível se, em `scryfall-printings.json` / `draft-pools.json` da 
 4. **Loja e economia:** gold, loja, loja do dia, Wildcards, reciclagem, edição completa.
 5. **Partida rápida (feita):** dificuldade + multiplicador, inimigo selado, integração com o motor, fim de partida, abandono, histórico.
 6. **Objetivos e espólios (feita).**
-7. **Campeonatos** (diários e semanal).
+7. **Campeonatos (feita)** (diários e semanal).
 8. **Missões, estatísticas, treino**, Expandido e demais formatos, polimento.
 
 Cada fase fecha com testes passando, app abrindo e commit.

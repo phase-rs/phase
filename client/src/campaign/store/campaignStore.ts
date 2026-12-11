@@ -16,6 +16,10 @@ import { drawEnemyDeck, type EnemyDeck } from "../core/enemyDeck";
 import { buildCampaignLaunch, type CampaignLaunch } from "../core/launch";
 import { drawEnemySeed, expireStaleMatch, finishQuickMatch, startQuickMatch } from "../core/quickMatch";
 import { claimSpoil, type SpoilRefusal } from "../core/spoils";
+import { TOURNAMENTS, type TournamentTier } from "../config/campaignConfig";
+import { hashSeed, pickOne } from "../core/rng";
+import { pendingRoundIndex, weekIndex, weekStart, weeklyFormat, type TournamentEntryRefusal } from "../core/tournament";
+import { closeTournament, enterTournament, startTournamentMatch } from "../core/tournamentPlay";
 import { loadEnemyFacts } from "../persistence/enemyFacts";
 import { createCampaignSave, normalizeCampaignName } from "../core/save";
 import { deleteDeck, upsertDeck } from "../core/saveDecks";
@@ -67,6 +71,15 @@ export interface CampaignStoreState {
   settleMatch: (id: string, input: { matchId: string; result: MatchResult; abandoned: boolean; stats: MatchStats | null }) => Promise<MatchRecord | null>;
   /** Takes one card of a pending spoil offer; reports the editions it completed (their reward is paid). */
   claimSpoil: (id: string, matchId: string, cardKey: string) => Promise<ActionResult<SpoilRefusal> & { completedEditions?: string[] }>;
+  /**
+   * Signs up for a tournament with a deck: takes the fee and builds the bracket. Refused with
+   * `bad-deck` when the deck is missing, invalid or not in the weekly tournament's format.
+   */
+  enterTournament: (id: string, input: { tier: TournamentTier; deckId: string }) => Promise<ActionResult<TournamentEntryRefusal | "bad-deck" | "no-editions">>;
+  /** Draws the rival of the pending round and writes the match in progress; the launch to start it, or `null`. */
+  startTournamentRound: (id: string) => Promise<CampaignLaunch | null>;
+  /** Dismisses a finished tournament. */
+  closeTournament: (id: string) => Promise<void>;
   /** Counts a match left unfinished for too long as an abandoned loss. */
   expireStaleMatch: (id: string) => Promise<void>;
   /** File name and contents for downloading a save. */
@@ -303,6 +316,58 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const bonus = claimEditionBonuses(result.save, catalogFor(pools), [setOfKey(result.key)], now);
     await commitSave(save, bonus.save);
     return { ok: true, completedEditions: bonus.claimed };
+  },
+
+  async enterTournament(id, { tier, deckId }) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return { ok: false, reason: "unknown-campaign" };
+    const deck = save.decks.find((d) => d.id === deckId);
+    const pools = await loadLimitedPools();
+    const catalog = catalogFor(pools);
+    const now = new Date();
+    const weekly = TOURNAMENTS[tier].period === "week";
+    if (!deck || deckIssues(deck, save.inventory, catalog).length > 0 || (weekly && deck.format !== weeklyFormat(weekIndex(now)))) {
+      return { ok: false, reason: "bad-deck" };
+    }
+    const editions = boosterEditions(pools).map((e) => e.code);
+    if (editions.length === 0) return { ok: false, reason: "no-editions" };
+    // The prize edition is fixed at sign-up by the save and the tournament number.
+    const prizeEdition = pickOne(hashSeed(`${save.id}:tournament:${save.counters.tournaments}:prize`), editions).value;
+    const result = enterTournament(save, {
+      tier, deckId, deckName: deck.name, now: now.toISOString(), day: localDay(now), weekStart: weekStart(now), prizeEdition,
+    });
+    if (!result.ok) return result;
+    await commitSave(save, result.save);
+    return { ok: true };
+  },
+
+  async startTournamentRound(id) {
+    const save = get().saves.find((s) => s.id === id);
+    const tournament = save?.tournament;
+    const round = tournament ? pendingRoundIndex(tournament) : null;
+    const deck = save?.decks.find((d) => d.id === tournament?.deckId);
+    if (!save || !tournament || round === null || !deck || save.activeMatch) return null;
+    const [pools, facts] = await Promise.all([loadLimitedPools(), loadEnemyFacts()]);
+    if (!facts) return null;
+    const catalog = catalogFor(pools);
+    if (deckIssues(deck, save.inventory, catalog).length > 0) return null;
+    // The rival's deck depends only on (save, tournament, round), so a retry meets the same one.
+    const enemy = drawEnemyDeck(hashSeed(`${save.id}:tournament:${tournament.number}:round:${round}`), boosterEditions(pools).map((e) => e.code), pools, facts);
+    if (!enemy) return null;
+    const now = new Date().toISOString();
+    const matchId = crypto.randomUUID();
+    const next = startTournamentMatch(save, { id: matchId, startedAt: now, enemy });
+    if (!next) return null;
+    await commitSave(save, { ...next, updatedAt: now });
+    return { ...buildCampaignLaunch({ saveId: id, matchId, difficulty: TOURNAMENTS[tournament.tier].difficulty, deck, enemy, catalog }), tournament: true };
+  },
+
+  async closeTournament(id) {
+    const save = get().saves.find((s) => s.id === id);
+    if (!save) return;
+    const now = new Date().toISOString();
+    const next = closeTournament(save, now);
+    if (next !== save) await commitSave(save, next);
   },
 
   async expireStaleMatch(id) {

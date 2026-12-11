@@ -124,7 +124,7 @@ export function CampaignQuickMatchPage() {
       abandoned: true,
       stats: null,
     });
-    navigate(`/campaign/${id}/quick?result=${inProgress.id}`);
+    navigate(inProgress.tournament ? `/campaign/${id}/tournament` : `/campaign/${id}/quick?result=${inProgress.id}`);
   }
 
   const pendingSpoil = save?.pendingSpoils[0] ?? null;

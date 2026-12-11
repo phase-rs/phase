@@ -1,5 +1,5 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
-import type { ObjectiveId } from "../config/campaignConfig";
+import type { ObjectiveId, TournamentTier } from "../config/campaignConfig";
 import type { CampaignDeck } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import type { Rarity } from "./limitedPool";
@@ -45,6 +45,46 @@ export interface CampaignSave {
   history: MatchRecord[];
   /** Spoil offers won and not yet chosen; each stays until the player picks a card. */
   pendingSpoils: PendingSpoil[];
+  /** Tournament in progress, or the last one finished until the player closes it (Phase 7). */
+  tournament: Tournament | null;
+  /** Last local day (`YYYY-MM-DD`) a daily tier was entered, and the Monday (`YYYY-MM-DD`) of the last weekly entry. */
+  tournamentDays: Record<TournamentTier, string>;
+}
+
+export type TournamentPlacement = "quarter" | "semi" | "final" | "champion";
+
+/** One round of the bracket: `winners[i]` is the seat that won `pairs[i]`; empty while the round is pending. */
+export interface TournamentRound {
+  pairs: [number, number][];
+  winners: number[];
+}
+
+export interface TournamentPrize {
+  gold: number;
+  /** Closed boosters of {@link Tournament.prizeEdition}. */
+  boosters: number;
+}
+
+export interface Tournament {
+  id: string;
+  tier: TournamentTier;
+  format: "limited";
+  /** Counts the tournaments entered; part of every seed. */
+  number: number;
+  startedAt: string;
+  deckId: string;
+  deckName: string;
+  /** Edition the prize boosters come from, drawn at sign-up. */
+  prizeEdition: string;
+  /** Names by seat (the bracket order); `null` is the player. */
+  seats: (string | null)[];
+  playerSeat: number;
+  rounds: TournamentRound[];
+  status: "playing" | "finished";
+  /** Where the player ended; `null` while playing. */
+  placement: TournamentPlacement | null;
+  /** What was paid; `null` while playing. */
+  prize: TournamentPrize | null;
 }
 
 /** Cards of a beaten enemy deck the winner may take one of (reference spec, section 12). */
@@ -83,8 +123,10 @@ export interface ActiveMatch {
   /** Snapshot, so the history still reads right if the deck is renamed or deleted. */
   deckName: string;
   enemy: EnemyDeck;
-  /** The two objectives drawn for this match (Phase 6). */
+  /** The two objectives drawn for this match (Phase 6); none in a tournament match. */
   objectives: ObjectiveId[];
+  /** Set for a tournament match: which tournament and which round (0 = quarterfinal). */
+  tournament: { id: string; round: number } | null;
 }
 
 /** Numbers read from the game's events (what objectives are judged on). */
@@ -131,7 +173,7 @@ export interface MatchRecord {
   enemySet: string;
   enemyColors: readonly string[];
   difficulty: SelectableAiDifficulty;
-  /** Reserved for tournament matches (Phase 7). */
+  /** A tournament match pays no gold of its own: the prize is the payment. */
   tournament: boolean;
   gold: GoldBreakdown;
   stats: MatchStats | null;
@@ -164,6 +206,8 @@ export interface Counters {
   boostersCreated: number;
   boostersOpened: number;
   recycles: number;
+  /** Tournaments entered; numbers them for the seeds. */
+  tournaments: number;
 }
 
 export type { Rarity };

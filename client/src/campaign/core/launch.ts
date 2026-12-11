@@ -16,6 +16,8 @@ export interface CampaignLaunch {
   difficulty: SelectableAiDifficulty;
   playerMain: string[];
   opponentMain: string[];
+  /** A tournament match: its result goes back to the tournament screen. */
+  tournament?: true;
 }
 
 /** One name per copy for a `key → copies` map; keys missing from the catalog are skipped. */

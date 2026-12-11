@@ -5,6 +5,10 @@ import {
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
   OBJECTIVES,
+  TOURNAMENTS,
+  TOURNAMENT_ROUNDS,
+  TOURNAMENT_SIZE,
+  TOURNAMENT_TIERS,
   QUICK_MATCH,
   WILDCARD_RARITIES,
   SAVE_SCHEMA_VERSION,
@@ -47,13 +51,15 @@ export function createCampaignSave({ id, name, startEdition, now, seed }: NewCam
     wildcards: { ...STARTER_KIT.wildcards },
     sealedBoosters: [],
     shop: { day: "", purchased: [] },
-    counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0 },
+    counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0, tournaments: 0 },
     godPackPity: 0,
     claimedEditions: [],
     quick: { lastDifficulty: QUICK_MATCH.defaultDifficulty, enemiesDrawn: 0, lastFirstWinDay: "", matchesStarted: 0 },
     activeMatch: null,
     history: [],
     pendingSpoils: [],
+    tournament: null,
+    tournamentDays: { bronze: "", silver: "", gold: "", weekly: "" },
   };
   // Starter kit: normal boosters of the chosen edition (never a god pack) and some Wildcards.
   return grantBoosters(empty, Array<string>(STARTER_KIT.boosters).fill(startEdition.toUpperCase()), { kit: true });
@@ -133,7 +139,9 @@ function isActiveMatch(value: unknown): boolean {
     typeof value.enemy.setCode === "string" &&
     Array.isArray(value.enemy.cards) &&
     Array.isArray(value.enemy.colors) &&
-    isRecord(value.enemy.basics)
+    isRecord(value.enemy.basics) &&
+    (value.tournament === null ||
+      (isRecord(value.tournament) && typeof value.tournament.id === "string" && isNonNegativeInt(value.tournament.round)))
   );
 }
 
@@ -150,6 +158,46 @@ function isMatchRecord(value: unknown): boolean {
     Array.isArray(value.objectives) &&
     value.objectives.every((o) => isRecord(o) && isObjectiveId(o.id) && typeof o.met === "boolean") &&
     typeof value.spoilsOffered === "boolean"
+  );
+}
+
+const isSeat = (value: unknown): boolean => isNonNegativeInt(value) && value < TOURNAMENT_SIZE;
+
+function isTournamentRound(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.pairs) &&
+    value.pairs.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(isSeat)) &&
+    Array.isArray(value.winners) &&
+    value.winners.every(isSeat) &&
+    value.winners.length <= value.pairs.length
+  );
+}
+
+function isTournament(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.tier === "string" &&
+    value.tier in TOURNAMENTS &&
+    value.format === "limited" &&
+    isNonNegativeInt(value.number) &&
+    typeof value.startedAt === "string" &&
+    typeof value.deckId === "string" &&
+    typeof value.deckName === "string" &&
+    typeof value.prizeEdition === "string" &&
+    Array.isArray(value.seats) &&
+    value.seats.length === TOURNAMENT_SIZE &&
+    value.seats.every((seat) => seat === null || typeof seat === "string") &&
+    isSeat(value.playerSeat) &&
+    Array.isArray(value.rounds) &&
+    value.rounds.length >= 1 &&
+    value.rounds.length <= TOURNAMENT_ROUNDS &&
+    value.rounds.every(isTournamentRound) &&
+    (value.status === "playing" || value.status === "finished") &&
+    (value.placement === null || ["quarter", "semi", "final", "champion"].includes(value.placement as string)) &&
+    (value.prize === null || (isRecord(value.prize) && isNonNegativeInt(value.prize.gold) && isNonNegativeInt(value.prize.boosters)))
   );
 }
 
@@ -191,7 +239,7 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
   if (!Array.isArray(value.sealedBoosters) || !value.sealedBoosters.every(isSealedBooster)) return fail("sealedBoosters");
   if (!isRecord(value.shop) || typeof value.shop.day !== "string" || !Array.isArray(value.shop.purchased) || !value.shop.purchased.every(isNonNegativeInt)) return fail("shop");
   const counters = value.counters;
-  if (!isRecord(counters) || !["boostersCreated", "boostersOpened", "recycles"].every((k) => isNonNegativeInt(counters[k]))) return fail("counters");
+  if (!isRecord(counters) || !["boostersCreated", "boostersOpened", "recycles", "tournaments"].every((k) => isNonNegativeInt(counters[k]))) return fail("counters");
   if (!isNonNegativeInt(value.godPackPity)) return fail("godPackPity");
   if (!Array.isArray(value.claimedEditions) || !value.claimedEditions.every((e) => typeof e === "string")) return fail("claimedEditions");
   const quick = value.quick;
@@ -203,6 +251,9 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
     typeof quick.lastFirstWinDay !== "string" ||
     !isNonNegativeInt(quick.matchesStarted)
   ) return fail("quick");
+  if (value.tournament !== null && !isTournament(value.tournament)) return fail("tournament");
+  const days = value.tournamentDays;
+  if (!isRecord(days) || !TOURNAMENT_TIERS.every((tier) => typeof days[tier] === "string")) return fail("tournamentDays");
   if (!Array.isArray(value.pendingSpoils) || !value.pendingSpoils.every(isPendingSpoil)) return fail("pendingSpoils");
   if (value.activeMatch !== null && !isActiveMatch(value.activeMatch)) return fail("activeMatch");
   if (!Array.isArray(value.history) || value.history.length > QUICK_MATCH.historyLimit || !value.history.every(isMatchRecord)) return fail("history");

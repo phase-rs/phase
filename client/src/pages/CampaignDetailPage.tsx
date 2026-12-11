@@ -122,6 +122,9 @@ export function CampaignDetailPage() {
                     <button type="button" onClick={() => navigate(`/campaign/${id}/quick`)} className={menuButtonClass({ tone: "emerald", size: "sm" })}>
                       {t("quick.open")}
                     </button>
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/tournament`)} className={menuButtonClass({ tone: "indigo", size: "sm" })}>
+                      {t("tournament.open")}
+                    </button>
                     <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
                       {t("collection.open")}
                     </button>

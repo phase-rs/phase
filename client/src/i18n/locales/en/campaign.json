@@ -296,5 +296,78 @@
       "completed": "Edition {{set}} completed! Reward paid.",
       "pending": "You have a spoils offer waiting."
     }
+  },
+  "tournament": {
+    "open": "Tournaments",
+    "title": "Tournaments",
+    "viewResult": "Back to the tournament",
+    "description": "Single elimination with 8 players. Your matches are real; the other tables are drawn.",
+    "you": "You",
+    "vs": "vs",
+    "winner": "wins",
+    "deck": "Your deck",
+    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "tiers": {
+      "bronze": "Bronze",
+      "silver": "Silver",
+      "gold": "Gold",
+      "weekly": "Weekly"
+    },
+    "fee": "Entry: {{gold}} gold",
+    "prizes": "Prizes: champion {{champion}}, finalist {{final}}, semifinalist {{semi}} gold",
+    "boosters": "Extra boosters: champion {{champion}}, finalist {{final}}",
+    "rivals": "Rivals play on {{difficulty}}",
+    "format": "Format: {{format}}",
+    "formats": {
+      "limited": "Limited"
+    },
+    "weeklyChanges": "The format changes in {{count}} day(s).",
+    "availableDay": "Available today",
+    "availableWeek": "Available this week",
+    "takenDay": "Already entered today",
+    "takenWeek": "Already entered this week",
+    "enter": "Enter",
+    "entering": "Entering…",
+    "refusals": {
+      "tournament-active": "You already have a tournament in progress.",
+      "match-in-progress": "Finish or give up the match in progress first.",
+      "already-entered": "You already entered this tournament in this period.",
+      "not-enough-gold": "Not enough gold for the entry fee.",
+      "bad-deck": "That deck cannot be used in this tournament.",
+      "no-editions": "Edition data is missing. Generate the card data files and reload.",
+      "unknown-campaign": "Campaign not found."
+    },
+    "rounds": {
+      "0": "Quarterfinals",
+      "1": "Semifinals",
+      "2": "Final"
+    },
+    "currentRound": "Next: {{round}} against {{rival}}",
+    "play": "Play round",
+    "starting": "Starting…",
+    "startError": "Could not start the match.",
+    "inProgress": {
+      "title": "Tournament match in progress",
+      "body": "Resume it, or give up (you are eliminated).",
+      "resume": "Resume",
+      "giveUp": "Give up"
+    },
+    "finished": {
+      "title": "Tournament over",
+      "champion": "You are the champion!",
+      "placement": {
+        "quarter": "You were knocked out in the quarterfinals.",
+        "semi": "You were knocked out in the semifinals.",
+        "final": "You lost the final.",
+        "champion": "You won the tournament!"
+      },
+      "prizeNone": "No prize this time.",
+      "prize": "Prize: {{gold}} gold",
+      "prizeBoosters": "+ {{count}} closed booster(s) of {{edition}}",
+      "champion_is": "Champion: {{name}}",
+      "close": "Close"
+    },
+    "prizeEdition": "Prize boosters come from {{edition}}.",
+    "result": "Result: {{result}}"
   }
 }

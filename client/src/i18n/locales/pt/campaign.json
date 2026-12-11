@@ -296,5 +296,78 @@
       "completed": "Edição {{set}} completa! Recompensa paga.",
       "pending": "Você tem uma oferta de espólios esperando."
     }
+  },
+  "tournament": {
+    "open": "Campeonatos",
+    "title": "Campeonatos",
+    "viewResult": "Voltar ao campeonato",
+    "description": "Eliminatória simples com 8 jogadores. Suas partidas são reais; as outras mesas são sorteadas.",
+    "you": "Você",
+    "vs": "contra",
+    "winner": "vence",
+    "deck": "Seu deck",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma edição na coleção.",
+    "tiers": {
+      "bronze": "Bronze",
+      "silver": "Prata",
+      "gold": "Ouro",
+      "weekly": "Semanal"
+    },
+    "fee": "Inscrição: {{gold}} de ouro",
+    "prizes": "Prêmios: campeão {{champion}}, finalista {{final}}, semifinalista {{semi}} de ouro",
+    "boosters": "Boosters extras: campeão {{champion}}, finalista {{final}}",
+    "rivals": "Os rivais jogam em {{difficulty}}",
+    "format": "Formato: {{format}}",
+    "formats": {
+      "limited": "Limitado"
+    },
+    "weeklyChanges": "O formato muda em {{count}} dia(s).",
+    "availableDay": "Disponível hoje",
+    "availableWeek": "Disponível esta semana",
+    "takenDay": "Você já se inscreveu hoje",
+    "takenWeek": "Você já se inscreveu esta semana",
+    "enter": "Inscrever-se",
+    "entering": "Inscrevendo…",
+    "refusals": {
+      "tournament-active": "Você já tem um campeonato em andamento.",
+      "match-in-progress": "Termine ou desista da partida em andamento antes.",
+      "already-entered": "Você já se inscreveu neste campeonato neste período.",
+      "not-enough-gold": "Ouro insuficiente para a inscrição.",
+      "bad-deck": "Esse deck não pode ser usado neste campeonato.",
+      "no-editions": "Faltam os dados das edições. Gere os arquivos de cartas e recarregue.",
+      "unknown-campaign": "Campanha não encontrada."
+    },
+    "rounds": {
+      "0": "Quartas de final",
+      "1": "Semifinal",
+      "2": "Final"
+    },
+    "currentRound": "Próxima: {{round}} contra {{rival}}",
+    "play": "Jogar rodada",
+    "starting": "Iniciando…",
+    "startError": "Não foi possível iniciar a partida.",
+    "inProgress": {
+      "title": "Partida de campeonato em andamento",
+      "body": "Retome, ou desista (você é eliminado).",
+      "resume": "Retomar",
+      "giveUp": "Desistir"
+    },
+    "finished": {
+      "title": "Campeonato encerrado",
+      "champion": "Você é o campeão!",
+      "placement": {
+        "quarter": "Você foi eliminado nas quartas de final.",
+        "semi": "Você foi eliminado na semifinal.",
+        "final": "Você perdeu a final.",
+        "champion": "Você venceu o campeonato!"
+      },
+      "prizeNone": "Sem prêmio desta vez.",
+      "prize": "Prêmio: {{gold}} de ouro",
+      "prizeBoosters": "+ {{count}} booster(s) fechado(s) de {{edition}}",
+      "champion_is": "Campeão: {{name}}",
+      "close": "Fechar"
+    },
+    "prizeEdition": "Os boosters do prêmio saem de {{edition}}.",
+    "result": "Resultado: {{result}}"
   }
 }

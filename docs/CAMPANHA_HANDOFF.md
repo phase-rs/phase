@@ -13,7 +13,8 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 - **Fase 4 (Loja e economia): feita, parcial.** Save v5 (carteira de Wildcards, boosters fechados com seed própria, loja do dia, contadores, pity do god pack, edições premiadas), kit inicial, god pack, Wildcard em booster, loja de boosters, loja do dia, compra com Wildcard, reciclagem e bônus de edição completa. Telas `/campaign/:id/shop` e `/campaign/:id/recycle`.
 - **Fase 5 (Partida rápida): feita.** 5a inimigo selado (`core/enemyDeck.ts`), 5b ouro/histórico/partida em andamento (`core/quickMatch.ts`, save v6), 5c tela `/campaign/:id/quick` e integração com o jogo (`source=campaign` no `GameProvider`, `CampaignMatchTracker`).
 - **Fase 6 (Objetivos e espólios): feita.** Save v7. Sorteio de 2 objetivos por partida (`core/objectives.ts`, tabela `OBJECTIVES` na config), progresso ao vivo durante o jogo, prêmios (ouro com multiplicador, Wildcard 70% comum / 30% incomum) e espólios (`core/spoils.ts`, `pendingSpoils` no save, painel `CampaignSpoilsPanel`).
-- **Fases 7 e 8: não começadas.**
+- **Fase 7 (Campeonatos): feita.** Save v8. Faixas Bronze/Prata/Ouro (1x por dia local) e Semanal (1x por semana, segunda a domingo), chave de 8 jogadores (`core/tournament.ts`), inscrição/rodada/fechar (`core/tournamentPlay.ts`), partida de campeonato dentro de `finishQuickMatch`, tela `/campaign/:id/tournament`.
+- **Fase 8: não começada** (missões, estatísticas, treino, Expandido e polimento).
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -108,6 +109,17 @@ Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` 
 - Gold dos objetivos entra na conta antes do multiplicador e arredonda uma vez só: `round((base + 1ª vitória + objetivos) × multiplicador)`.
 - Aviso de edição completa vem do espólio (mostrado na tela). Prêmios de objetivo não entregam cartas, então não completam edição.
 - Não feito: mostrar os objetivos antes de jogar (só aparecem durante a partida e no resultado).
+
+## Fase 7: suposições e o que ficou de fora
+
+- **Só existe o formato Limitado**, então o semanal sempre sorteia Limitado. A regra de ciclos (cada formato 1x por ciclo, nunca o mesmo duas semanas seguidas) está pronta e testada com 7 formatos; basta ampliar `TOURNAMENT_WEEKLY_FORMATS` quando houver mais.
+- **Dificuldades das faixas:** Bronze = Fácil, Prata = Média, Ouro = Difícil, Semanal = Difícil (um degrau acima da Média; o "mais forte" só valeria se houvesse poucos degraus, e há 5).
+- **Edição dos boosters do prêmio:** sorteada na inscrição (seed do save + número do campeonato) e mostrada na tela. A referência não diz de qual edição saem; é suposição minha.
+- **Rival de cada rodada:** deck selado por seed `(save, campeonato, rodada)`, repetir a rodada dá o mesmo deck.
+- **Mesas simuladas:** 50/50 por seed. Ao perder, o resto da chave é simulado para existir um campeão na tela.
+- Desistir, fechar o app (3 h) ou perder elimina. Partida de campeonato não paga ouro, não tem objetivos nem espólios e não conta como partida rápida (Fase 8 deve contar só `tournament === false`).
+- Um campeonato terminado fica no save até o jogador fechar (ou se inscrever em outro); o prêmio é pago na hora em que termina.
+- Não feito: destaque do semanal na tela de início (Fase 8), missões de campeonato (Fase 8).
 
 ## Fase 4: o que ficou de fora e suposições
 

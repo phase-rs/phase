@@ -54,6 +54,18 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
       }),
     };
   },
+  // v7 -> v8: tournaments (Phase 7): none entered yet; a match in progress is a quick match.
+  7: (save) => {
+    const counters = (save.counters ?? {}) as Record<string, unknown>;
+    const activeMatch = save.activeMatch as Record<string, unknown> | null | undefined;
+    return {
+      ...save,
+      counters: { ...counters, tournaments: 0 },
+      tournament: null,
+      tournamentDays: { bronze: "", silver: "", gold: "", weekly: "" },
+      activeMatch: activeMatch ? { ...activeMatch, tournament: null } : (activeMatch ?? null),
+    };
+  },
 };
 
 /**

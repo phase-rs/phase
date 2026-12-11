@@ -6,7 +6,7 @@ import type { SelectableAiDifficulty } from "../../constants/ai";
  */
 
 /** Current save-file schema. Bump together with a new entry in `core/migrations.ts`. */
-export const SAVE_SCHEMA_VERSION = 7;
+export const SAVE_SCHEMA_VERSION = 8;
 
 /** Marker written into exported files so imports can reject unrelated JSON. */
 export const EXPORT_FORMAT = "phase-campaign-save";
@@ -239,3 +239,45 @@ export const OBJECTIVE_REWARDS = {
 
 /** Spoils: cards of the beaten enemy deck offered to the winner, rarest first. */
 export const SPOILS = { offered: 3 } as const;
+
+// --- Phase 7: tournaments (reference spec, section 14) ---
+
+export type TournamentTier = "bronze" | "silver" | "gold" | "weekly";
+export const TOURNAMENT_TIERS: readonly TournamentTier[] = ["bronze", "silver", "gold", "weekly"];
+
+export interface TournamentTierConfig {
+  /** Gold taken at sign-up. NOT reduced by the -40% earnings cut. */
+  fee: number;
+  /** Gold prizes by placement; the first-round loser gets nothing. */
+  prizes: { champion: number; final: number; semi: number };
+  /** Closed boosters of the prize edition by placement. */
+  boosters: { champion: number; final: number };
+  /** AI difficulty of every real rival of the bracket. */
+  difficulty: SelectableAiDifficulty;
+  /** How often the tier may be entered: once per local day or once per local week (Monday to Sunday). */
+  period: "day" | "week";
+}
+
+export const TOURNAMENTS: Readonly<Record<TournamentTier, TournamentTierConfig>> = {
+  bronze: { fee: 200, prizes: { champion: 1080, final: 540, semi: 270 }, boosters: { champion: 1, final: 0 }, difficulty: "Easy", period: "day" },
+  silver: { fee: 400, prizes: { champion: 1920, final: 960, semi: 480 }, boosters: { champion: 2, final: 0 }, difficulty: "Medium", period: "day" },
+  gold: { fee: 800, prizes: { champion: 3360, final: 1680, semi: 840 }, boosters: { champion: 3, final: 0 }, difficulty: "Hard", period: "day" },
+  weekly: { fee: 1000, prizes: { champion: 4800, final: 2400, semi: 1200 }, boosters: { champion: 4, final: 1 }, difficulty: "Hard", period: "week" },
+};
+
+/** Single elimination: 8 players, 3 rounds (quarterfinal, semifinal, final). */
+export const TOURNAMENT_SIZE = 8;
+export const TOURNAMENT_ROUNDS = 3;
+
+/**
+ * Formats the weekly tournament rotates through (only the implemented ones;
+ * today Limited). Every cycle of this length shows each format once.
+ */
+export const TOURNAMENT_WEEKLY_FORMATS: readonly (keyof typeof DECK_FORMAT_RULES)[] = ["limited"];
+
+/** Names of the simulated players; seven distinct ones are drawn per tournament. */
+export const TOURNAMENT_NAMES: readonly string[] = [
+  "Aldric", "Brynn", "Caspian", "Delphine", "Evander", "Fenella", "Gideon", "Helena",
+  "Ignatius", "Jocasta", "Kestrel", "Lysander", "Marisol", "Nikolai", "Ondine", "Percival",
+  "Quillon", "Rosalind", "Soren", "Thalia", "Ulrich", "Vesper", "Wilhelmina", "Xander",
+];
