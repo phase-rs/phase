@@ -6324,7 +6324,7 @@ pub fn history_covers_for_tests(prior: &GameState, current: &GameState) -> bool 
 /// them are equalized. The caster is active in both frames; the turn count and the caster's turns
 /// taken grew alike; no other player took a turn or changed hand or library; the caster's only
 /// library-to-hand moves are at most one draw per turn, off the library's top; its cleanup discards
-/// are put back when no live surface reads which card was discarded (CR 514.1); and each object
+/// are put back when no live surface reads which cards a graveyard holds (CR 514.1); and each object
 /// keeps its turn stamps' relation to its frame's turn and its summoning sickness (CR 302.6). Then
 /// no live surface may read a grown turn member, and the equalized copy must pass the comparand or
 /// the history cover.
@@ -9847,7 +9847,7 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     for (_, object) in s.objects.iter_mut() {
         project_object_for_loop(object);
     }
-    // CR 120.2a + CR 120.2b: the damage-kind latch is compared only where something can read it.
+    // CR 120.2a + CR 120.2b + CR 732.2a: the damage-kind latch is compared only where something can read it.
     if !crate::game::effects::deal_damage::game_has_damage_history_reader(
         state,
         crate::types::ability::StaticCondition::reads_dealt_damage,
