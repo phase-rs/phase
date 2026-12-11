@@ -2946,8 +2946,8 @@ pub(crate) fn unanimous_resolve_all(state: &mut GameState) -> Vec<GameEvent> {
     events
 }
 
-/// R2 with phase 13a's exclusions: events less `PriorityPassed`, and serialized states with the
-/// journal's prompt transitions, the interaction ids and the consent epoch masked.
+/// Equal events less `PriorityPassed`, and equal serialized states with the journal's
+/// prompt transitions, the interaction ids and the consent epoch masked.
 pub(crate) fn assert_parity_without_epoch(
     row: &str,
     a: &(GameState, Vec<GameEvent>),

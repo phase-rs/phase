@@ -952,13 +952,13 @@ fn take_both_ways(offer: &GameState, count: u32) -> (Legs, TakeCostRecord, Vec<R
     )
 }
 
-/// A1 + A2 (R2): from the offer of `board`, a take of `count` measures two repetitions, applies
+/// From the offer of `board`, a take of `count` measures two repetitions, applies
 /// the middle `count − 3` in closed form and performs the last, and reaches what performing all
 /// of them reaches. Every Scute trigger makes `factor − 1` copies that carry the trigger
 /// (CR 707.2), each its own object (CR 111.1), so a repetition multiplies the Scutes by `factor`.
 /// Each leg records its first and last repetition's TokenCreated events, `created`: the last
-/// batched one performs members 1 and 2 of its run and tallies the rest, which emit none (D6),
-/// and only it does (K3).
+/// batched one performs members 1 and 2 of its run and tallies the rest, which emit none,
+/// and only it does.
 fn assert_take_applies(
     mut board: Board,
     order: Order,

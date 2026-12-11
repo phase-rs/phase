@@ -8860,7 +8860,7 @@ fn block_opening(slice: &RepetitionSlice, previous_end: usize, removal: usize) -
     })
 }
 
-/// D2: `slice`'s run re-applied from `start`: the removals copying their own source where their
+/// `slice`'s run re-applied from `start`: the removals copying their own source where their
 /// resolution begins (CR 405.5, CR 113.7a), with the copies each member's block records; `None`
 /// unless those removals are one contiguous block of the slice's removals, at least two, whose
 /// blocks record equal, nonzero copies.
@@ -9797,7 +9797,7 @@ fn reduce(slice: &RepetitionSlice, laid: &Laid) -> Option<RepetitionSlice> {
     declared.then_some(reduced)
 }
 
-/// A list key under a declared authority (D1′).
+/// A list key under a declared authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ListKey {
     /// CR 603.3b: the chosen remainder, by its rank in the last order answer.
@@ -10248,7 +10248,7 @@ impl Template {
         Some(moved)
     }
 
-    /// D1′'s `expand`, `reduce`'s inverse: `remainder` with member j's parts (the template's moved
+    /// `reduce`'s inverse: `remainder` with member j's parts (the template's moved
     /// to member j and bound to `bindings[j]`) laid by the authority, and member j's element of
     /// each declared list (member 1's, rebound) inserted where that list's authority puts it.
     fn expand(
@@ -10500,7 +10500,7 @@ fn members(
     Some(members)
 }
 
-/// D6: members 3.. of a run (`members`, resolution order) from member 2's live part, its journal
+/// Members 3.. of a run (`members`, resolution order) from member 2's live part, its journal
 /// from its resolve call (`start`) to member 3's (`now`), the last cut at what member 2's
 /// resolution wrote (`resolved`). `None` when the part touches mana or a member cannot move.
 pub(crate) fn tally_members(
@@ -10531,7 +10531,7 @@ pub(crate) fn tally_members(
     let items = [Item::Member(Part::Block, 1), Item::Member(Part::Block, 2)];
     let mut tallied = RepetitionSlice::default();
     for (index, entry) in members.iter().enumerate() {
-        // D6: member 2's live part, moved one member per step; each minted value moves by the
+        // Member 2's live part, moved one member per step; each minted value moves by the
         // members before it.
         let step = index as i128 + 1;
         let law = Law {
@@ -10581,7 +10581,7 @@ pub(crate) fn tally_members(
     Some(tallied)
 }
 
-/// D3′: certifies `frames` as a multiplying pair (CR 707.2). Each slice has one run, the second
+/// Certifies `frames` as a multiplying pair (CR 707.2). Each slice has one run, the second
 /// `1 + c` times the first (condition 1); slice 1's remainder moved to slice 2 is slice 2's,
 /// offered values taken (condition 2); slice 2 is rebuilt from its remainder by the layout
 /// authority (condition 3); and slice 2 re-applied from `s1` reaches `s2` (condition 4).
@@ -12905,7 +12905,7 @@ impl CertifiedDelta {
         }
     }
 
-    /// D5: a self-multiplying delta's object law.
+    /// A self-multiplying delta's object law.
     pub(crate) fn object_law(&self) -> Option<ObjectLaw> {
         match &self.stride {
             Stride::Occurrences(OccurrenceDelta {
@@ -13162,7 +13162,7 @@ impl Advancing<'_> {
                 let remainder = template
                     .moved(&delta.remainder, &template.laid.places.only(rest), &mover)
                     .ok_or(REFUSED)?;
-                // U2a D1′: member 1's entry id is not bound; it moves by the operand rule.
+                // Member 1's entry id is not bound; it moves by the operand rule.
                 let entry = i128::from(template.laid.members[0].entry.0);
                 let first_entry = mover
                     .drawn(
@@ -14220,7 +14220,8 @@ pub fn certified_leaf_for_tests(
     certify(frames, normalize, holder).map(|delta| (delta.leaf(), delta.object_law()))
 }
 
-/// The run D2 predicts on the slice from `a` to `b`: its member count and each member's copies.
+/// The run `predicted_run` predicts on the slice from `a` to `b`: its member count and each
+/// member's copies.
 #[cfg(feature = "test-support")]
 pub fn predicted_run_for_tests(a: &GameState, b: &GameState) -> Option<(usize, u64)> {
     predicted_run(a, &slice_between(a, b)?).map(|(run, copies)| (run.len(), copies))

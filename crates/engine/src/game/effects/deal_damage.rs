@@ -1779,24 +1779,24 @@ fn emit_damage_dealt_at_recipient(
 }
 
 /// CR 120.2a + CR 120.2b + CR 611.3a + CR 707.2a + CR 400.11b: whether anything
-/// the game can bring into play reads a per-kind damage history. Every object
-/// in any zone counts, and so does every card outside the game that an effect
-/// can fetch (a Wish from the sideboard, a companion): those live as
+/// the game can bring into play has a static condition for which `reads` holds.
+/// Every object in any zone counts, and so does every card outside the game that
+/// an effect can fetch (a Wish from the sideboard, a companion): those live as
 /// `DeckEntry`s in `deck_pools`, not in `state.objects`.
-fn game_has_damage_kind_reader(state: &GameState) -> bool {
-    let reads = |def: &crate::types::ability::StaticDefinition| {
-        def.condition
-            .as_ref()
-            .is_some_and(|condition| condition.reads_damage_kind())
-    };
+pub(crate) fn game_has_damage_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
     state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(reads)
-            || obj.base_static_definitions.iter().any(reads)
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
     }) || state.deck_pools.iter().any(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(reads))
+            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
     })
 }
 
@@ -1846,7 +1846,10 @@ pub(crate) fn recover_legacy_dealt_damage_kinds(
     // ability later (a copy of Ruric Thar), but the source must already be in
     // the game (any zone), so one pass over every object decides for the whole
     // restore. A game with no kind reader loads as it always did.
-    let kind_reader_in_game = game_has_damage_kind_reader(state);
+    let kind_reader_in_game = game_has_damage_history_reader(
+        state,
+        crate::types::ability::StaticCondition::reads_damage_kind,
+    );
     let mut changed = false;
     for id in candidates {
         let Some(obj) = state.objects.get(&id) else {

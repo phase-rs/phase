@@ -11133,27 +11133,53 @@ fn a_recorded_cleanup_discard_window_is_offered_its_library_term() {
     }
 }
 
-/// CR 514.1 + CR 603.4: Mysterio's Mirage ("At the beginning of your end step, if you discarded a
-/// card this turn, create a 3/3 blue Illusion Villain creature token.") reads the turn's discards,
-/// and Boneyard Wurm ("Boneyard Wurm's power and toughness are each equal to the number of creature
-/// cards in your graveyard.", Grizzly Bears in that graveyard) reads the graveyard's contents, so
-/// beside either the discarded card is not put back and the recorded-discard window is not offered.
+/// CR 514.1 + CR 701.9a + CR 732.2a: a cleanup discard is answered by what its readers read of the
+/// discarded card. Mysterio's Mirage ("At the beginning of your end step, if you discarded a card
+/// this turn, create a 3/3 blue Illusion Villain creature token.") reads whether a card was
+/// discarded and Hollow One ("This spell costs {2} less to cast for each card you've cycled or
+/// discarded this turn.") how many, never which, so every window is offered its library term.
+/// Boneyard Wurm ("Boneyard Wurm's power and toughness are each equal to the number of creature
+/// cards in your graveyard.", Grizzly Bears in that graveyard) reads which cards the graveyard
+/// holds, so its recorded-discard window is not offered. Bone Miser ("Whenever you discard a land
+/// card, add {B}{B}.") reads each discarded card's type, so only cards P0 saw at the offer answer
+/// (CR 402.3 + CR 401.2): six repetitions at every window.
 #[test]
-fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
+fn a_cleanup_discard_window_is_offered_what_its_readers_leave_predictable() {
     let Some(db) = shared_card_db() else { return };
-    let (mirage, _, _) = first_discard_offer(
-        25,
-        |scenario| {
-            scenario.add_enchantment_from_oracle(
-                P0,
-                "Mysterio's Mirage",
-                "At the beginning of your end step, if you discarded a card this turn, create a \
-                 3/3 blue Illusion Villain creature token.",
-            );
-        },
-        db,
-    );
-    assert_eq!(mirage, None);
+    let mirage = |scenario: &mut GameScenario| {
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "Mysterio's Mirage",
+            "At the beginning of your end step, if you discarded a card this turn, create a 3/3 \
+             blue Illusion Villain creature token.",
+        );
+    };
+    let hollow_one = |scenario: &mut GameScenario| {
+        scenario.add_real_card(P0, "Hollow One", Zone::Hand, db);
+    };
+    for (reader, stage) in [
+        ("Mysterio's Mirage", &mirage as &dyn Fn(&mut GameScenario)),
+        ("Hollow One", &hollow_one),
+    ] {
+        let board = sieve_board(25, stage, db);
+        let start = board.0.state().turn_number;
+        let (offers, windows) = sieve_windows(board, start + 10);
+        let window = window_of(&windows, start + 10);
+        assert!(
+            window.players[0]
+                .graveyard
+                .iter()
+                .any(|id| window.objects[id].name == "Island"),
+            "{reader}: reach: an Island was discarded before the window"
+        );
+        assert_eq!(
+            offers,
+            (3..=10)
+                .map(|turn| (start + turn, 26 - turn))
+                .collect::<Vec<_>>(),
+            "{reader}"
+        );
+    }
     let (wurm, window, _) = first_discard_offer(
         25,
         |scenario| {
@@ -11178,7 +11204,6 @@ fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
     );
     assert_eq!(wurm, None);
 
-    // Bone Miser reads each discarded card's type, so its windows keep the hand bound.
     let windows = warp_windows(25, &["Bone Miser"], 9, db);
     let offered = |turn: u32| {
         windows
@@ -11187,10 +11212,7 @@ fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
             .unwrap_or_else(|| panic!("no window at turn {turn}"))
             .1
     };
-    assert_eq!(
-        (3..=8).map(offered).collect::<Vec<_>>(),
-        vec![Some(5), Some(4), Some(3), Some(2), Some(1), None]
-    );
+    assert_eq!((3..=8).map(offered).collect::<Vec<_>>(), vec![Some(6); 6]);
     let recorded: Vec<Option<u32>> = windows
         .iter()
         .filter(|(window, _)| {
@@ -11208,6 +11230,123 @@ fn a_discard_or_graveyard_reader_keeps_the_recorded_discard_window_unoffered() {
     assert!(
         recorded.iter().all(|count| *count == Some(6)),
         "{recorded:?}"
+    );
+}
+
+/// The count offered at each of P0's windows of turns 3 through 11 of the Time Warp drive beside
+/// `others`, and the turn-11 window, past a recorded cleanup discard.
+fn warp_offers_through_discard(
+    others: &[&str],
+    db: &CardDatabase,
+) -> (Vec<Option<u32>>, GameState) {
+    let windows = warp_windows(25, others, 9, db);
+    let window = |turn: u32| {
+        windows
+            .iter()
+            .find(|(window, _)| window.turn_number == turn)
+            .unwrap_or_else(|| panic!("no window at turn {turn}"))
+    };
+    let last = &window(11).0;
+    assert!(
+        last.players[0]
+            .graveyard
+            .iter()
+            .any(|id| last.objects[id].name == "Island"),
+        "reach: a cleanup discard before turn 11's window"
+    );
+    ((3..=11).map(|turn| window(turn).1).collect(), last.clone())
+}
+
+/// The Time Warp drive's library term at turns 3 through 11.
+fn warp_library_terms() -> Vec<Option<u32>> {
+    (16..=24).rev().map(Some).collect()
+}
+
+/// CR 514.1 + CR 402.3 + CR 732.2a: a take of Bone Miser's first offer (six, at turn 3) answers its
+/// one cleanup discard with the Island P0 held at the offer, never a card drawn since: the take
+/// ends six turns later with that Island alone in P0's graveyard, Time Warp, Ghostly Flicker and
+/// six Islands in hand, P0 at 20 life and holding priority.
+#[test]
+fn a_take_of_bone_misers_first_offer_discards_the_island_held_at_the_offer() {
+    let Some(db) = shared_card_db() else { return };
+    let mut runner = warp_board(25, &["Bone Miser"], LoopDetectionMode::Interactive, db);
+    let start = runner.state().turn_number;
+    warp_until(&mut runner, |state| {
+        is_offer(state) || state.turn_number > start + 10
+    });
+    let offer = runner.state().clone();
+    assert!(is_offer(&offer), "reach: an offer");
+    assert_eq!((offer.turn_number, fixed(&offer_of(&offer).1)), (3, 6));
+    let held: Vec<ObjectId> = (offer.players[0].hand.iter().copied())
+        .filter(|id| offer.objects[id].name == "Island")
+        .collect();
+    assert_eq!(held.len(), 1, "reach: P0 holds one Island at the offer");
+    take(&mut runner, 6);
+    let after = runner.state();
+    assert_eq!(after.turn_number, offer.turn_number + 6);
+    assert_eq!(
+        after.players[0]
+            .graveyard
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        held
+    );
+    let mut hand: Vec<&str> = (after.players[0].hand.iter())
+        .map(|id| after.objects[id].name.as_str())
+        .collect();
+    hand.sort_unstable();
+    assert_eq!(
+        hand,
+        [
+            "Ghostly Flicker",
+            "Island",
+            "Island",
+            "Island",
+            "Island",
+            "Island",
+            "Island",
+            "Time Warp"
+        ]
+    );
+    assert_eq!(after.players[0].life, 20);
+    assert!(matches!(after.waiting_for, WaitingFor::Priority { player } if player == P0));
+}
+
+/// CR 603.2 + CR 514.1: Megrim ("Whenever an opponent discards a card, this enchantment deals 2
+/// damage to that player.") under P0's control never triggers on P0's cleanup discard, so beside
+/// the Time Warp loop every window is offered its library term.
+#[test]
+fn megrim_under_the_discarding_players_control_leaves_every_window_its_library_term() {
+    let Some(db) = shared_card_db() else { return };
+    let (offers, last) = warp_offers_through_discard(&["Megrim"], db);
+    assert_eq!(offers, warp_library_terms());
+    assert_eq!(last.players[0].life, 20);
+}
+
+/// CR 514.1 + CR 732.2a: Hobgoblin, Mantled Marauder ("Whenever you discard a card, Hobgoblin gets
+/// +2/+0 until end of turn.") triggers on every discard and reads nothing of the card, so any card
+/// answers the discard and every window beside the Time Warp loop is offered its library term.
+#[test]
+fn hobgoblin_beside_the_warp_is_offered_its_library_term_at_every_window() {
+    let Some(db) = shared_card_db() else { return };
+    let (offers, _) = warp_offers_through_discard(&["Hobgoblin, Mantled Marauder"], db);
+    assert_eq!(offers, warp_library_terms());
+}
+
+/// CR 514.1 + CR 120.2b + CR 732.2a: Glint-Horn Buccaneer ("Whenever you discard a card, this
+/// creature deals 1 damage to each opponent.") reads nothing of the discarded card, so beside the
+/// Time Warp loop every window is offered its library term: at turn 7 the first replayed
+/// repetition is the last without a cleanup discard and the second makes the first, and at turn 8
+/// the first damage sets a damage-kind latch nothing on the board reads.
+#[test]
+fn glint_horn_buccaneer_beside_the_warp_is_offered_its_library_term_at_every_window() {
+    let Some(db) = shared_card_db() else { return };
+    let (offers, last) = warp_offers_through_discard(&["Glint-Horn Buccaneer"], db);
+    assert_eq!(offers, warp_library_terms());
+    assert_eq!(
+        last.players[1].life, 17,
+        "reach: each of three cleanup discards dealt P1 1 damage"
     );
 }
 

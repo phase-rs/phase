@@ -2401,8 +2401,8 @@ fn per_seat(counts: [usize; 4]) -> std::collections::BTreeMap<PlayerId, usize> {
     [P0, P1, P2, P3].into_iter().zip(counts).collect()
 }
 
-/// R2 under phase 13a's exclusion: equal events less `PriorityPassed`, and equal serialized
-/// states with the journal's prompt transitions and ordinals masked.
+/// Equal events less `PriorityPassed`, and equal serialized states with the journal's prompt
+/// transitions and ordinals masked.
 fn assert_parity(row: &str, a: &(GameState, Vec<GameEvent>), b: &(GameState, Vec<GameEvent>)) {
     let passes = |events: &[GameEvent]| -> Vec<GameEvent> {
         events
@@ -2865,8 +2865,8 @@ fn a_flood_answer_journals_only_the_context_it_places() {
     );
 }
 
-/// CR 603.10a + CR 117.3d: R1's flood under a unanimous Resolve All. No run key admits a Blood
-/// Artist trigger, which targets a player, so each window resolves one entry; the drain ends
+/// CR 603.10a + CR 117.3d: the Cannonade flood under a unanimous Resolve All. No run key admits a
+/// Blood Artist trigger, which targets a player, so each window resolves one entry; the drain ends
 /// where one-at-a-time play ends, under the parity comparator with the consent epoch masked.
 #[test]
 fn a_cannonade_flood_under_resolve_all_ends_where_one_at_a_time_play_ends() {
@@ -2893,7 +2893,7 @@ fn a_cannonade_flood_under_resolve_all_ends_where_one_at_a_time_play_ends() {
     let one_at_a_time_events = crate::resolve_all_consent::pass_until_empty(&mut one_at_a_time);
     assert!(saprolings(&one_at_a_time, P0).is_empty());
     crate::resolve_all_consent::assert_parity_without_epoch(
-        "R1",
+        "cannonade flood",
         &(resolve_all, resolve_all_events),
         &(one_at_a_time, one_at_a_time_events),
     );

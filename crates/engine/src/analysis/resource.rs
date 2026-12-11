@@ -787,8 +787,18 @@ pub enum CleanupBound {
     /// The hand bounds the count: no repetition's cleanup discards.
     #[default]
     Bounds,
-    /// The proposal answers each discard, and nothing reads which cards it discards.
-    Answered,
+    /// The proposal answers each discard with the cards `cards` admits.
+    Answered { cards: AnswerCards },
+}
+
+/// CR 402.3 + CR 401.2 + CR 732.2a: which cards may answer a cleanup discard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnswerCards {
+    /// Any card: nothing reads which card is discarded.
+    Any,
+    /// Only a card whose identity its holder saw at the offer; a card then still in the library
+    /// stays hidden, and a hidden card ends the count.
+    Shown,
 }
 
 impl CleanupPair {
@@ -815,8 +825,8 @@ impl CleanupPair {
 
     /// CR 402.2 + CR 514.1: the most repetitions after none of which `caster`'s cleanup discards,
     /// each repetition passing one cleanup; `None` when nothing bounds the hand.
-    fn repetitions(self, state: &GameState, caster: PlayerId) -> Option<i64> {
-        if self.discard == CleanupBound::Answered {
+    pub(crate) fn repetitions(self, state: &GameState, caster: PlayerId) -> Option<i64> {
+        if matches!(self.discard, CleanupBound::Answered { .. }) {
             return None;
         }
         let max_hand = crate::game::turns::maximum_hand_size(state, caster)? as i64;
@@ -6314,7 +6324,7 @@ pub fn history_covers_for_tests(prior: &GameState, current: &GameState) -> bool 
 /// them are equalized. The caster is active in both frames; the turn count and the caster's turns
 /// taken grew alike; no other player took a turn or changed hand or library; the caster's only
 /// library-to-hand moves are at most one draw per turn, off the library's top; its cleanup discards
-/// are put back when no live surface reads discard or graveyard history (CR 514.1); and each object
+/// are put back when no live surface reads which card was discarded (CR 514.1); and each object
 /// keeps its turn stamps' relation to its frame's turn and its summoning sickness (CR 302.6). Then
 /// no live surface may read a grown turn member, and the equalized copy must pass the comparand or
 /// the history cover.
@@ -6380,7 +6390,7 @@ pub(crate) fn turn_cycle_covers(
     let discarded = discards_since(prior, &copy, caster);
     if !discarded.is_empty() {
         let reads = *read.insert(frame_history_reads(prior, current, executed));
-        if reads_discard_history_member(reads)
+        if reads_discarded_card(reads)
             || discards_restored(prior, &mut copy, caster, &discarded).is_none()
         {
             return false;
@@ -6409,34 +6419,79 @@ pub(crate) fn turn_cycle_covers(
     covers_modulo_resources(prior, &copy) || history_covers_reading(prior, &copy, reads)
 }
 
-/// CR 514.1: whether `reads` names a history member a cleanup discard writes.
-fn reads_discard_history_member(reads: HistoryReads) -> bool {
-    [
-        HistoryMember::CardsDiscardedThisTurnByPlayer,
-        HistoryMember::PlayersWhoDiscardedCardThisTurn,
-        HistoryMember::PlayerGraveyards,
-    ]
-    .into_iter()
-    .any(|member| reads.reads(member))
+/// CR 514.1 + CR 701.9a: whether `reads` names a history member that records which card a
+/// cleanup discard put into a graveyard. Who discarded this turn and how many are the same
+/// whichever card is discarded.
+fn reads_discarded_card(reads: HistoryReads) -> bool {
+    reads.reads(HistoryMember::PlayerGraveyards)
 }
 
 /// CR 514.1 + CR 732.2a: whether the proposal answers a turn-cycle period's cleanup discards on
-/// `frame`'s board. A card face down at the offer may be discarded (CR 401.2), so the answer is
-/// predictable only where nothing reads the discard history and no trigger reads a discarded card.
+/// `frame`'s board, and with which cards. A card face down at the offer may be discarded
+/// (CR 401.2): `Bounds` when a live surface reads which card a graveyard holds; `Shown` when a
+/// functioning trigger that fires on the active player's discard reads which card it was, so
+/// only cards the holder saw at the offer answer (CR 402.3); otherwise `Any`.
 pub(crate) fn cleanup_discard_bound(frame: &GameState) -> CleanupBound {
     use crate::types::triggers::TriggerMode;
-    let discard_trigger = functioning_board_triggers(frame).any(|(_, def)| {
+    if reads_discarded_card(frame_history_reads(frame, frame, None)) {
+        return CleanupBound::Bounds;
+    }
+    // CR 514.1 + CR 603.2: the active player discards; the matcher answers whose discard fires
+    // the trigger, and `valid_card` (which card) is `discard_trigger_reads_card`'s question.
+    let reads_card = functioning_board_triggers(frame).any(|(source, def)| {
         matches!(
             def.mode,
             TriggerMode::Discarded | TriggerMode::DiscardedAll | TriggerMode::CycledOrDiscarded
-        )
+        ) && trigger_fires_on(
+            frame,
+            source,
+            &crate::types::ability::TriggerDefinition {
+                valid_card: None,
+                ..def.clone()
+            },
+            &[crate::types::events::GameEvent::Discarded {
+                player_id: frame.active_player,
+                object_id: source.id,
+                source_id: None,
+            }],
+        ) && discard_trigger_reads_card(source, def)
     });
-    // CR 701.9a: who discarded this turn, how many, or what a graveyard holds.
-    if discard_trigger || reads_discard_history_member(frame_history_reads(frame, frame, None)) {
-        CleanupBound::Bounds
-    } else {
-        CleanupBound::Answered
+    CleanupBound::Answered {
+        cards: if reads_card {
+            AnswerCards::Shown
+        } else {
+            AnswerCards::Any
+        },
     }
+}
+
+/// CR 603.2 + CR 603.4: whether a discard trigger reads which card was discarded: its `valid_card`
+/// admits less than every card, or its condition or resolution reads the event's object.
+fn discard_trigger_reads_card(
+    source: &GameObject,
+    def: &crate::types::ability::TriggerDefinition,
+) -> bool {
+    use crate::types::ability::{TargetFilter, TypeFilter};
+    let filtered = def.valid_card.as_ref().is_some_and(|filter| {
+        !matches!(filter, TargetFilter::Typed(typed)
+            if typed.type_filters == [TypeFilter::Card]
+                && typed.controller.is_none()
+                && typed.properties.is_empty())
+    });
+    filtered
+        || def.condition.as_ref().is_some_and(|condition| {
+            crate::game::ability_rw::trigger_condition_rw_profile(condition).reads_event()
+        })
+        || def.execute.as_deref().is_some_and(|execute| {
+            crate::game::ability_rw::ability_rw_profile(
+                &crate::game::ability_utils::build_resolved_from_def(
+                    execute,
+                    source.id,
+                    source.controller,
+                ),
+            )
+            .reads_event()
+        })
 }
 
 /// CR 121.1 + CR 401.2: `current` with the cards the caster drew since `prior` put back where
@@ -9792,6 +9847,15 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     for (_, object) in s.objects.iter_mut() {
         project_object_for_loop(object);
     }
+    // CR 120.2a + CR 120.2b: the damage-kind latch is compared only where something can read it.
+    if !crate::game::effects::deal_damage::game_has_damage_history_reader(
+        state,
+        crate::types::ability::StaticCondition::reads_dealt_damage,
+    ) {
+        for (_, object) in s.objects.iter_mut() {
+            object.dealt_damage_kinds = Default::default();
+        }
+    }
 
     // Per-turn / per-game *bookkeeping* accumulators the dynamic Engine-A path perturbs each
     // cycle. This block edits only the projected clone, never a live game state. The
@@ -9918,12 +9982,11 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // `triggers_fired_this_game` (OncePerGame) are likewise NOT cleared here — consistent
     // with the preserved `crew_activated_this_turn`.
     // CR 120: who has dealt damage + the per-turn damage event log.
-    // The per-object `dealt_damage_kinds` latch is deliberately NOT projected:
-    // it decides "hasn't dealt combat damage yet" hexproof (which targets are
-    // legal), so `object_content_eq` compares it (CR 732.2a). The set clear is
-    // retained because strict `PartialEq` compares the set; for objects in
-    // `state.objects` it is redundant, since the damage writer keeps the set and
-    // the latch in lockstep, and it matters only for set entries without an object.
+    // The per-object `dealt_damage_kinds` latch is projected above unless the game holds a
+    // reader of either damage store: a per-kind condition reads the latch, and an any-kind
+    // condition reads this set, which the damage writer keeps in lockstep with the latch, so
+    // the latch is what the covers compare for it (CR 732.2a). The set clear is retained
+    // because strict `PartialEq` compares the set.
     s.objects_that_dealt_damage.clear();
     // CR 601: per-turn / per-game cast journals.
     s.spells_cast_this_turn_by_player.clear();
@@ -19871,6 +19934,83 @@ mod tests {
         };
         assert!(fires(minotaur, wins, flip), "reach: the win trigger fires");
         assert!((1..=20).all(|face| !fires(minotaur, wins, roll(p0, face))));
+    }
+
+    /// CR 603.2 + CR 603.4: a discard trigger reads which card was discarded when its filter
+    /// narrows the card (Bone Miser: "Whenever you discard a creature card, ..."), its condition
+    /// reads it (Anje Falkenrath: "Whenever you discard a card, if it has madness, untap Anje
+    /// Falkenrath.") or its resolution does (Pitchstone Wall: "... return the discarded card from
+    /// your graveyard to your hand."); Glint-Horn Buccaneer ("Whenever you discard a card, this
+    /// creature deals 1 damage to each opponent.") and Hobgoblin, Mantled Marauder ("Whenever you
+    /// discard a card, Hobgoblin gets +2/+0 until end of turn.") read nothing of it.
+    #[test]
+    fn discard_trigger_reads_card_asks_the_filter_the_condition_and_the_resolution() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::triggers::TriggerMode;
+        let db = crate::test_support::shared_card_db();
+        let names = [
+            "Bone Miser",
+            "Anje Falkenrath",
+            "Pitchstone Wall",
+            "Glint-Horn Buccaneer",
+            "Hobgoblin, Mantled Marauder",
+        ];
+        let mut scenario = GameScenario::new();
+        let ids =
+            names.map(|name| scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db));
+        let runner = scenario.build();
+        let state = runner.state();
+        let reads: Vec<Vec<bool>> = (ids.iter())
+            .map(|id| {
+                let source = &state.objects[id];
+                crate::game::functioning_abilities::active_trigger_definitions(state, source)
+                    .map(|active| active.definition)
+                    .filter(|def| def.mode == TriggerMode::Discarded)
+                    .map(|def| discard_trigger_reads_card(source, def))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                vec![true, true, true],
+                vec![true],
+                vec![true],
+                vec![false],
+                vec![false]
+            ]
+        );
+    }
+
+    /// CR 120.2a + CR 120.2b + CR 732.2a: two frames that differ only in a creature's damage-kind
+    /// latch compare equal unless something reads dealt damage: Ruric Thar, Magecrusher ("Ruric
+    /// Thar has hexproof as long as they haven't dealt combat damage yet.") reads the combat kind,
+    /// Karakyk Guardian ("This creature has hexproof as long as it hasn't dealt damage yet.") any.
+    #[test]
+    fn the_damage_kind_latch_is_compared_only_beside_a_dealt_damage_reader() {
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let p0 = PlayerId(0);
+        let equal_beside = |reader: Option<&str>| {
+            let mut scenario = GameScenario::new();
+            let bears = scenario.add_real_card(p0, "Grizzly Bears", Zone::Battlefield, db);
+            if let Some(reader) = reader {
+                scenario.add_real_card(p0, reader, Zone::Battlefield, db);
+            }
+            let before = scenario.build().state().clone();
+            let mut after = before.clone();
+            let latch = &mut after.objects.get_mut(&bears).unwrap().dealt_damage_kinds;
+            assert!(
+                latch.record(false),
+                "reach: the latch records noncombat damage"
+            );
+            loop_states_equal_modulo_resources(&before, &after)
+        };
+        assert!(equal_beside(None));
+        assert!(!equal_beside(Some("Ruric Thar, Magecrusher")));
+        assert!(!equal_beside(Some("Karakyk Guardian")));
     }
 
     /// CR 603.2d + CR 614.1a + CR 603.2 + CR 603.7a + CR 603.8: whether one hidden firing of Syr

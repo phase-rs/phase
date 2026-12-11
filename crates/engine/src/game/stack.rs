@@ -5334,7 +5334,7 @@ fn admits_token_run(state: &GameState, run_len: u32) -> bool {
         .is_some_and(|members| effects::admits_bulk_token_run(state, ability, &members))
 }
 
-/// D6: how far a guarded repetition's self-multiplying run has been taken, across the
+/// How far a guarded repetition's self-multiplying run has been taken, across the
 /// resolver's calls (`period_batch::with_tally`).
 pub(crate) enum OccurrenceTally {
     /// No run captured yet.
@@ -5351,7 +5351,7 @@ pub(crate) enum OccurrenceTally {
     Spent,
 }
 
-/// D6: under the take's tally guard, performs members 1 and 2 of an admitted run of three or
+/// Under the take's tally guard, performs members 1 and 2 of an admitted run of three or
 /// more and applies members 3..m from member 2's live part; the consumed count, or `None` when
 /// the ordinary path resolves the top.
 fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<u32> {
@@ -20053,7 +20053,7 @@ mod stack_entry_edit_tests {
     }
 }
 
-/// R1's flood board, shared by the stack classifier and zone-change latch rows.
+/// The Cannonade flood board, shared by the stack classifier and zone-change latch rows.
 #[cfg(test)]
 pub(crate) mod cannonade_flood {
     use crate::analysis::decision_template::IterationCount;

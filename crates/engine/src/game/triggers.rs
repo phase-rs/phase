@@ -71476,9 +71476,9 @@ mod zone_change_latch_cut_tests {
         (batched, suppress)
     }
 
-    /// CR 603.10 + CR 603.10a + CR 113.6b: on R1's flood with Desecrated Tomb ("Whenever one or
-    /// more creature cards leave your graveyard, ...") and Torpor Orb ("Creatures entering don't
-    /// cause abilities to trigger.") planted, each latch equals its eager form, projects no
+    /// CR 603.10 + CR 603.10a + CR 113.6b: on the Cannonade flood with Desecrated Tomb ("Whenever
+    /// one or more creature cards leave your graveyard, ...") and Torpor Orb ("Creatures entering
+    /// don't cause abilities to trigger.") planted, each latch equals its eager form, projects no
     /// Saproling, and each read-only pass gathers off-zone keywords at most once; the Cannonade's
     /// resolution kills every Saproling and projects none of them.
     #[test]

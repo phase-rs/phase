@@ -19,7 +19,7 @@ use crate::analysis::headroom::PeriodExcursions;
 use crate::analysis::loop_check::{LoopCertificate, WinKind};
 use crate::analysis::resource::{
     admitted_only_as_self_multiplying, certify_instructed_library_departure,
-    driving_resources_non_decreasing_carried, frame_without, survived_repetitions,
+    driving_resources_non_decreasing_carried, frame_without, survived_repetitions, AnswerCards,
     CertifiedInstructedDeparture, CleanupBound, CleanupPair, CounterClass, ExecutedSources,
     ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover, ResourceVector,
 };
@@ -2663,9 +2663,9 @@ fn cleanup_discard_pin(state: &GameState, items: &[PeriodItem]) -> Option<Pinned
     })
 }
 
-/// CR 514.1 + CR 732.2a: the holder's cleanup discard made with the newest cards in hand that no
-/// period item names. Nothing in a period whose discard is answered reads which cards they are,
-/// so the result is predictable.
+/// CR 514.1 + CR 732.2a: the holder's cleanup discard made with cards in hand that no period item
+/// names: the newest when any card answers, or, when only shown cards answer, the first in hand
+/// whose identity the holder sees on `replay` (CR 402.3 + CR 401.2). `None` when too few remain.
 fn cleanup_discard_selection(
     replay: &GameState,
     items: &[PeriodItem],
@@ -2686,6 +2686,22 @@ fn cleanup_discard_selection(
         .iter()
         .flat_map(|item| rebound(item, replay).related_object_ids())
         .collect();
+    if crate::analysis::resource::cleanup_discard_bound(replay)
+        == (CleanupBound::Answered {
+            cards: AnswerCards::Shown,
+        })
+    {
+        let chosen: Vec<ObjectId> = cards
+            .iter()
+            .filter(|id| {
+                !named.contains(id)
+                    && crate::game::visibility::interaction_object_identity_is_visible(replay, **id)
+            })
+            .take(*count)
+            .copied()
+            .collect();
+        return (chosen.len() == *count).then_some(GameAction::SelectCards { cards: chosen });
+    }
     let mut chosen: Vec<ObjectId> = (cards.iter().rev())
         .filter(|id| !named.contains(id))
         .take(*count)
@@ -2726,7 +2742,7 @@ fn declared_cleanup_discard(
             |source| *source == pin.slot().source,
         )
         .is_some(),
-        None => end.cleanup == CleanupBound::Answered,
+        None => matches!(end.cleanup, CleanupBound::Answered { .. }),
     };
     if !answered {
         return Ok(None);
@@ -3340,7 +3356,8 @@ fn answer(
             // CR 514.1 + CR 732.2a: a recorded discard of cards no longer in hand is made by the
             // selection in a confirmer's run of a period whose discard is answered.
             Err(OfferRefusal::UnanswerablePrompt)
-                if end.cleanup == CleanupBound::Answered && recorded_discard(item) =>
+                if matches!(end.cleanup, CleanupBound::Answered { .. })
+                    && recorded_discard(item) =>
             {
                 let Some(selection) = cleanup_discard_selection(replay, items, end.holder) else {
                     continue;
@@ -4292,11 +4309,22 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
             // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
             // replayed repetitions is counted by performance, from the first repetition's frames.
+            let turn_cycle = verdict
+                == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::TurnCycle));
+            // CR 514.1: with the discard answered and a hand bound of 1, the first replayed
+            // repetition is the last without a cleanup discard and the second makes the first,
+            // so their difference is the discard's onset, which every later repetition repeats.
+            let discard_onset = turn_cycle
+                && matches!(end.cleanup, CleanupBound::Answered { .. })
+                && CleanupPair::measure(first_frames, holder)
+                    .and_then(|pair| pair.repetitions(&s_n, holder))
+                    == Some(1);
             let explained = grows
                 && !growth_read
-                && second_frames
-                    .as_ref()
-                    .is_some_and(|second| crossing_explains(first_frames, second));
+                && (discard_onset
+                    || second_frames
+                        .as_ref()
+                        .is_some_and(|second| crossing_explains(first_frames, second)));
             // CR 732.2a: the two replayed repetitions charge differently, and only a cover that
             // certified the growth (CR 613.4c) makes that difference repeat.
             if grows && !growth_read && !explained {
@@ -4309,19 +4337,18 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard, unless the
             // proposal answers it (CR 732.2a).
             let discard_pin = cleanup_discard_pin(frame, &items)
-                .filter(|_| end.cleanup == CleanupBound::Answered);
-            let cleanup = (verdict
-                == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::TurnCycle)))
-            .then(|| CleanupPair::measure(frames, holder))
-            .flatten()
-            .map(|pair| CleanupPair {
-                discard: if discard_pin.is_some() {
-                    CleanupBound::Answered
-                } else {
-                    CleanupBound::Bounds
-                },
-                ..pair
-            });
+                .filter(|_| matches!(end.cleanup, CleanupBound::Answered { .. }));
+            let cleanup = turn_cycle
+                .then(|| CleanupPair::measure(frames, holder))
+                .flatten()
+                .map(|pair| CleanupPair {
+                    discard: if discard_pin.is_some() {
+                        end.cleanup
+                    } else {
+                        CleanupBound::Bounds
+                    },
+                    ..pair
+                });
             if let Some(pin) = discard_pin.filter(|_| {
                 cleanup.is_some()
                     && !choices
