@@ -94,6 +94,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         e.stopPropagation();
         if (canActivate) activate();
       }}
+      data-fan-edge=""
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}

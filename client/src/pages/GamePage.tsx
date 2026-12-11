@@ -1571,6 +1571,8 @@ function GamePageContent({
     if (!rail) return;
     const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
     const publish = () => {
+      const FAN_EDGE_SELECTOR =
+        "[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover], [data-fan-edge])";
       // The corner column grows with the screen (index.css), but the rail keeps
       // the limits it has at its base size: room, scale cap and hand reserve are
       // all taken from the column without that growth, which is then held to the
@@ -1597,7 +1599,8 @@ function GamePageContent({
       page.style.setProperty("--corner-hand-reserve", `${baseWidth + 16}px`);
       let fanCap = Infinity;
       let fanRight = -Infinity;
-      for (const card of document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")) {
+      // The fan's right edge includes the graveyard wing and the companion, which are not hand cards.
+      for (const card of document.querySelectorAll(FAN_EDGE_SELECTOR)) {
         fanRight = Math.max(fanRight, card.getBoundingClientRect().right);
       }
       if (Number.isFinite(fanRight) && baseWidth > 0) {
@@ -1612,7 +1615,7 @@ function GamePageContent({
       else page.style.removeProperty("--corner-grow-cap");
       // Cards size and slide to their places after a change, and each card's own
       // size is part of the fan's edge: watch them, and look again once settled.
-      for (const card of document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")) {
+      for (const card of document.querySelectorAll(FAN_EDGE_SELECTOR)) {
         if (!watchedCards.has(card)) {
           watchedCards.add(card);
           observer.observe(card);

@@ -226,6 +226,13 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
         const bottom = bottoms.length > 0 ? Math.max(...bottoms) : fittedRow.getBoundingClientRect().bottom;
         return bottom - middleRow.getBoundingClientRect().top;
       };
+      // Grown decorations that push a wrapped row past the band cost its faces room main gives them: go back to base size.
+      if (fitActual && decoScale > 1 && extent() > cap + 0.5) {
+        decoScale = 1;
+        readReserved(1);
+        zoom = baseReserved > 0 ? Math.min(1, cap / baseReserved) : null;
+        apply(zoom);
+      }
       if (fitActual && extent() > cap + 0.5) {
         let high = zoom ?? 1;
         let low = Math.min(high, MIN_WRAPPED_ROW_ZOOM);
