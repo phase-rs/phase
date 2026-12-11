@@ -45,14 +45,13 @@ fn foretell(runner: &mut GameRunner, player: PlayerId, card: ObjectId) {
 
 fn advance_to_next_main(runner: &mut GameRunner, player: PlayerId) {
     let turn = runner.state().turn_number;
-    runner.advance_to_combat();
-    runner
-        .act(GameAction::DeclareAttackers {
-            attacks: vec![],
-            bands: vec![],
-        })
-        .expect("declare no attackers");
     runner.advance_to_end_step();
+    // The engine prompts for attackers only when the active player has a
+    // creature that can attack.
+    if let WaitingFor::DeclareAttackers { .. } = runner.state().waiting_for {
+        runner.declare_attackers(&[]).expect("declare no attackers");
+        runner.advance_to_end_step();
+    }
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_eq!(runner.state().turn_number, turn + 1);
     assert_eq!(runner.state().active_player, player);
