@@ -192,10 +192,12 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       const screenScale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1;
       const baseReserved = readReserved(1);
       let decoScale = 1;
-      if (screenScale > 1 && baseReserved > 0 && baseReserved < cap) {
+      // One px of slack under the cap: grown decorations that land exactly on it would round the faces below main's fit.
+      const room = cap - 1;
+      if (screenScale > 1 && baseReserved > 0 && baseReserved < room) {
         const grownReserved = readReserved(screenScale);
         if (grownReserved > baseReserved) {
-          decoScale = Math.min(screenScale, 1 + ((cap - baseReserved) * (screenScale - 1)) / (grownReserved - baseReserved));
+          decoScale = Math.min(screenScale, 1 + ((room - baseReserved) * (screenScale - 1)) / (grownReserved - baseReserved));
         } else {
           decoScale = screenScale;
         }

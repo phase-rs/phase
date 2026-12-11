@@ -3122,7 +3122,7 @@ for (const display of ["art_crop", "full_card"] as const) {
         await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
         await page.waitForTimeout(2000);
         const zoom = () => land.evaluate((element) => Number((element.closest("[data-opponent-paint-row='lands']") as HTMLElement).style.zoom || 1));
-        await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.005);
+        await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.0005);
       });
     }
   }
