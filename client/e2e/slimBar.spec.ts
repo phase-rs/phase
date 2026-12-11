@@ -1010,7 +1010,7 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
     const lit = await strip();
     const hide = await page.addStyleTag({ content: ".state-light { display: none !important }" });
     const bare = await strip();
-    await hide.evaluate((node) => node.remove());
+    await hide.evaluate((node) => (node as HTMLElement).remove());
     return !bare.equals(lit);
   };
   await drag("bottom", -110);
