@@ -2367,10 +2367,11 @@ mod tests {
         assert_eq!(state.players[0].life, 25);
     }
 
-    /// CR 119.9: a gain replaced down to 0 is no gain event, so its settled
-    /// `LifeChanged` names no source even when the proposal named one: a named
-    /// amount-0 change reads as a damage loss. No printed card reduces a life gain to
-    /// 0, so the event is hand-built. A positive gain beside it names its source.
+    /// CR 119.9: gaining 0 life is no gain event. Settlement omits the source
+    /// from the zero-amount `LifeChanged` because a named zero reads as damage.
+    /// Sulfuric Vortex suppresses the proposal before settlement. This test
+    /// constructs a zero-amount proposal to exercise the settlement guard.
+    /// The positive gain beside it retains its source.
     #[test]
     fn a_named_life_gain_replaced_to_zero_settles_unnamed() {
         let mut state = GameState::new_two_player(42);
