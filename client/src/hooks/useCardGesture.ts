@@ -126,6 +126,8 @@ interface CardGesture {
   submitting: boolean;
   /** The return animation or static refusal hold, while it is still running. */
   returnAnimation: { stop?: () => void } | null;
+  /** Set when a refusal ran without motion: a resumed return keeps its static cue. */
+  staticRefusal: boolean;
 }
 
 interface CardPress {
@@ -256,6 +258,26 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   }, [apply, endHold]);
 
   /**
+   * The refusal cue without motion: the pose snaps home and the rose edge stays
+   * for as long as the click cue's. A press that pauses it and resumes starts
+   * the same hold again rather than a spring.
+   */
+  const holdStaticRefusal = useCallback((gesture: CardGesture, element: T) => {
+    gesture.staticRefusal = true;
+    const home = animate(element, { x: 0, y: optionsRef.current.restY() }, { duration: 0 });
+    const hold = {
+      stop: () => {
+        clearTimeout(timer);
+        (home as unknown as { stop?: () => void }).stop?.();
+      },
+    };
+    const timer = setTimeout(() => {
+      if (gestureRef.current === gesture && gesture.returnAnimation === hold) finish(gesture);
+    }, UNPLAYABLE_ROSE_MS);
+    gesture.returnAnimation = hold;
+  }, [animate, finish]);
+
+  /**
    * Bring the card home. Only the gesture that owns the pose may animate it: an
    * older one arriving during a newer drag releases nothing but its own hold.
    * Resuming a paused refusal keeps its preview suppressed until settlement.
@@ -269,13 +291,17 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       finish(gesture);
       return;
     }
+    if (gesture.staticRefusal) {
+      holdStaticRefusal(gesture, element);
+      return;
+    }
     const animation = animate(element, { x: 0, y: optionsRef.current.restY() }, CARD_RETURN_TRANSITION);
     gesture.returnAnimation = animation as unknown as { stop?: () => void };
     const settle = () => {
       if (gesture.returnAnimation === animation) finish(gesture);
     };
     settleWhenDone(animation, settle, RETURN_SETTLE_FALLBACK_MS);
-  }, [animate, apply, endHold, finish, scope]);
+  }, [animate, apply, endHold, finish, holdStaticRefusal, scope]);
 
   /**
    * The refusal: shake the card where it was let go, then glide it home. A
@@ -301,25 +327,22 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     void shake.promise.then(() => {
       if (gestureRef.current !== gesture || gesture.returnAnimation !== shake) return;
       apply({ type: "cancel" });
+      if (still) {
+        holdStaticRefusal(gesture, element);
+        return;
+      }
       const glide = animate(element, { x: 0, y: optionsRef.current.restY() }, {
-        duration: still ? 0 : UNPLAYABLE_GLIDE_MS / 1000,
+        duration: UNPLAYABLE_GLIDE_MS / 1000,
         ease: UNPLAYABLE_GLIDE_EASE,
       });
-      const settle = (returnAnimation: CardGesture["returnAnimation"]) => {
-        if (gestureRef.current !== gesture || gesture.returnAnimation !== returnAnimation) return;
+      gesture.returnAnimation = glide as unknown as { stop?: () => void };
+      const settle = () => {
+        if (gestureRef.current !== gesture || gesture.returnAnimation !== glide) return;
         finish(gesture);
       };
-      if (still) {
-        // The pose snaps home, but the static cue lasts as long as the click cue.
-        const hold = { stop: () => { clearTimeout(timer); glide.stop?.(); } };
-        const timer = setTimeout(() => settle(hold), UNPLAYABLE_ROSE_MS);
-        gesture.returnAnimation = hold;
-      } else {
-        gesture.returnAnimation = glide;
-        settleWhenDone(glide, () => settle(glide), UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
-      }
+      settleWhenDone(glide, settle, UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
     });
-  }, [animate, apply, endHold, finish, motionOff, returnToRest, scope]);
+  }, [animate, apply, endHold, holdStaticRefusal, motionOff, returnToRest, scope]);
 
   /**
    * Cancel from any source the surface cannot see. The card goes home and its
@@ -396,6 +419,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         pointerId: pointerIdOf(event),
         submitting: false,
         returnAnimation: null,
+        staticRefusal: false,
       };
       gestureRef.current = gesture;
       liveRef.current = true;
