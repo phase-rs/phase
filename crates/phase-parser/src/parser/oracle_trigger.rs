@@ -25208,14 +25208,31 @@ fn type_only_filter(qualifier: &str) -> Option<TargetFilter> {
 /// CR 608.2c: On "whenever a player casts..." triggers, the antecedent of "each
 /// other player" is the caster (the triggering player), not the source's
 /// controller. The effect-chain lowering excludes the controller; rewrite here
-/// once the trigger subject is known to be any player.
+/// once the trigger subject is known to be the casting player. The same holds
+/// when `valid_target` restricts the caster to one named player (Curse of
+/// Echoes: "Whenever enchanted player casts…", CR 303.4m): the restricted
+/// caster is still the `SpellCast` event's player, so "each other player"
+/// excludes that player — not the Aura's controller.
 fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     trigger_def: &TriggerDefinition,
     ability: &mut AbilityDefinition,
     effect_lower: &str,
 ) {
-    if trigger_def.mode != TriggerMode::SpellCast || trigger_def.valid_target.is_some() {
+    if trigger_def.mode != TriggerMode::SpellCast {
         return;
+    }
+    // CR 303.4m + CR 608.2c: a `valid_target` that names the casting player
+    // (`AttachedTo` = the enchanted player, `SourceChosenPlayer` = the chosen
+    // player, `TriggeringPlayer`) restricts WHOSE cast fires the trigger but
+    // not the identity of the caster the event carries, so the rewrite still
+    // applies. Any other restriction (e.g. a controller-relative `Typed`
+    // filter) leaves the antecedent ambiguous and declines.
+    match &trigger_def.valid_target {
+        None
+        | Some(TargetFilter::AttachedTo)
+        | Some(TargetFilter::SourceChosenPlayer)
+        | Some(TargetFilter::TriggeringPlayer) => {}
+        Some(_) => return,
     }
     if !scan_contains(effect_lower, "each other player") {
         return;
@@ -26398,7 +26415,7 @@ fn graveyard_owner_scope(possessive: Option<PlayerRelation>) -> Option<Controlle
         // CR 102.3: "each other player" is every player except the
         // controller; for graveyard-owner scope there is no possessive
         // reading, so fail closed to no restriction.
-        None | Some(PlayerRelation::All) | Some(PlayerRelation::AllExceptController) => None,
+        None | Some(PlayerRelation::All) => None,
         Some(PlayerRelation::Controller) => Some(ControllerRef::You),
         Some(PlayerRelation::Opponent) => Some(ControllerRef::Opponent),
     }

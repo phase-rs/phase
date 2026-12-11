@@ -650,28 +650,37 @@ mod tests {
         assert!(players_for_filter(&state, &filter_high, &ability).is_empty());
     }
 
-    /// CR 102.3: `players_for_filter` with `PlayerAttribute { relation:
-    /// AllExceptController, attr: LifeLost }` names every non-eliminated
-    /// player except the controller whose per-candidate life-lost this turn
-    /// meets the threshold — teammates included, controller excluded. In a
-    /// 2HG game with controller P0, P0 and teammate P1 both lost 3 life;
-    /// P2 lost none. The result is {P1}: P0 (controller) is absent even
-    /// though P0 met the threshold, and P1 (teammate) is present.
+    /// CR 102.3: `players_for_filter` with the composed "each other player
+    /// who lost 3 or more life" chooser (`AllExcept` over `AnyOf[Controller,
+    /// PlayerAttribute(LifeLost LT 3)]`) names every non-eliminated player
+    /// except the controller whose per-candidate life-lost this turn meets
+    /// the threshold — teammates included, controller excluded. In a 2HG
+    /// game with controller P0, P0 and teammate P1 both lost 3 life; P2 lost
+    /// none. The result is {P1}: P0 (controller) is absent even though P0 met
+    /// the threshold, and P1 (teammate) is present.
     #[test]
-    fn player_attribute_life_lost_all_except_controller_excludes_controller_includes_teammate() {
+    fn player_attribute_life_lost_all_except_anyof_excludes_controller_includes_teammate() {
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 0);
         state.players[0].life_lost_this_turn = 3; // controller — must be excluded
         state.players[1].life_lost_this_turn = 3; // teammate — must be included
         state.players[2].life_lost_this_turn = 0; // opponent, below threshold
 
-        let filter = PlayerFilter::PlayerAttribute {
-            relation: PlayerRelation::AllExceptController,
-            attr: Box::new(QuantityRef::LifeLost {
-                player: PlayerScope::ScopedPlayer,
-                window: TurnWindow::ThisTurn,
+        let filter = PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::AnyOf {
+                filters: vec![
+                    PlayerFilter::Controller,
+                    PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::All,
+                        attr: Box::new(QuantityRef::LifeLost {
+                            player: PlayerScope::ScopedPlayer,
+                            window: TurnWindow::ThisTurn,
+                        }),
+                        comparator: Comparator::LT,
+                        value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                    },
+                ],
             }),
-            comparator: Comparator::GE,
-            value: Box::new(QuantityExpr::Fixed { value: 3 }),
+            relation: PlayerRelation::All,
         };
         let ability = ResolvedAbility::new(
             Effect::StartYourEngines {

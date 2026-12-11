@@ -352,9 +352,6 @@ pub fn matches_relation(
         PlayerRelation::Controller => player == controller,
         PlayerRelation::Opponent => is_opponent(state, controller, player),
         PlayerRelation::All => true,
-        // CR 102.3: every player except the controller — teammate-inclusive
-        // in team games, unlike Opponent.
-        PlayerRelation::AllExceptController => player != controller,
     }
 }
 

@@ -62454,10 +62454,30 @@ fn villainous_choice_each_other_player_excludes_controller_includes_teammate() {
                 "the villainous prefix must set the Villainous instruction kind"
             );
             // CR 102.3: "each other player" is every player except the
-            // controller — teammate-inclusive — so the chooser carries
-            // AllExceptController, not All (which would admit the controller)
-            // and not Opponent (which would exclude teammates).
-            assert_life_lost_villainous_chooser(chooser, PlayerRelation::AllExceptController);
+            // controller — teammate-inclusive — expressed by composing
+            // existing filters: AllExcept over AnyOf[Controller, players
+            // below the threshold], not All (admits controller) and not
+            // Opponent (excludes teammates).
+            assert_eq!(
+                *chooser,
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::AnyOf {
+                        filters: vec![
+                            PlayerFilter::Controller,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::LifeLost {
+                                    player: PlayerScope::ScopedPlayer,
+                                    window: TurnWindow::ThisTurn,
+                                }),
+                                comparator: Comparator::LT,
+                                value: Box::new(QuantityExpr::Fixed { value: 3 }),
+                            },
+                        ],
+                    }),
+                    relation: PlayerRelation::All,
+                }
+            );
             assert_eq!(branches.len(), 2);
         }
         other => panic!("expected ChooseOneOf, got {other:?}"),

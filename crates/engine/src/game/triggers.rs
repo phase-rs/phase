@@ -21723,10 +21723,7 @@ fn player_relation_binding_diverges(relation: &crate::types::ability::PlayerRela
     match relation {
         // CR 109.5 + CR 102.3 + CR 102.1: every relation is derived from the
         // delayed ability's own controller, which the fire-time leg is handed.
-        PlayerRelation::Controller
-        | PlayerRelation::Opponent
-        | PlayerRelation::All
-        | PlayerRelation::AllExceptController => false,
+        PlayerRelation::Controller | PlayerRelation::Opponent | PlayerRelation::All => false,
     }
 }
 
