@@ -1748,10 +1748,28 @@ impl PeriodicDelta {
         // draw that takes the last card is survived.
         let is_shared_library = state.shared_zone_holder(Zone::Library).is_some();
         let library_rate: Box<dyn Fn(&PeriodicDelta) -> i64> = if is_shared_library {
-            // Shared library (Dandân format override): the crossing is driven by this seat's
-            // draws per repetition. Mills deplete the pile but don't cause a loss.
+            // Shared library (Dandân format override): the crossing is driven by the total
+            // depletion per repetition (draws + mills) for seats that draw. Mills deplete the
+            // pile but don't cause a loss; only the drawing seat loses on the empty draw.
             // The per-repetition draw count is in `library_draws` (event-fed from replay).
-            Box::new(|at: &PeriodicDelta| at.delta.library_draws.get(&p.id).copied().unwrap_or(0))
+            // Mills are recorded on the holder seat in `instructed_mills`.
+            let holder = state.shared_zone_holder(Zone::Library);
+            Box::new(move |at: &PeriodicDelta| {
+                let draws = at.delta.library_draws.get(&p.id).copied().unwrap_or(0);
+                if draws > 0 {
+                    let mills = holder
+                        .and_then(|h| {
+                            at.instructed_mills
+                                .as_ref()
+                                .and_then(|m| m.get(&h))
+                                .map(|m| m.per_repetition)
+                        })
+                        .unwrap_or(0);
+                    draws + mills
+                } else {
+                    0
+                }
+            })
         } else {
             // Normal library: crosses on draws; mills deplete the library but don't cause a loss.
             // The draw portion is total library loss minus mills.
@@ -3234,7 +3252,7 @@ impl ResourceVector {
             .iter()
             .filter(|p| !p.is_eliminated)
             .filter_map(|p| {
-                self.seat_headroom_bound(state, p, seat_life_charge)
+                self.seat_headroom_bound(state, p, seat_life_charge, None)
                     .map(|bound| (p.id, bound))
             })
             .collect();
@@ -3309,6 +3327,7 @@ impl ResourceVector {
         state: &GameState,
         p: &crate::types::player::Player,
         seat_life_charge: &[(PlayerId, i64)],
+        instructed_mills: Option<&BTreeMap<PlayerId, crate::analysis::resource::InstructedMill>>,
     ) -> Option<i64> {
         // UNIFORM over EVERY living player, including the proposer: `net_progress_for`
         // reads only the proposer's mana and life, so a proposer who drains themselves is
@@ -3337,14 +3356,23 @@ impl ResourceVector {
         });
         // CR 104.3c + CR 121.4 (drawing from an empty library loses): for shared libraries,
         // the headroom is the pile size, but the drain magnitude is this seat's draws per period
-        // (only draws cause a loss; mills do not). For normal libraries, the drain is the
-        // library delta (which equals draws + mills, but only draws matter for the loss).
+        // plus mills (mills deplete the pile but don't cause a loss; only the drawing seat
+        // loses on the empty draw). For normal libraries, the drain is the library delta.
         let library_axis = if state.shared_zone_holder(Zone::Library).is_some() {
             // Shared library (Dandân format override): headroom is pile size, magnitude is
-            // this seat's draws per period. Non-drawing seats have magnitude 0 (infinite headroom).
+            // this seat's draws per period plus mills from the holder. Non-drawing seats
+            // have magnitude 0 (infinite headroom).
             let draws = self.library_draws.get(&p.id).copied().unwrap_or(0);
             if draws > 0 {
-                Some((state.library_of(p.id).len() as i64, draws))
+                let holder = state.shared_zone_holder(Zone::Library);
+                let mills = holder
+                    .and_then(|h| {
+                        instructed_mills
+                            .and_then(|m| m.get(&h))
+                            .map(|m| m.per_repetition)
+                    })
+                    .unwrap_or(0);
+                Some((state.library_of(p.id).len() as i64, draws + mills))
             } else {
                 None
             }
@@ -4766,6 +4794,8 @@ pub(crate) fn period_instructed_mills(
         let total_mills = (total_loss - total_draws).max(0);
 
         // Build result: each drawing seat gets their draws recorded (mills=0), holder gets mills.
+        // Use the offer frame's library size (state) for the mill cap, since the preview
+        // should cap at the pile size when the offer is made, not at the prior frame.
         let mut result = BTreeMap::new();
         for (pid, draws) in &draws_by_seat {
             if *draws > 0 {
@@ -4773,7 +4803,7 @@ pub(crate) fn period_instructed_mills(
                     *pid,
                     InstructedMill {
                         per_repetition: 0, // draws don't count as mills
-                        library: prior.library_of(*pid).len() as i64,
+                        library: state.library_of(*pid).len() as i64,
                     },
                 );
             }
@@ -4785,7 +4815,7 @@ pub(crate) fn period_instructed_mills(
                     h,
                     InstructedMill {
                         per_repetition: total_mills,
-                        library: prior.library_of(h).len() as i64,
+                        library: state.library_of(h).len() as i64,
                     },
                 );
             }
@@ -20535,7 +20565,7 @@ mod tests {
             assert_eq!(
                 delta
                     .seat_headroom_bound(&board, &board.players[1], &divisor)
-                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor)),
+                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor, None)),
                 Some((4999, 4999)),
                 "BOARD CLASS: two seats really tied at the floor, so the tie is not degenerate"
             );
@@ -21814,7 +21844,7 @@ mod tests {
         //   instead, and the two answers differ by exactly one.
         let at = bound_board(&[40, cap as i32]);
         assert_eq!(
-            delta.seat_headroom_bound(&at, &at.players[1], &divisor),
+            delta.seat_headroom_bound(&at, &at.players[1], &divisor, None),
             Some(i64::from(cap) - 1),
             "BOARD CLASS: the strict floor sits one below the budget, which is what makes the \
              relief's landing observable at all"
@@ -29539,11 +29569,11 @@ mod tests {
         let state = shared_pile_state(5);
         let v = shared_drain(&[PlayerId(0), PlayerId(1)]);
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[]),
+            v.seat_headroom_bound(&state, &state.players[0], &[], None),
             Some(5)
         );
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[1], &[]),
+            v.seat_headroom_bound(&state, &state.players[1], &[], None),
             Some(5)
         );
 
@@ -29561,7 +29591,7 @@ mod tests {
         let mut v = ResourceVector::default();
         v.library_delta.insert(PlayerId(1), -1); // P1 loses 1 card per period
         assert_eq!(
-            v.seat_headroom_bound(&standard, &standard.players[1], &[]),
+            v.seat_headroom_bound(&standard, &standard.players[1], &[], None),
             Some(4)
         );
     }
@@ -29578,11 +29608,14 @@ mod tests {
 
         // P0's headroom: 5 cards / 1 draw per cycle = 5 cycles
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[]),
+            v.seat_headroom_bound(&state, &state.players[0], &[], None),
             Some(5)
         );
         // P1's headroom: infinite (no drain) -> None
-        assert_eq!(v.seat_headroom_bound(&state, &state.players[1], &[]), None);
+        assert_eq!(
+            v.seat_headroom_bound(&state, &state.players[1], &[], None),
+            None
+        );
     }
 
     /// The C1b residual compares STORED containers pairwise: a stray id in the seat

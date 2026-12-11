@@ -10153,63 +10153,81 @@ fn a_threshold_offer_counts_and_names_the_hosts_poison_threshold() {
 }
 
 /// CR 701.17b + CR 704.5b: shared-pile Gravecrawler/Altar/Liliana/Reclamation — each cycle mills
-/// two (Liliana) and draws one (Reclamation). With 7 cards in the pile after opening hands,
+/// two (Liliana) and draws one (Reclamation). With 7 cards in the pile at the offer,
 /// P0 survives two repetitions and loses on the third draw. Only P0's draw crosses; P1 has no
-/// draw and infinite headroom.
+/// draw and infinite headroom. The cascade predicts the crossing on repetition 3.
 #[test]
 fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
     let Some(db) = shared_card_db() else { return };
-    // Build a custom Dandan pile: our cards + Swamps to reach 80 cards
-    // 5 cards + 75 Swamps = 80 cards (7 for each opening hand * 2 = 14, 7 for loop = 21, rest filler)
-    let mut pile_names = vec![
-        "Phyrexian Altar".to_string(),
-        "Gravecrawler".to_string(),
-        "Walking Corpse".to_string(),
-        "Liliana the Repentant".to_string(),
-        "Moldervine Reclamation".to_string(),
-    ];
-    for _ in 0..75 {
-        pile_names.push("Swamp".to_string());
-    }
-    // Use the validation path to resolve names to DeckEntry, then load via dandan_pile_payload
-    let payload = engine::game::deck_validation::validate_name_deck_for_format_full(
-        db,
-        &pile_names,
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &FormatConfig::dandan(),
-        None,
-        2,
-    );
-    assert!(
-        payload.is_ok(),
-        "deck validation failed: {:?}",
-        payload.err()
-    );
-
-    // Now create the game state and load the pile
+    // Build a minimal shared pile: 7 cards for the offer window + 14 for opening hands = 21 cards.
+    // But we'll set up the state directly with 7 cards in the library at the offer point.
     let mut state = GameState::new(FormatConfig::dandan(), 2, 42);
-    // We need to manually construct the DeckPayload for load_and_hydrate_decks
-    // The validation function doesn't return the payload, so we'll use a different approach:
-    // Create a minimal GameState with the shared pile set up directly
 
-    // For Dandan, the shared library is on the canonical seat (P0)
-    // Add our cards to P0's library
-    let mut card_ids = Vec::new();
-    for name in &pile_names {
-        let face = db
-            .get_face_by_name(name)
-            .expect(&format!("card {name} in fixture"));
-        let id = engine::game::deck_loading::create_object_from_card_face(&mut state, face, P0);
-        card_ids.push(id);
+    // Add the loop pieces to P0's library (they'll be moved to battlefield/graveyard)
+    let face_altar = db
+        .get_face_by_name("Phyrexian Altar")
+        .expect("Phyrexian Altar in fixture");
+    let face_gravecrawler = db
+        .get_face_by_name("Gravecrawler")
+        .expect("Gravecrawler in fixture");
+    let face_walking_corpse = db
+        .get_face_by_name("Walking Corpse")
+        .expect("Walking Corpse in fixture");
+    let face_liliana = db
+        .get_face_by_name("Liliana the Repentant")
+        .expect("Liliana in fixture");
+    let face_reclamation = db
+        .get_face_by_name("Moldervine Reclamation")
+        .expect("Reclamation in fixture");
+    let face_swamp = db.get_face_by_name("Swamp").expect("Swamp in fixture");
+
+    let altar_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_altar, P0);
+    let gravecrawler_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_gravecrawler, P0);
+    let walking_corpse_id = engine::game::deck_loading::create_object_from_card_face(
+        &mut state,
+        face_walking_corpse,
+        P0,
+    );
+    let liliana_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_liliana, P0);
+    let reclamation_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_reclamation, P0);
+    let swamp_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
+
+    // Add 7 Swamps to the shared library (P0's library) for the offer window
+    for _ in 0..7 {
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
     }
 
-    // Simulate opening hand deal: 7 cards to each player from the shared library (P0's library)
+    // Move loop pieces to their starting zones
+    // Graveyard: Gravecrawler
+    state.objects.get_mut(&gravecrawler_id).unwrap().zone = Zone::Graveyard;
+    state.players[0].graveyard.push_back(gravecrawler_id);
+    state.players[0].library.retain(|id| *id != gravecrawler_id);
+
+    // Battlefield: Altar, Walking Corpse, Liliana, Reclamation, Swamp
+    for id in [
+        altar_id,
+        walking_corpse_id,
+        liliana_id,
+        reclamation_id,
+        swamp_id,
+    ] {
+        state.objects.get_mut(&id).unwrap().zone = Zone::Battlefield;
+        state.objects.get_mut(&id).unwrap().owner = P0;
+        state.players[0].library.retain(|x| *x != id);
+        state.battlefield.push_back(id);
+    }
+
+    // Deal opening hands: 7 cards each from shared library (14 total)
+    // But we only have 7 cards left in library, so we need more.
+    // Add 14 more Swamps for opening hands.
+    for _ in 0..14 {
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
+    }
     // Deal 7 to P0
     let mut p0_hand = Vec::new();
     for _ in 0..7 {
@@ -10238,43 +10256,6 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
     state.priority_player = P0;
     state.active_player = P0;
 
-    // Move Gravecrawler to graveyard (from library or hand)
-    let gravecrawler = p0_hand
-        .iter()
-        .copied()
-        .chain(p1_hand.iter().copied())
-        .chain(state.players[0].library.iter().copied())
-        .find(|id| state.objects[id].name == "Gravecrawler")
-        .expect("Gravecrawler in library or hand");
-    state.objects.get_mut(&gravecrawler).unwrap().zone = Zone::Graveyard;
-    state.players[0].library.retain(|id| *id != gravecrawler);
-    state.players[0].hand.retain(|id| *id != gravecrawler);
-    state.players[1].hand.retain(|id| *id != gravecrawler);
-    state.players[0].graveyard.push_back(gravecrawler);
-
-    // Move Altar, Walking Corpse, Liliana, Reclamation, and a Swamp to battlefield
-    for name in [
-        "Phyrexian Altar",
-        "Walking Corpse",
-        "Liliana the Repentant",
-        "Moldervine Reclamation",
-        "Swamp",
-    ] {
-        let id = p0_hand
-            .iter()
-            .copied()
-            .chain(p1_hand.iter().copied())
-            .chain(state.players[0].library.iter().copied())
-            .find(|id| state.objects[id].name == name)
-            .expect(&format!("{} in library or hand", name));
-        state.objects.get_mut(&id).unwrap().zone = Zone::Battlefield;
-        state.objects.get_mut(&id).unwrap().owner = P0;
-        state.players[0].library.retain(|x| *x != id);
-        state.players[0].hand.retain(|x| *x != id);
-        state.players[1].hand.retain(|x| *x != id);
-        state.battlefield.push_back(id);
-    }
-
     let altar = state
         .battlefield
         .iter()
@@ -10290,28 +10271,34 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
         let p0 = &state.players[0];
         (p0.library.len(), p0.graveyard.len(), p0.hand.len(), p0.life)
     };
-    for cycle in 0..2 {
-        let (library, graveyard, hand, life) = counts(runner.state());
-        altar_cycle(&mut runner, altar, gravecrawler);
-        assert_eq!(
-            counts(runner.state()),
-            (library - 3, graveyard + 2, hand + 1, life + 1),
-            "reach: cycle {cycle} mills two, draws one, gains one life"
-        );
-    }
+    // At this point, shared library has 7 cards (the offer window)
+    assert_eq!(
+        runner.state().players[0].library.len(),
+        7,
+        "7 cards at offer window"
+    );
 
-    // Drive to offer
-    drive_altar_offers(&mut runner, (altar, gravecrawler), 3, |_| false);
+    // Drive to offer immediately (no need to run cycles first)
+    drive_altar_offers(&mut runner, (altar, gravecrawler_id), 1, |_| false);
     let state = runner.state().clone();
     assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
 
     // Verify the offer: bounded by library, only P0 crosses
     let offer = offer_of(&state).1;
     let n = fixed(&offer);
-    // With 80-card deck, 66 cards remain after opening hands. Each cycle removes 3 (2 mill + 1 draw).
-    // The bound should be around 22 cycles. The exact number depends on the cascade calculation.
-    // Key assertions: offer is bounded (n > 0), only P0 crosses.
-    assert!(n > 0, "offer should allow some repetitions");
+    // With 7 cards and 3 depletion per cycle (2 mill + 1 draw), P0 survives 2 reps, loses on 3rd.
+    // The cascade should predict crossing on repetition 3, so offer allows 2 repetitions.
+    assert_eq!(
+        n, 2,
+        "offer should allow exactly 2 repetitions (7 cards / 3 per cycle = 2 safe)"
+    );
+
+    // Verify the cascade predicts only P0 crossing on repetition 3
+    let cascade = state.elimination_cascade().expect("cascade should exist");
+    assert_eq!(cascade.count, 2);
+    assert_eq!(cascade.entries.len(), 1);
+    assert_eq!(cascade.entries[0].repetition, 3);
+    assert_eq!(cascade.entries[0].seats, BTreeSet::from([P0]));
 
     // Take the offer and verify the library is empty but P0 is not yet eliminated
     // (elimination happens on the next draw attempt, which the offer prevents)
@@ -10319,7 +10306,7 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
     let after = runner.state();
     assert!(
         after.players[0].library.is_empty(),
-        "P0's library should be empty after n repetitions"
+        "P0's library should be empty after 2 repetitions"
     );
     assert!(
         !after.players[0].is_eliminated,
@@ -10343,25 +10330,114 @@ fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
     let Some(db) = shared_card_db() else { return };
     let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    // Shared pile
+    // Shared pile: 20 cards
     for _ in 0..20 {
         scenario.add_real_card(P0, "Swamp", Zone::Library, db);
     }
-    // P0 seeds P1 with 2 poison via Prologue to Phyresis effect (simulated)
-    // Then drives the Kilo loop
-    // This test verifies the snapshot tracks poison for both seats
+    // Loop pieces
+    let kilo = scenario.add_real_card(P0, "Kilo, Apogee Mind", Zone::Battlefield, db);
+    let relic = scenario.add_real_card(P0, "Relic of Legends", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Scheming Aspirant", Zone::Battlefield, db);
+    let freed = scenario.add_real_card(P0, "Freed from the Real", Zone::Battlefield, db);
+
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    // Manually set P1's poison to 2 for the test
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    // Attach Freed to Kilo
+    attach_to(runner.state_mut(), freed, kilo);
+    // P0 seeds P1 with 2 poison
     runner.state_mut().players[1].poison_counters = 2;
     runner.state_mut().players[1].life = 18;
 
-    // TODO: Add the actual Kilo loop setup and verify the crossing
-    // For now, verify the snapshot records poison for both seats
-    use engine::analysis::resource::ResourceVector;
-    let v = ResourceVector::snapshot(runner.state());
-    assert!(v.poison.contains_key(&P0));
-    assert!(v.poison.contains_key(&P1));
-    assert_eq!(v.poison[&P1], 2);
-    assert_eq!(v.poison[&P0], 0);
+    // Drive one cycle to get the offer
+    use crate::kilo_live_offer_from_real_dump::{FREED_UNTAP, RELIC_TAP_MANA};
+    let wanted: Vec<TargetRef> = [P1].iter().copied().map(TargetRef::Player).collect();
+    let score = |action: &GameAction| {
+        names(&[kilo])(action)
+            + chooses_color(ManaType::Blue)(action)
+            + i32::from(matches!(action, GameAction::SelectTargets { targets }
+                if targets == &wanted))
+    };
+    activate(&mut runner, relic, RELIC_TAP_MANA);
+    settle(&mut runner, &score);
+    activate(&mut runner, freed, FREED_UNTAP);
+    settle(&mut runner, &score);
+
+    // Verify the offer
+    let state = runner.state().clone();
+    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
+
+    let offer = offer_of(&state).1;
+    let n = fixed(&offer);
+    // With P1 at 2 poison, 18 life: poison crosses on rep 8, life on rep 9
+    // The cascade should predict poison crossing on rep 8
+    let cascade = state.elimination_cascade().expect("cascade should exist");
+    assert_eq!(cascade.count, 8);
+    assert_eq!(cascade.entries.len(), 1);
+    assert_eq!(cascade.entries[0].repetition, 8);
+    assert_eq!(cascade.entries[0].seats, BTreeSet::from([P1]));
+
+    // Take the offer
+    let events = take(&mut runner, n);
+    let after = runner.state();
+    assert_eq!(after.players[1].poison_counters, 10);
+    assert!(after.players[1].is_eliminated);
+    assert!(!after.players[0].is_eliminated);
+}
+
+/// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.
+/// With 7 cards in the pile at the offer, library binds before cleanup. Only P0's draw crosses.
+#[test]
+fn shared_pile_time_warp_binds_on_library_before_cleanup() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    // Shared pile: 7 cards for offer window + 14 for opening hands = 21 cards
+    for _ in 0..21 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    // Battlefield: Archaeomancer, Mnemonic Wall, 8 Islands
+    scenario.add_real_card(P0, "Archaeomancer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mnemonic Wall", Zone::Battlefield, db);
+    for _ in 0..8 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    // Hand: Time Warp, Ghostly Flicker
+    scenario.add_real_card(P0, "Time Warp", Zone::Hand, db);
+    scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    // P1 has no separate library in Dandân - they share P0's library
+
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+
+    // Drive to the first turn window after Time Warp resolves
+    let turn = runner.state().turn_number;
+    warp_until(&mut runner, |state| {
+        is_offer(state) || state.turn_number > turn + 3
+    });
+    let state = runner.state().clone();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "should have offer"
+    );
+
+    // Verify the offer: library should bind before cleanup
+    let offer = offer_of(&state).1;
+    let n = fixed(&offer);
+    // At the offer, shared library should have 7 cards (21 - 14 opening hands)
+    // Each extra turn draws 1 card, so library binds at 7
+    // The cascade should predict library crossing
+    let cascade = state.elimination_cascade().expect("cascade should exist");
+    // Library crossing should be the limiting factor (not cleanup)
+    assert!(cascade.count > 0);
+    assert_eq!(cascade.count, 7);
+
+    // Take the offer and verify
+    take(&mut runner, n);
+    let after = runner.state();
+    // P0 should not be eliminated (offer prevents the losing draw)
+    assert!(!after.players[0].is_eliminated);
+    assert!(!after.players[1].is_eliminated);
 }

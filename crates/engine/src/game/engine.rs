@@ -7874,10 +7874,16 @@ fn try_offer_object_growth_shortcut(
 /// `frames` are the offer's first repetition's; `measured` is what the confirmer measured each
 /// slot taking per seat and departed set, and each offer-frame zero's lifetime
 /// (`PeriodicDelta::{seat_takes, zero_lifetimes}`).
+/// Replay input for bounded offer: the compared frames and their events.
+pub(crate) struct ReplayInput<'a> {
+    pub frames: &'a [GameState],
+    pub events: &'a [GameEvent],
+}
+
 pub(crate) fn replay_bounded_offer(
     state: &GameState,
     caster: PlayerId,
-    frames: &[GameState],
+    replay: ReplayInput<'_>,
     choices: &[crate::analysis::decision_template::PinnedDecision],
     cleanup: Option<crate::analysis::resource::CleanupPair>,
     growth: (
@@ -7885,11 +7891,10 @@ pub(crate) fn replay_bounded_offer(
         Vec<(PlayerId, i64)>,
     ),
     measured: crate::analysis::resource::MeasuredTakes,
-    period_events: &[GameEvent],
 ) -> Result<Option<super::period_confirm::BoundedOfferParts>, OfferRefusal> {
     let (growth, seat_life_charge_growth) = growth;
     let (seat_takes, zero_lifetimes) = measured;
-    let frames: Vec<&GameState> = frames.iter().collect();
+    let frames: Vec<&GameState> = replay.frames.iter().collect();
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
@@ -7899,7 +7904,7 @@ pub(crate) fn replay_bounded_offer(
         state,
         prior,
         current,
-        Some(period_events),
+        Some(replay.events),
     );
     if let Some((ref _mills, ref draws_by_seat)) = instructed_mills {
         delta.library_draws = draws_by_seat.clone();
