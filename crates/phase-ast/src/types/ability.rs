@@ -34342,7 +34342,7 @@ impl Effect {
     ///
     /// `name` is a stable snake_case *category* key — the coverage report
     /// groups parse gaps by it, so it must describe the pattern class
-    /// (e.g. `"dig_continuation"`, `"modal_mode_unsupported_qualifier"`),
+    /// (e.g. `"dig_continuation"`, `"dig_from_among_filter"`),
     /// never the raw Oracle text fragment. The unparsed text itself goes in
     /// `fragment`, which lands in `description` for diagnostics.
     pub fn unimplemented(name: impl Into<String>, fragment: impl Into<String>) -> Effect {

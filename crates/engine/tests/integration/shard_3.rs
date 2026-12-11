@@ -71,6 +71,7 @@ mod die_result_zero_after_modifier;
 mod dies_journal_threshold;
 mod dig_announced_target_preservation;
 mod dig_impossible_keep_count;
+mod dig_keep_total_mana_value_budget;
 mod dig_private_prompt_redaction;
 mod dig_rest_pile_stranding_on_etb_pause;
 mod dihada_graveyard_treasure_count_8159;

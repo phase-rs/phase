@@ -3,7 +3,10 @@ use super::gap_diagnosis::diagnose_clause_gap;
 use super::lower::{
     rewrite_parent_target_to_last_created, target_filter_is_explicit_target_player_graveyard_card,
 };
-use super::sequence::{split_clause_sequence, starts_bare_and_clause};
+use super::sequence::{
+    split_clause_sequence, starts_bare_and_clause, BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+    CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE, UNREADABLE_DIG_FILTER,
+};
 use super::test_helpers::{
     boon_strings, collect_parsed_roots, collect_test_tree, expected_creature_target_match,
     outer_gap_names, unimplemented_name,
@@ -279,6 +282,305 @@ fn technomancer_total_mana_value_return_shape() {
             ..
         }
     ));
+}
+
+/// CR 202.3 + CR 608.2d: the one literal-budget grammar reads "or less" and
+/// "or greater" with a printed number, and leaves X and other aggregates
+/// unread.
+#[test]
+fn fixed_total_mana_value_budget_reads_a_literal_bound() {
+    assert_eq!(
+        super::search::parse_fixed_total_mana_value_budget(
+            "with total mana value 4 or less from among them"
+        ),
+        Ok((
+            " from among them",
+            ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::LE,
+                value: 4,
+            },
+        ))
+    );
+    assert_eq!(
+        super::search::parse_fixed_total_mana_value_budget("with total mana value 6 or greater"),
+        Ok((
+            "",
+            ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::GE,
+                value: 6,
+            },
+        ))
+    );
+    assert!(
+        super::search::parse_fixed_total_mana_value_budget("with total mana value x or less")
+            .is_err()
+    );
+    assert!(
+        super::search::parse_fixed_total_mana_value_budget("with total power 4 or less").is_err()
+    );
+}
+
+const BUDGETED_DIG_PROBE_PREFIX: &str = "When this creature enters, ";
+
+fn parse_budgeted_dig_probe(body: &str) -> ParsedAbilities {
+    parse_oracle_text(
+        &format!("{BUDGETED_DIG_PROBE_PREFIX}{body}"),
+        "Probe Creature",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    )
+}
+
+fn trigger_execute_effects(parsed: &ParsedAbilities) -> Vec<&Effect> {
+    let mut effects = Vec::new();
+    collect_all_effects(
+        parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("trigger execute"),
+        &mut effects,
+    );
+    effects
+}
+
+fn unimplemented_names(effects: &[&Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Unimplemented { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_constrained_dig(effects: &[&Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Dig {
+                constraint: Some(_),
+                ..
+            }
+        )
+    })
+}
+
+/// CR 608.2d + CR 107.1c: every budgeted keep shape the Dig cannot enforce
+/// fails closed with a typed receipt, and no constrained Dig survives it. Each
+/// budgeted body is paired with its no-budget twin as a reach-guard: the twin
+/// lowers without any Unimplemented (or, for the conditional second keep, with
+/// the same existing fence), so the receipt comes from the budget alone.
+#[test]
+fn budgeted_dig_keep_refused_shapes_fail_closed() {
+    let rows: &[(&str, &str, &str, Option<&str>)] = &[
+        (
+            "exact count",
+            "look at the top eight cards of your library. Put two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "mass",
+            "look at the top eight cards of your library. Put all creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "or greater",
+            "look at the top eight cards of your library. Put up to two creature cards with total mana value 6 or greater from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        (
+            "intervening sacrifice",
+            "look at the top seven cards of your library. Then you may sacrifice a creature. If you do, you may put any number of creature cards with total mana value 4 or less from among those cards onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Then you may sacrifice a creature. If you do, you may put any number of creature cards from among those cards onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        (
+            "second keep",
+            "look at the top seven cards of your library. Put a creature card from among them into your hand. Put up to two land cards with total mana value 4 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put a creature card from among them into your hand. Put up to two land cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        (
+            "milled set",
+            "mill four cards. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("mill four cards. Put up to two creature cards from among them onto the battlefield."),
+        ),
+        (
+            "exile face down",
+            "look at the top seven cards of your library. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield. Exile one of them face down.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put up to two creature cards from among them onto the battlefield. Exile one of them face down."),
+        ),
+        (
+            "exile them",
+            "look at the top seven cards of your library. Put up to two creature cards with total mana value 4 or less from among them onto the battlefield, then exile them.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. Put up to two creature cards from among them onto the battlefield, then exile them."),
+        ),
+        (
+            "instead alternative",
+            "look at the top seven cards of your library. You may put a creature card from among them into your hand. If you control a Dragon, you may instead put up to two creature cards with total mana value 6 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+            Some("look at the top seven cards of your library. You may put a creature card from among them into your hand. If you control a Dragon, you may instead put up to two creature cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order."),
+        ),
+        // The existing conditional-second-keep fence runs before the budget is
+        // bound; its no-budget twin carries the same receipt.
+        (
+            "conditional second keep",
+            "look at the top seven cards of your library. Put a creature card from among them into your hand. If you control a Dragon, put up to two land cards with total mana value 4 or less from among them onto the battlefield. Put the rest on the bottom of your library in a random order.",
+            CONDITIONAL_SECOND_KEEP_UNSUPPORTED_SHAPE,
+            None,
+        ),
+        // A dynamic bound (Smelting Vat's class) stays on the unreadable-filter
+        // refusal; the literal grammar never reads X.
+        (
+            "dynamic bound",
+            "look at the top eight cards of your library. Put up to two creature cards with total mana value X or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            UNREADABLE_DIG_FILTER,
+            None,
+        ),
+    ];
+
+    for (label, body, receipt, plain_twin) in rows {
+        let parsed = parse_budgeted_dig_probe(body);
+        let effects = trigger_execute_effects(&parsed);
+        assert!(
+            unimplemented_names(&effects)
+                .iter()
+                .any(|name| name == receipt),
+            "{label}: expected the {receipt} receipt, got {effects:?}"
+        );
+        assert!(
+            !has_constrained_dig(&effects),
+            "{label}: no constrained Dig may survive a refused shape, got {effects:?}"
+        );
+        if let Some(plain) = plain_twin {
+            let plain_parsed = parse_budgeted_dig_probe(plain);
+            let plain_effects = trigger_execute_effects(&plain_parsed);
+            assert_eq!(
+                unimplemented_names(&plain_effects),
+                Vec::<String>::new(),
+                "{label}: the no-budget twin reaches the same pipeline without a receipt"
+            );
+        }
+    }
+}
+
+/// CR 701.20e + CR 608.2d + CR 202.3: an "up to N" keep with a literal "or
+/// less" budget binds the budget to the first-keep Dig and leaves no target
+/// constraint behind. Its no-budget sibling lowers the same Dig unbudgeted.
+#[test]
+fn budgeted_up_to_dig_keep_binds_the_budget_to_the_first_keep() {
+    for (body, expected_constraint) in [
+        (
+            "look at the top eight cards of your library. Put up to two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            Some(ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::LE,
+                value: 6,
+            }),
+        ),
+        (
+            "look at the top eight cards of your library. Put up to two creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+            None,
+        ),
+    ] {
+        let parsed = parse_budgeted_dig_probe(body);
+        let execute = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("trigger execute");
+        let Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            constraint,
+            ..
+        } = &*execute.effect
+        else {
+            panic!("expected a Dig, got {:?}", execute.effect);
+        };
+        assert_eq!(*count, QuantityExpr::Fixed { value: 8 });
+        assert_eq!(*destination, Some(Zone::Battlefield));
+        assert_eq!(*keep_count, Some(2));
+        assert!(*up_to);
+        assert_eq!(*filter, TargetFilter::Typed(TypedFilter::creature()));
+        assert_eq!(*rest_destination, Some(Zone::Library));
+        assert_eq!(*rest_order, DigRestOrder::Random);
+        assert_eq!(*constraint, expected_constraint);
+        assert!(execute.target_constraints.is_empty());
+        assert_eq!(
+            unimplemented_names(&trigger_execute_effects(&parsed)),
+            Vec::<String>::new()
+        );
+    }
+}
+
+/// CR 701.20e + CR 608.2d + CR 202.3: Michelangelo's Technique keeps up to two
+/// looked-at creature cards whose mana values total 6 or less.
+#[test]
+fn michelangelos_technique_lowers_to_budgeted_dig() {
+    const MICHELANGELO: &str = "Sneak {3}{G} (You may cast this spell for {3}{G} if you also return an unblocked attacker you control to hand during the declare blockers step.)\nLook at the top eight cards of your library. Put up to two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.";
+    let parsed = parse_oracle_text(
+        MICHELANGELO,
+        "Michelangelo's Technique",
+        &["Sneak".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Spell)
+        .expect("spell ability");
+    let Effect::Dig {
+        count,
+        destination,
+        keep_count,
+        up_to,
+        filter,
+        rest_destination,
+        rest_order,
+        constraint,
+        ..
+    } = &*spell.effect
+    else {
+        panic!("expected a Dig, got {:?}", spell.effect);
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 8 });
+    assert_eq!(*destination, Some(Zone::Battlefield));
+    assert_eq!(*keep_count, Some(2));
+    assert!(*up_to);
+    assert_eq!(*filter, TargetFilter::Typed(TypedFilter::creature()));
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    assert_eq!(
+        *constraint,
+        Some(ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        })
+    );
+    assert!(spell.target_constraints.is_empty());
+
+    let mut effects = Vec::new();
+    for ability in &parsed.abilities {
+        collect_all_effects(ability, &mut effects);
+    }
+    for trigger in &parsed.triggers {
+        if let Some(execute) = trigger.execute.as_deref() {
+            collect_all_effects(execute, &mut effects);
+        }
+    }
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
 /// SHAPE: explicitly synthetic selection-boundary fixture. CR 608.2c/d
