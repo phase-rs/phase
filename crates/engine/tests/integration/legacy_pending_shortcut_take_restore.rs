@@ -215,3 +215,19 @@ fn the_conceded_save_with_its_controller_still_in_the_game_is_refused() {
     state["eliminated_players"] = json!([]);
     assert_refused(state, "the controller still in the game");
 }
+
+#[test]
+fn a_save_owing_a_player_in_the_game_is_refused_after_another_seat_left() {
+    let mut state = take_pending()["state"].clone();
+    state["eliminated_players"] = json!([1]);
+    assert_refused(state, "P1 left, P0 still owed");
+}
+
+#[test]
+fn a_save_owing_a_player_in_the_game_is_refused_beside_a_departed_controller() {
+    let mut state = conceded_after_take()["state"].clone();
+    for key in [STASH, COUNT] {
+        state[key]["1"] = state[key]["0"].clone();
+    }
+    assert_refused(state, "P0 left, P1 still owed");
+}
