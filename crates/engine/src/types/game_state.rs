@@ -37628,16 +37628,26 @@ fn reject_legacy_deferred_random_discard_cost(value: &serde_json::Value) -> Resu
 }
 
 /// CR 732.2c: a predecessor performed an accepted shortcut's repetitions at the next step and
-/// held them in these keys until then; this build has no route that performs them, so a save
-/// owing them is refused. Absent, `null` and `{}` owe nothing.
+/// held them in these keys, per controller, until then; this build has no route that performs
+/// them, so a save owing them is refused. Absent, `null` and `{}` owe nothing, and neither does
+/// an entry for a controller in `eliminated_players`, since the predecessor performed a take
+/// only for a player still in the game.
 fn reject_legacy_pending_shortcut_take(value: &serde_json::Value) -> Result<(), String> {
+    let departed: Vec<String> = value
+        .get("eliminated_players")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(serde_json::Value::to_string)
+        .collect();
     for key in [
         "pending_unbounded_materialization",
         "pending_materialization_count",
     ] {
         match value.get(key) {
             None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::Object(owed)) if owed.is_empty() => {}
+            Some(serde_json::Value::Object(owed))
+                if owed.keys().all(|controller| departed.contains(controller)) => {}
             Some(_) => return Err(LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR.to_string()),
         }
     }

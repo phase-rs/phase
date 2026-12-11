@@ -172,3 +172,120 @@ mod zz_v143_fixture_gen {
         write("sprout_swarm_after_collapse", state);
     }
 }
+
+conceded_after_take: the same take, after which P0 concedes (CR 104.3a) before it is performed;
+P1 holds priority. v0.143.0 delivers a take only to a player still in the game and clears
+neither key when a player leaves, so the save keeps P0's growth and count while owing nothing.
+
+Command (same tree, with the generator below appended to crates/engine-wasm/src/lib.rs):
+
+  FIXTURE_DIR=<dir> cargo test -p engine-wasm --lib zz_f2ir_gen -- --nocapture
+  gzip -9n <dir>/conceded_after_take.json
+
+(The generator also writes conceded_later, P1's turn-3 cleanup in the same game, which is not
+committed.)
+
+Generator source:
+
+#[cfg(test)]
+mod zz_f2ir_gen {
+    use super::*;
+    use engine::analysis::decision_template::IterationCount;
+    use engine::analysis::loop_check::ShortcutResponse;
+    use engine::game::scenario::GameRunner;
+    use engine::types::zones::Zone;
+    use std::io::Read;
+
+    const P0: PlayerId = PlayerId(0);
+
+    fn dump() -> GameState {
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!("../../engine/tests/fixtures/combo_infinite_pile_4p_offer.json.gz")[..],
+        )
+        .read_to_string(&mut json)
+        .unwrap();
+        let json = engine::types::game_state::record_captured_onsets_json(&json);
+        let mut state: GameState = serde_json::from_str(&json).unwrap();
+        state.rehydrate_rng();
+        state
+    }
+
+    fn recast_to_offer(state: GameState) -> GameState {
+        let fodder = state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| {
+                state.objects.get(id).is_some_and(|o| o.name == "Saproling" && o.controller == P0 && !o.tapped)
+            })
+            .min_by_key(|id| id.0)
+            .unwrap();
+        let sprout = state
+            .objects
+            .values()
+            .find(|o| o.name == "Sprout Swarm" && o.zone == Zone::Hand)
+            .map(|o| o.id)
+            .unwrap();
+        GameRunner::from_state(state)
+            .cast(sprout)
+            .accept_optional()
+            .convoke_with(&[fodder])
+            .commit()
+            .resolve()
+            .state()
+            .clone()
+    }
+
+    fn describe(tag: &str, state: &GameState) {
+        println!(
+            "F2IR {tag} turn={} active={:?} phase={:?} wf={} eliminated={:?} stash={:?} count={:?}",
+            state.turn_number,
+            state.active_player,
+            state.phase,
+            serde_json::to_string(&state.waiting_for).unwrap().chars().take(160).collect::<String>(),
+            state.eliminated_players,
+            state.pending_unbounded_materialization.iter().map(|(p, v)| (*p, v.len())).collect::<Vec<_>>(),
+            state.pending_materialization_count,
+        );
+    }
+
+    fn write(name: &str, mut state: GameState) {
+        let json = serialize_trusted_game_state(&mut state).unwrap();
+        let dir = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR");
+        std::fs::write(format!("{dir}/{name}.json"), &json).unwrap();
+        describe(&format!("wrote {name}"), &state);
+    }
+
+    #[test]
+    fn f2ir_generate() {
+        let mut state = recast_to_offer(dump());
+        apply(&mut state, P0, GameAction::DeclareShortcut { count: IterationCount::Fixed(200), template: None }).unwrap();
+        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+            apply(&mut state, player, GameAction::RespondToShortcut { response: ShortcutResponse::Accept }).unwrap();
+        }
+        describe("take_pending", &state);
+        apply(&mut state, P0, GameAction::Concede { player_id: P0 }).unwrap();
+        write("conceded_after_take", state.clone());
+        let start_turn = state.turn_number;
+        for step in 0..200 {
+            match state.waiting_for.clone() {
+                WaitingFor::Priority { player } => {
+                    if let Err(e) = apply(&mut state, player, GameAction::PassPriority) {
+                        println!("F2IR pass error {e:?}");
+                        break;
+                    }
+                }
+                other => {
+                    println!("F2IR step {step} non-priority wf={}", serde_json::to_string(&other).unwrap().chars().take(300).collect::<String>());
+                    break;
+                }
+            }
+            describe(&format!("step {step}"), &state);
+            if state.turn_number > start_turn + 1 {
+                break;
+            }
+        }
+        write("conceded_later", state.clone());
+    }
+}

@@ -1,7 +1,9 @@
 //! CR 732.2c: once the last player accepts a shortcut, its repetitions are owed. A save written by
 //! v0.143.0 between the accept and the next step holds them in `pending_unbounded_materialization`
 //! and `pending_materialization_count`, which this build cannot perform, so both persisted forms
-//! refuse such a save, and a save that owes nothing still restores.
+//! refuse such a save, and a save that owes nothing still restores. v0.143.0 performed a take
+//! only for a player still in the game and kept the keys after its controller conceded
+//! (CR 104.3a), so a save whose keys belong only to players in `eliminated_players` owes nothing.
 //!
 //! The fixtures under `fixtures/legacy_saves/v0_143_0/` are what v0.143.0 wrote (see
 //! `v0_143_0.provenance`): P0 controls Witherbloom, the Balancer ("Instant and sorcery spells you
@@ -32,6 +34,12 @@ fn gunzip_fixture(gz: &[u8]) -> Value {
 fn take_pending() -> Value {
     gunzip_fixture(include_bytes!(
         "../fixtures/legacy_saves/v0_143_0/sprout_swarm_take_pending.json.gz"
+    ))
+}
+
+fn conceded_after_take() -> Value {
+    gunzip_fixture(include_bytes!(
+        "../fixtures/legacy_saves/v0_143_0/conceded_after_take.json.gz"
     ))
 }
 
@@ -170,4 +178,40 @@ fn a_released_save_after_the_collapse_still_restores() {
         assert_eq!(restored.phase, Phase::BeginCombat, "{leg}");
         assert_eq!(saprolings(&restored), 209, "{leg}");
     }
+}
+
+/// CR 800.4a + CR 800.4b: P0's Saprolings left the game with P0, and none of the 200 owed can
+/// be created.
+fn assert_conceded_save_restores(value: Value, leg: &str) {
+    let state = value.get("state").unwrap_or(&value);
+    assert_eq!(state["eliminated_players"], json!([0]), "{leg}");
+    assert_eq!(state[COUNT], json!({ "0": 200 }), "{leg}");
+    assert_eq!(state[STASH]["0"].as_array().map(Vec::len), Some(1), "{leg}");
+
+    let restored = restore(value).unwrap_or_else(|error| panic!("{leg}: {error}"));
+    assert_eq!(restored.eliminated_players, vec![P0], "{leg}");
+    assert!(
+        matches!(restored.waiting_for, WaitingFor::Priority { player } if player == PlayerId(1)),
+        "{leg}: {:?}",
+        restored.waiting_for
+    );
+    assert_eq!(saprolings(&restored), 0, "{leg}");
+}
+
+#[test]
+fn a_released_save_whose_take_controller_conceded_restores_raw() {
+    assert_conceded_save_restores(conceded_after_take()["state"].clone(), "raw");
+}
+
+#[test]
+fn a_released_save_whose_take_controller_conceded_restores_trusted() {
+    assert_conceded_save_restores(conceded_after_take(), "trusted envelope");
+}
+
+#[test]
+fn the_conceded_save_with_its_controller_still_in_the_game_is_refused() {
+    let mut state = conceded_after_take()["state"].clone();
+    assert_eq!(state[COUNT], json!({ "0": 200 }));
+    state["eliminated_players"] = json!([]);
+    assert_refused(state, "the controller still in the game");
 }
