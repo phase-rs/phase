@@ -10,8 +10,8 @@ use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
-    CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
+    AdditionalCostOrigin, AdditionalCostPaymentSource, AttackDefenderMatch, BlockPairDirection,
+    ChooseOneOfKind, CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
     SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
@@ -35152,6 +35152,10 @@ fn target_filter_has_attacked_player_anaphor(filter: &TargetFilter) -> bool {
 /// V2 — Namor's effect body must scope the pump to the co-attackers on the
 /// attacked player, not to `TargetFilter::Any`.
 ///
+/// CR 506.3 + CR 508.1b + CR 802.4a: the filter has direct-player scope — a
+/// creature attacking a planeswalker Namor's defender controls is not
+/// attacking that player.
+///
 /// Revert-failing: without `parse_attacking_defender_anaphor`,
 /// `parse_type_phrase_folding` leaves "attacking that player" unconsumed,
 /// `parse_subject_application`'s rest-empty gate fails, and the clause falls
@@ -35202,12 +35206,13 @@ fn namor_pump_scopes_to_other_attackers_of_the_attacked_player() {
     );
     assert!(
         typed.properties.contains(&FilterProp::Attacking {
-            scope: Default::default(),
+            scope: AttackDefenderMatch::DirectPlayer,
             defender: Some(ControllerRef::DefendingPlayer {
                 reading: AttackRelationReading::AsDeclared
             }),
         }),
-        "pump filter must carry the CR 508.7a attacked-player anaphor, got {:?}",
+        "Namor's pump filter must carry the CR 508.7a attacked-player anaphor with \
+         direct-player scope (CR 506.3 + CR 508.1b + CR 802.4a), got {:?}",
         typed.properties
     );
     assert!(
