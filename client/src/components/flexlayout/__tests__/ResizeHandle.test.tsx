@@ -64,4 +64,30 @@ describe("ResizeHandle", () => {
     moveTo(grip, 36);
     expect(scale()).toBeCloseTo(1.2, 5);
   });
+
+  it("keeps the active pointer resizing when a different pointer is cancelled, and stops when the active one is", () => {
+    render(<ResizeHandle scaleKey={SCALE_KEY} />);
+    const grip = screen.getByRole("slider", { name: "Resize" });
+
+    // A mouse presses the grip, then a pen presses the same grip and becomes the
+    // drag's origin (its press is the latest one).
+    fireEvent.pointerDown(grip, { clientX: 100, clientY: 100, pointerId: 7, pointerType: "mouse" });
+    fireEvent.pointerDown(grip, { clientX: 200, clientY: 200, pointerId: 8, pointerType: "pen" });
+    fireEvent.pointerMove(grip, { clientX: 218, clientY: 218, pointerId: 8, pointerType: "pen" });
+    expect(scale()).toBeCloseTo(1.2, 5);
+    expect(screen.queryByText("120%")).not.toBeNull();
+
+    // The mouse stream is cancelled; the pen's drag must carry on.
+    fireEvent.pointerCancel(grip, { pointerId: 7, pointerType: "mouse" });
+    expect(screen.queryByText("120%")).not.toBeNull();
+    fireEvent.pointerMove(grip, { clientX: 236, clientY: 236, pointerId: 8, pointerType: "pen" });
+    expect(scale()).toBeCloseTo(1.4, 5);
+    expect(screen.queryByText("140%")).not.toBeNull();
+
+    // Cancelling the pen itself ends the drag.
+    fireEvent.pointerCancel(grip, { pointerId: 8, pointerType: "pen" });
+    expect(screen.queryByText("140%")).toBeNull();
+    fireEvent.pointerMove(grip, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "pen" });
+    expect(scale()).toBeCloseTo(1.4, 5);
+  });
 });

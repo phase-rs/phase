@@ -22,7 +22,7 @@ export function ResizeHandle({
   corner?: "br" | "bl";
 }) {
   const setFlexScale = usePreferencesStore((s) => s.setFlexScale);
-  const start = useRef<{ x: number; y: number; scale: number } | null>(null);
+  const start = useRef<{ x: number; y: number; scale: number; pointerId: number } | null>(null);
   // Live scale shown in a readout badge while dragging (null = not dragging).
   const [liveScale, setLiveScale] = useState<number | null>(null);
 
@@ -39,7 +39,7 @@ export function ResizeHandle({
       e.stopPropagation();
       (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
       const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
-      start.current = { x: e.clientX, y: e.clientY, scale };
+      start.current = { x: e.clientX, y: e.clientY, scale, pointerId: e.pointerId };
       setLiveScale(scale);
     };
     grip.addEventListener("pointerdown", press);
@@ -66,6 +66,13 @@ export function ResizeHandle({
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Only the pointer that owns the drag can cancel it. Another pointer's cancel
+    // (a second pen or finger that pressed the same grip) leaves the drag running.
+    if (start.current?.pointerId !== e.pointerId) return;
+    handlePointerUp(e);
+  };
+
   // Overhang the corner so the (oversized, finger-friendly) hit area clears the
   // tile body. z-50 keeps it above sibling tile content so it's always grabbable.
   const placement =
@@ -86,7 +93,7 @@ export function ResizeHandle({
       // A cancelled pointer (touch taken over by a scroll or system gesture)
       // ends the drag exactly as a release does; otherwise the next move over
       // the grip would keep resizing from the stale start.
-      onPointerCancel={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (
