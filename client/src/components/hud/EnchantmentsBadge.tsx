@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { useHasActionableAura } from "../../hooks/useHasActionableAura.ts";
+import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { AurasHoverPreview } from "./AurasHoverPreview.tsx";
@@ -114,6 +115,9 @@ export function EnchantmentsBadge({ playerId }: Props) {
         onFocus={onEnter}
         onBlur={onLeave}
         onClick={() => setEnchantmentsDialogPlayer(playerId)}
+        // Enter and Space activate this button; the global shortcuts (Enter
+        // toggles auto-pass and cancels the keydown's default) must not take them.
+        onKeyDown={keepActivationKeysLocal}
         data-actionable={hasActionableAura || undefined}
         className={`relative inline-flex h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-full px-1.5 text-[11px] font-bold leading-none text-violet-50 bg-gradient-to-b from-violet-500 to-violet-700 transition-all duration-150 hover:from-violet-400 hover:to-violet-600 hover:shadow-[0_0_18px_rgba(167,139,250,0.7)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-200 ${
           hasActionableAura
