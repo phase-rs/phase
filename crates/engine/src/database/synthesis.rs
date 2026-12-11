@@ -12955,7 +12955,7 @@ mod cycling_synthesis_tests {
         use crate::types::actions::GameAction;
         use crate::types::game_state::{CastPaymentMode, WaitingFor};
         use crate::types::identifiers::ObjectId;
-        use crate::types::keywords::KeywordKind;
+        use crate::types::keywords::{HexproofFilter, KeywordKind};
         use crate::types::mana::{ManaType, ManaUnit};
         use crate::types::phase::Phase;
 
@@ -12965,6 +12965,7 @@ mod cycling_synthesis_tests {
             &[],
         );
         kathril_card.mana_cost = Some("{2}{W}{B}{G}".to_string());
+        kathril_card.colors = vec!["W".to_string(), "B".to_string(), "G".to_string()];
         kathril_card.power = Some("3".to_string());
         kathril_card.toughness = Some("3".to_string());
         let kathril_face = build_oracle_face(&kathril_card, None);
@@ -12975,6 +12976,7 @@ mod cycling_synthesis_tests {
             &["First strike", "Hexproof", "Hexproof from"],
         );
         knight_card.mana_cost = Some("{1}{B}".to_string());
+        knight_card.colors = vec!["B".to_string()];
         knight_card.power = Some("2".to_string());
         knight_card.toughness = Some("2".to_string());
         let knight_face = build_oracle_face(&knight_card, None);
@@ -12984,6 +12986,38 @@ mod cycling_synthesis_tests {
             "Knight of Malice must not carry bare Hexproof, got {:?}",
             knight_face.keywords
         );
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            knight_face.keywords.contains(&Keyword::FirstStrike),
+            "Knight of Malice must retain First Strike, got {:?}",
+            knight_face.keywords
+        );
+        let expected_hexproof_from_white =
+            Keyword::HexproofFrom(HexproofFilter::Color(ManaColor::White));
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            knight_face.keywords.contains(&expected_hexproof_from_white),
+            "Knight of Malice must retain Hexproof from white, got {:?}",
+            knight_face.keywords
+        );
+
+        // CR 202.2: synthesize Lightning Bolt with its printed {R} cost so the
+        // opposing spell is genuinely red and spends {R} when cast.
+        let mut bolt_card = counter_phrase_card(
+            "Lightning Bolt",
+            "Lightning Bolt deals 3 damage to any target.",
+            &[],
+        );
+        bolt_card.mana_cost = Some("{R}".to_string());
+        bolt_card.colors = vec!["R".to_string()];
+        bolt_card.color_identity = vec!["R".to_string()];
+        bolt_card.type_line = Some("Instant".to_string());
+        bolt_card.types = vec!["Instant".to_string()];
+        bolt_card.subtypes = vec![];
+        bolt_card.power = None;
+        bolt_card.toughness = None;
+        bolt_card.mana_value = 1.0;
+        let bolt_face = build_oracle_face(&bolt_card, None);
 
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -13011,7 +13045,14 @@ mod cycling_synthesis_tests {
         let kathril_id = scenario
             .add_creature_to_hand(P0, "Kathril, Aspect Warper", 3, 3)
             .id();
-        let bolt_id = scenario.add_bolt_to_hand(P1);
+        let bolt_id = scenario
+            .add_spell_to_hand_from_oracle(
+                P1,
+                "Lightning Bolt",
+                true,
+                "Lightning Bolt deals 3 damage to any target.",
+            )
+            .id();
 
         let mut runner = scenario.build();
         apply_card_face_to_object(
@@ -13029,6 +13070,28 @@ mod cycling_synthesis_tests {
                 .get_mut(&kathril_id)
                 .expect("Kathril exists in hand"),
             &kathril_face,
+        );
+        apply_card_face_to_object(
+            runner
+                .state_mut()
+                .objects
+                .get_mut(&bolt_id)
+                .expect("Lightning Bolt exists in hand"),
+            &bolt_face,
+        );
+        let expected_bolt_cost = ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red],
+        };
+        assert_eq!(
+            runner.state().objects[&bolt_id].mana_cost,
+            expected_bolt_cost,
+            "Lightning Bolt must carry its printed {{R}} mana cost"
+        );
+        assert_eq!(
+            runner.state().objects[&bolt_id].color,
+            vec![ManaColor::Red],
+            "CR 202.2: Lightning Bolt must be red from its {{R}} mana cost"
         );
 
         let kathril_card_id = runner.state().objects[&kathril_id].card_id;
@@ -13166,6 +13229,230 @@ mod cycling_synthesis_tests {
             runner.state().objects[&kathril_id].damage_marked,
             3,
             "opposing red Lightning Bolt must deal 3 damage to Kathril"
+        );
+        assert!(
+            runner.state().players[P1.0 as usize].mana_pool.is_empty(),
+            "casting printed {{R}} Lightning Bolt must spend P1's red mana"
+        );
+    }
+
+    /// CR 702.11e: "Any effect that allows a player to choose a creature with
+    /// hexproof as a target as though it didn't have hexproof will allow a
+    /// player to choose a creature with a 'hexproof from [quality]' ability."
+    /// Proven end to end across two players with printed Glaring Spotlight
+    /// (`IgnoreHexproof` carrying `HasKeywordKind(Hexproof)`): Ravenous
+    /// Chupacabra's ETB excludes opposing Nevinyrral without Spotlight and
+    /// offers and destroys Nevinyrral with Spotlight on the battlefield.
+    #[test]
+    fn synthesis_glaring_spotlight_allows_creature_ability_to_target_nevinyrral() {
+        use crate::game::layers::evaluate_layers;
+        use crate::game::printed_cards::apply_card_face_to_object;
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::ability::{FilterProp, TargetFilter, TargetRef};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{CastPaymentMode, WaitingFor};
+        use crate::types::identifiers::ObjectId;
+        use crate::types::keywords::{HexproofFilter, KeywordKind};
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        let mut nev_card = counter_phrase_card(
+            "Nevinyrral, Urborg Tyrant",
+            "Hexproof from artifacts, creatures, and enchantments\nWhen Nevinyrral enters, create a tapped 2/2 black Zombie creature token for each creature that died this turn.\nWhen Nevinyrral dies, you may pay {1}. When you do, destroy all artifacts, creatures, and enchantments.",
+            &["Hexproof", "Hexproof from"],
+        );
+        nev_card.power = Some("3".to_string());
+        nev_card.toughness = Some("6".to_string());
+        let nev_face = build_oracle_face(&nev_card, None);
+        assert!(
+            // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+            !nev_face.keywords.contains(&Keyword::Hexproof),
+            "Nevinyrral must not carry bare Hexproof, got {:?}",
+            nev_face.keywords
+        );
+        for quality in ["artifacts", "creatures", "enchantments"] {
+            let expected = Keyword::HexproofFrom(HexproofFilter::CardType(quality.to_string()));
+            assert!(
+                // allow-raw-authority: test asserts build-time CardFace intrinsic keywords; no GameState/live object at synthesis time
+                nev_face.keywords.contains(&expected),
+                "Nevinyrral must carry {expected:?}, got {:?}",
+                nev_face.keywords
+            );
+        }
+
+        let mut spotlight_card = counter_phrase_card(
+            "Glaring Spotlight",
+            "Creatures your opponents control with hexproof can be the targets of spells and abilities you control as though they didn't have hexproof.\n{3}, Sacrifice this artifact: Creatures you control gain hexproof until end of turn and can't be blocked this turn.",
+            &[],
+        );
+        spotlight_card.mana_cost = Some("{1}".to_string());
+        spotlight_card.colors = vec![];
+        spotlight_card.color_identity = vec![];
+        spotlight_card.type_line = Some("Artifact".to_string());
+        spotlight_card.types = vec!["Artifact".to_string()];
+        spotlight_card.subtypes = vec![];
+        spotlight_card.power = None;
+        spotlight_card.toughness = None;
+        spotlight_card.mana_value = 1.0;
+        let spotlight_face = build_oracle_face(&spotlight_card, None);
+        assert!(
+            spotlight_face.static_abilities.iter().any(|s| {
+                s.mode == StaticMode::IgnoreHexproof
+                    && matches!(
+                        &s.affected,
+                        Some(TargetFilter::Typed(tf))
+                            if tf.properties.contains(&FilterProp::HasKeywordKind {
+                                value: KeywordKind::Hexproof,
+                            })
+                    )
+            }),
+            "Glaring Spotlight must synthesize IgnoreHexproof with HasKeywordKind(Hexproof), got {:?}",
+            spotlight_face.static_abilities
+        );
+
+        let run_chupacabra_etb = |with_spotlight: bool| {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![
+                    ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                    ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+                    ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+                    ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+                ],
+            );
+            let nev_id = scenario
+                .add_creature(P1, "Nevinyrral, Urborg Tyrant", 3, 6)
+                .id();
+            // Two unprotected opposing creatures so Ravenous Chupacabra's ETB
+            // always prompts `TriggerTargetSelection` in both branches.
+            let bear_a = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let bear_b = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+            let spotlight_id = with_spotlight.then(|| {
+                scenario
+                    .add_artifact_from_oracle(P0, "Glaring Spotlight", "")
+                    .id()
+            });
+            let chupacabra_id = scenario
+                .add_creature_to_hand_from_oracle(
+                    P0,
+                    "Ravenous Chupacabra",
+                    2,
+                    2,
+                    "When this creature enters, destroy target creature an opponent controls.",
+                )
+                .with_mana_cost(ManaCost::Cost {
+                    generic: 2,
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                })
+                .id();
+
+            let mut runner = scenario.build();
+            apply_card_face_to_object(
+                runner
+                    .state_mut()
+                    .objects
+                    .get_mut(&nev_id)
+                    .expect("Nevinyrral exists on battlefield"),
+                &nev_face,
+            );
+            if let Some(id) = spotlight_id {
+                apply_card_face_to_object(
+                    runner
+                        .state_mut()
+                        .objects
+                        .get_mut(&id)
+                        .expect("Glaring Spotlight exists on battlefield"),
+                    &spotlight_face,
+                );
+            }
+            evaluate_layers(runner.state_mut());
+
+            let chupacabra_card_id = runner.state().objects[&chupacabra_id].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: chupacabra_id,
+                    card_id: chupacabra_card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("casting Ravenous Chupacabra must succeed");
+
+            let mut saw_trigger_target = false;
+            for _ in 0..16 {
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::TriggerTargetSelection {
+                        target_slots,
+                        selection,
+                        ..
+                    } => {
+                        let legal = &target_slots[selection.current_slot].legal_targets;
+                        assert!(
+                            legal.contains(&TargetRef::Object(bear_a))
+                                && legal.contains(&TargetRef::Object(bear_b)),
+                            "reach-guard: unprotected opposing creatures must be legal targets, got {legal:?}"
+                        );
+                        if with_spotlight {
+                            assert!(
+                                legal.contains(&TargetRef::Object(nev_id)),
+                                "CR 702.11e: Glaring Spotlight must allow targeting opposing Nevinyrral (HexproofFrom), got {legal:?}"
+                            );
+                        } else {
+                            assert!(
+                                !legal.contains(&TargetRef::Object(nev_id)),
+                                "CR 702.11d: without Glaring Spotlight, creature ETB must not target Nevinyrral, got {legal:?}"
+                            );
+                        }
+                        saw_trigger_target = true;
+                        let chosen = if with_spotlight { nev_id } else { bear_a };
+                        runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(chosen)),
+                            })
+                            .expect("choosing legal ETB target must succeed");
+                    }
+                    WaitingFor::Priority { .. }
+                        if runner.state().stack.is_empty() && saw_trigger_target =>
+                    {
+                        break;
+                    }
+                    WaitingFor::Priority { .. } => {
+                        runner
+                            .act(GameAction::PassPriority)
+                            .expect("passing priority must succeed");
+                    }
+                    other => panic!(
+                        "unexpected prompt while resolving Ravenous Chupacabra ETB (spotlight={with_spotlight}): {other:?}"
+                    ),
+                }
+            }
+            assert!(
+                saw_trigger_target,
+                "Ravenous Chupacabra ETB must prompt TriggerTargetSelection (spotlight={with_spotlight})"
+            );
+            assert!(
+                runner.state().stack.is_empty(),
+                "stack must drain after Ravenous Chupacabra ETB resolves (spotlight={with_spotlight})"
+            );
+            (runner, nev_id)
+        };
+
+        let (runner_without, nev_without) = run_chupacabra_etb(false);
+        assert!(
+            runner_without.state().battlefield.contains(&nev_without),
+            "Ravenous Chupacabra without Glaring Spotlight: Nevinyrral must remain on the battlefield"
+        );
+
+        let (runner_with, nev_with) = run_chupacabra_etb(true);
+        assert!(
+            !runner_with.state().battlefield.contains(&nev_with),
+            "Ravenous Chupacabra under Glaring Spotlight: targeted Nevinyrral must leave the battlefield"
+        );
+        assert_eq!(
+            runner_with.state().objects[&nev_with].zone,
+            Zone::Graveyard,
+            "Ravenous Chupacabra under Glaring Spotlight: destroyed Nevinyrral must move to P1's graveyard"
         );
     }
 }
