@@ -16,7 +16,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
 use engine::types::ability::{
-    CopyRecipient, Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityCondition, CopyRecipient, Effect, ObjectScope, QuantityExpr, ResolvedAbility,
+    TargetFilter, TargetRef, TypeFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -680,31 +681,28 @@ fn flood_attacks(token: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
         1,
         "reach guard: the trigger waits"
     );
-    // Labelled fixture: the card's "If it's a creature" parses as a reveal
-    // condition (`RevealedHasCardType`), a pre-existing parse defect, so the
-    // copy instruction never runs. Restore the condition the parser gives the
-    // sibling "If it's a land" clause, so the row reaches `BecomeCopy`'s
-    // source step through the production stack.
     let copy_step = runner
-        .state_mut()
+        .state()
         .stack
-        .get_mut(0)
-        .and_then(|entry| entry.ability_mut())
-        .and_then(|ability| ability.sub_ability.as_deref_mut())
+        .get(0)
+        .and_then(|entry| entry.ability())
+        .and_then(|ability| ability.sub_ability.as_deref())
         .expect("reach guard: the copy instruction follows the counter");
     assert!(matches!(&copy_step.effect, Effect::BecomeCopy { .. }));
+    // CR 608.2c: "If it's a creature" checks the declared target that becomes
+    // the copy, as the live parse produces it.
     assert!(
         matches!(
-            copy_step.condition,
-            Some(engine::types::ability::AbilityCondition::RevealedHasCardType { .. })
+            &copy_step.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(typed),
+                use_lki: true,
+                subject: ObjectScope::Target,
+                subject_slot: None,
+            }) if typed.type_filters == [TypeFilter::Creature]
         ),
-        "reach guard: the PHASE_BASE parse of \"If it's a creature\""
-    );
-    copy_step.condition = Some(
-        serde_json::from_str(
-            r#"{"type":"TargetMatchesFilter","filter":{"type":"Typed","type_filters":["Creature"],"controller":null,"properties":[]},"use_lki":true}"#,
-        )
-        .expect("the land clause's condition shape"),
+        "the copy step checks its target's type: {:?}",
+        copy_step.condition
     );
     (runner, flood, bear, giant)
 }
