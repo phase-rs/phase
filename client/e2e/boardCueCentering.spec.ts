@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // A four-seat Lightning Bolt choosing its target, exported by the real engine.
 // The cases below stage other prompts on top of this saved game and judge where they land.
@@ -120,10 +120,13 @@ function castBoard(hand: CardExport[], lands: CardExport[], library: CardExport[
   const handIds = hand.map((_, index) => 2 + index);
   const landIds = lands.map((_, index) => 50 + index);
   const libraryIds = library.map((_, index) => 80 + index);
+  // The opponent has cards to draw, so passing the turn to them does not end the game.
+  const opponentLibraryIds = [90, 91];
   const objects = [
     ...hand.map((card, index) => object(handIds[index], "Hand", card)),
     ...lands.map((card, index) => object(landIds[index], "Battlefield", card)),
     ...library.map((card, index) => object(libraryIds[index], "Library", card)),
+    ...opponentLibraryIds.map((id) => ({ ...object(id, "Library", cardExport("mountain")), owner: 1, controller: 1 })),
   ];
   const state = contract.data.state;
   const cards = Object.fromEntries([...hand, ...lands, ...library].map((card) => [card.name.toLowerCase(), card]));
@@ -131,7 +134,7 @@ function castBoard(hand: CardExport[], lands: CardExport[], library: CardExport[
     state: {
       ...state,
       log_player_names: ["Howard", "Chandra"],
-      players: state.players.map((player) => player.id === 0 ? { ...player, hand: handIds, library: libraryIds } : player),
+      players: state.players.map((player) => player.id === 0 ? { ...player, hand: handIds, library: libraryIds } : { ...player, library: opponentLibraryIds }),
       objects: Object.fromEntries(objects.map((entry) => [entry.id, entry])),
       battlefield: landIds, next_object_id: 101, next_timestamp: 101, command_zone: [], stack: [],
       priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
@@ -143,14 +146,20 @@ function castBoard(hand: CardExport[], lands: CardExport[], library: CardExport[
   };
 }
 
-/** Loads a cast board at 1920x1080 (where the hand is clear) and plays hand card `index`. */
-async function playFromBoard(page: Page, board: ReturnType<typeof castBoard>, index = 0) {
+/**
+ * Loads a cast board at 1920x1080 (where the hand is clear) and plays hand card `index`
+ * until `landed` shows: a play the board receives before it settles is dropped.
+ */
+async function playFromBoard(page: Page, board: ReturnType<typeof castBoard>, landed: Locator, index = 0) {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await openSave(page, board.state, { cards: board.cards, preferences: { priorityPassingMode: "FullControl" } });
   const hand = page.locator(`[data-hand-card][data-object-id='${board.handIds[index]}']`);
   await expect(hand).toBeVisible({ timeout: 30_000 });
   // A desktop click selects a hand card; a double click plays it.
-  await hand.dblclick();
+  await expect(async () => {
+    if (!await landed.isVisible() && await hand.isVisible()) await hand.dblclick({ timeout: 2_000 });
+    await expect(landed).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 function gameOverSave(): TargetSave {
@@ -164,11 +173,13 @@ for (const [width, height] of SIZES) {
     // Fireball's printed {X}: the engine asks for X when the card is played (CR 601.2b).
     const fireball = cardExport("fireball");
     const mountain = cardExport("mountain");
-    await playFromBoard(page, castBoard([fireball], Array.from({ length: 8 }, () => mountain)));
     const prompt = ".fixed.bottom-0.z-40.justify-center > *";
     const title = "Choose a value for X";
-    // The ENGINE asked for X, then the prompt is judged at the case's size.
-    await expect(page.locator(prompt).filter({ hasText: title })).toBeVisible({ timeout: 30_000 });
+    // Play the card until the ENGINE asks for X; the prompt is then judged at the case's size.
+    await playFromBoard(
+      page, castBoard([fireball], Array.from({ length: 8 }, () => mountain)),
+      page.locator(prompt).filter({ hasText: title }),
+    );
     await page.setViewportSize({ width, height });
     await setLog(page, false);
     await expectUndocked(page);
@@ -207,10 +218,12 @@ for (const [width, height] of SIZES) {
     await expect.poll(() => offBoard(page, strip)).toBeCloseTo(0, 0);
     // A result title as long as a long translation or name: the strip keeps its
     // width cap, so it stays on the board and clear of the game menu button.
-    await page.evaluate((text) => {
+    const injected = await page.evaluate((text) => {
       const title = document.querySelector("[role=region][aria-label='Game over: reviewing the board'] span");
       if (title) title.textContent = text;
+      return title?.textContent?.length ?? 0;
     }, "A very long result title for a very long match between many players ".repeat(5));
+    expect(injected).toBeGreaterThan(300);
     const menu = (await page.getByRole("button", { name: "Game menu", exact: true }).boundingBox())!;
     await expect.poll(() => page.evaluate(({ strip, menuRight }) => {
       const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
@@ -219,8 +232,10 @@ for (const [width, height] of SIZES) {
         clearOfMenu: box.left >= menuRight,
         insideBoard: box.left >= board.left && box.right <= board.right + 0.5,
         centred: Math.abs(box.left + box.width / 2 - (board.left + board.width / 2)) <= 1,
+        // The cap is what holds the strip: it is exactly the board's width less 7rem (112px), not the window's.
+        capped: Math.abs(box.width - (board.width - 112)) <= 1,
       };
-    }, { strip, menuRight: menu.x + menu.width })).toEqual({ clearOfMenu: true, insideBoard: true, centred: true });
+    }, { strip, menuRight: menu.x + menu.width })).toEqual({ clearOfMenu: true, insideBoard: true, centred: true, capped: true });
   });
 }
 
@@ -273,11 +288,11 @@ for (const [width, height] of [...SIZES, [420, 800]] as const) {
     const forest = cardExport("forest");
     const mountain = cardExport("mountain");
     const bears = cardExport("grizzly bears");
-    await playFromBoard(page, castBoard(
-      [cardExport("lead the stampede")], [forest, forest, forest], [bears, mountain, bears, mountain, mountain, mountain],
-    ));
-    // The spell is on the stack; passing priority resolves it and the engine asks which creatures to take.
-    await expect(page.locator("[data-stack-entry]")).toHaveCount(1, { timeout: 30_000 });
+    // Play the spell until it is on the stack; passing priority resolves it and the engine asks which creatures to take.
+    await playFromBoard(
+      page, castBoard([cardExport("lead the stampede")], [forest, forest, forest], [bears, mountain, bears, mountain, mountain, mountain]),
+      page.locator("[data-stack-entry]"),
+    );
     await page.keyboard.press("Space");
     await page.setViewportSize({ width, height });
     const row = () => page.evaluate(() => {
@@ -331,7 +346,7 @@ for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
     await expectDocked(page);
     // Sample every frame the banner is up: the ray's visible box, the board and the dimming.
     await page.evaluate(() => {
-      type Frame = { visibleLeft: number; visibleRight: number; rayLeft: number; rayRight: number; boardLeft: number; boardRight: number; dimWidth: number; viewport: number };
+      type Frame = { titleLeft: number; titleRight: number; visibleLeft: number; visibleRight: number; rayLeft: number; rayRight: number; boardLeft: number; boardRight: number; dimWidth: number; viewport: number };
       const frames: Frame[] = [];
       (window as unknown as { __rayFrames: Frame[] }).__rayFrames = frames;
       const sample = () => {
@@ -350,7 +365,12 @@ for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
             }
           }
           const edges = column.getBoundingClientRect();
+          const label = document.querySelector("[role=status] span.uppercase");
+          const glyphs = document.createRange();
+          if (label) glyphs.selectNodeContents(label);
+          const title = label ? glyphs.getBoundingClientRect() : undefined;
           frames.push({
+            titleLeft: title?.left ?? 0, titleRight: title?.right ?? 0,
             visibleLeft: left, visibleRight: right, rayLeft: box.left, rayRight: box.right,
             boardLeft: edges.left, boardRight: edges.right, dimWidth: dim.getBoundingClientRect().width, viewport: window.innerWidth,
           });
@@ -369,6 +389,8 @@ for (const [width, height] of [[1024, 768], [1920, 1080]] as const) {
     // The ray really does overshoot the board while it plays, so only its clip keeps it there.
     expect(frames.some((frame) => frame.rayRight > frame.boardRight + 1 || frame.rayLeft < frame.boardLeft - 1)).toBe(true);
     expect(frames.every((frame) => frame.visibleLeft >= frame.boardLeft - 0.5 && frame.visibleRight <= frame.boardRight + 0.5)).toBe(true);
+    // The turn name's own punch-in (it scales to 1.6x) also stays on the board for this seat's name.
+    expect(frames.every((frame) => frame.titleLeft >= frame.boardLeft - 0.5 && frame.titleRight <= frame.boardRight + 0.5)).toBe(true);
     // The dimming still covers the window, the docked log included.
     expect(frames.every((frame) => frame.dimWidth >= frame.viewport - 1)).toBe(true);
   });
