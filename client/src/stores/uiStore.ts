@@ -500,7 +500,11 @@ interface UiStoreActions {
   acquireCardGestureHold: (owner: string, options?: { hidesPreview?: boolean }) => void;
   /** Release one owner's hold. Another owner's hold is untouched. */
   releaseCardGestureHold: (owner: string) => void;
-  suppressCardReturnPreview: (owner: string) => void;
+  /**
+   * `keepStickyInspection`: an explicit request made after the release (a tap
+   * or long press) survives entering suppression; only hover is cleared.
+   */
+  suppressCardReturnPreview: (owner: string, options?: { keepStickyInspection?: boolean }) => void;
   releaseCardReturnPreview: (owner: string) => void;
   setBoardChoiceLayerActive: (active: boolean) => void;
   setHandZoomSourceId: (id: ObjectId | null) => void;
@@ -771,7 +775,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       previewPlacement: placement,
       previewSource: source ?? null,
       previewSticky: true,
-      altHeld: false,
+      // Re-inspecting the same card keeps an Alt pin, as the hover path does.
+      altHeld: get().inspectedObjectId === id ? get().altHeld : false,
     });
   },
 
@@ -940,7 +945,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         isDragging: dragging.size > 0,
       };
     }),
-  suppressCardReturnPreview: (owner) => {
+  suppressCardReturnPreview: (owner, options) => {
     // A refusal is not a mouseleave: neither a pinned preview nor a hover
     // under the pointer should survive, and a delayed hover must not reappear.
     cancelPreviewTimers();
@@ -949,9 +954,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       owners.add(owner);
       // Entering suppression clears the old preview. A later overlapping
       // return must not clear a deliberate request made during suppression.
-      return state.cardReturnPreviewOwners.size === 0
-        ? { ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners }
-        : { cardReturnPreviewOwners: owners };
+      if (state.cardReturnPreviewOwners.size > 0) return { cardReturnPreviewOwners: owners };
+      if (options?.keepStickyInspection === true && state.previewSticky) {
+        return { cardReturnPreviewOwners: owners };
+      }
+      return { ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners };
     });
   },
   releaseCardReturnPreview: (owner) =>

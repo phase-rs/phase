@@ -89,6 +89,9 @@ export function useHandScrubPreview(
   const holdOwnerRef = useRef<string | null>(null);
   /** The owner of preview suppression during the current refusal glide, if any. */
   const returnPreviewOwnerRef = useRef<string | null>(null);
+  /** Read by a deferred settlement: a disabled hand must not start a glide. */
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   /** Every owner id this hook acquired and has not released yet. */
   const heldOwnersRef = useRef<Set<string>>(new Set());
 
@@ -227,12 +230,13 @@ export function useHandScrubPreview(
     const settle = (refused: boolean) => {
       releaseHold(owner);
       if (gestureGenerationRef.current !== generation) return;
-      if (!refused || heldGesture?.phase !== "drag" || owner === null) {
+      if (!refused || heldGesture?.phase !== "drag" || owner === null || !enabledRef.current) {
         setMobileHandGesture(null);
         return;
       }
       returnPreviewOwnerRef.current = owner;
-      useUiStore.getState().suppressCardReturnPreview(owner);
+      // A tap or long press made while the cast was pending is deliberate: keep it.
+      useUiStore.getState().suppressCardReturnPreview(owner, { keepStickyInspection: true });
       setMobileHandGesture({ ...heldGesture, castReady: false, refused: true });
       setTimeout(() => {
         if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
@@ -308,8 +312,11 @@ export function useHandScrubPreview(
   }, [enabled, cancelScrub, containerRef, finishScrub]);
 
   useEffect(() => {
-    if (!enabled) cancelScrub();
-  }, [cancelScrub, enabled]);
+    if (enabled) return;
+    cancelScrub();
+    // A glide already running ends with the surface.
+    releaseReturnPreview(returnPreviewOwnerRef.current);
+  }, [cancelScrub, enabled, releaseReturnPreview]);
 
   // The cancellations the hand's pointer stream cannot see. The same sources
   // cancel a desktop gesture: undo, a session change, a prompt change and a
