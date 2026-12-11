@@ -11,7 +11,7 @@ use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
 use crate::parser::oracle_ir::context::{ParseContext, TokenPtFollowup};
-use crate::parser::oracle_nom::error::OracleResult;
+use crate::parser::oracle_nom::error::{oracle_err, OracleResult};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ContinuousModification, ControllerRef, Effect, FilterProp, NamedDefenderScope, ObjectScope,
@@ -1056,8 +1056,18 @@ fn parse_token_description_with_context(
     // then set the colors.
     let saved_all_colors_where_x_expr = extract_token_where_x_expression(&suffix);
     let (suffix, is_all_colors) = strip_token_all_colors_suffix(&suffix);
+    // CR 105.1: "Beast creature token that's red, green, and white" names the
+    // token's colours in a relative-pronoun clause rather than in the leading
+    // descriptor, so the shared colour-list reader takes the list from the
+    // suffix too (Godsire).
+    let (suffix, suffix_colors) = strip_token_color_suffix(suffix);
     if is_all_colors {
         colors = ManaColor::ALL.to_vec();
+    }
+    for color in suffix_colors {
+        if !colors.contains(&color) {
+            colors.push(color);
+        }
     }
     // CR 107.1a: Parse and apply standalone trailing rounding suffix.
     if let Some(rounding) = parse_rounding_suffix_only(suffix) {
@@ -1427,7 +1437,15 @@ fn strip_token_all_colors_suffix(text: &str) -> (&str, bool) {
     (text, false)
 }
 
-fn parse_token_color_prefix(mut text: &str) -> (Vec<ManaColor>, &str) {
+/// CR 105.1: read one token colour list — the five colour words joined by the
+/// separators of `token_color_list_separator` — from the start of `text`,
+/// returning the colours in printed order and the text after the list.
+///
+/// Both surfaces that name a token's colours share this reader: the leading
+/// descriptor form ("a red, green, and white Sand Warrior creature token") and
+/// the relative-pronoun suffix (`strip_token_color_suffix`). One grammar, so a
+/// list shape learned on one surface is read on the other.
+fn take_token_color_list(mut text: &str) -> (Vec<ManaColor>, &str) {
     let mut colors = Vec::new();
 
     loop {
@@ -1452,15 +1470,77 @@ fn parse_token_color_prefix(mut text: &str) -> (Vec<ManaColor>, &str) {
     (colors, text.trim_start())
 }
 
-/// CR 105.1: the separators of a token's color list. "red, green, and white"
-/// (Oxford comma), "red, green" (bare comma list), and "green and white"
-/// (plain conjunction) are the same list, so the conjunction leg of the Oxford
-/// form must be consumed with its comma. Longest alternative first, or `", and "`
-/// is read as `", "` and leaves a stranded "and" for the type-line reader.
+/// The leading-descriptor surface of `take_token_color_list` ("a red, green, and
+/// white Sand Warrior creature token").
+fn parse_token_color_prefix(text: &str) -> (Vec<ManaColor>, &str) {
+    take_token_color_list(text)
+}
+
+/// CR 105.1: the relative-pronoun colour clause of a token description —
+/// "that's red, green, and white" / "that are …". The pronoun is the same
+/// relative clause `token_all_colors_clause` reads for "that's all colors", and
+/// the list after it is read by `take_token_color_list`, so both colour
+/// surfaces speak one grammar.
+///
+/// The clause must close the description (end of input, or a printed full stop).
+/// That terminator is a parser convention, not a rule: a colour list followed by
+/// more prose ("… that are red, green, and white at the beginning of your next
+/// upkeep") is a different clause and is left for its own parser.
+fn token_color_suffix_clause(i: &str) -> OracleResult<'_, Vec<ManaColor>> {
+    let (i, _) = alt((tag("that's"), tag("that is"), tag("thats"), tag("that are"))).parse(i)?;
+    let (i, _) = tag(" ").parse(i)?;
+    let (colors, i) = take_token_color_list(i);
+    if colors.is_empty() {
+        return Err(oracle_err(i));
+    }
+    let (i, _) = opt(tag(".")).parse(i)?;
+    if !i.is_empty() {
+        return Err(oracle_err(i));
+    }
+    Ok((i, colors))
+}
+
+/// Strip a relative-pronoun colour clause from a token description and return
+/// the colours it named. Mirrors `strip_token_all_colors_suffix`: the clause may
+/// open the suffix (Godsire's "Beast creature token that's red, green, and
+/// white") or trail a keyword clause ("… with flying that's red, green, and
+/// white").
+fn strip_token_color_suffix(text: &str) -> (&str, Vec<ManaColor>) {
+    let trimmed = text.trim_start();
+    if let Ok((_, colors)) = token_color_suffix_clause(&trimmed.to_lowercase()) {
+        return ("", colors);
+    }
+
+    for (pos, ch) in trimmed.char_indices() {
+        if ch != ' ' {
+            continue;
+        }
+        let candidate = &trimmed[pos + ch.len_utf8()..];
+        if let Ok((_, colors)) = token_color_suffix_clause(&candidate.to_lowercase()) {
+            return (trimmed[..pos].trim_end(), colors);
+        }
+    }
+
+    (text, Vec::new())
+}
+
+/// The separators of a token's colour list. CR 105.1 supplies the colour
+/// vocabulary (the five named colours) but says nothing about punctuation; the
+/// list surface — "red, green, and white" (Oxford comma), "red, green" (bare
+/// comma list), "green and white" (plain conjunction) — is an Oracle-text
+/// convention this parser reads.
+///
+/// The conjunction leg of the Oxford form must be consumed with its comma, and
+/// the longest alternative is tried first, or `", and "` is read as `", "` and
+/// leaves a stranded "and" for the type-line reader.
 fn token_color_list_separator(i: &str) -> OracleResult<'_, ()> {
     alt((
         value((), tag(", and ")),
-        value((), tag(" and ")),
+        // The separator input is left-trimmed (`take_token_color_list` trims
+        // before matching), so an arm opening with a space can never match:
+        // the plain conjunction is `"and "`, and `", and "` above is what
+        // rescues the Oxford form.
+        value((), tag("and ")),
         value((), tag(", ")),
     ))
     .parse(i)
@@ -1494,10 +1574,11 @@ fn strip_color_word(text: &str) -> Option<(Option<ManaColor>, &str)> {
     None
 }
 
-/// CR 105.1: a color word ends at end of input, whitespace, or a comma. The
-/// comma is a list separator ("red, green, and white"), so refusing it would
-/// reject the whole list before the separator can be read — the first word of
-/// every multi-color token description is comma-terminated.
+/// A colour word ends at end of input, whitespace, or a comma. CR 105.1 gives
+/// the colour vocabulary, not the boundary; the boundary mechanics here are a
+/// parser convention. The comma is a list separator ("red, green, and white"),
+/// so refusing it would reject the whole list before the separator can be read —
+/// the first word of every multi-colour token description is comma-terminated.
 fn is_color_word_boundary(rest: &str) -> bool {
     rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with(',')
 }
@@ -3825,6 +3906,110 @@ mod tests {
         let (suffix, is_all_colors) = strip_token_all_colors_suffix("with flying");
         assert!(!is_all_colors);
         assert_eq!(suffix, "with flying");
+    }
+
+    /// CR 105.1: the five colour words are the vocabulary; the list shapes below
+    /// — single word, comma list, plain conjunction, Oxford comma, and the
+    /// no-Oxford three-colour form — are Oracle surface conventions with no CR
+    /// backing. Design invariant: each shape must set exactly its colours and
+    /// leave no colour word or list separator in the type line.
+    #[test]
+    fn token_color_list_shapes_set_colors_and_keep_them_out_of_types() {
+        let shapes: [(&str, &[ManaColor], &str); 5] = [
+            ("green", &[ManaColor::Green], "Soldier"),
+            (
+                "green and white",
+                &[ManaColor::Green, ManaColor::White],
+                "Citizen",
+            ),
+            ("red, green", &[ManaColor::Red, ManaColor::Green], "Soldier"),
+            (
+                "red, green, and white",
+                &[ManaColor::Red, ManaColor::Green, ManaColor::White],
+                "Soldier",
+            ),
+            (
+                "red, green and white",
+                &[ManaColor::Red, ManaColor::Green, ManaColor::White],
+                "Soldier",
+            ),
+        ];
+
+        for (list, expected_colors, noun) in shapes {
+            let clause = format!("create a 1/1 {list} {noun} creature token");
+            let effect = try_parse_token(
+                &clause.to_lowercase(),
+                &clause,
+                &mut ParseContext::default(),
+            )
+            .unwrap_or_else(|| panic!("`{list}` must parse as a token colour list"));
+            let Effect::Token {
+                name,
+                colors,
+                types,
+                ..
+            } = effect
+            else {
+                panic!("expected Token effect for `{list}`, got {effect:?}");
+            };
+
+            assert_eq!(colors, expected_colors, "`{list}`: the colours it names");
+            assert_eq!(
+                name, noun,
+                "`{list}`: the list must not spill into the name"
+            );
+            assert_eq!(
+                types,
+                vec!["Creature".to_string(), noun.to_string()],
+                "`{list}`: no colour word or joining comma may reach the type line"
+            );
+        }
+    }
+
+    /// CR 105.1: Godsire prints the colour list in a relative-pronoun suffix
+    /// ("8/8 Beast creature token that's red, green, and white") instead of in
+    /// the leading descriptor. The reader is built for the clause — the same
+    /// pronoun `token_all_colors_clause` reads and the same list reader the
+    /// descriptor uses — not for the card.
+    #[test]
+    fn relative_pronoun_color_suffix_sets_colors() {
+        let clause = "create an 8/8 Beast creature token that's red, green, and white";
+        let effect = try_parse_token(&clause.to_lowercase(), clause, &mut ParseContext::default())
+            .expect("Godsire's token clause must parse");
+        let Effect::Token {
+            name,
+            colors,
+            types,
+            power,
+            toughness,
+            ..
+        } = effect
+        else {
+            panic!("expected Token effect, got {effect:?}");
+        };
+
+        assert_eq!(name, "Beast");
+        assert_eq!(
+            colors,
+            vec![ManaColor::Red, ManaColor::Green, ManaColor::White]
+        );
+        assert_eq!(
+            types,
+            vec!["Creature".to_string(), "Beast".to_string()],
+            "the colour clause must not reach the type line"
+        );
+        assert_eq!(power, PtValue::Fixed(8));
+        assert_eq!(toughness, PtValue::Fixed(8));
+
+        // A colour clause followed by more prose is a different clause, so the
+        // suffix reader declines instead of eating Hazezon Tamar's tail.
+        let prose = "that are red, green, and white at the beginning of your next upkeep";
+        let (suffix, colors) = strip_token_color_suffix(prose);
+        assert!(
+            colors.is_empty(),
+            "a colour clause followed by prose is not this clause"
+        );
+        assert_eq!(suffix, prose);
     }
 
     #[test]

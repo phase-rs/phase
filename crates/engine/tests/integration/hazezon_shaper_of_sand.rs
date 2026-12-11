@@ -5,6 +5,12 @@
 //! Oracle text and the printed keyword list are verbatim from
 //! `client/public/card-data.json` (key `hazezon, shaper of sand`, snapshot
 //! 2026-12-05).
+//!
+//! Colour-list class claim: 5 of the brief's 6 named cards are served — Hazezon,
+//! Wasitora, Nekoru Queen, Sand Scout, Desert Warfare, and Godsire. Hazezon Tamar
+//! is deferred: its `where X is … at that time` count binder fails before the
+//! colour reader is reached (`Unimplemented("unparsed_quantity")`), a pre-existing
+//! gap outside this change's seam.
 
 use engine::game::combat::{can_block_pair, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -66,9 +72,9 @@ fn desertwalk_parses_with_and_without_mtgjson_keyword_names() {
         );
     }
 
-    // CR 702.14a: widening the table must not swallow arbitrary words. The
-    // basic landwalks keep their own subtype, and an invented word stays
-    // `Unknown` rather than becoming a catch-all landwalk.
+    // Design invariant (no CR backing): widening the table must not swallow
+    // arbitrary words. The basic landwalks keep their own subtype, and an
+    // invented word stays `Unknown` rather than becoming a catch-all landwalk.
     assert_eq!(
         "forestwalk".parse::<Keyword>().unwrap(),
         Keyword::Landwalk("Forest".to_string()),
@@ -177,10 +183,11 @@ fn desert_entry_creates_two_three_color_sand_warrior_tokens() {
     }
 }
 
-/// CR 509.1a: pass the declare-attackers priority window and read the legal
-/// attacker set the engine offers for `blocker` at the defending player's
-/// declare-blockers prompt. `None` means the engine never offers a block for
-/// that creature — the attacker is unblockable, so no declaration is posed.
+/// CR 509.1b + CR 702.14c: pass the declare-attackers priority window and read
+/// the legal attacker set the engine offers for `blocker` at the defending
+/// player's declare-blockers prompt, where blocking restrictions are checked.
+/// `None` means the engine never offers a block for that creature — the attacker
+/// is unblockable, so no declaration is posed.
 fn offered_block_targets(runner: &mut GameRunner, blocker: ObjectId) -> Option<Vec<ObjectId>> {
     for _ in 0..8 {
         match runner.state().waiting_for.clone() {
