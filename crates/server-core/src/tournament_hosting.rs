@@ -36,7 +36,7 @@ use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
 use crate::deck_resolve::{self, deck_data_from_payload};
-use crate::reconnect::ReconnectManager;
+use crate::reconnect::{ReconnectManager, SeatAbsence};
 use crate::session::{FullSessionKey, GameSession, SessionManager};
 
 /// How long a hosted table may stand with no entrant ever attaching before it
@@ -44,6 +44,11 @@ use crate::session::{FullSessionKey, GameSession, SessionManager};
 /// table, short enough that a no-show pairing does not hold one of the shared
 /// game slots.
 pub const UNCLAIMED_TABLE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// How far past a seat's grace the sweep waits before it costs a match. A
+/// return is admitted by the time it was received, so one that arrived just in
+/// time may still be waiting for the session when its grace runs out.
+const RETURN_IN_FLIGHT: Duration = Duration::from_secs(5);
 
 /// Binds hosted tournament pairings to the game sessions serving them. The
 /// tournament core is deliberately `game_code`-free (see `tournament.rs`
@@ -90,10 +95,8 @@ pub struct HostedTable {
 pub enum SeatPresence {
     /// A socket holds the seat.
     Attached,
-    /// The entrant left and may still return.
-    InGrace,
-    /// The entrant left and their reconnect grace ran out.
-    Lapsed,
+    /// The entrant left; their absence says when their grace runs out.
+    Away(SeatAbsence),
     /// No socket has held the seat since the table was created.
     NeverAttached,
 }
@@ -111,11 +114,9 @@ impl SeatPresence {
         {
             return Self::Attached;
         }
-        match reconnect.grace_lapsed(&session.game_code, player) {
-            Some(true) => Self::Lapsed,
-            Some(false) => Self::InGrace,
-            None => Self::NeverAttached,
-        }
+        reconnect
+            .absence(&session.game_code, player)
+            .map_or(Self::NeverAttached, Self::Away)
     }
 }
 
@@ -127,7 +128,7 @@ pub enum TableDisposition {
     Decided {
         winner: Option<PlayerId>,
     },
-    /// `loser`'s grace ran out while their opponent is at the table.
+    /// `loser`'s grace ran out while their opponent was at the table.
     Forfeit {
         loser: PlayerId,
     },
@@ -138,10 +139,15 @@ pub enum TableDisposition {
 }
 
 impl TableDisposition {
-    /// Judge `session`, a table whose pairing is still being played and which
-    /// has stood for `age`. Call with both the session and registry guards
-    /// held, so no seat changes hands during the decision.
-    pub fn judge(session: &GameSession, reconnect: &ReconnectManager, age: Duration) -> Self {
+    /// Judge `session`, the game of a `table` whose pairing is still being
+    /// played. Call with both the session and registry guards held, so no seat
+    /// changes hands during the decision.
+    pub fn judge(
+        session: &GameSession,
+        reconnect: &ReconnectManager,
+        table: &HostedTable,
+        now: Instant,
+    ) -> Self {
         if session.state.match_phase == MatchPhase::Completed {
             let winner = match session.state.waiting_for {
                 WaitingFor::GameOver { winner } => winner,
@@ -150,21 +156,53 @@ impl TableDisposition {
             return Self::Decided { winner };
         }
         let seats = [PlayerId(0), PlayerId(1)].map(|p| SeatPresence::read(session, reconnect, p));
-        Self::for_seats(seats, age)
+        Self::for_seats(seats, table.hosted_at, now)
     }
 
-    /// Both seats, in `PlayerId` order. A forfeit needs an opponent at the
-    /// table: one who never came has not won, and one still inside their own
-    /// grace may yet return to win or lapse too, so that decision waits.
-    fn for_seats(seats: [SeatPresence; 2], age: Duration) -> Self {
-        use SeatPresence::{Attached, InGrace, Lapsed, NeverAttached};
+    /// Both seats, in `PlayerId` order. An entrant whose grace ran out forfeits
+    /// to an opponent who was still at the table when it did. What that
+    /// opponent does afterwards changes nothing, so the verdict does not depend
+    /// on when the sweep happens to look. An opponent who had already left
+    /// by then may yet return to win or lapse too, and one who never came has
+    /// not won.
+    fn for_seats(seats: [SeatPresence; 2], hosted_at: Instant, now: Instant) -> Self {
+        use SeatPresence::{Attached, Away, NeverAttached};
+        let lapsed = |absence: SeatAbsence| now > absence.lapses_at + RETURN_IN_FLIGHT;
+        let forfeits_to = |absence: SeatAbsence, opponent: SeatAbsence| {
+            lapsed(absence) && opponent.left_at >= absence.lapses_at
+        };
         match seats {
-            [Lapsed, Attached] => Self::Forfeit { loser: PlayerId(0) },
-            [Attached, Lapsed] => Self::Forfeit { loser: PlayerId(1) },
-            [Attached, _] | [_, Attached] | [InGrace, _] | [_, InGrace] => Self::Keep,
-            [Lapsed, _] | [_, Lapsed] => Self::Deserted,
-            [NeverAttached, NeverAttached] if age > UNCLAIMED_TABLE_TTL => Self::Unclaimed,
-            [NeverAttached, NeverAttached] => Self::Keep,
+            [Attached, Attached] | [Attached, NeverAttached] | [NeverAttached, Attached] => {
+                Self::Keep
+            }
+            [Away(absence), Attached] if lapsed(absence) => Self::Forfeit { loser: PlayerId(0) },
+            [Attached, Away(absence)] if lapsed(absence) => Self::Forfeit { loser: PlayerId(1) },
+            [Away(_), Attached] | [Attached, Away(_)] => Self::Keep,
+            [Away(first), Away(second)] => {
+                if forfeits_to(first, second) {
+                    Self::Forfeit { loser: PlayerId(0) }
+                } else if forfeits_to(second, first) {
+                    Self::Forfeit { loser: PlayerId(1) }
+                } else if lapsed(first) && lapsed(second) {
+                    Self::Deserted
+                } else {
+                    Self::Keep
+                }
+            }
+            [Away(absence), NeverAttached] | [NeverAttached, Away(absence)] => {
+                if lapsed(absence) {
+                    Self::Deserted
+                } else {
+                    Self::Keep
+                }
+            }
+            [NeverAttached, NeverAttached] => {
+                if now.saturating_duration_since(hosted_at) > UNCLAIMED_TABLE_TTL {
+                    Self::Unclaimed
+                } else {
+                    Self::Keep
+                }
+            }
         }
     }
 }
@@ -328,6 +366,15 @@ impl TournamentHostingManager {
         );
         remove_pairing(&mut self.pending_rehosts, code, pairing_id);
         remove_pairing(&mut self.reclaimed, code, pairing_id);
+    }
+
+    /// How many more tables may be hosted. Tournaments share the server with
+    /// ordinary rooms, and one event can ready many pairings at once, so hosted
+    /// tables never take more than half of the game ceiling.
+    pub fn open_table_slots(&self, max_games: usize) -> usize {
+        (max_games / 2)
+            .max(1)
+            .saturating_sub(self.active_matches.len())
     }
 
     /// Every live hosted table, for the maintenance sweep.
@@ -698,49 +745,93 @@ mod tests {
         mgr
     }
 
-    /// Every pair of seat presences, in both seat orders.
+    /// Every shape of seat pair, in both seat orders. Times are minutes since
+    /// the table was hosted; an absence is `(left, lapses)`.
     #[test]
     fn a_table_is_judged_by_both_seats() {
-        use SeatPresence::{Attached, InGrace, Lapsed, NeverAttached};
-        use TableDisposition::{Deserted, Forfeit, Keep, Unclaimed};
+        use SeatPresence::{Attached, NeverAttached};
 
-        let young = Duration::ZERO;
-        let old = UNCLAIMED_TABLE_TTL + Duration::from_secs(1);
-        for (a, b, expected) in [
-            (Attached, Attached, Keep),
-            (Attached, InGrace, Keep),
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Verdict {
+            Keep,
+            FirstForfeits,
+            Deserted,
+            Unclaimed,
+        }
+        use Verdict::{Deserted, FirstForfeits, Keep, Unclaimed};
+
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        let away = |left: u64, lapses: u64| {
+            SeatPresence::Away(SeatAbsence {
+                left_at: at(left),
+                lapses_at: at(lapses),
+            })
+        };
+        for (first, second, now, expected) in [
+            (Attached, Attached, 60, Keep),
             // Waiting for a no-show, however long, is not a result.
-            (Attached, NeverAttached, Keep),
-            (InGrace, InGrace, Keep),
-            // The one still in grace may return and win, or lapse too.
-            (InGrace, Lapsed, Keep),
-            (InGrace, NeverAttached, Keep),
-            (Lapsed, Lapsed, Deserted),
+            (Attached, NeverAttached, 60, Keep),
+            (away(10, 12), Attached, 11, Keep),
+            (away(10, 12), Attached, 13, FirstForfeits),
+            // The opponent left only after the win was theirs, whether they
+            // are still in their own grace or past it.
+            (away(10, 12), away(12, 14), 13, FirstForfeits),
+            (away(10, 12), away(13, 15), 20, FirstForfeits),
+            // The opponent had already left: they may return, or lapse too.
+            (away(10, 12), away(11, 13), 11, Keep),
+            (away(10, 12), away(11, 14), 13, Keep),
+            (away(10, 12), away(11, 13), 14, Deserted),
             // An opponent who never came has not won.
-            (Lapsed, NeverAttached, Deserted),
+            (away(10, 12), NeverAttached, 11, Keep),
+            (away(10, 12), NeverAttached, 13, Deserted),
+            (NeverAttached, NeverAttached, 10, Keep),
+            (NeverAttached, NeverAttached, 11, Unclaimed),
         ] {
-            for age in [young, old] {
-                assert_eq!(TableDisposition::for_seats([a, b], age), expected);
-                assert_eq!(TableDisposition::for_seats([b, a], age), expected);
-            }
-        }
-        for age in [young, old] {
+            let verdict = |loser: u8| match expected {
+                Keep => TableDisposition::Keep,
+                FirstForfeits => TableDisposition::Forfeit {
+                    loser: PlayerId(loser),
+                },
+                Deserted => TableDisposition::Deserted,
+                Unclaimed => TableDisposition::Unclaimed,
+            };
             assert_eq!(
-                TableDisposition::for_seats([Lapsed, Attached], age),
-                Forfeit { loser: PlayerId(0) }
+                TableDisposition::for_seats([first, second], start, at(now)),
+                verdict(0),
+                "{first:?} / {second:?} at {now}"
             );
             assert_eq!(
-                TableDisposition::for_seats([Attached, Lapsed], age),
-                Forfeit { loser: PlayerId(1) }
+                TableDisposition::for_seats([second, first], start, at(now)),
+                verdict(1),
+                "swapped: {first:?} / {second:?} at {now}"
             );
         }
-        let nobody = [NeverAttached, NeverAttached];
-        assert_eq!(TableDisposition::for_seats(nobody, young), Keep);
+        // A return received in time may still be waiting for the session.
         assert_eq!(
-            TableDisposition::for_seats(nobody, UNCLAIMED_TABLE_TTL),
-            Keep
+            TableDisposition::for_seats([away(10, 12), Attached], start, at(12) + RETURN_IN_FLIGHT),
+            TableDisposition::Keep
         );
-        assert_eq!(TableDisposition::for_seats(nobody, old), Unclaimed);
+    }
+
+    #[test]
+    fn hosted_tables_take_at_most_half_the_game_ceiling() {
+        let mut hosting = TournamentHostingManager::new();
+        assert_eq!(hosting.open_table_slots(1), 1);
+        assert_eq!(hosting.open_table_slots(4), 2);
+        for pairing_id in 0..2 {
+            hosting.bind(
+                "T",
+                pairing_id,
+                FullSessionKey {
+                    game_code: format!("GAME0{pairing_id}"),
+                    generation: 1,
+                },
+                Vec::new(),
+            );
+        }
+        assert_eq!(hosting.open_table_slots(4), 0);
+        assert_eq!(hosting.open_table_slots(1), 0);
     }
 
     /// A reclaimed pairing stays out of the background re-host until an

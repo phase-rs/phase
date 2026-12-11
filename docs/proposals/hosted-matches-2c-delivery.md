@@ -111,7 +111,7 @@ D2's substance is unchanged: the secret travels only in a point reply, and the F
 
 **Not in 2c-i.** Frontend UI that calls `claimHostedSeatOver` and attaches (the RPC and types are in place). A `TournamentUpdate` broadcast after a spawn, so subscribers learn the code without polling. Everything in 2c-ii.
 
-## 2c-ii as built: hosting on, with every table bounded
+## 2c-ii as built: hosting on, with unattended tables bounded
 
 `hosted_match_spawning` is `true` in the production `ServerContext`; the flag stays as the kill switch. A maintenance sweep (`sweep_hosted_tables`, on the existing 10-second reaper tick) owns the end of every hosted table that cannot finish by being played. The ordinary disconnect sweep skips hosted tables.
 
@@ -119,22 +119,27 @@ D2's substance is unchanged: the secret travels only in a point reply, and the F
 
 | Seats | Result |
 |---|---|
-| One past grace, the other at the table | The absent entrant forfeits the match. The engine's `DisconnectedForfeit` sets the score, so games already won are kept. |
-| One past grace, the other still inside their own grace | Wait. The second entrant either returns and wins, or lapses too. |
-| Both past grace | No result; the pairing is re-hosted. |
+| One past grace, the other at the table when it ran out (even if they left afterwards) | The absent entrant forfeits the match. The engine's `DisconnectedForfeit` sets the score, so games already won are kept. |
+| One past grace, the other already gone by then but still inside their own grace | Wait. The second entrant either returns and wins, or lapses too. |
+| Both past grace, the second having left before the first one's ran out | No result; the pairing is re-hosted. |
 | One past grace, the other never attached | No result; re-hosted. An entrant who never came does not win. |
 | One at the table, the other never attached | Kept. The organizer settles a no-show by dropping them. |
 | Neither ever attached, table older than `UNCLAIMED_TABLE_TTL` (10 minutes) | No result and not a loss; the table is reclaimed. |
+
+The sweep waits five seconds past a grace before acting on it, because a return that arrived in time may still be waiting for the game.
+
+**Share of the server.** Hosted tables take at most half of the game ceiling, so one large event cannot keep ordinary rooms from opening. A round is dealt four tables at a time, releasing the lobby between batches.
 
 "Never attached" needs no stored bit: a seat that leaves always has a disconnect record, so a disconnected seat without one was never held.
 
 **Reclaimed pairings (D3 as built).** A reclaimed pairing is held back from the background re-host. An accepted tournament action hosts it again, and so does either entrant's `ClaimHostedSeat`, which is answered with the grant for the new table. The planned timed backoff is not built: `begin_hosting` refreshes the event's inactivity clock, so a timed retry would keep an abandoned event from ever expiring.
 
-**Settled pairings.** A table whose pairing the tournament settled another way (a drop's forfeit, or the end of the event) is closed by the same sweep, and its seated entrants are shown that result.
+**Settled pairings.** A table whose pairing the tournament settled by a drop's forfeit is closed by the same sweep, and its seated entrants are shown that result. An event cannot be completed while a pairing is unresolved, so a live table meets the end of its event only through the inactivity expiry, which already releases it.
 
 **Engine fix.** `apply_trusted_match_forfeit` left the interrupted decision's interaction slot bound after the match ended, which failed a debug assertion on the next state update. It now reconciles the slots.
 
 **Known limits.**
+- A table stands for as long as either entrant stays connected, even if nobody plays. The organizer ends it by dropping a player.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
-- A pairing that becomes ready while the server is at its game ceiling is not hosted until the next accepted action. It stays manually reportable meanwhile.
+- A pairing that becomes ready while the server is at its game ceiling, or hosted tables at their share of it, is not hosted until the next accepted action. It stays manually reportable meanwhile.
 - Tournaments and hosting bindings live in memory, so a restart ends the event and any restored table carries on as an ordinary game.
