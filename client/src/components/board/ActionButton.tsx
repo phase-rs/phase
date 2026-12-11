@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -66,23 +66,6 @@ function cornerButtonClass(
   className = "",
 ): string {
   return `corner-action-button group relative inline-flex min-w-0 cursor-pointer items-center justify-center rounded-lg border border-solid border-(--corner-edge) px-1.5 py-0.5 text-center font-semibold leading-tight wrap-anywhere transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:ring-inset ${CORNER_TONE[tone]} ${CORNER_SIZE[size]}${disabled ? " pointer-events-none" : ""}${className ? ` ${className}` : ""}`;
-}
-
-function revealSecondaryAction({ currentTarget: lane, target }: FocusEvent<HTMLDivElement>) {
-  if (lane.childElementCount < 3 || !(target instanceof HTMLButtonElement)
-    || target.parentElement !== lane) return;
-
-  // Native focus can leave a partially visible control clipped. Scroll only
-  // this lane; for a fitting button, preserve the hit area under the pointer.
-  const viewport = lane.getBoundingClientRect();
-  const button = target.getBoundingClientRect();
-  const delta = button.width > viewport.width || button.left < viewport.left
-    ? button.left - viewport.left
-    : Math.max(0, button.right - viewport.right);
-  if (delta !== 0) {
-    // The action rail can be scaled by Flex Layout; scrollLeft uses layout px.
-    lane.scrollLeft += delta * (parseFloat(getComputedStyle(lane).width) / viewport.width);
-  }
 }
 
 // A pointer click on Confirm Attackers this soon after Attack with All is the
@@ -463,6 +446,58 @@ export function ActionButton() {
     </div>
   );
 
+  const resolveAllButton = showStackPanel && !isResolvingStack ? (
+    <button
+      disabled={showIdle || actionBlocked}
+      onClick={showIdle ? undefined : () => void dispatchResolveAll(playerId)}
+      aria-describedby={showIdle ? undefined : resolveAllTooltipId}
+      className={cornerButtonClass("secondary", "secondary", showIdle || actionBlocked)}
+    >
+      {t("actionButton.resolveAll")}
+      {!showIdle && (
+        <GameplayTooltip id={resolveAllTooltipId}>
+          {t("actionButton.resolveAllTooltip")}
+        </GameplayTooltip>
+      )}
+    </button>
+  ) : null;
+  const autoPassControl = showCancelButton ? cancelAutoPassButton : showAutoPassNote ? autoPassNote : null;
+  const companionLabel = t("actionButton.companionToHand");
+  const engineOffers = !showPriorityPanel || idle || isResolvingStack ? [] : [
+    ...(canCompanionToHand ? [
+      <button
+        key="companion"
+        disabled={actionBlocked}
+        onClick={() => dispatchAction({ type: "CompanionToHand" })}
+        className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
+        title={companionLabel}
+      >
+        <span className="corner-action-offer-text min-w-0">{companionLabel}</span>
+      </button>,
+    ] : []),
+    // CR 116.2c: pay a continuous effect's printed termination cost.
+    // The engine offers this at any priority window while the effect lives and the cost is payable.
+    ...endContinuousEffectOffers.map((offer) => {
+      const label = t("actionButton.endContinuousEffect", { source: offer.data.source_name });
+      return (
+        <button
+          key={offer.data.group}
+          disabled={actionBlocked}
+          onClick={() => dispatchAction(offer)}
+          className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
+          title={label}
+        >
+          <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-0.5">
+            <span className="corner-action-offer-text min-w-0">{label}</span>
+            <ManaCostSymbols cost={offer.data.cost} size="xs" className="inline-flex shrink-0 items-center gap-0.5" />
+          </span>
+        </button>
+      );
+    }),
+  ];
+  const separateOfferRows = engineOffers.length > 0
+    && engineOffers.length + Number(!!turnControl) + Number(!!resolveAllButton) + Number(!!autoPassControl) > 2;
+
   return (
     <>
       <div className="corner-action-panel rounded-[9px] border border-white/10 bg-slate-950/92 shadow-[0_12px_32px_rgba(15,23,42,0.45)]" data-action-button-panel>
@@ -554,50 +589,12 @@ export function ActionButton() {
 
         {showPriorityPanel && (
           <>
-            <div className="corner-action-secondary" onFocus={revealSecondaryAction}>
+            {separateOfferRows && <div className="corner-action-offers">{engineOffers}</div>}
+            <div className="corner-action-secondary">
               {turnControl}
-              {showStackPanel && !isResolvingStack && (
-                <button
-                  disabled={showIdle || actionBlocked}
-                  onClick={showIdle ? undefined : () => void dispatchResolveAll(playerId)}
-                  aria-describedby={showIdle ? undefined : resolveAllTooltipId}
-                  className={cornerButtonClass("secondary", "secondary", showIdle || actionBlocked)}
-                >
-                  {t("actionButton.resolveAll")}
-                  {!showIdle && (
-                    <GameplayTooltip id={resolveAllTooltipId}>
-                      {t("actionButton.resolveAllTooltip")}
-                    </GameplayTooltip>
-                  )}
-                </button>
-              )}
-              {showCancelButton && cancelAutoPassButton}
-              {showAutoPassNote && autoPassNote}
-              {!idle && !isResolvingStack && canCompanionToHand && (
-                <button
-                  disabled={actionBlocked}
-                  onClick={() => dispatchAction({ type: "CompanionToHand" })}
-                  className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
-                >
-                  {t("actionButton.companionToHand")}
-                </button>
-              )}
-              {/* CR 116.2c: pay a continuous effect's printed termination cost.
-                  No timing gate — the engine offers this at any priority window
-                  for as long as the effect lives and the cost is payable. */}
-              {!idle && !isResolvingStack && endContinuousEffectOffers.map((offer) => (
-                <button
-                  key={offer.data.group}
-                  disabled={actionBlocked}
-                  onClick={() => dispatchAction(offer)}
-                  className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
-                >
-                  <span>
-                    {t("actionButton.endContinuousEffect", { source: offer.data.source_name })}{" "}
-                    <ManaCostSymbols cost={offer.data.cost} size="xs" />
-                  </span>
-                </button>
-              ))}
+              {resolveAllButton}
+              {autoPassControl}
+              {!separateOfferRows && engineOffers}
             </div>
             <button
               disabled={primaryBlocked}

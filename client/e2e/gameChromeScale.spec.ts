@@ -281,13 +281,13 @@ function boardObject(
 const libraries = [0, 1, 2, 3].map((seat) => Array.from({ length: 20 }, (_, index) =>
   boardObject("forest", 200 + seat * 20 + index, seat, "Library")));
 
-// Post-resolution Licids with payable termination costs. WASM projects the
-// offers from these saved effects while the Invasion trigger is on the stack.
-function stackWithLicids(count: 1 | 2) {
-  const state = boardState(4, false, "stack-creature");
+// Post-resolution Licids with payable termination costs, with or without
+// the Invasion trigger on the stack. WASM projects the offers on restore.
+function withLicids(state: ReturnType<typeof boardState>, count: 1 | 2 | 3) {
   const licids = ([
     { key: "calming licid", color: "White" },
     { key: "convulsing licid", color: "Red" },
+    { key: "calming licid", color: "White" },
   ] as const).slice(0, count);
   const effects = licids.map(({ key, color }, index) => {
     const targetId = 102 + index;
@@ -343,7 +343,7 @@ async function loadBoard(page: Page, {
   dismissedHints?: ReadonlyArray<"flow" | "sandbox">;
   commandZoneDisplay?: "inline" | "compact";
   logPanelLastChoice?: "open" | "closed";
-  licidCount?: 1 | 2;
+  licidCount?: 1 | 2 | 3;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
@@ -376,8 +376,8 @@ async function loadBoard(page: Page, {
   }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  const state = licidCount ? stackWithLicids(licidCount) : boardState(seats, withBattle, scene, auraCount, attachmentZone);
-  await page.getByRole("textbox").fill(JSON.stringify(state));
+  const state = boardState(seats, withBattle, scene, auraCount, attachmentZone);
+  await page.getByRole("textbox").fill(JSON.stringify(licidCount ? withLicids(state, licidCount) : state));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
@@ -1770,68 +1770,133 @@ for (const { width, height, touch, logPanelLastChoice, panelSize } of [
 ] as const) {
   test.describe(`${width}x${height} ${touch ? "touch" : "desktop"}, log ${logPanelLastChoice}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
-    for (const count of [1, 2, 3, 4] as const) {
-      test(`each of ${count} secondary actions is reachable and the panel keeps its size`, async ({ page }) => {
-        const licidCount = count === 4 ? 2 : count === 3 ? 1 : undefined;
-        const scene = count === 1 ? "tapped" : "stack-creature";
-        await loadBoard(page, { layout: "split", scene, licidCount, logPanelLastChoice });
-        await expect(page.locator("[data-stack-entry]")).toHaveCount(count === 1 ? 0 : 1);
+    for (const count of [1, 2] as const) {
+      test(`${count} secondary actions keep the approved panel size`, async ({ page }) => {
+        await loadBoard(page, { layout: "split", scene: count === 1 ? "tapped" : "stack-creature", logPanelLastChoice });
         const panel = page.locator("[data-action-button-panel]");
         const lane = panel.locator(".corner-action-secondary");
-        const buttons = lane.getByRole("button");
-        await expect(buttons).toHaveCount(count);
-        await expect(lane.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(licidCount ?? 0);
-        const sizeBefore = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
-        expect(sizeBefore).toEqual(panelSize);
-        if (count < 3) {
-          const laneBox = (await lane.boundingBox())!;
-          expect(laneBox.height).toBe(touch ? 44 : count === 1 ? 28 : 32);
-        } else if (!touch) {
-          // A horizontal mouse wheel over the lane exposes the last button.
-          const last = buttons.last();
-          const laneBox = (await lane.boundingBox())!;
-          await page.mouse.move(laneBox.x + 4, laneBox.y + 4);
-          await page.mouse.wheel(400, 0);
-          await expect.poll(async () => {
-            const box = (await last.boundingBox())!;
-            return box.x >= laneBox.x - 0.5 && box.x + box.width <= laneBox.x + laneBox.width + 0.5;
-          }, { message: "the wheel reveals the last secondary action" }).toBe(true);
-        }
-        // Visit in both directions: the next button can already be partly shown.
-        const order = Array.from({ length: count }, (_, index) => index);
-        if (count >= 3) order.push(count - 2, 1, 0);
-        for (const index of order) {
-          const button = buttons.nth(index);
-          await button.focus();
-          await expect(button).toBeFocused();
-          const { label, ...reach } = await button.evaluate((button, touch) => {
-            const lane = button.parentElement!.getBoundingClientRect();
-            const panel = button.closest("[data-action-button-panel]")!.getBoundingClientRect();
-            const { left, top, right, bottom, width, height } = button.getBoundingClientRect();
-            const laneLeft = Math.max(0, panel.left, lane.left);
-            const laneRight = Math.min(innerWidth, panel.right, lane.right);
-            const visibleLeft = Math.max(left, laneLeft);
-            const visibleRight = Math.min(right, laneRight);
-            const visibleWidth = visibleRight - visibleLeft;
-            const fitsLane = width <= laneRight - laneLeft + 0.5;
-            return {
-              label: button.textContent,
-              inView: top >= Math.max(0, panel.top, lane.top) - 0.5
-                && bottom <= Math.min(innerHeight, panel.bottom, lane.bottom) + 0.5
-                && (fitsLane ? left >= laneLeft - 0.5 && right <= laneRight + 0.5
-                  // A wider button must fill the lane from its start, not its middle.
-                  : Math.abs(left - laneLeft) <= 0.5 && visibleWidth >= laneRight - laneLeft - 0.5),
-              centerHit: visibleWidth > 0
-                && button.contains(document.elementFromPoint((visibleLeft + visibleRight) / 2, top + height / 2)),
-              targetFits: !touch || (visibleWidth >= 44 && height >= 44),
-            };
-          }, touch);
-          expect.soft(reach, label ?? undefined).toEqual({ inView: true, centerHit: true, targetFits: true });
-        }
-        const sizeAfter = await panel.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
-        expect(sizeAfter).toEqual(sizeBefore);
+        await expect(lane.getByRole("button")).toHaveCount(count);
+        const { width, height } = (await panel.boundingBox())!;
+        expect([width, height]).toEqual(panelSize);
+        expect((await lane.boundingBox())!.height).toBe(touch ? 44 : count === 1 ? 28 : 32);
       });
     }
+
+    for (const licidCount of [1, 2, 3] as const) {
+      test(`${licidCount + 2} secondary actions grow upward by one row per offer`, async ({ page, context }) => {
+        const board = { layout: "split", scene: "stack-creature", logPanelLastChoice } as const;
+        const measure = async (boardPage: Page, count?: typeof licidCount) => {
+          await loadBoard(boardPage, { ...board, licidCount: count });
+          const log = boardPage.getByRole("region", { name: "Game log panel", exact: true });
+          if (logPanelLastChoice === "open") await expect(log).toBeVisible();
+          else await expect(log).toBeHidden();
+          await expect(boardPage.locator("[data-stack-entry]")).toHaveCount(1);
+          const panel = boardPage.locator("[data-action-button-panel]");
+          await expect(panel.getByRole("button")).toHaveCount((count ?? 0) + 3);
+          await expect(panel.getByRole("button", { name: /^End .* Licid's effect/ })).toHaveCount(count ?? 0);
+          return panel.evaluate((element, touch) => {
+            const bounds = element.getBoundingClientRect();
+            const rect = (button: Element) => button.getBoundingClientRect().toJSON() as DOMRect;
+            const actions = Array.from(element.querySelectorAll("button"), (button) => {
+              const box = rect(button);
+              const label = button.querySelector(".corner-action-offer-text") ?? button;
+              // Check the centre and the inside of each edge without focusing or scrolling.
+              const x = box.left + box.width / 2;
+              const y = box.top + box.height / 2;
+              return {
+                box,
+                checks: {
+                  inView: box.left >= Math.max(0, bounds.left) && box.right <= Math.min(innerWidth, bounds.right)
+                    && box.top >= Math.max(0, bounds.top) && box.bottom <= Math.min(innerHeight, bounds.bottom),
+                  hit: [[x, y], [box.left + 2, y], [box.right - 2, y], [x, box.top + 2], [x, box.bottom - 2]]
+                    .every(([left, top]) => button.contains(document.elementFromPoint(left, top))),
+                  targetFits: !touch || (box.width >= 44 && box.height >= 44),
+                  labelFits: label.scrollWidth <= label.clientWidth,
+                },
+              };
+            });
+            const handClear = Array.from(document.querySelectorAll('[data-flex-zone="playerHandRow"] [data-object-id]'))
+              .every((card) => {
+                const box = card.getBoundingClientRect();
+                return box.right <= bounds.left || box.left >= bounds.right
+                  || box.bottom <= bounds.top || box.top >= bounds.bottom;
+              });
+            return { panel: rect(element), actions, handClear };
+          }, touch);
+        };
+
+        const basePage = await context.newPage();
+        const base = await measure(basePage);
+        await basePage.close();
+        const grown = await measure(page, licidCount);
+        const baseBoxes = base.actions.map(({ box }) => box);
+        const boxes = grown.actions.map(({ box }) => box);
+        const firstNormal = baseBoxes[0];
+        const primary = boxes.at(-1)!;
+        expect([base.panel.width, base.panel.height]).toEqual(panelSize);
+        expect(grown.panel.width).toBe(base.panel.width);
+        expect(primary.bottom).toBe(baseBoxes.at(-1)!.bottom);
+        expect(grown.handClear, "the panel clears the hand").toBe(true);
+        for (const [index, { checks }] of grown.actions.entries()) {
+          expect.soft(checks, `action ${index + 1}`).toEqual({
+            inView: true, hit: true, targetFits: true, labelFits: true,
+          });
+        }
+
+        // Keep both pass controls and the primary in exactly the same slots.
+        expect(boxes.slice(licidCount)).toEqual(baseBoxes);
+        const rowHeight = boxes[0].height;
+        const pitch = (grown.panel.height - base.panel.height) / licidCount;
+        expect(rowHeight).toBe(firstNormal.height);
+        expect(pitch - rowHeight).toBeGreaterThanOrEqual(3);
+        expect(pitch - rowHeight).toBeLessThanOrEqual(6);
+        for (const [index, offer] of boxes.slice(0, licidCount).entries()) {
+          const next = boxes[index + 1];
+          expect(offer.left).toBe(Math.min(firstNormal.left, primary.left));
+          expect(offer.right).toBe(Math.max(baseBoxes[1].right, primary.right));
+          expect(offer.height).toBe(rowHeight);
+          expect(next.top - offer.top).toBe(pitch);
+        }
+      });
+    }
+  });
+}
+
+for (const { width, height, touch, panelSize } of [
+  { width: 1280, height: 480, touch: false, panelSize: [240, 38] },
+  { width: 1180, height: 820, touch: true, panelSize: [270, 62] },
+  { width: 900, height: 740, touch: false, panelSize: [270, 44] },
+  { width: 1024, height: 768, touch: false, panelSize: [200, 54] },
+  { width: 1920, height: 1080, touch: false, panelSize: [270, 88.5] },
+  { width: 820, height: 1180, touch: true, panelSize: [152, 54] },
+] as const) {
+  test.describe(`${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+    test("Pass turn and a payable Licid fit the empty-stack panel", async ({ page }) => {
+      await loadBoard(page, { layout: "split", scene: "tapped", licidCount: 1, logPanelLastChoice: "closed" });
+      await expect(page.locator("[data-stack-entry]")).toHaveCount(0);
+      const panel = page.locator("[data-action-button-panel]");
+      const lane = panel.locator(".corner-action-secondary");
+      await expect(lane.getByRole("button")).toHaveCount(2);
+      await expect(lane.getByRole("button", { name: "Pass turn", exact: true })).toBeEnabled();
+      const offer = lane.getByRole("button", { name: /^End Calming Licid's effect/ });
+      await expect(offer).toBeEnabled();
+      const { width, height } = (await panel.boundingBox())!;
+      expect([width, height]).toEqual(panelSize);
+      const { inside, hit } = await offer.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const label = button.querySelector(":scope > span")!;
+        const text = label.getBoundingClientRect();
+        return {
+          inside: text.top >= box.top && text.bottom <= box.bottom && text.left >= box.left && text.right <= box.right
+            && label.scrollWidth <= label.clientWidth && label.scrollHeight <= label.clientHeight,
+          hit: button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+        };
+      });
+      expect(inside, "the offer label and mana glyph stay inside the button").toBe(true);
+      expect(hit, "the offer takes the pointer at its centre").toBe(true);
+      await expect(offer).toHaveAttribute("title", /^End Calming Licid's effect/);
+    });
   });
 }
 

@@ -141,23 +141,47 @@
     min-width: calc(2 * var(--corner-target-width) + var(--corner-gap));
     flex-grow: 2;
   }
-  /* Extra engine offers share this lane; they cannot add a row, push out
-     the primary or shrink the other controls below a readable target. */
-  &:has(> :nth-child(3)) {
-    overflow-x: auto;
-    scrollbar-width: none;
-    touch-action: pan-x;
-
-    > .corner-action-secondary-button {
-      flex: 0 0 auto;
-      min-width: max(68px, (100% - var(--corner-gap)) / 2);
-      white-space: nowrap;
-    }
-  }
 }
 
 .corner-action-secondary-button {
   flex: 1 1 0px;
+}
+
+/* Leave the normal controls on the last flex line; engine offers grow above it. */
+.corner-action-panel:has(> .corner-action-offers) {
+  height: auto;
+  flex-wrap: wrap;
+}
+
+.corner-action-offers {
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: var(--corner-gap);
+
+  > button {
+    flex: none;
+    height: var(--corner-secondary-height);
+
+    @media (pointer: coarse) {
+      min-height: 44px;
+    }
+  }
+
+  .corner-action-offer-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+/* Two 11px lines fit even the 28px secondary, with room for the mana glyph. */
+.corner-action-secondary .corner-action-offer-label .corner-action-offer-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 11px;
 }
 
 .corner-action-hint {
@@ -187,6 +211,12 @@
   .corner-action-panel > .corner-action-primary {
     flex: none;
     font-size: 11px;
+  }
+  .corner-action-panel:has(> .corner-action-offers) {
+    flex-wrap: nowrap;
+  }
+  .corner-action-offers {
+    flex: none;
   }
   .corner-action-panel > .corner-action-secondary {
     flex: none;
