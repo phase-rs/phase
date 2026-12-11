@@ -48,16 +48,20 @@ function controlledTurnSave() {
   };
 }
 
-async function loadTargetChoice(page: Page, fixture: TargetSave = save) {
+async function loadTargetChoice(page: Page, fixture: TargetSave = save, layout?: "focused" | "split") {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((layout) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
-      state: { language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", logPanelLastChoice: "closed" },
+      state: {
+        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0, boardBackground: "none", logPanelLastChoice: "closed",
+        // Unset, a four-seat game at 1920x1080 resolves to the split view.
+        ...(layout ? { multiplayerBoardLayout: layout } : {}),
+      },
     }));
-  });
+  }, layout);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -151,9 +155,22 @@ for (const controlled of [false, true]) {
   });
 }
 
-test("choices stay clear of the prompt and on screen when the plate is dragged to the top edge", async ({ page }) => {
+test("player choice buttons scale with the screen above 1080p", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
+  const before = (await placement(page)).height;
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await expect.poll(async () => (await placement(page)).height / before).toBeCloseTo(2, 1);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
+});
+
+test("focused view: choices stay clear of the prompt and on screen when the plate is dragged to the top edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadTargetChoice(page, save, "focused");
+  // The focused view: no split seat panes, and the prompt hugs the top edge.
+  await expect(page.locator("[data-split-seats]")).toHaveCount(0);
+  await expect.poll(async () => (await page.locator("[data-targeting-prompt] > div").boundingBox())!.y).toBeLessThan(12);
   await expect.poll(() => placement(page)).toMatchObject(placed);
   await page.keyboard.press("Control+Shift+L");
   const plate = (await page.locator(bottomHud).boundingBox())!;
