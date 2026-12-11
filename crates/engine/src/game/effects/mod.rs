@@ -5380,10 +5380,6 @@ fn finalize_awaiting_damage_result(
     Some(dealt)
 }
 
-/// CR 608.2c + CR 616.1: publish the accumulated result of a paused damage
-/// instruction when the node parked behind it begins to resolve — the same amount,
-/// excess and recipient the instruction publishes when it completes without
-/// pausing (`resolve_chain_body`). `None` when `ability` awaits no such result.
 /// CR 608.2c + CR 614.6: pin the tracked-set readers after a draw to the set
 /// the chain already has open, before the draw begins.
 ///
@@ -5398,22 +5394,25 @@ fn finalize_awaiting_damage_result(
 /// cost-published set across the activation gap. When nothing replaces the
 /// draw, the draw unions into that same set, so the binding changes nothing.
 ///
-/// CR 700.2: a later mode opens its own set, so the walk stops at a node of
-/// another mode. `None` when the node is not a draw, the chain has no open
-/// set, or no reader was rebound.
+/// CR 608.2c + CR 700.2: stop at another mode root or after binding the
+/// inputs to a later producer. That producer's readers must remain free to
+/// bind the set it publishes. `None` when no reader was rebound.
 fn pin_draw_continuation_to_chain_set(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Option<Box<ResolvedAbility>> {
-    fn pin(node: &mut ResolvedAbility, set: TrackedSetId, mode: Option<usize>, rebound: &mut bool) {
-        if node.modal_instruction_ordinal != mode {
+    fn pin(node: &mut ResolvedAbility, set: TrackedSetId, rebound: &mut bool) {
+        if crosses_modal_boundary(node) {
             return;
         }
         let before = node.effect.clone();
         node.effect.bind_tracked_set_sentinel(set);
         *rebound |= node.effect != before;
+        if next_sub_needs_tracked_set(node) {
+            return;
+        }
         for (_, child) in node.child_links_mut() {
-            pin(child, set, mode, rebound);
+            pin(child, set, rebound);
         }
     }
     if !matches!(ability.effect, Effect::Draw { .. }) {
@@ -5421,14 +5420,17 @@ fn pin_draw_continuation_to_chain_set(
     }
     let set = state.chain_tracked_set_id?;
     let mut owned = Box::new(ability.clone());
-    let mode = owned.modal_instruction_ordinal;
     let mut rebound = false;
     for (_, child) in owned.child_links_mut() {
-        pin(child, set, mode, &mut rebound);
+        pin(child, set, &mut rebound);
     }
     rebound.then_some(owned)
 }
 
+/// CR 608.2c + CR 616.1: publish the accumulated result of a paused damage
+/// instruction when the node parked behind it begins to resolve — the same amount,
+/// excess and recipient the instruction publishes when it completes without
+/// pausing (`resolve_chain_body`). `None` when `ability` awaits no such result.
 fn publish_awaited_damage_result(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -60349,6 +60351,53 @@ mod tests {
                 crate::types::ability::CastingPermission::ExileWithAltCost { cost, .. }
                     if *cost == ManaCost::generic(2)
             )));
+    }
+
+    #[test]
+    fn draw_continuation_leaves_later_producer_readers_unbound() {
+        let mut state = GameState::new_two_player(42);
+        let prior_set = publish_fresh_tracked_set(&mut state, vec![ObjectId(2)]);
+        let node = |effect| ResolvedAbility::new(effect, vec![], ObjectId(1), P0);
+        let draw = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        });
+        let reader = node(Effect::CastFromZone {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        });
+
+        // Hex Magic's immediate reader still names the set from before the draw.
+        let direct = draw.clone().sub_ability(reader.clone());
+        let pinned = pin_draw_continuation_to_chain_set(&state, &direct).unwrap();
+        assert_eq!(
+            pinned.sub_ability.unwrap().effect.target_filter(),
+            Some(&TargetFilter::TrackedSet { id: prior_set })
+        );
+
+        // Composed resolver fixture. The later exile and its reader have the
+        // producer/consumer shape of Light Up the Stage. Inserting the exile
+        // between draw and reader must leave the reader's sentinel late-bound.
+        let exile = node(Effect::ExileTop {
+            player: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 2 },
+            position: LibraryPosition::Top,
+            face_down: false,
+            actor: LibraryInstructionActor::Controller,
+        });
+        let later = draw.sub_ability(exile.sub_ability(reader));
+        assert!(pin_draw_continuation_to_chain_set(&state, &later).is_none());
     }
 
     #[test]
