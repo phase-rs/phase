@@ -1160,7 +1160,9 @@ const HandCard = memo(function HandCard({
       onDrag(objectId, info);
     },
   });
-  const roseEdge = gesture.refusing || (!isPlayable && (gesture.armed || refusalRose));
+  // The hand zoom hides this card's face while it owns it, so a rose edge here would be a
+  // hollow frame around nothing; the zoom itself stays up as the cue.
+  const roseEdge = gesture.refusing || (!isPlayable && !isZoomSource && (gesture.armed || refusalRose));
 
   // `rotation`, `arcOffset` and `marginLeft` come from the parent's whole-row
   // `fanGeometry` (sized by hand + wing count) so the hand stays continuous with

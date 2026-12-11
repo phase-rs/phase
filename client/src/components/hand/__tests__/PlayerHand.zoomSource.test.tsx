@@ -11,6 +11,7 @@ import { clearPromptOverlayState } from "../../../game/sessionCleanup.ts";
 import type { GameAction } from "../../../adapter/types.ts";
 import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 import { PlayerHand } from "../PlayerHand.tsx";
+import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
@@ -194,6 +195,23 @@ describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {
 
     act(() => useUiStore.setState({ handZoomSourceId: null }));
     for (const id of HAND) expect(face(container, id)).not.toHaveClass("opacity-0");
+  });
+
+  it("puts no rose edge around a zoomed card whose face the zoom has hidden", () => {
+    setHand(seats);
+    const { container } = render(<PlayerHand />);
+    const rose = (id: number) => outer(container, id).querySelector(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
+
+    // Control: an unplayable card clicked with no zoom shows the cue.
+    fireEvent.click(outer(container, 403));
+    expect(rose(403)).not.toBeNull();
+
+    // Same click on the card the zoom owns: its face is hidden, so a rose edge
+    // would be an empty frame. The zoom stays up as the cue.
+    act(() => useUiStore.setState({ handZoomSourceId: 402, handZoomGeneration: session() }));
+    expect(face(container, 402)).toHaveClass("opacity-0");
+    fireEvent.click(outer(container, 402));
+    expect(rose(402)).toBeNull();
   });
 });
 
