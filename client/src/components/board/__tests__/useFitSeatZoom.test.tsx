@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
@@ -357,5 +358,56 @@ describe("useFitSeatZoom", () => {
     await pass(5000);
     expect(zoom()).toBe("");
     useGameStore.setState({ gameState: null });
+  });
+
+  it.each([
+    ["let go past the picture before a quick one", { seen: true, held: false, later: false }],
+    ["let go past the picture before a held one", { seen: true, held: true, later: false }],
+    ["whose end was never seen before a quick one", { seen: false, held: false, later: false }],
+    ["already replayed, whose end was never seen, before a quick one", { seen: false, held: false, later: true }],
+  ])("calls off a card's press %s is replayed on the same card", async (_name, { seen, held, later }) => {
+    const mutavault = gameObjectFactory.land().named("Mutavault").onBattlefield().ownedBy(1).withId(7).build();
+    const state = (animated: boolean) => gameStateFactory.withPlayers(0, 1).withObjects(animated
+      ? { ...mutavault, power: 2, toughness: 2, card_types: { ...mutavault.card_types, core_types: ["Land", "Creature"] } }
+      : mutavault).priority(0).build();
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      if (this.matches("[data-permanent-card]")) return new DOMRect(this.closest('[data-battlefield-row="creatures"]') ? 180 : 0, 0, 50, 50);
+      return new DOMRect(0, 0, 200, 200);
+    });
+    useGameStore.setState({ gameState: state(true) });
+    const { container } = render(<Pane />);
+    await pass(5000);
+    // It stops being a creature: the seat is measured again behind its picture.
+    act(() => useGameStore.setState({ gameState: state(false) }));
+    await pass(920);
+    const hold = container.querySelector<HTMLElement>("[data-seat-hold]")!;
+    const card = container.querySelector('[data-permanent-card="7"]')!;
+    vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? card : hold));
+    const reached: string[] = [];
+    for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) card.addEventListener(type, () => reached.push(type));
+    const shown: (number | null)[] = [];
+    const unsubscribe = useUiStore.subscribe((now, before) => {
+      if (now.previewSticky && !before.previewSticky) shown.push(now.inspectedObjectId);
+    });
+    const mouse = (type: string, to: EventTarget) => to.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 }));
+    mouse("pointerdown", hold.firstElementChild!);
+    if (seen) mouse("pointerup", window);
+    if (later) await pass(60);
+    mouse("pointerdown", hold.firstElementChild!);
+    await pass(100);
+    expect(reached).toEqual(["pointerdown", "pointercancel", "pointerdown"]);
+    if (!held) {
+      mouse("pointerup", hold.isConnected ? hold.firstElementChild! : card);
+      mouse("click", hold.isConnected ? hold.firstElementChild! : card);
+    }
+    await pass(2000);
+    unsubscribe();
+    const selected = useUiStore.getState().selectedObjectId;
+    useUiStore.setState({ previewSticky: false, inspectedObjectId: null, selectedObjectId: null });
+    useGameStore.setState({ gameState: null });
+    // The first press shows nothing. The second does what it would alone: held, it opens the card's preview; let go, it selects it.
+    expect(shown).toEqual(held ? [7] : []);
+    expect(selected).toBe(held ? null : 7);
+    expect(reached.slice(3)).toEqual(held ? [] : ["pointerup", "click"]);
   });
 });

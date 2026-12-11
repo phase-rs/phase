@@ -181,6 +181,8 @@ export function BattlefieldRow({
   const [lineHasRoom, setLineHasRoom] = useState(false);
   // The gap a fixed-size grid without that room closes to while something is tapped; null keeps its own.
   const [tapGapPx, setTapGapPx] = useState<number | null>(TIGHT_GAP_PX);
+  // Drawn as wide as the room one side of a tapped card takes.
+  const tiltProbeRef = useRef<HTMLSpanElement>(null);
   const lineRef = useRef({ slots: 0, extraPx: 0, pileGaps: 0, items: [] as { cards: number; tapped: number }[], angle: 0, artCrop: false, uniform: false });
   useLayoutEffect(() => {
     const row = containerRef.current;
@@ -193,7 +195,9 @@ export function BattlefieldRow({
     const faceWidth = parseFloat(faceCss.width) || face.offsetWidth;
     const faceHeight = parseFloat(faceCss.height) || face.offsetHeight;
     const aspect = faceWidth / faceHeight;
-    const perSide = tapRestOverhang(aspect, angle).inline * faceHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
+    // The probe is drawn for a card of the row's own size. A melded one is larger, so its room is worked out from its box.
+    const drawn = uniform && tiltProbeRef.current ? parseFloat(getComputedStyle(tiltProbeRef.current).width) : NaN;
+    const perSide = Number.isNaN(drawn) ? tapRestOverhang(aspect, angle).inline * faceHeight + tapRestOverhangFixedPx(artCrop, aspect, angle) : drawn;
     const css = getComputedStyle(parent);
     // Only siblings on the same line take width from the row; in a column parent the others sit above or below it.
     const beside = (child: Element): child is HTMLElement => child !== row && child instanceof HTMLElement && getComputedStyle(child).position !== "absolute"
@@ -535,6 +539,9 @@ export function BattlefieldRow({
             : {}),
       }}
     >
+      {(rowType !== "creatures" || fixedSize) && (
+        <span ref={tiltProbeRef} aria-hidden className="pointer-events-none invisible absolute left-0 top-0 h-0" style={{ width: tapRestOverhangCss(isArtCrop ? "--art-crop" : "--card", tapAngleNow, 1).inline }} />
+      )}
       {rowType === "creatures" && expandedGroupIds.size > 0 && (
         <button
           type="button"

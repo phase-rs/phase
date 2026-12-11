@@ -93,7 +93,7 @@ type Layout = "focused" | "split";
 type Setup = {
   seats: number; layout: Layout; display: "art_crop" | "full_card"; tapRotation: "mtga" | "classic";
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
-  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
+  creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
 };
 
@@ -130,7 +130,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     }
     if (extras.group) {
       // Identical permanents group: a staggered pile (or an expanded row of cards, after the group control is used).
-      for (let copy = 0; copy < 3; copy++) objects.push(boardObject("savannah lions", nextId++, seat, { tapped: isTapped(true) }));
+      for (let copy = 0; copy < (extras.copies ?? 3); copy++) objects.push(boardObject("savannah lions", nextId++, seat, { tapped: isTapped(true) }));
     }
     // CR 310: a Siege battle renders in the seat's "other" row. Damaged unequally (different defense counters), so none pile up.
     for (let index = 0; index < (extras.battles ?? 0); index++) {
@@ -194,7 +194,13 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
 async function loadBoard(page: Page, setup: Setup) {
   if (!setup.motion) await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  // With art, every card has an image (a blank one): a full card's face is drawn differently without.
+  const imaged = setup.extras?.art ? Object.fromEntries(Object.entries(database).map(([key, { name }], index) => [key, {
+    oracle_id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name, mana_cost: "", cmc: 0, type_line: "", face_names: [key], colors: [], color_identity: [], keywords: [],
+    faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg` }],
+  }])) : {};
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: imaged }));
+  if (setup.extras?.art) await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/></svg>' }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
   await page.addInitScript(({ display, tapRotation, layout, cardSize, log, motion }) => {
@@ -1203,6 +1209,44 @@ test("1366x768 2 seats focused: a card tapping beside an open pile in a wrapped 
     }
     expect(after.filter((card, i) => Math.abs(card.x - before[i].x) > 1).map((card) => card.id), "no card moves").toEqual([]);
   }
+});
+
+// A full card's box is taller than its face by a line gap, which its tilt's room counts once. Five 61.6px cards, a tapped one and two
+// lines of five: at 407.5px only a gap of about 7.8px keeps both (above 7.58px, or a sixth card moves up).
+test("1366x768 2 seats focused, full cards: a tap in a wrapped grid keeps every line and the widest gap that fits", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadSandbox(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 13, tappedCreatures: [], extras: { group: "expanded", copies: 4, art: true } });
+  const grid = page.getByTestId("player-area-0").locator("[data-card-swing-clip]");
+  await grid.evaluate((scroll) => {
+    const own = scroll as HTMLElement;
+    own.style.width = `${407.5 + own.offsetWidth - own.clientWidth + 8}px`;
+  });
+  await page.waitForTimeout(1000);
+  const read = () => grid.evaluate((scroll) => {
+    const row = scroll.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    const cards = Array.from(row.querySelectorAll<HTMLElement>("[data-permanent-card]"), (card) => {
+      const css = getComputedStyle(card);
+      return { id: Number(card.dataset.permanentCard), y: card.offsetTop + card.offsetHeight / 2 + (card.offsetParent === row ? 0 : (card.offsetParent as HTMLElement).offsetTop), outer: parseFloat(css.width) + parseFloat(css.marginLeft) + parseFloat(css.marginRight) };
+    });
+    const css = getComputedStyle(row);
+    return { cards, gap: parseFloat(css.columnGap), inner: parseFloat(css.width) - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) };
+  });
+  const lines = (cards: { y: number }[]) => cards.map((card) => cards.filter((other) => other.y < card.y - 20).length);
+  const before = await read();
+  expect(before.inner).toBeCloseTo(407.5, 1);
+  expect(before.cards.slice(0, 6).map((card) => card.id)).toEqual([104, 105, 106, 107, 111, 108]);
+  expect(lines(before.cards)).toEqual([0, 0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 11, 11, 11, 11, 11, 16]);
+  // Serra Angel stands beside the open pile.
+  await tapThroughMenu(page, 108, "Tap");
+  await page.waitForTimeout(2500);
+  await expect(grid.locator("[data-tap-angle]")).toHaveCount(1);
+  const after = await read();
+  expect(after.cards.map((card) => card.id)).toEqual(before.cards.map((card) => card.id));
+  expect(lines(after.cards), "every card keeps its line").toEqual(lines(before.cards));
+  // The first line is full: what is left beside its cards and the pile's own 4px gaps is the gap.
+  const widest = after.inner - 4 * 4 - after.cards.slice(0, 6).reduce((sum, card) => sum + card.outer, 0);
+  expect(widest).toBeLessThan(8);
+  expect(Math.abs(after.gap - widest), `gap ${after.gap} of ${widest}`).toBeLessThan(0.05);
 });
 
 // A seat is only redrawn when the board gives it a reason: a tap on your own land changes no opponent's seat and no zoom, in any frame.
