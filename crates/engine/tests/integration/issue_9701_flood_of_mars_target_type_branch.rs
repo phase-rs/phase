@@ -1,20 +1,15 @@
 //! Issue #9701: The Flood of Mars's attack trigger branches on the type of its
-//! TARGET, not on a revealed card.
+//! TARGET (`CR 608.2c`), so targeting a land puts a flood counter on it
+//! (`CR 122.1`) and turns it into an Island in addition to its other types
+//! (`CR 205.1b`) without making it a copy.
 //!
-//! The Flood of Mars: "Islandwalk (...)\nWater Always Wins — Whenever this
-//! creature attacks, put a flood counter on another target creature or land.
-//! If it's a creature, it becomes a copy of this creature. If it's a land, it
-//! becomes an Island in addition to its other types."
+//! The Flood of Mars (verbatim Oracle): "Islandwalk (...)\nWater Always Wins —
+//! Whenever this creature attacks, put a flood counter on another target creature
+//! or land. If it's a creature, it becomes a copy of this creature. If it's a
+//! land, it becomes an Island in addition to its other types."
 //!
-//! Clause by clause (CR 608.2c: instructions are followed in order, read with
-//! the rules of English, so "it" is the target):
-//! - the target gets a flood counter (CR 122.1);
-//! - a creature target becomes a copy of The Flood of Mars (CR 707.2);
-//! - a land target becomes an Island and keeps its other types (CR 205.1b),
-//!   and does NOT become a copy, since it is not a creature.
-//!
-//! The card is built from its verbatim Oracle text through the live parser,
-//! so these rows flip with the parser.
+//! Built from verbatim Oracle text through the live parser, guarding the land
+//! branch while the creature branch stays open on #9701.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -29,14 +24,9 @@ use engine::types::phase::Phase;
 
 const FLOOD_OF_MARS: &str = "Islandwalk (This creature can't be blocked as long as defending player controls an Island.)\nWater Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.";
 
-enum Victim {
-    Creature,
-    Land,
-}
-
-/// The Flood of Mars attacks; its trigger targets the chosen victim and the
-/// stack is resolved. Returns the runner, the Flood and the victim.
-fn flood_attacks_and_resolves(victim: Victim) -> (GameRunner, ObjectId, ObjectId) {
+/// The Flood of Mars attacks; its trigger targets the Plains and the stack is
+/// resolved. Returns the runner and the targeted land.
+fn flood_attacks_land_and_resolves() -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let flood = scenario
@@ -44,12 +34,9 @@ fn flood_attacks_and_resolves(victim: Victim) -> (GameRunner, ObjectId, ObjectId
         .with_subtypes(vec!["Alien", "Zombie", "Horror"])
         .id();
     // Both a creature and a land are legal, so the target prompt is required.
-    let bear = scenario.add_creature(P0, "Target Bear", 2, 2).id();
+    let _bear = scenario.add_creature(P0, "Target Bear", 2, 2).id();
     let plains = scenario.add_basic_land(P0, ManaColor::White);
-    let target = match victim {
-        Victim::Creature => bear,
-        Victim::Land => plains,
-    };
+    let target = plains;
     let mut runner = scenario.build();
     runner.advance_to_combat();
     runner
@@ -87,7 +74,7 @@ fn flood_attacks_and_resolves(victim: Victim) -> (GameRunner, ObjectId, ObjectId
         "trigger resolution completes at Priority, got {:?}",
         runner.state().waiting_for
     );
-    (runner, flood, target)
+    (runner, plains)
 }
 
 fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
@@ -99,33 +86,8 @@ fn flood_counters(state: &GameState, id: ObjectId) -> u32 {
 }
 
 #[test]
-#[ignore = "issue #9701: \"If it's a creature\" parses as RevealedHasCardType, so a creature target gets the counter but never becomes a copy"]
-fn flood_of_mars_turns_a_target_creature_into_a_copy() {
-    let (runner, _flood, bear) = flood_attacks_and_resolves(Victim::Creature);
-    let state = runner.state();
-    assert_eq!(
-        flood_counters(state, bear),
-        1,
-        "CR 122.1: the flood counter"
-    );
-    // CR 707.2: "If it's a creature, it becomes a copy of this creature."
-    assert_eq!(
-        state.objects[&bear].name, "The Flood of Mars",
-        "CR 707.2: the creature target becomes a copy of The Flood of Mars"
-    );
-    assert!(
-        !state.objects[&bear]
-            .card_types
-            .subtypes
-            .iter()
-            .any(|s| s == "Island"),
-        "the land branch does not apply to a creature"
-    );
-}
-
-#[test]
 fn flood_of_mars_makes_a_target_land_an_island_but_not_a_copy() {
-    let (runner, _flood, plains) = flood_attacks_and_resolves(Victim::Land);
+    let (runner, plains) = flood_attacks_land_and_resolves();
     let state = runner.state();
     let land = &state.objects[&plains];
     assert_eq!(

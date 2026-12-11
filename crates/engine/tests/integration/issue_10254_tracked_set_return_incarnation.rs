@@ -66,6 +66,7 @@ fn issue_10254_disorder_in_the_court_return_skips_card_exiled_again() {
         1,
         "reach: the end-step return is scheduled"
     );
+    let resolve_turn = runner.state().turn_number;
 
     // The second card leaves exile and is exiled again: a new object (CR 400.7).
     let mut events = Vec::new();
@@ -73,9 +74,14 @@ fn issue_10254_disorder_in_the_court_return_skips_card_exiled_again() {
     move_to_zone(runner.state_mut(), reexiled, Zone::Exile, &mut events);
     assert_eq!(runner.state().objects[&reexiled].zone, Zone::Exile);
 
-    // Advance to the end step and let the delayed return resolve.
+    // Advance to the next end step (this turn) and let the delayed return resolve.
     for _ in 0..200 {
         let s = runner.state();
+        assert_eq!(
+            s.turn_number, resolve_turn,
+            "the delayed return must resolve at the next end step (turn {resolve_turn}), advanced to turn {}",
+            s.turn_number
+        );
         if s.phase == Phase::End
             && s.delayed_triggers.is_empty()
             && s.stack.is_empty()
@@ -89,6 +95,11 @@ fn issue_10254_disorder_in_the_court_return_skips_card_exiled_again() {
     }
     assert!(runner.state().delayed_triggers.is_empty());
     assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().turn_number,
+        resolve_turn,
+        "the return completed during the next end step (turn {resolve_turn})"
+    );
     assert_eq!(
         runner.state().phase,
         Phase::End,
