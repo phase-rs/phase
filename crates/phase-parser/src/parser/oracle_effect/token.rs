@@ -1056,10 +1056,12 @@ fn parse_token_description_with_context(
     // then set the colors.
     let saved_all_colors_where_x_expr = extract_token_where_x_expression(&suffix);
     let (suffix, is_all_colors) = strip_token_all_colors_suffix(&suffix);
-    // CR 105.1: "Beast creature token that's red, green, and white" names the
-    // token's colours in a relative-pronoun clause rather than in the leading
-    // descriptor, so the shared colour-list reader takes the list from the
-    // suffix too (Godsire).
+    // CR 111.3: the spell or ability that creates the token defines its
+    // characteristics, so "Beast creature token that's red, green, and white"
+    // names the token's colours in a relative-pronoun clause rather than in the
+    // leading descriptor; the shared colour-list reader therefore takes the
+    // list from the suffix too (Godsire). The words it reads are the five
+    // colours of CR 105.1.
     let (suffix, suffix_colors) = strip_token_color_suffix(suffix);
     if is_all_colors {
         colors = ManaColor::ALL.to_vec();
@@ -1437,14 +1439,15 @@ fn strip_token_all_colors_suffix(text: &str) -> (&str, bool) {
     (text, false)
 }
 
-/// CR 105.1: read one token colour list — the five colour words joined by the
+/// Read one token colour list — the five CR 105.1 colour words joined by the
 /// separators of `token_color_list_separator` — from the start of `text`,
 /// returning the colours in printed order and the text after the list.
 ///
-/// Both surfaces that name a token's colours share this reader: the leading
-/// descriptor form ("a red, green, and white Sand Warrior creature token") and
-/// the relative-pronoun suffix (`strip_token_color_suffix`). One grammar, so a
-/// list shape learned on one surface is read on the other.
+/// CR 111.3: the creating ability defines the token's characteristics, and its
+/// colours are one of them, so both surfaces that name them share this reader:
+/// the leading descriptor form ("a red, green, and white Sand Warrior creature
+/// token") and the relative-pronoun suffix (`strip_token_color_suffix`). One
+/// grammar, so a list shape learned on one surface is read on the other.
 fn take_token_color_list(mut text: &str) -> (Vec<ManaColor>, &str) {
     let mut colors = Vec::new();
 
@@ -1476,11 +1479,12 @@ fn parse_token_color_prefix(text: &str) -> (Vec<ManaColor>, &str) {
     take_token_color_list(text)
 }
 
-/// CR 105.1: the relative-pronoun colour clause of a token description —
-/// "that's red, green, and white" / "that are …". The pronoun is the same
-/// relative clause `token_all_colors_clause` reads for "that's all colors", and
-/// the list after it is read by `take_token_color_list`, so both colour
-/// surfaces speak one grammar.
+/// CR 111.3: the relative-pronoun colour clause of a token description —
+/// "that's red, green, and white" / "that are …" — is one surface on which the
+/// creating ability defines the token's characteristics. The pronoun is the
+/// same relative clause `token_all_colors_clause` reads for "that's all
+/// colors", and the list after it is read by `take_token_color_list` (the five
+/// CR 105.1 colour words), so both colour surfaces speak one grammar.
 ///
 /// The clause must close the description (end of input, or a printed full stop).
 /// That terminator is a parser convention, not a rule: a colour list followed by
@@ -1507,21 +1511,25 @@ fn token_color_suffix_clause(i: &str) -> OracleResult<'_, Vec<ManaColor>> {
 /// white").
 fn strip_token_color_suffix(text: &str) -> (&str, Vec<ManaColor>) {
     let trimmed = text.trim_start();
-    if let Ok((_, colors)) = token_color_suffix_clause(&trimmed.to_lowercase()) {
-        return ("", colors);
-    }
+    // The shared scanner owns the word-boundary traversal and returns an offset
+    // that indexes `trimmed`, so the caller splits the original text instead of
+    // re-implementing the cursor. The clause needs a case-folded view and
+    // `to_lowercase()` can change byte lengths, so each candidate is folded on
+    // its own; the clause is all-consuming, which is why the remainder it
+    // returns is always empty.
+    let Some((offset, colors, _)) = nom_primitives::scan_at_word_boundaries_with_offset(
+        trimmed,
+        |candidate| -> OracleResult<'_, Vec<ManaColor>> {
+            match token_color_suffix_clause(&candidate.to_lowercase()) {
+                Ok((_, colors)) => Ok((&candidate[candidate.len()..], colors)),
+                Err(_) => Err(oracle_err(candidate)),
+            }
+        },
+    ) else {
+        return (text, Vec::new());
+    };
 
-    for (pos, ch) in trimmed.char_indices() {
-        if ch != ' ' {
-            continue;
-        }
-        let candidate = &trimmed[pos + ch.len_utf8()..];
-        if let Ok((_, colors)) = token_color_suffix_clause(&candidate.to_lowercase()) {
-            return (trimmed[..pos].trim_end(), colors);
-        }
-    }
-
-    (text, Vec::new())
+    (trimmed[..offset].trim_end(), colors)
 }
 
 /// The separators of a token's colour list. CR 105.1 supplies the colour
@@ -4010,6 +4018,71 @@ mod tests {
             "a colour clause followed by prose is not this clause"
         );
         assert_eq!(suffix, prose);
+    }
+
+    /// CR 111.3: the colour clause is read from the suffix in either position —
+    /// alone (Godsire) or trailing a keyword clause — the printed full stop is
+    /// optional, and everything the clause does not take survives verbatim.
+    #[test]
+    fn relative_pronoun_color_suffix_keeps_text_it_does_not_take() {
+        // Godsire, with and without the printed full stop.
+        let (suffix, colors) = strip_token_color_suffix("that's red, green, and white");
+        assert_eq!(suffix, "", "the clause is the whole suffix");
+        assert_eq!(
+            colors,
+            vec![ManaColor::Red, ManaColor::Green, ManaColor::White]
+        );
+        for clause in [
+            "create an 8/8 Beast creature token that's red, green, and white",
+            "create an 8/8 Beast creature token that's red, green, and white.",
+        ] {
+            let effect =
+                try_parse_token(&clause.to_lowercase(), clause, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("`{clause}` must parse"));
+            let Effect::Token { colors, .. } = effect else {
+                panic!("expected Token effect, got {effect:?}");
+            };
+            assert_eq!(
+                colors,
+                vec![ManaColor::Red, ManaColor::Green, ManaColor::White],
+                "`{clause}`: the list it names"
+            );
+        }
+
+        // Trailing a keyword clause: the keyword text is not the clause's to take.
+        let (suffix, colors) = strip_token_color_suffix("with flying that's red, green, and white");
+        assert_eq!(suffix, "with flying");
+        assert_eq!(
+            colors,
+            vec![ManaColor::Red, ManaColor::Green, ManaColor::White]
+        );
+
+        // A clause fused to the preceding word is not a word-boundary clause.
+        let fused = "token-that's red, green, and white";
+        assert_eq!(strip_token_color_suffix(fused), (fused, Vec::new()));
+
+        // End to end: the reader runs before keyword parsing, so the clause it
+        // declined to take still reaches the keyword list.
+        let clause =
+            "create a 1/1 green Soldier creature token with flying that's red, green, and white";
+        let effect = try_parse_token(&clause.to_lowercase(), clause, &mut ParseContext::default())
+            .expect("a keyword clause followed by a colour suffix must parse");
+        let Effect::Token {
+            colors,
+            keywords,
+            types,
+            ..
+        } = effect
+        else {
+            panic!("expected Token effect, got {effect:?}");
+        };
+        assert_eq!(
+            colors,
+            vec![ManaColor::Green, ManaColor::Red, ManaColor::White],
+            "the prefix colour and the suffix colours merge without a duplicate"
+        );
+        assert_eq!(keywords, vec![Keyword::Flying]);
+        assert_eq!(types, vec!["Creature".to_string(), "Soldier".to_string()]);
     }
 
     #[test]
