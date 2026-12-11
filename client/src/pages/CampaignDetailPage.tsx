@@ -8,7 +8,9 @@ import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import { CampaignStatusBar } from "../campaign/CampaignStatusBar";
 import type { BoosterCard } from "../campaign/core/boosters";
+import { DECK_FORMAT_RULES, DEFAULT_DECK_FORMAT } from "../campaign/config/campaignConfig";
 import { baseKey } from "../campaign/core/cardKey";
+import type { DeckFormat } from "../campaign/core/deck";
 import { totalCards } from "../campaign/core/inventory";
 import { tierAvailable, weekStart } from "../campaign/core/tournament";
 import { localDay, useCampaignStore, type OpenedBooster } from "../campaign/store/campaignStore";
@@ -42,6 +44,7 @@ export function CampaignDetailPage() {
   const [error, setError] = useState(false);
   const [opened, setOpened] = useState<OpenedView[]>([]);
   const [deckName, setDeckName] = useState("");
+  const [deckFormat, setDeckFormat] = useState<DeckFormat>(DEFAULT_DECK_FORMAT);
   const [deckError, setDeckError] = useState(false);
 
   useEffect(() => {
@@ -84,7 +87,7 @@ export function CampaignDetailPage() {
 
   async function createDeck() {
     setDeckError(false);
-    const deck = await useCampaignStore.getState().createDeck(id, deckName);
+    const deck = await useCampaignStore.getState().createDeck(id, deckName, deckFormat);
     if (!deck) {
       setDeckError(true);
       return;
@@ -206,7 +209,9 @@ export function CampaignDetailPage() {
                 <ul className="mb-3 flex flex-col divide-y divide-white/6">
                   {save?.decks.map((deck) => (
                     <li key={deck.id} className="flex items-center gap-2 py-2 text-sm">
-                      <span className="min-w-0 flex-1 truncate text-white">{deck.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-white">
+                        {deck.name} <span className="text-xs text-white/55">({t(`deck.formats.${deck.format}`)})</span>
+                      </span>
                       <button type="button" onClick={() => navigate(`/campaign/${id}/decks/${deck.id}`)} className={menuButtonClass({ tone: "emerald", size: "xs" })}>
                         {t("actions.open")}
                       </button>
@@ -231,6 +236,18 @@ export function CampaignDetailPage() {
                     placeholder={t("deck.newName")}
                     className="min-h-11 min-w-48 flex-1 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
                   />
+                  <select
+                    value={deckFormat}
+                    onChange={(e) => setDeckFormat(e.target.value as DeckFormat)}
+                    aria-label={t("deck.format")}
+                    className="min-h-11 rounded-[9px] border border-white/12 bg-slate-950/80 px-3 text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+                  >
+                    {(Object.keys(DECK_FORMAT_RULES) as DeckFormat[]).map((format) => (
+                      <option key={format} value={format}>
+                        {t(`deck.formats.${format}`)} ({t("deck.cardsCount", { count: DECK_FORMAT_RULES[format].deckSize })})
+                      </option>
+                    ))}
+                  </select>
                   <button type="submit" className={menuButtonClass({ tone: "emerald", size: "sm" })}>
                     {t("deck.create")}
                   </button>

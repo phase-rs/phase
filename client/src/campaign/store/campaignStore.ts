@@ -11,7 +11,7 @@ import { recycle, type RecycleRefusal } from "../core/recycle";
 import { buyBoosters, type BoosterPurchase, type BuyRefusal } from "../core/shop";
 import { spendWildcard, type WildcardRefusal } from "../core/wildcards";
 import type { SelectableAiDifficulty } from "../../constants/ai";
-import { createDeck, deckColorCount, deckIssues, type CampaignDeck } from "../core/deck";
+import { createDeck, deckColorCount, deckIssues, type CampaignDeck, type DeckFormat } from "../core/deck";
 import { claimMission, recordMissionEvent, refreshMissions, type MissionClaimRefusal } from "../core/missions";
 import type { MissionPeriod } from "../config/campaignConfig";
 import { loadCardFacts } from "../persistence/cardFacts";
@@ -55,15 +55,15 @@ export interface CampaignStoreState {
   spendWildcard: (id: string, cardKey: string) => Promise<ActionResult<WildcardRefusal>>;
   recycle: (id: string, selection: Record<string, number>) => Promise<ActionResult<RecycleRefusal> & { received?: string }>;
   /** Creates an empty deck; `null` for an unknown campaign, a blank name or a full deck list. */
-  createDeck: (id: string, rawName: string) => Promise<CampaignDeck | null>;
+  createDeck: (id: string, rawName: string, format?: DeckFormat) => Promise<CampaignDeck | null>;
   /** Saves an edited deck (replaces the one with the same id). Returns whether it was stored. */
   saveDeck: (id: string, deck: CampaignDeck) => Promise<boolean>;
   removeDeck: (id: string, deckId: string) => Promise<void>;
   /**
-   * Draws the next enemy for a quick match (advances the save's enemy counter, so "draw another"
+   * Draws the next enemy for a match of `format` (Limited by default; advances the save's enemy counter, so "draw another"
    * gives a new one). `null` when card data is missing or no edition yields a playable deck.
    */
-  drawEnemy: (id: string) => Promise<EnemyDeck | null>;
+  drawEnemy: (id: string, format?: DeckFormat) => Promise<EnemyDeck | null>;
   /**
    * Writes the match in progress and returns what the game needs to start. Persisted BEFORE the
    * game begins. `null` for an unknown campaign, a match already in progress, or a deck that
@@ -262,8 +262,8 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     return { ok: true, received: result.received };
   },
 
-  async createDeck(id, rawName) {
-    const deck = createDeck(crypto.randomUUID(), rawName);
+  async createDeck(id, rawName, format) {
+    const deck = createDeck(crypto.randomUUID(), rawName, format);
     if (!deck || !(await get().saveDeck(id, deck))) return null;
     return deck;
   },
@@ -283,13 +283,13 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     await commitSave(save, deleteDeck(save, deckId, new Date().toISOString()));
   },
 
-  async drawEnemy(id) {
+  async drawEnemy(id, format) {
     const save = get().saves.find((s) => s.id === id);
     if (!save) return null;
     const [pools, facts] = await Promise.all([loadLimitedPools(), loadEnemyFacts()]);
     if (!facts) return null;
     const drawn = drawEnemySeed(save);
-    const enemy = drawEnemyDeck(drawn.seed, boosterEditions(pools).map((e) => e.code), pools, facts);
+    const enemy = drawEnemyDeck(drawn.seed, boosterEditions(pools).map((e) => e.code), pools, facts, format);
     await commitSave(save, { ...drawn.save, updatedAt: new Date().toISOString() });
     return enemy;
   },
@@ -358,7 +358,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     // The prize edition is fixed at sign-up by the save and the tournament number.
     const prizeEdition = pickOne(hashSeed(`${save.id}:tournament:${save.counters.tournaments}:prize`), editions).value;
     const result = enterTournament(save, {
-      tier, deckId, deckName: deck.name, now: now.toISOString(), day: localDay(now), weekStart: weekStart(now), prizeEdition,
+      tier, deckId, deckName: deck.name, deckFormat: deck.format, now: now.toISOString(), day: localDay(now), weekStart: weekStart(now), prizeEdition,
     });
     if (!result.ok) return result;
     await commitSave(save, result.save);
@@ -376,7 +376,7 @@ export const useCampaignStore = create<CampaignStoreState>((set, get) => {
     const catalog = catalogFor(pools);
     if (deckIssues(deck, save.inventory, catalog).length > 0) return null;
     // The rival's deck depends only on (save, tournament, round), so a retry meets the same one.
-    const enemy = drawEnemyDeck(hashSeed(`${save.id}:tournament:${tournament.number}:round:${round}`), boosterEditions(pools).map((e) => e.code), pools, facts);
+    const enemy = drawEnemyDeck(hashSeed(`${save.id}:tournament:${tournament.number}:round:${round}`), boosterEditions(pools).map((e) => e.code), pools, facts, tournament.format);
     if (!enemy) return null;
     const now = new Date().toISOString();
     const matchId = crypto.randomUUID();

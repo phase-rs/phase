@@ -129,7 +129,8 @@
       "not-owned": "You have no more free copies of that card.",
       "copy-limit": "That card is already at its copy limit.",
       "sideboard-full": "The sideboard is full.",
-      "other-edition": "Limited decks use cards from a single edition."
+      "other-edition": "Limited decks use cards from a single edition.",
+      "other-group": "Expanded Limited decks use cards from editions of one group (the same block or world)."
     },
     "save": "Save deck",
     "discard": "Discard changes",
@@ -145,8 +146,14 @@
       "copyLimit": "{{name}}: {{count}} copies is over the limit.",
       "sideboardTooBig": "Sideboard has {{count}} cards (limit {{max}}).",
       "wrongSize": "Main deck has {{count}} cards; it must have exactly {{size}}.",
-      "mixedEditions": "Cards from more than one edition: {{editions}}."
-    }
+      "mixedEditions": "Cards from editions that cannot be mixed: {{editions}}."
+    },
+    "format": "Format",
+    "formats": {
+      "limited": "Limited",
+      "expanded": "Expanded Limited"
+    },
+    "cardsCount": "{{count}} cards"
   },
   "status": {
     "label": "Campaign resources",
@@ -220,7 +227,7 @@
     "title": "Quick match",
     "description": "Pick a deck and a difficulty, face a random sealed deck and earn gold.",
     "deck": "Your deck",
-    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "noDecks": "You have no playable deck yet. Build one in the collection: 40 cards from one edition (Limited) or 60 cards from one group of editions (Expanded Limited).",
     "difficulty": "Difficulty",
     "goldBonus": "{{percent}}% gold",
     "enemy": "Enemy",
@@ -306,7 +313,7 @@
     "vs": "vs",
     "winner": "wins",
     "deck": "Your deck",
-    "noDecks": "You have no playable deck yet. Build a 40-card deck from one edition in the collection.",
+    "noDecks": "You have no playable deck yet. Build one in the collection: 40 cards from one edition (Limited) or 60 cards from one group of editions (Expanded Limited).",
     "tiers": {
       "bronze": "Bronze",
       "silver": "Silver",
@@ -319,7 +326,8 @@
     "rivals": "Rivals play on {{difficulty}}",
     "format": "Format: {{format}}",
     "formats": {
-      "limited": "Limited"
+      "limited": "Limited",
+      "expanded": "Expanded Limited"
     },
     "weeklyChanges": "The format changes in {{count}} day(s).",
     "availableDay": "Available today",

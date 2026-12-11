@@ -1,7 +1,8 @@
-import { ENEMY_DECK } from "../config/campaignConfig";
+import { DECK_FORMAT_RULES, DEFAULT_DECK_FORMAT, ENEMY_DECK, type EnemyFormatRules } from "../config/campaignConfig";
 import { generateBooster, type BoosterCard } from "./boosters";
 import { baseKey } from "./cardKey";
-import { emptyBasics, suggestBasics, type BasicLandName } from "./deck";
+import { emptyBasics, suggestBasics, type BasicLandName, type DeckFormat } from "./deck";
+import { groupsOf } from "./editionGroups";
 import type { LimitedSetPool, Rarity } from "./limitedPool";
 import { rarityTier } from "./rarity";
 import { pickOne, shuffle, type RngResult, type RngState } from "./rng";
@@ -38,12 +39,13 @@ export interface EnemyDeckCard {
 }
 
 export interface EnemyDeck {
+  /** The edition of the deck; for Limited Expanded the editions of its group joined by `+`. */
   setCode: string;
   /** The two colors of the deck, in WUBRG order; the UI composes the display name from them. */
   colors: readonly [ColorLetter, ColorLetter];
-  /** The spells (up to {@link ENEMY_DECK.spells}). */
+  /** The spells (up to the format's `spells`). */
   cards: EnemyDeckCard[];
-  /** Basic lands that complete the deck to {@link ENEMY_DECK.deckSize} cards. */
+  /** Basic lands that complete the deck to the format's `deckSize` cards. */
   basics: Record<BasicLandName, number>;
 }
 
@@ -114,7 +116,7 @@ function eligibleFor(pair: readonly ColorLetter[], candidates: readonly Candidat
 }
 
 /** Picks the spells of one pair: creatures up to the target, then the rest, honoring the expensive cap. */
-function composeSpells(eligible: readonly Candidate[]): Candidate[] {
+function composeSpells(eligible: readonly Candidate[], rules: EnemyFormatRules): Candidate[] {
   const chosen = new Set<Candidate>();
   let expensive = 0;
   const take = (list: readonly Candidate[], limit: number, honorCap: boolean) => {
@@ -122,17 +124,17 @@ function composeSpells(eligible: readonly Candidate[]): Candidate[] {
       if (chosen.size >= limit) return;
       if (chosen.has(candidate)) continue;
       const costly = candidate.mv >= ENEMY_DECK.expensiveFrom;
-      if (honorCap && costly && expensive >= ENEMY_DECK.expensiveCap) continue;
+      if (honorCap && costly && expensive >= rules.expensiveCap) continue;
       chosen.add(candidate);
       if (costly) expensive += 1;
     }
   };
   const creatures = eligible.filter((candidate) => candidate.creature);
   const others = eligible.filter((candidate) => !candidate.creature);
-  take(creatures, ENEMY_DECK.creatureTarget, true);
-  take(others, ENEMY_DECK.spells, true);
-  take(creatures, ENEMY_DECK.spells, true);
-  take(eligible, ENEMY_DECK.spells, false);
+  take(creatures, rules.creatureTarget, true);
+  take(others, rules.spells, true);
+  take(creatures, rules.spells, true);
+  take(eligible, rules.spells, false);
   return eligible.filter((candidate) => chosen.has(candidate));
 }
 
@@ -141,15 +143,16 @@ function basicsFor(
   spells: readonly Candidate[],
   facts: ReadonlyMap<string, EnemyCardFacts>,
   colors: readonly ColorLetter[],
+  rules: EnemyFormatRules,
 ): Record<BasicLandName, number> {
-  const need = ENEMY_DECK.deckSize - spells.length;
+  const need = rules.deckSize - spells.length;
   const grouped = new Map<string, { manaCost: string; isLand: boolean; copies: number }>();
   for (const { card } of spells) {
     const entry = grouped.get(card.name);
     if (entry) entry.copies += 1;
     else grouped.set(card.name, { manaCost: facts.get(card.name)?.manaCost ?? "", isLand: false, copies: 1 });
   }
-  const basics = suggestBasics([...grouped.values()], ENEMY_DECK.deckSize);
+  const basics = suggestBasics([...grouped.values()], rules.deckSize);
   const names = Object.keys(basics) as BasicLandName[];
   const have = names.reduce((total, name) => total + basics[name], 0);
   const missing = need - have;
@@ -168,26 +171,28 @@ function basicsFor(
 }
 
 /**
- * Builds the enemy's sealed deck for an edition (reference spec, section 11):
- * opens {@link ENEMY_DECK.boosters} normal boosters, keeps the two-color pair
- * whose best spells score highest, composes up to 23 spells (about 15
- * creatures, few expensive ones) and completes 40 cards with basic lands.
- * Deterministic: the same state and edition always give the same deck.
+ * Builds the enemy's sealed deck from the editions of one pool (reference spec, section 11): opens
+ * the format's number of normal boosters (round-robin over `pools`, so a group of editions is
+ * shared out evenly), keeps the two-color pair whose best spells score highest, composes its
+ * spells (about 15 creatures per 23, few expensive ones) and completes the deck with basic lands.
+ * Deterministic: the same state and pools always give the same deck.
  */
 export function buildEnemyDeck(
   state: RngState,
-  pool: LimitedSetPool,
+  pools: readonly LimitedSetPool[],
   lookup: EnemyFactsLookup,
+  format: DeckFormat = DEFAULT_DECK_FORMAT,
 ): RngResult<EnemyDeck> {
+  const rules = ENEMY_DECK.formats[format];
   let current = state;
   const opened: BoosterCard[] = [];
-  for (let n = 0; n < ENEMY_DECK.boosters; n += 1) {
-    const booster = generateBooster(current, pool);
+  for (let n = 0; n < rules.boosters; n += 1) {
+    const booster = generateBooster(current, pools[n % pools.length]);
     current = booster.state;
     opened.push(...booster.value);
   }
 
-  const basicNames = new Set(pool.basic_lands);
+  const basicNames = new Set(pools.flatMap((pool) => pool.basic_lands));
   const facts = new Map<string, EnemyCardFacts>();
   const candidates: Candidate[] = [];
   for (const card of opened) {
@@ -211,48 +216,48 @@ export function buildEnemyDeck(
   let best: { pair: readonly [ColorLetter, ColorLetter]; eligible: Candidate[]; value: number } | null = null;
   for (const pair of colorPairs()) {
     const eligible = eligibleFor(pair, shuffled.value);
-    const value = eligible.slice(0, ENEMY_DECK.spells).reduce((total, candidate) => total + candidate.score, 0);
+    const value = eligible.slice(0, rules.spells).reduce((total, candidate) => total + candidate.score, 0);
     if (best === null || value > best.value) best = { pair, eligible, value };
   }
   // `colorPairs()` is never empty, so `best` is set.
   const chosen = best as NonNullable<typeof best>;
-  const spells = composeSpells(chosen.eligible);
+  const spells = composeSpells(chosen.eligible, rules);
 
   return {
     value: {
-      setCode: pool.code,
+      setCode: pools.map((pool) => pool.code).join("+"),
       colors: chosen.pair,
       cards: spells.map(({ card }) => ({ key: baseKey(card.key), name: card.name, rarity: card.rarity })),
-      basics: basicsFor(spells, facts, chosen.pair),
+      basics: basicsFor(spells, facts, chosen.pair, rules),
     },
     state: current,
   };
 }
 
-/** An enemy needs at least this many spells to be worth fielding; thinner editions are skipped. */
-export const MIN_ENEMY_SPELLS = 15;
-
 /**
- * Draws the enemy for a quick match: picks an edition at random from
- * `editionCodes` and builds its sealed deck; an edition whose cards are mostly
- * unknown to `lookup` (fewer than {@link MIN_ENEMY_SPELLS} spells) is skipped
- * and the next draw is tried. `null` when no edition yields a playable deck.
+ * Draws the enemy for a match: picks an edition (Limited) or a group of editions (Limited Expanded)
+ * at random from `editionCodes` and builds its sealed deck; one whose cards are mostly unknown to
+ * `lookup` (fewer spells than the format's `minSpells`) is skipped and the next draw is tried.
+ * `null` when nothing yields a playable deck.
  */
 export function drawEnemyDeck(
   seed: number,
   editionCodes: readonly string[],
   pools: Readonly<Record<string, LimitedSetPool>>,
   lookup: EnemyFactsLookup,
+  format: DeckFormat = DEFAULT_DECK_FORMAT,
   attempts = 8,
 ): EnemyDeck | null {
   const usable = editionCodes.filter((code) => pools[code]);
+  const choices: (readonly string[])[] =
+    DECK_FORMAT_RULES[format].scope === "group" ? groupsOf(usable).map((group) => group.editions) : usable.map((code) => [code]);
   let state: RngState = seed;
-  for (let n = 0; n < Math.min(attempts, usable.length * 2); n += 1) {
-    const pick = pickOne(state, usable);
+  for (let n = 0; n < Math.min(attempts, choices.length * 2); n += 1) {
+    const pick = pickOne(state, choices);
     state = pick.state;
-    const built = buildEnemyDeck(state, pools[pick.value], lookup);
+    const built = buildEnemyDeck(state, pick.value.map((code) => pools[code]), lookup, format);
     state = built.state;
-    if (built.value.cards.length >= MIN_ENEMY_SPELLS) return built.value;
+    if (built.value.cards.length >= ENEMY_DECK.formats[format].minSpells) return built.value;
   }
   return null;
 }

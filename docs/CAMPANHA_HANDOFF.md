@@ -14,7 +14,7 @@ Plano completo: `docs/CAMPANHA_PLANO.md`. Este arquivo diz onde paramos e o que 
 - **Fase 5 (Partida rápida): feita.** 5a inimigo selado (`core/enemyDeck.ts`), 5b ouro/histórico/partida em andamento (`core/quickMatch.ts`, save v6), 5c tela `/campaign/:id/quick` e integração com o jogo (`source=campaign` no `GameProvider`, `CampaignMatchTracker`).
 - **Fase 6 (Objetivos e espólios): feita.** Save v7. Sorteio de 2 objetivos por partida (`core/objectives.ts`, tabela `OBJECTIVES` na config), progresso ao vivo durante o jogo, prêmios (ouro com multiplicador, Wildcard 70% comum / 30% incomum) e espólios (`core/spoils.ts`, `pendingSpoils` no save, painel `CampaignSpoilsPanel`).
 - **Fase 7 (Campeonatos): feita.** Save v8. Faixas Bronze/Prata/Ouro (1x por dia local) e Semanal (1x por semana, segunda a domingo), chave de 8 jogadores (`core/tournament.ts`), inscrição/rodada/fechar (`core/tournamentPlay.ts`), partida de campeonato dentro de `finishQuickMatch`, tela `/campaign/:id/tournament`.
-- **Fase 8: em andamento.** 8a (núcleo de missões e estatísticas, save v9) e 8b (telas `/campaign/:id/missions` e `/campaign/:id/stats`, botões e aviso do campeonato semanal na tela da campanha) feitas. 8c (Treino) feita. Faltam: Limitado Expandido e polimento (animação de abertura, lista de desejos, imagens).
+- **Fase 8: em andamento.** 8a (núcleo de missões e estatísticas, save v9) e 8b (telas `/campaign/:id/missions` e `/campaign/:id/stats`, botões e aviso do campeonato semanal na tela da campanha) feitas. 8c (Treino) e 8d (Limitado Expandido) feitas. Falta: polimento (animação de abertura, lista de desejos, imagens).
 - Já está na `main` (PR 2, commit `6149e18`). O CI foi mergeado sem esperar terminar; confira se ficou verde.
 
 ## Decisões do dono (valem sempre)
@@ -146,3 +146,12 @@ Estado na hora do handoff: testes da campanha e de idioma passando (351), `tsc` 
 - Sortear o inimigo ainda avança o contador de inimigos do save (é o que faz "sortear outro" dar outro deck); fora isso o save fica igual.
 - Suposição: o Treino aceita as 5 dificuldades (a referência diz "em qualquer dificuldade"); não há bloqueio durante uma partida rápida em andamento, pois as duas não se tocam.
 - Teste instável observado: `CampaignDetailPage.test.tsx` ("8 cards in your collection") falhou 1 de 4 vezes isolado; não investigado.
+
+## Fase 8d: Limitado Expandido
+
+- Formato do deck passa a ser escolhido ao criar o deck (detalhe da campanha): Limitado (40 cartas, uma edição) ou Expandido (60 cartas, um **grupo** de edições). Regras em `DECK_FORMAT_RULES` (`scope: "edition" | "group"`). Sem mudança de versão do save (`deck.format` já existia e a validação aceita qualquer formato da tabela).
+- Tabela de grupos: `config/expandedGroups.ts`. Os 5 primeiros são os exemplos da referência; **os outros 20 (Ravnica, Innistrad, Theros etc.) são suposição minha pelo mesmo critério (mesmo bloco)**; revise. Edição fora da tabela vale sozinha. Ajudas em `core/editionGroups.ts`.
+- Inimigo: `ENEMY_DECK.formats` (Limitado 6 boosters/23 magias/40; Expandido 9 boosters/36 magias/60, números meus, escalados 1,5x). O Expandido abre os boosters alternando entre as edições do grupo sorteado; `EnemyDeck.setCode` vira "MRD+DST".
+- Partida rápida e treino sorteiam o inimigo no formato do deck escolhido (sorteia de novo ao trocar de deck de formato). Campeonato: o rival segue o formato do deck inscrito (`Tournament.format`); o semanal agora alterna Limitado e Expandido (`TOURNAMENT_WEEKLY_FORMATS`) e exige deck do formato da semana.
+- `MatchRecord.format` agora vem do deck da partida (Limitado se o deck foi apagado).
+- Não feito: reciclagem/edição completa continuam por edição (não por grupo); o editor de deck não filtra cartas por grupo (só recusa ao adicionar); `Sugerir terrenos` já usa 24 de 60.

@@ -1,5 +1,6 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
-import { DIFFICULTY_GOLD_MULTIPLIER, QUICK_MATCH } from "../config/campaignConfig";
+import { DEFAULT_DECK_FORMAT, DIFFICULTY_GOLD_MULTIPLIER, QUICK_MATCH } from "../config/campaignConfig";
+import type { DeckFormat } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import { recordMissionEvent } from "./missions";
 import { drawObjectives, objectiveGold, objectiveWildcards, settleObjectives } from "./objectives";
@@ -125,7 +126,7 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
     abandoned: input.abandoned,
     deckId: match.deckId,
     deckName: match.deckName,
-    format: "limited",
+    format: formatOfMatch(save, match),
     enemySet: match.enemy.setCode,
     enemyColors: match.enemy.colors,
     difficulty: match.difficulty,
@@ -153,6 +154,11 @@ export function finishQuickMatch(save: CampaignSave, input: FinishQuickMatchInpu
   };
 }
 
+/** Format of a match's deck; Limited when that deck was deleted since. */
+function formatOfMatch(save: CampaignSave, match: ActiveMatch): DeckFormat {
+  return save.decks.find((deck) => deck.id === match.deckId)?.format ?? DEFAULT_DECK_FORMAT;
+}
+
 /**
  * A tournament match pays no gold of its own (the prize is the payment), has no
  * objectives or spoils and does not count as a quick match. Its result moves the
@@ -171,7 +177,7 @@ function finishTournamentMatch(
     abandoned: input.abandoned,
     deckId: match.deckId,
     deckName: match.deckName,
-    format: "limited",
+    format: formatOfMatch(save, match),
     enemySet: match.enemy.setCode,
     enemyColors: match.enemy.colors,
     difficulty: match.difficulty,

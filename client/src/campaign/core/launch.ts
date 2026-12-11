@@ -54,7 +54,8 @@ export function buildCampaignLaunch(input: {
 
 /** Whether a launch payload is complete enough to start a game (guards a stale or hand-edited pointer). */
 export function isPlayableLaunch(launch: CampaignLaunch | undefined): launch is CampaignLaunch {
-  const size = DECK_FORMAT_RULES.limited.deckSize;
+  // The largest deck of any format, doubled: a guard against a hand-edited pointer, not a rule.
+  const size = Math.max(...Object.values(DECK_FORMAT_RULES).map((rules) => rules.deckSize));
   return !!launch && launch.playerMain.length >= 1 && launch.opponentMain.length >= 1 && launch.playerMain.length <= size * 2;
 }
 
