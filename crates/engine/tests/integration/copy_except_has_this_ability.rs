@@ -1431,7 +1431,7 @@ fn experiment_kraj_keeps_a_granted_looter_ability_through_its_copy() {
 #[test]
 fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_dies_in_response() {
     let mut scenario = GameScenario::new();
-    let (kraj, looter, bears, courser) = kraj_board(&mut scenario);
+    let (kraj, looter, _bears, courser) = kraj_board(&mut scenario);
     scenario.with_mana_pool(
         P1,
         [pool(ManaType::Black, 3), pool(ManaType::Colorless, 1)].concat(),
@@ -1490,7 +1490,7 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_dies_in_respon
 #[test]
 fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_turns_into_a_frog_in_response() {
     let mut scenario = GameScenario::new();
-    let (kraj, looter, bears, courser) = kraj_board(&mut scenario);
+    let (kraj, looter, _bears, courser) = kraj_board(&mut scenario);
     scenario.with_mana_pool(
         P1,
         [pool(ManaType::Blue, 2), pool(ManaType::Colorless, 1)].concat(),
