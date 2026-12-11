@@ -1,11 +1,11 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use crate::database::synthesis::KeywordTriggerInstaller;
-use crate::game::arithmetic::saturating_pt_add;
+use crate::game::arithmetic::pt_total_add;
 use crate::game::combat::AttackTarget;
 use crate::game::conditions::{
     counter_condition_matches, eval_chosen_label_is, eval_class_level_ge, eval_has_boon,
@@ -129,6 +129,48 @@ impl LayerZoneObjectCache {
         self.members_by_zone
             .get(&zone)
             .is_some_and(|members| members.contains(&id))
+    }
+}
+
+/// CR 613.4c: the exact running layer-7c total of each power or toughness
+/// whose total is currently outside `i32`. A total inside `i32` lives on the
+/// object alone, so on an ordinary board both maps stay empty.
+///
+/// CR 107.1 + CR 613.7: the game's numbers are integers, and no rule caps
+/// power or toughness, so a layer-7c modifier that passes the `i32` limit can
+/// be cancelled by a later one (Serra Avatar under Light from Within, then
+/// Quag Sickness). `power` and `toughness` on the object always hold this
+/// total saturated to `i32`: that is what a reader inside the layer sees and
+/// what the pass leaves behind.
+///
+/// One value per layer pass. Nothing adds to power or toughness after layer
+/// 7c, so the layer-7d switch (CR 613.4d) exchanges the shown values and these
+/// totals are not read again.
+#[derive(Default)]
+struct Layer7cTotals {
+    power: BTreeMap<ObjectId, i64>,
+    toughness: BTreeMap<ObjectId, i64>,
+}
+
+impl Layer7cTotals {
+    fn add_power(&mut self, obj: &mut GameObject, delta: i64) {
+        if let Some(shown) = obj.power.as_mut() {
+            Self::add(&mut self.power, obj.id, shown, delta);
+        }
+    }
+
+    fn add_toughness(&mut self, obj: &mut GameObject, delta: i64) {
+        if let Some(shown) = obj.toughness.as_mut() {
+            Self::add(&mut self.toughness, obj.id, shown, delta);
+        }
+    }
+
+    fn add(out_of_range: &mut BTreeMap<ObjectId, i64>, id: ObjectId, shown: &mut i32, delta: i64) {
+        let (value, exact) = pt_total_add(*shown, out_of_range.remove(&id), delta);
+        *shown = value;
+        if let Some(exact) = exact {
+            out_of_range.insert(id, exact);
+        }
     }
 }
 
@@ -4163,6 +4205,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // Step 2: Apply copy effects first so copied static abilities exist before later layers.
     let mut zone_cache = LayerZoneObjectCache::default();
     let mut started_effect_sets = StartedContinuousEffectSets::new();
+    let mut layer_7c_totals = Layer7cTotals::default();
     // Narrowed by payload rather than by "did layer 1a run": `CopyValues` carries
     // the whole copiable static set in the modification, so the payload answers
     // both questions 1a needs with no plumbing and no battlefield rescan. They are
@@ -4180,6 +4223,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
         &mut abilities_suppressed,
         &mut zone_cache,
         &mut started_effect_sets,
+        &mut layer_7c_totals,
     );
 
     // CR 613.2b + CR 708.2a + CR 708.10: Layer 1b. After Layer-1a copiable effects
@@ -4255,6 +4299,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else if *layer == Layer::Control {
                 apply_control_effects_in_dependency_order(
@@ -4264,6 +4309,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
@@ -4279,6 +4325,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                         &mut abilities_suppressed,
                         &mut zone_cache,
                         &mut started_effect_sets,
+                        &mut layer_7c_totals,
                     );
                 }
             }
@@ -4299,7 +4346,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
         // empty and the fold runs here — after the 7c `+N/+N` effects above and
         // before the 7d `SwitchPT` (CR 613.4d) handled in a later iteration.
         if *layer == Layer::CounterPT {
-            apply_pt_counter_modifications(state, bf_ids.iter().copied());
+            apply_pt_counter_modifications(state, bf_ids.iter().copied(), &mut layer_7c_totals);
         }
 
         if *layer == Layer::Type {
@@ -7639,6 +7686,7 @@ fn apply_copy_sublayer_to_fixed_point(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) -> bool {
     let mut started: Vec<ActiveContinuousEffect> = Vec::new();
     let mut started_ids: HashSet<CopySublayerEffectId> = HashSet::new();
@@ -7687,6 +7735,7 @@ fn apply_copy_sublayer_to_fixed_point(
                 abilities_suppressed,
                 zone_cache,
                 started_effect_sets,
+                layer_7c_totals,
             );
         }
 
@@ -7859,6 +7908,7 @@ fn apply_layers_incremental(
     let mut abilities_suppressed = HashSet::new();
     let mut zone_cache = LayerZoneObjectCache::default();
     let mut started_effect_sets = StartedContinuousEffectSets::new();
+    let mut layer_7c_totals = Layer7cTotals::default();
     // Step 1 (per-recipient subset) ran in `prepare_incremental_flush` before the
     // static-source index rebuild and shared active-effect collection.
 
@@ -7888,6 +7938,7 @@ fn apply_layers_incremental(
             &mut abilities_suppressed,
             &mut zone_cache,
             &mut started_effect_sets,
+            &mut layer_7c_totals,
         );
     }
 
@@ -7957,6 +8008,7 @@ fn apply_layers_incremental(
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else if *layer == Layer::Control {
                 apply_control_effects_in_dependency_order(
@@ -7966,6 +8018,7 @@ fn apply_layers_incremental(
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
@@ -7981,6 +8034,7 @@ fn apply_layers_incremental(
                         &mut abilities_suppressed,
                         &mut zone_cache,
                         &mut started_effect_sets,
+                        &mut layer_7c_totals,
                     );
                 }
             }
@@ -7995,7 +8049,11 @@ fn apply_layers_incremental(
         // 7d switch (CR 613.4d). The CounterPT bucket carries no continuous
         // effects, so fold the on-object counters in here.
         if *layer == Layer::CounterPT {
-            apply_pt_counter_modifications(state, recipient_ids.iter().copied());
+            apply_pt_counter_modifications(
+                state,
+                recipient_ids.iter().copied(),
+                &mut layer_7c_totals,
+            );
         }
         if *layer == Layer::Type {
             // A pass step before layer 6; `LateGrantPassSteps` counts its writes.
@@ -8107,8 +8165,13 @@ pub(crate) fn apply_prototype_characteristics(
 /// runs at the `Layer::CounterPT` step of the layer loop — after the 7c `+N/+N`
 /// effects and before the 7d power/toughness switch (CR 613.4d). Applying it
 /// after the switch would transpose asymmetric P/T counters (e.g. `+0/+1`,
-/// `-1/-0`) onto the wrong axis.
-fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<Item = ObjectId>) {
+/// `-1/-0`) onto the wrong axis. Each write goes through the pass's layer-7c
+/// total, [`Layer7cTotals`].
+fn apply_pt_counter_modifications(
+    state: &mut GameState,
+    ids: impl IntoIterator<Item = ObjectId>,
+    layer_7c_totals: &mut Layer7cTotals,
+) {
     for id in ids {
         if let Some(obj) = state.objects.get_mut(&id) {
             if !has_positive_counters(&obj.counters) {
@@ -8129,14 +8192,10 @@ fn apply_pt_counter_modifications(state: &mut GameState, ids: impl IntoIterator<
                 },
             );
             if power_delta != 0 {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, power_delta);
-                }
+                layer_7c_totals.add_power(obj, i64::from(power_delta));
             }
             if toughness_delta != 0 {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, toughness_delta);
-                }
+                layer_7c_totals.add_toughness(obj, i64::from(toughness_delta));
             }
         }
     }
@@ -10902,6 +10961,7 @@ fn referenced_grant_output(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     )
     .unwrap_or_default()
 }
@@ -11098,6 +11158,7 @@ fn referenced_grant_depends_on(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     );
     *before
         != referenced_grant_output(
@@ -11133,6 +11194,7 @@ fn previewed_affected_set(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     );
     scratch_started.get(&key).cloned().unwrap_or_default()
 }
@@ -11157,6 +11219,7 @@ fn referenced_parent_depends_on(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     );
     let after = previewed_affected_set(
         &scratch,
@@ -11207,6 +11270,7 @@ fn apply_ability_effects_with_referenced_grants(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) {
     let mut pending = order_by_timestamp(effects);
     while !pending.is_empty() {
@@ -11335,6 +11399,7 @@ fn apply_ability_effects_with_referenced_grants(
             abilities_suppressed,
             zone_cache,
             started_effect_sets,
+            layer_7c_totals,
         );
     }
 }
@@ -11431,6 +11496,7 @@ fn control_effect_depends_on(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     );
     *before
         != control_effect_output(
@@ -11465,6 +11531,7 @@ fn apply_control_effects_in_dependency_order(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) {
     let mut pending = order_by_timestamp(effects);
     while !pending.is_empty() {
@@ -11525,6 +11592,7 @@ fn apply_control_effects_in_dependency_order(
             abilities_suppressed,
             zone_cache,
             started_effect_sets,
+            layer_7c_totals,
         );
     }
 }
@@ -12150,6 +12218,7 @@ fn apply_continuous_effect(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) {
     apply_continuous_effect_filtered(
         state,
@@ -12158,6 +12227,7 @@ fn apply_continuous_effect(
         abilities_suppressed,
         zone_cache,
         started_effect_sets,
+        layer_7c_totals,
     );
 }
 
@@ -12333,6 +12403,7 @@ fn apply_continuous_effect_to(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) {
     apply_continuous_effect_filtered(
         state,
@@ -12341,6 +12412,7 @@ fn apply_continuous_effect_to(
         abilities_suppressed,
         zone_cache,
         started_effect_sets,
+        layer_7c_totals,
     );
 }
 
@@ -12512,6 +12584,7 @@ fn granted_static_parent_qualifies(
         &mut scratch_suppressed,
         &mut scratch_zones,
         &mut scratch_started,
+        &mut Layer7cTotals::default(),
     );
     scratch_started
         .get(&parent_key)
@@ -12789,6 +12862,7 @@ fn apply_continuous_effect_filtered(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) -> Option<ReferencedGrantOutput> {
     let group_key = continuous_effect_group_key(state, effect);
     let retained_affected_ids = group_key
@@ -12972,6 +13046,7 @@ fn apply_continuous_effect_filtered(
                     abilities_suppressed,
                     zone_cache,
                     started_effect_sets,
+                    layer_7c_totals,
                 );
             }
         }
@@ -13401,15 +13476,13 @@ fn apply_continuous_effect_filtered(
             }
             // CR 612.1: exhaustiveness only, since the Layer 3 pre-pass applies `SubstituteTextWord` before this loop.
             ContinuousModification::SubstituteTextWord { .. } => {}
+            // CR 613.4c: fixed additive P/T modification (layer 7c), added to
+            // the exact layer-7c total.
             ContinuousModification::AddPower { value } => {
-                if let Some(ref mut p) = obj.power {
-                    *p = saturating_pt_add(*p, *value);
-                }
+                layer_7c_totals.add_power(obj, i64::from(*value));
             }
             ContinuousModification::AddToughness { value } => {
-                if let Some(ref mut t) = obj.toughness {
-                    *t = saturating_pt_add(*t, *value);
-                }
+                layer_7c_totals.add_toughness(obj, i64::from(*value));
             }
             ContinuousModification::SetPower { value } => {
                 obj.power = Some(*value);
@@ -13700,16 +13773,17 @@ fn apply_continuous_effect_filtered(
             }
             // CR 613.4c: Additive dynamic P/T modification (layer 7c). CR 107.1: the
             // game's numbers are integers, and no rule caps power or toughness, so the
-            // sum saturates at the engine's i32 limit like the fixed AddPower/AddToughness
-            // arms rather than wrapping (a wrapped toughness would wrongly die to CR 704.5f).
+            // layer-7c total is kept exactly in `Layer7cTotals` and the value shown on
+            // the object stops at the engine's i32 limit rather than wrapping (a
+            // wrapped toughness would wrongly die to CR 704.5f).
             ContinuousModification::AddDynamicPower { .. } => {
-                if let (Some(ref mut p), Some(val)) = (&mut obj.power, dynamic_pt) {
-                    *p = saturating_pt_add(*p, val);
+                if let Some(val) = dynamic_pt {
+                    layer_7c_totals.add_power(obj, i64::from(val));
                 }
             }
             ContinuousModification::AddDynamicToughness { .. } => {
-                if let (Some(ref mut t), Some(val)) = (&mut obj.toughness, dynamic_pt) {
-                    *t = saturating_pt_add(*t, val);
+                if let Some(val) = dynamic_pt {
+                    layer_7c_totals.add_toughness(obj, i64::from(val));
                 }
             }
             ContinuousModification::AddDynamicKeyword { kind, .. } => {

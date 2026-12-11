@@ -22,20 +22,38 @@
 //! [`i64_to_i32_saturating`] for a signed reading, [`u32_to_i32_saturating`]
 //! for a magnitude.
 //!
+//! A layer-7c power or toughness total (CR 613.4c) is kept exactly in `i64`
+//! in the same way while its modifiers are applied, through [`pt_total_add`];
+//! only the value the object shows saturates.
+//!
 //! Life totals saturate at the `i32` limits through `saturating_life_total`,
 //! the one place a total is computed.
 
 use std::cmp::Ordering;
 
-/// Saturating add for power/toughness modifications in the layer system.
+/// One step of a layer-7c power or toughness total (CR 613.4c).
 ///
-/// CR 613.3 / CR 613.4: Continuous effects in layers 7b/7c modify a
-/// creature's P/T additively. This helper ensures the result of every such
-/// modification is clamped into `i32` range rather than wrapping. See module
-/// docs for why this is rules-correct.
+/// `shown` is the value the object carries. `out_of_range` is the exact total
+/// when that total lies outside `i32`, in which case `shown` is the total
+/// saturated; otherwise it is `None` and `shown` is the total. Returns the
+/// same pair after `delta` is added.
+///
+/// CR 107.1: the game's numbers are integers and no rule bounds power or
+/// toughness, so the total is kept exactly and only the shown value stops at
+/// the `i32` limit, keeping its sign. A later modifier in the same layer then
+/// starts from the real total, not from the limit. The `i64` sum saturates
+/// only to keep this function total; no board reaches it.
 #[inline]
-pub fn saturating_pt_add(current: i32, delta: i32) -> i32 {
-    current.saturating_add(delta)
+pub(crate) fn pt_total_add(
+    shown: i32,
+    out_of_range: Option<i64>,
+    delta: i64,
+) -> (i32, Option<i64>) {
+    let exact = out_of_range
+        .unwrap_or(i64::from(shown))
+        .saturating_add(delta);
+    let shown = i64_to_i32_saturating(exact);
+    (shown, (i64::from(shown) != exact).then_some(exact))
 }
 
 /// Convert a `usize` count (hand size, graveyard size, zone length, filtered
@@ -111,21 +129,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pt_add_clamps_positive_overflow() {
-        assert_eq!(saturating_pt_add(i32::MAX - 1, 10), i32::MAX);
-        assert_eq!(saturating_pt_add(i32::MAX, 1), i32::MAX);
+    fn pt_total_add_preserves_normal_math() {
+        assert_eq!(pt_total_add(3, None, 4), (7, None));
+        assert_eq!(pt_total_add(5, None, -8), (-3, None));
+        assert_eq!(pt_total_add(i32::MAX - 1, None, 1), (i32::MAX, None));
+        assert_eq!(pt_total_add(i32::MIN + 1, None, -1), (i32::MIN, None));
     }
 
     #[test]
-    fn pt_add_clamps_negative_overflow() {
-        assert_eq!(saturating_pt_add(i32::MIN + 1, -10), i32::MIN);
-        assert_eq!(saturating_pt_add(i32::MIN, -1), i32::MIN);
+    fn pt_total_add_keeps_the_exact_total_past_either_limit() {
+        let max = i64::from(i32::MAX);
+        let min = i64::from(i32::MIN);
+        assert_eq!(
+            pt_total_add(i32::MAX - 1, None, 3),
+            (i32::MAX, Some(max + 2))
+        );
+        assert_eq!(
+            pt_total_add(i32::MAX, Some(max + 2), 100),
+            (i32::MAX, Some(max + 102))
+        );
+        assert_eq!(
+            pt_total_add(i32::MIN + 1, None, -3),
+            (i32::MIN, Some(min - 2))
+        );
+        assert_eq!(
+            pt_total_add(i32::MIN, Some(min - 2), -1),
+            (i32::MIN, Some(min - 3))
+        );
     }
 
     #[test]
-    fn pt_add_preserves_normal_math() {
-        assert_eq!(saturating_pt_add(3, 4), 7);
-        assert_eq!(saturating_pt_add(5, -8), -3);
+    fn pt_total_add_returns_to_the_range_when_a_later_modifier_cancels() {
+        let max = i64::from(i32::MAX);
+        let min = i64::from(i32::MIN);
+        // Serra Avatar at 2,147,483,646 life: Light from Within's +3, then
+        // Quag Sickness's -5 with five Swamps.
+        let (shown, out_of_range) = pt_total_add(2_147_483_646, None, 3);
+        assert_eq!((shown, out_of_range), (i32::MAX, Some(max + 2)));
+        assert_eq!(pt_total_add(shown, out_of_range, -5), (2_147_483_644, None));
+        assert_eq!(
+            pt_total_add(i32::MIN, Some(min - 2), 5),
+            (i32::MIN + 3, None)
+        );
     }
 
     #[test]
