@@ -18,6 +18,7 @@ import { buildStackEntry, gameStateFactory, recommendedPassView } from "../../te
 import { resetStackThroughput } from "../../utils/stackThroughput";
 import { isAutomaticPassHeld } from "../automaticPassHold";
 import { abandonPendingDispatches, dispatchAction, dispatchActionForGameSession, isDispatchIdle } from "../dispatch";
+import { createGameLoopController } from "../controllers/gameLoopController";
 import { dispatchPassTurn } from "../passTurnRequest";
 
 vi.mock("idb-keyval", () => ({
@@ -234,6 +235,36 @@ describe("hosted Pass turn", () => {
     expect(isAutomaticPassHeld()).toBe(false);
   });
 
+  it.each([true, false])("a card lift blocks a queued pass only if automated (automated=%s)", async (automated) => {
+    const { adapter, socket } = await host();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const view = recommendedPassView("t.0.1", 0);
+    const recommended = { auto_pass_recommended: true, viewer_interaction: view };
+    useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
+
+    const preference = dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } },
+      adapter, useGameStore.getState().gameSessionGeneration, 0);
+    await flush();
+    const pass = dispatchAction({ type: "PassPriority" }, 0, { automated });
+    await flush();
+    expect(submissions(socket).map((frame) => frame.type)).toEqual(["Action"]);
+    useUiStore.getState().acquireCardGestureHold("test", { hidesPreview: true });
+    try {
+      acknowledge(socket, offered, 2, [], recommended);
+      await preference;
+      await flush();
+      const frames = submissions(socket);
+      // Acknowledge even an unexpected send so the regression fails on the
+      // submission assertion, not on an unresolved promise.
+      if (frames.some((frame) => frame.type === "Interaction")) acknowledge(socket, offered, 3, [], recommended);
+      expect(frames.map((frame) => frame.type)).toEqual(automated ? ["Action"] : ["Action", "Interaction"]);
+      await pass;
+      expect(isDispatchIdle()).toBe(true);
+    } finally {
+      useUiStore.getState().releaseCardGestureHold("test");
+    }
+  });
+
   it("F3: a bound Pass turn presents Lightning Bolt damage once before committing its board", async () => {
     const { socket, submit, selfUpdates } = await host();
     vi.useFakeTimers();
@@ -264,5 +295,62 @@ describe("hosted Pass turn", () => {
     expect(useGameStore.getState().eventHistory.filter((event) => event.type === "DamageDealt")).toEqual([resolution[1]]);
     expect(submissions(socket).map((frame) => frame.type)).toEqual(["Interaction"]);
     expect(selfUpdates).not.toHaveBeenCalled();
+  });
+});
+
+describe("hosted standing AutoPass", () => {
+  it("retries the same offer after a queued pass gives way to a card lift", async () => {
+    const { adapter, socket } = await host();
+    vi.useFakeTimers();
+    usePreferencesStore.setState({ priorityPassingMode: "AutoPass", animationSpeedMultiplier: 1 });
+    const view = recommendedPassView("t.0.1", 0);
+    useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
+    // The local seat holds priority, so the controller treats the window as its own.
+    const held = useGameStore.getState().gameState!;
+    useGameStore.setState({
+      gameState: { ...held, priority_player: 0 },
+      waitingFor: { type: "Priority", data: { player: 0 } },
+    });
+    const controller = createGameLoopController({ mode: "online" });
+    const owner = "held card";
+    const passes = () => submissions(socket).flatMap(({ data }) => data.submission ? [data.submission] : []);
+    const failPending = () => socket.deliver({ type: "ActionFailed", data: { message: "Try again" } });
+    const livePass = {
+      interactionId: "priority",
+      response: { type: "choose", data: { choiceId: "t.0.1" } },
+    };
+    controller.start();
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(passes()).toHaveLength(attempt);
+        failPending();
+        await flush();
+      }
+      expect(passes()).toEqual([livePass, livePass]);
+
+      const preference = dispatchActionForGameSession({ type: "SetPhaseStops", data: { stops: [] } },
+        adapter, useGameStore.getState().gameSessionGeneration, 0).then(() => "settled", () => "refused");
+      await vi.advanceTimersByTimeAsync(1_000); // The third beat queues behind the write.
+      expect(submissions(socket).map(({ type }) => type)).toEqual(["Interaction", "Interaction", "Action"]);
+      useUiStore.getState().acquireCardGestureHold(owner, { hidesPreview: true });
+      failPending();
+      expect(await preference).toBe("refused");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(passes()).toEqual([livePass, livePass]);
+      expect(isDispatchIdle()).toBe(true);
+      expect(useGameStore.getState().viewerInteraction).toBe(view);
+
+      useUiStore.getState().releaseCardGestureHold(owner);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(passes()).toEqual([livePass, livePass, livePass]);
+
+      failPending();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(passes()).toHaveLength(3);
+    } finally {
+      controller.dispose();
+      useUiStore.getState().releaseCardGestureHold(owner);
+    }
   });
 });

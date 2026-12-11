@@ -81,8 +81,9 @@ function useTargetScale(target: DraggableTarget): number {
 /**
  * Makes a board widget drag-repositionable in Flex Layout edit mode, persisting
  * its offset to `preferencesStore`. Net-new infrastructure built directly on
- * Framer Motion's `drag` (it is NOT a wrapper over `useDragToCast`, which only
- * exposes a threshold `onDragEnd`). Returns props for an inner `motion.div`;
+ * Framer Motion's `drag` (it is NOT a wrapper over the card gesture hook, which
+ * owns the card-cast release decision in `game/cardGesture`). Returns props for
+ * an inner `motion.div`;
  * the call site decides which node to wrap so existing transforms (e.g. a HUD's
  * `-translate-x-1/2`) on the outer node are never clobbered.
  */

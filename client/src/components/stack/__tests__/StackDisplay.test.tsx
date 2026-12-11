@@ -328,6 +328,60 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(expanded()).toEqual([shut]);
   });
 
+  // Review round 5: a stack entry owns the stack's preview only when the store took its request. A
+  // focus dropped while a refusal holds previews back must not let that entry's Escape or blur close
+  // another entry's long-pressed request.
+  it("keeps one entry's long-pressed request when another entry's suppressed focus is closed", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      const expanded = () => renderedIds().filter((id) =>
+        row(id).querySelector('[data-testid="stack-callout-toggle"]')?.getAttribute("aria-expanded") === "true");
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(10), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+
+      act(() => row(12).focus());
+      // Reach guard: the second entry's bubble is open, so Escape has something to close.
+      expect(expanded()).toContain(12);
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => row(12).blur());
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1010, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not reopen a long-pressed request after the entry that owns it closes it", () => {
+    vi.useFakeTimers();
+    try {
+      seed({ sourceKind: "emblem", grouped: false });
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(row(12), { button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(1012);
+
+      act(() => row(12).focus());
+      fireEvent.keyDown(row(12), { key: "Escape" });
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
   // Review, 2026-12-06: a group card drawn for several stack entries is shut when any of them is,
   // and shutting it shuts all of them, so folding or unfolding owner printings opens nothing unasked.
   it.each(["shut a member, then fold", "shut the folded group, then unfold"] as const)(

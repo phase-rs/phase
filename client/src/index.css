@@ -1891,3 +1891,13 @@ select.select-dark option {
     translate: 0 -26px;
   }
 }
+
+/* Drag feedback never changes the play decision or blocks a click target. */
+[data-play-surface][data-play-drag-over] {
+  outline: 2px solid rgb(34 211 238 / 0.55);
+  outline-offset: -3px;
+  box-shadow: inset 0 0 32px rgb(34 211 238 / 0.12);
+}
+[data-play-drag-over]:not([data-play-surface]) {
+  filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
+}

@@ -39,7 +39,9 @@ const observation = vi.hoisted(() => ({
   deaths: [] as HTMLImageElement[],
 }));
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: dispatch, dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
+  dispatchAction: dispatch,
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(), dispatchResolveAll: vi.fn(),
   processRemoteUpdate: vi.fn(), restoreGameState: vi.fn(), currentSnapshot: observation.snapshot,
 }));
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({ useGameDispatch: () => dispatch, currentSnapshot: observation.snapshot }));

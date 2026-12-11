@@ -748,6 +748,7 @@ export function PlayerArea({
               : ""
       }`}
       data-testid={`player-area-${playerId}`}
+      data-play-surface={playerId}
       // The viewer's board box reaches over the top of the hand: its empty
       // layout boxes let taps through to the cards.
       data-tap-through={mode === "full" ? "" : undefined}

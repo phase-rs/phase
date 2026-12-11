@@ -55,7 +55,7 @@ import {
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
-import { useUiStore } from "../stores/uiStore";
+import { isCardGestureHeld, useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
 import { applySpellPaymentPreference } from "./castPaymentMode";
 import { currentPass, currentPassTurn, needsBoundPass } from "../viewmodel/passAdmission";
@@ -84,6 +84,8 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
  * - `queue-dropped`: refused before it reached the engine because the prompt it
  *   answered had moved on (at dequeue, at the pre-send revalidation, or because
  *   the engine reported the proposal's capability stale).
+ * - `card-gesture-held`: an automated pass gave way to a lifted card before
+ *   reaching the engine.
  * - `abandoned`: a game-session or snapshot boundary discarded the work.
  * - `undo`: an undo discarded the work.
  * - `recovery`: an engine recovery (lost state, panic) discarded the work or
@@ -103,6 +105,7 @@ export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
 export type DispatchSupersededCause =
   | "duplicate"
   | "queue-dropped"
+  | "card-gesture-held"
   | "abandoned"
   | "undo"
   | "recovery"
@@ -134,6 +137,8 @@ type OutcomeObserver = (outcome: DispatchOutcome) => void;
 type PassBinding =
   | InteractionSubmission
   | { seq: number; prompt: WaitingFor };
+
+type QueueDropCause = "queue-dropped" | "card-gesture-held";
 
 /** An opaque Pass turn response shares action sequencing, never action reconstruction. */
 type DispatchCommand = GameAction | { type: "PassTurnInteraction"; submission: InteractionSubmission };
@@ -504,8 +509,11 @@ function waitingForActorMatches(
   );
 }
 
-function passStillApplies(pass: PassBinding, actor: number, automated: boolean): boolean {
+function passDropCause(pass: PassBinding | undefined, actor: number, automated: boolean): QueueDropCause | null {
   const store = useGameStore.getState();
+  if (!pass || store.waitingFor?.type !== "Priority" || store.gameState?.derived?.pass_destination === null) {
+    return "queue-dropped";
+  }
   // A press deciding this window may be queued behind an older automatic pass:
   // the pass gives way, or it would take the press's decision first.
   if (
@@ -515,21 +523,23 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
       actor !== getPlayerId() ||
       holdsFullControl(usePreferencesStore.getState()))
   ) {
-    return false;
-  }
-  if (store.waitingFor?.type !== "Priority" || store.gameState?.derived?.pass_destination === null) {
-    return false;
+    return "queue-dropped";
   }
   if ("seq" in pass) {
-    return !needsBoundPass(store) && store.lastCommittedSeq === pass.seq && store.waitingFor === pass.prompt;
+    if (needsBoundPass(store) || store.lastCommittedSeq !== pass.seq || store.waitingFor !== pass.prompt) {
+      return "queue-dropped";
+    }
+  } else {
+    const live = currentPass(store, actor);
+    if (!live || live.interactionId !== pass.interactionId ||
+      live.response.type !== "choose" ||
+      pass.response.type !== "choose" ||
+      live.response.data.choiceId !== pass.response.data.choiceId) {
+      return "queue-dropped";
+    }
   }
-  const live = currentPass(store, actor);
-  return (
-    live?.interactionId === pass.interactionId &&
-    live.response.type === "choose" &&
-    pass.response.type === "choose" &&
-    live.response.data.choiceId === pass.response.data.choiceId
-  );
+  // A lifted card defers an otherwise-live pass without using a send attempt.
+  return automated && isCardGestureHeld(useUiStore.getState()) ? "card-gesture-held" : null;
 }
 
 function passTurnStillApplies(submission: InteractionSubmission): boolean {
@@ -552,12 +562,15 @@ function selectedPositionRefused(next: PendingLocalAction): boolean {
     && refusedQueuedPosition.position === selected.position;
 }
 
-function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
-  if (!isBoundGameSessionCurrent(next.session)) return false;
-  if (next.action.type === "PassTurnInteraction") return !selectedPositionRefused(next)
-    && passTurnStillApplies(next.action.submission);
-  if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
-  if (isStandingLocalAction(next.action)) return true;
+function queuedLocalActionDropCause(next: PendingLocalAction): QueueDropCause | null {
+  if (!isBoundGameSessionCurrent(next.session)) return "queue-dropped";
+  if (next.action.type === "PassTurnInteraction") {
+    return !selectedPositionRefused(next) && passTurnStillApplies(next.action.submission) ? null : "queue-dropped";
+  }
+  if (next.pass) {
+    return selectedPositionRefused(next) ? "queue-dropped" : passDropCause(next.pass, next.actor, next.automated);
+  }
+  if (isStandingLocalAction(next.action)) return null;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.
     // A delayed touch queued across a prompt change (such as during Cloudshift)
@@ -568,25 +581,25 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
       const touchable = gameState?.un_actions?.touchable;
       return touchable?.some(
         (t) => t.object_id === target.object_id && t.incarnation === target.incarnation,
-      ) ?? false;
+      ) ? null : "queue-dropped";
     }
-    return true;
+    return null;
   }
   const { gameState, legalActions, waitingFor, localPosition } = useGameStore.getState();
-  if (selectedPositionRefused(next)) return false;
+  if (selectedPositionRefused(next)) return "queue-dropped";
   const selected = next.selection?.position;
   const positionChanged = selected && (selected.installation !== localPosition?.installation
     || selected.position !== localPosition.position);
-  if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return true;
-  if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return false;
-  if (legalActions.some((action) => actionsEqual(action, next.action))) return true;
+  if (!positionChanged && Object.is(next.waitingFor, waitingFor)) return null;
+  if (!waitingForActorMatches(waitingFor, gameState, next.actor)) return "queue-dropped";
+  if (legalActions.some((action) => actionsEqual(action, next.action))) return null;
   // Resolve All begins from Priority but is deliberately absent from normal
   // legal actions: it opens its own engine-authored consent protocol.
   return (
     next.action.type === "BeginResolveAll" &&
     waitingFor?.type === "Priority" &&
     gameState != null
-  );
+  ) ? null : "queue-dropped";
 }
 
 function isStateLost(err: unknown): boolean {
@@ -701,8 +714,8 @@ async function runAction(
   };
   // The work's context (generation, bound session, recovery) is gone.
   const lost = () => decide({ status: "superseded", cause: lostContextCause() });
-  // Refused before anything reached the engine: the prompt had moved on.
-  const dropped = () => decide({ status: "superseded", cause: "queue-dropped" });
+  // Refused before anything reached the engine.
+  const dropped = (cause: QueueDropCause = "queue-dropped") => decide({ status: "superseded", cause });
   // A failure the caller must see rejected. Publish the refusal here, where it
   // is decided: the rejection reaches this function's caller a few promise
   // hops later, and a boundary that runs in between must not rewrite it.
@@ -791,7 +804,10 @@ async function runAction(
   if (queuedPosition && (binding !== selection?.binding || binding?.position?.position !== queuedPosition)) return dropped();
   // CR 117.4: a pass is revalidated against the live offer immediately before
   // it is sent; one whose offer has moved on is dropped.
-  if (pass && !passStillApplies(pass, actor, automated)) return dropped();
+  if (pass) {
+    const cause = passDropCause(pass, actor, automated);
+    if (cause) return dropped(cause);
+  }
   if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) return dropped();
   const interactionPass = action.type === "PassTurnInteraction"
     ? action.submission : pass && "interactionId" in pass ? pass : undefined;
@@ -1110,9 +1126,10 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
     const next = pendingQueue.shift()!;
     try {
       if (next.kind === "local") {
-        if (!queuedLocalActionStillApplies(next)) {
-          debugLog(`dropping stale queued action ${next.action.type}: waitingFor changed`);
-          next.settle({ status: "superseded", cause: "queue-dropped" });
+        const cause = queuedLocalActionDropCause(next);
+        if (cause) {
+          debugLog(`dropping queued action ${next.action.type}: ${cause}`);
+          next.settle({ status: "superseded", cause });
           continue;
         }
         // An action chosen on the board an undo is taking back, queued before
@@ -1301,9 +1318,10 @@ async function admitAction(
     pass = needsBoundPass(currentDecision)
       ? currentPass(currentDecision, actor)
       : { seq: currentDecision.lastCommittedSeq, prompt: currentWaitingFor };
-    if (!pass || !passStillApplies(pass, actor, automated)) {
-      debugLog("dropping PassPriority: no live engine pass offer for this actor", "info");
-      return decide({ status: "superseded", cause: "queue-dropped" });
+    const cause = passDropCause(pass, actor, automated);
+    if (cause) {
+      debugLog(`dropping PassPriority: ${cause}`, "info");
+      return decide({ status: "superseded", cause });
     }
   }
   if (action.type === "PassTurnInteraction" && !passTurnStillApplies(action.submission)) {
@@ -1392,11 +1410,12 @@ async function admitAction(
 export async function dispatchAction(
   action: GameAction,
   actor: number = getPlayerId(),
-  opts?: { automated?: boolean },
+  opts?: { automated?: boolean; onCardGestureDrop?: () => void },
 ): Promise<void> {
   // The void signature keeps its meaning: a benign refusal (a stale click, a
   // lost-state recovery) and every supersession resolve; only a thrown failure rejects.
-  await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
+  const outcome = await dispatchActionInternal(action, actor, null, undefined, undefined, opts?.automated ?? false);
+  if (outcome.status === "superseded" && outcome.cause === "card-gesture-held") opts?.onCardGestureDrop?.();
 }
 
 /**

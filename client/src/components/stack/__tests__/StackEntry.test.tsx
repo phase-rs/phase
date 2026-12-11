@@ -153,6 +153,99 @@ describe("StackEntry", () => {
     vi.useRealTimers();
   });
 
+  it("keeps a long press made during a refusal's preview suppression for when it ends", () => {
+    vi.useFakeTimers();
+    try {
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+      fireEvent.pointerDown(document.querySelector('[data-stack-entry="77"]')!, {
+        button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "touch",
+      });
+      act(() => vi.advanceTimersByTime(500));
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    } finally {
+      act(() => useUiStore.getState().dismissPreview());
+      vi.useRealTimers();
+    }
+  });
+
+  describe("a long-pressed preview and the pointer leaving the card", () => {
+    function longPressedEntry() {
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      const view = render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      const card = document.querySelector('[data-stack-entry="77"]')!;
+      fireEvent.mouseOver(card);
+      fireEvent.pointerDown(card, {
+        button: 0, clientX: 12, clientY: 12, isPrimary: true, pointerId: 1, pointerType: "mouse",
+      });
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true, previewOwner: "stack:77" });
+      return { card, view };
+    }
+
+    afterEach(() => {
+      act(() => useUiStore.getState().dismissPreview());
+      useUiStore.getState().setAltHeld(false);
+      vi.useRealTimers();
+    });
+
+    it("keeps the Alt-pinned preview when the pointer leaves the card to read its rulings", () => {
+      vi.useFakeTimers();
+      const { card } = longPressedEntry();
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.mouseLeave(card);
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewOwner: "stack:77" });
+    });
+
+    it("closes the preview when the pointer leaves the card and Alt is not held", () => {
+      vi.useFakeTimers();
+      const { card } = longPressedEntry();
+      fireEvent.mouseLeave(card);
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it("still closes by owner a request a refusal holds back, even with Alt held", () => {
+      vi.useFakeTimers();
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      const card = document.querySelector('[data-stack-entry="77"]')!;
+      fireEvent.mouseOver(card);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+      fireEvent.click(card);
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.mouseLeave(card);
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
+    it("closes an Alt-pinned preview when the entry itself leaves the stack", () => {
+      vi.useFakeTimers();
+      const { view } = longPressedEntry();
+      act(() => useUiStore.getState().setAltHeld(true));
+      view.unmount();
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+  });
+
+  it("keeps a click made during a refusal's preview suppression for when it ends", () => {
+    const entry = buildStackEntry({ id: 77, source_id: 42 });
+    render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+
+    fireEvent.click(document.querySelector('[data-stack-entry="77"]')!);
+    act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+    act(() => useUiStore.getState().dismissPreview());
+  });
+
   it("identifies the represented stack object and compact group for contextual errors", () => {
     const entry = buildStackEntry({ id: 77, source_id: 42 });
 
