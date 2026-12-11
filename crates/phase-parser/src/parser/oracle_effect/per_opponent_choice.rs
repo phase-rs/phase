@@ -1285,8 +1285,8 @@ mod revealed_choice_tests {
     const CHOICE: &str = "Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them.";
     const DISPOSITION: &str = "Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
 
-    /// CR 701.20a: a constrained Dig is never the plain-reveal shape, so it is
-    /// never rewritten to RevealTop (which would drop the constraint).
+    /// CR 701.20a: a constrained Dig is never the plain-reveal shape, so the
+    /// revealed-choice pairing never binds to it.
     #[test]
     fn constrained_dig_is_not_a_controller_library_reveal() {
         let dig = |constraint| Effect::Dig {
