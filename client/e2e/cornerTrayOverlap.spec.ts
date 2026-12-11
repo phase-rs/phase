@@ -31,6 +31,16 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
+// Distinct non-card names keep the crowd from collapsing into one stack.
+const CROWD = 10;
+const crowdName = (kind: "Creature" | "Land", i: number) => `Crowd ${kind} ${i}`;
+for (const kind of ["Creature", "Land"] as const) {
+  for (let i = 0; i < CROWD; i++) {
+    const template = kind === "Creature" ? cards[1] : cards[0];
+    database[crowdName(kind, i).toLowerCase()] = { ...database[template.name.toLowerCase()], name: crowdName(kind, i) };
+  }
+}
+
 function boardState(seats: number, crowd = 0) {
   let id = 1;
   const objects: SavedCard[] = [];
@@ -48,7 +58,7 @@ function boardState(seats: number, crowd = 0) {
     if (seat === 0) add(sorin, seat, "Battlefield");
     // A crowded local board: enough creatures and lands to fill the lower rows
     // that run under the docked action column.
-    if (seat === 0) for (let i = 0; i < crowd; i++) { add(bears, seat, "Battlefield"); add(forest, seat, "Battlefield"); }
+    if (seat === 0) for (let i = 0; i < crowd; i++) { add({ ...bears, name: crowdName("Creature", i) }, seat, "Battlefield"); add({ ...forest, name: crowdName("Land", i) }, seat, "Battlefield"); }
     add(commander, seat, "Command");
     return {
       ...defaults.players[0], id: seat, life: 40,
@@ -237,7 +247,7 @@ test.describe("crowded local board", () => {
       // the reserve the hook writes is what moves them.
       await expect.poll(async () => {
         const layout = await geometry(page);
-        return { overlaps: layout.controlOverlaps, hasControls: layout.controls.length > 0, cards: layout.cards.length >= 5 };
+        return { overlaps: layout.controlOverlaps, hasControls: layout.controls.length > 0, cards: layout.cards.length >= 15 };
       }).toEqual({ overlaps: [], hasControls: true, cards: true });
     });
   }

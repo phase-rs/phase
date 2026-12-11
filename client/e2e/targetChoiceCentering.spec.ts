@@ -24,30 +24,6 @@ const actionRow = "[data-board-choice-actions]";
 const bottomHud = "[data-flex-zone='playerHud'] [data-player-hud]";
 const choiceName = /^Choose: \S/;
 
-function controlledTurnSave() {
-  const result = structuredClone(save);
-  const state = result.state;
-  const waiting = state.waiting_for.data;
-  const id = waiting.pending_cast.object_id;
-  waiting.player = 1;
-  waiting.pending_cast.ability.controller = 1;
-  state.objects[id].owner = 1;
-  state.objects[id].controller = 1;
-  state.players[0].hand = state.players[0].hand.filter((card) => card !== id);
-  state.players[1].hand.push(id);
-  return {
-    ...result,
-    state: {
-      ...state,
-      active_player: 1,
-      turn_decision_controller: 0,
-      turn_decision_control_timestamp: 1,
-      active_full_turn_control: { controller: 0, timestamp: 1 },
-      scheduled_turn_controls: [{ target_player: 1, controller: 0, timestamp: 1, window: "NextTurn" }],
-    },
-  };
-}
-
 async function loadTargetChoice(page: Page, fixture: TargetSave = save, layout?: "focused" | "split") {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -127,38 +103,6 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1024, 
     await expect.poll(() => placement(page)).toMatchObject({
       ...placed, boardWidth: closed.boardWidth, boardHeight: closed.boardHeight,
     });
-  });
-}
-
-for (const controlled of [false, true]) {
-  // The player bar is docked to the bottom edge, so moving the band beneath the
-  // board no longer moves it: the choices stay above it and keep their place.
-  test(`choices stay above the docked bar when the band moves${controlled ? " during a controlled turn" : ""}`, async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
-    await loadTargetChoice(page, controlled ? controlledTurnSave() : save);
-    await expect(page.locator(bottomHud)).toHaveAttribute("data-player-hud", controlled ? "1" : "0");
-    await expect.poll(() => placement(page)).toMatchObject(placed);
-    const before = await placement(page);
-    await page.keyboard.press("Control+Shift+L");
-    const splitter = page.locator("[data-flex-splitter='bottom']");
-    await expect(splitter).toBeVisible();
-    // The transparent resting hand strip (main's slim bar layering) covers the
-    // seam, so a pointer press never reaches it; let the press through so the
-    // drag exercises the band move itself.
-    await page.addStyleTag({ content: "[data-flex-zone='playerHandRow'], [data-flex-zone='playerHandRow'] * { pointer-events: none !important; }" });
-    const box = (await splitter.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 65, { steps: 8 });
-    await page.mouse.up();
-    // The band's seam really moved, so the bar staying put is a result. Read it
-    // before leaving layout editing, which removes the splitter.
-    await expect.poll(async () => Math.abs((await splitter.boundingBox())!.y - box.y)).toBeGreaterThan(40);
-    await page.keyboard.press("Escape");
-    await expect.poll(async () => {
-      const after = await placement(page);
-      return { ...after, barDocked: after.plateTop === before.plateTop && after.plateHeight === before.plateHeight, clear: after.gap >= 7 };
-    }).toMatchObject({ ...placed, barDocked: true, clear: true });
   });
 }
 

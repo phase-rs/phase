@@ -998,6 +998,13 @@ test.describe("eight-seat tablet pile ownership", () => {
           return { owns: element.contains(target), hit: target?.outerHTML.slice(0, 500), hitSeat: target?.closest("[data-testid^='opponent-seat-pane-']")?.getAttribute("data-testid"), point };
         }, point);
         expect(hit.owns, JSON.stringify({ seat, zone, ...hit })).toBe(true);
+        // A narrow seat has no room for a horizontal hit extension: a point just
+        // outside the face, on the neighbouring side, is not this pile's.
+        const outside = await pile.evaluate((element, point) => {
+          const target = document.elementFromPoint(point.x, point.y);
+          return element.contains(target);
+        }, { x: zone === "exile" ? box.x - 4 : box.x + box.width + 4, y: point.y });
+        expect(outside, `${zone} pile of seat ${seat} owns a point 4px outside its face`).toBe(false);
         await page.touchscreen.tap(point.x, point.y);
         const dialog = page.getByRole("dialog", { name: new RegExp(zone, "i") });
         await expect(dialog).toBeVisible();
