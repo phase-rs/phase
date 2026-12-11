@@ -2124,6 +2124,44 @@ pub(crate) fn choose_blocker_declaration(
     valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
     features: &DeckFeatures,
 ) -> GameAction {
+    let action =
+        choose_blocker_declaration_ungated(state, player, profile, valid_block_targets, features);
+    gate_blocker_declaration(state, player, action)
+}
+
+/// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
+/// team-maximum check rejects (an optional block spending a teammate's
+/// mandated slot). Re-validate here and fall back to the decline when
+/// the proposal fails but the decline is legal, instead of submitting
+/// a reducer-rejected declaration that stops autoplay with ApplyFailed.
+/// Split from `choose_blocker_declaration` so unit tests can hand-feed
+/// proposals the heuristic's own-head threat filter never emits.
+pub(crate) fn gate_blocker_declaration(
+    state: &GameState,
+    player: PlayerId,
+    action: GameAction,
+) -> GameAction {
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        return action;
+    };
+    if engine::game::combat::validate_blockers_for_player(state, player, assignments).is_ok() {
+        return action;
+    }
+    if engine::game::combat::validate_blockers_for_player(state, player, &[]).is_ok() {
+        return GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        };
+    }
+    action
+}
+
+fn choose_blocker_declaration_ungated(
+    state: &GameState,
+    player: PlayerId,
+    profile: &AiProfile,
+    valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
+    features: &DeckFeatures,
+) -> GameAction {
     use engine::game::combat::{
         complete_blocker_proposal, distinct_blocker_allowance, find_blocker_proposal,
         is_attacker_in_play,
@@ -11661,5 +11699,211 @@ Whenever this creature attacks while you have the most life or are tied for most
         assert!(attacks
             .iter()
             .all(|(_, target)| *target == AttackTarget::Player(PlayerId(2))));
+    }
+
+    const GATE_P2: PlayerId = PlayerId(2);
+    const GATE_P3: PlayerId = PlayerId(3);
+    const GATE_TIGER: &str = "This creature can't be blocked by more than one creature.";
+    const GATE_COURTLY: &str =
+        "{T}: Target creature attacks this turn if able.\n{T}: Target creature blocks this turn if able.";
+
+    /// Q4's board, shared by the gate pins: Tiger (max 1) attacks P3;
+    /// P2 holds one Bear, P3 holds one Bear mandated by Courtly
+    /// Provocateur. Returns the runner at P2's DeclareBlockers wait plus
+    /// the (p2_bear, tiger) steal pair.
+    fn gate_team_max_board() -> (engine::game::scenario::GameRunner, ObjectId, ObjectId) {
+        use engine::game::engine as game_engine;
+        use engine::game::scenario::{GameRunner, GameScenario, P0};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let tiger = sc
+            .add_creature_from_oracle(PlayerId(0), "Stalking Tiger", 3, 3, GATE_TIGER)
+            .id();
+        let p2_bear = sc.add_creature(GATE_P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(GATE_P3, "P3 Bear", 2, 2).id();
+        let courtly = sc
+            .add_creature_from_oracle(GATE_P3, "Courtly Provocateur", 1, 1, GATE_COURTLY)
+            .id();
+        let mut runner: GameRunner = sc.build();
+        runner.pass_holding_team().expect("active team passes");
+        game_engine::apply(runner.state_mut(), GATE_P2, GameAction::PassPriority)
+            .expect("P2 passes to P3");
+        runner.activate(courtly, 1).target_object(p3_bear).resolve();
+        runner.advance_until_stack_empty();
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare attackers, got {other:?}"),
+            }
+        }
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![(tiger, AttackTarget::Player(GATE_P3))],
+                bands: Vec::new(),
+            },
+        )
+        .expect("P0 attacks P3 with Tiger");
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare blockers, got {other:?}"),
+            }
+        }
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { player, .. } if player == GATE_P2
+            ),
+            "reach: P2 declares first, got {:?}",
+            runner.state().waiting_for
+        );
+        (runner, p2_bear, tiger)
+    }
+
+    #[test]
+    fn gate_reroutes_team_max_rejected_steal_to_decline() {
+        let (runner, p2_bear, tiger) = gate_team_max_board();
+        let steal = GameAction::DeclareBlockers {
+            assignments: vec![(p2_bear, tiger)],
+        };
+        let error = engine::game::combat::validate_blockers_for_player(
+            runner.state(),
+            GATE_P2,
+            &[(p2_bear, tiger)],
+        )
+        .expect_err("reach: the steal fails validation");
+        assert!(
+            format!("{error:?}").contains("team block requirement"),
+            "reach: the rejection is the team-maximum check, got {error:?}"
+        );
+        match gate_blocker_declaration(runner.state(), GATE_P2, steal) {
+            GameAction::DeclareBlockers { assignments } => assert!(
+                assignments.is_empty(),
+                "the gate reroutes the rejected steal to the decline, got {assignments:?}"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gate_passes_through_a_valid_declaration() {
+        let (runner, _, _) = gate_team_max_board();
+        let decline = GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        };
+        match gate_blocker_declaration(runner.state(), GATE_P2, decline) {
+            GameAction::DeclareBlockers { assignments } => assert!(
+                assignments.is_empty(),
+                "a legal decline passes through untouched, got {assignments:?}"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gate_passes_through_a_legal_cross_head_block() {
+        // Tiger attacks P2's own head, so no mandate binds P3's Bear
+        // (blocker-side mandates are own-head-scoped) and P2's block is
+        // legal: the gate must not invent a rejection.
+        use engine::game::engine as game_engine;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::format::FormatConfig;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::phase::Phase;
+
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let tiger = sc
+            .add_creature_from_oracle(PlayerId(0), "Stalking Tiger", 3, 3, GATE_TIGER)
+            .id();
+        let p2_bear = sc.add_creature(GATE_P2, "P2 Bear", 2, 2).id();
+        let p3_bear = sc.add_creature(GATE_P3, "P3 Bear", 2, 2).id();
+        let courtly = sc
+            .add_creature_from_oracle(GATE_P3, "Courtly Provocateur", 1, 1, GATE_COURTLY)
+            .id();
+        let mut runner = sc.build();
+        runner.pass_holding_team().expect("active team passes");
+        game_engine::apply(runner.state_mut(), GATE_P2, GameAction::PassPriority)
+            .expect("P2 passes to P3");
+        runner.activate(courtly, 1).target_object(p3_bear).resolve();
+        runner.advance_until_stack_empty();
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare attackers, got {other:?}"),
+            }
+        }
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::DeclareAttackers {
+                attacks: vec![(tiger, AttackTarget::Player(GATE_P2))],
+                bands: Vec::new(),
+            },
+        )
+        .expect("P0 attacks P2 with Tiger");
+        for _ in 0..40 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            ) {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .pass_holding_team()
+                        .expect("the holding team passes priority");
+                }
+                other => panic!("expected priority or declare blockers, got {other:?}"),
+            }
+        }
+        let steal = GameAction::DeclareBlockers {
+            assignments: vec![(p2_bear, tiger)],
+        };
+        match gate_blocker_declaration(runner.state(), GATE_P2, steal) {
+            GameAction::DeclareBlockers { assignments } => assert_eq!(
+                assignments,
+                vec![(p2_bear, tiger)],
+                "a legal block passes through untouched"
+            ),
+            other => panic!("expected a block declaration, got {other:?}"),
+        }
     }
 }

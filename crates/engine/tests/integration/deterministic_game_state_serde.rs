@@ -944,6 +944,22 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
             Classification::DeserializeOnlyOrRuntime,
         ),
         (
+            "src/game/combat.rs",
+            "ProbeSkipCache",
+            None,
+            "limits",
+            "HashMap",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/combat.rs",
+            "ProbeSkipCache",
+            None,
+            "maxed",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
             "src/types/game_state.rs",
             "BlockDeclarationBackup",
             None,

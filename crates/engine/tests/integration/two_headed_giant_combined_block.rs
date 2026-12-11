@@ -16,7 +16,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::counter::CounterType;
+use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -59,6 +59,9 @@ const OCHRAN_ASSASSIN: &str = "Deathtouch\nAll creatures able to block this crea
 const MESA_PEGASUS: &str = "Flying\nBanding";
 const LURE: &str = "Enchant creature\nAll creatures able to block enchanted creature do so.";
 const RIVER_BOA: &str = "Islandwalk\n{G}: Regenerate this creature.";
+const BIRDS_OF_PARADISE: &str = "Flying\n{T}: Add one mana of any color.";
+const GEMSTONE_MINE: &str = "This land enters with three mining counters on it.\n{T}, Remove a mining counter from this land: Add one mana of any color. If there are no mining counters on this land, sacrifice it.";
+const INTREPID_ACE: &str = "This creature gets +2/+0 as long as it isn't attacking or blocking.";
 /// Invasion of Zendikar front face, verbatim except the Siege reminder
 /// (type-intrinsic, omitted per convention). Not in the committed card
 /// fixture, so the R3-F9 Siege test carries the text.
@@ -2447,11 +2450,16 @@ fn floor_completion_search_exhaustion_denies_the_deferral() {
     for (index, attacker) in ceratops.iter().enumerate() {
         declaration.push((p2_bears[index], *attacker));
     }
+    perf_counters::reset();
     let error = declare_blockers_as(&mut runner, P2, &declaration)
         .expect_err("an unexhibited completion denies the deferral");
     assert!(
         format!("{error:?}").contains("must be blocked by 3 or more"),
         "exhaustion maps to the floor error: {error:?}"
+    );
+    assert!(
+        perf_counters::snapshot().block_completion_search_exhaustions >= 1,
+        "the deny came from an exhausted search, not a completed miss"
     );
 }
 
@@ -2484,6 +2492,8 @@ fn mandated_avatar_singleton_probes_before_building_subsets() {
         .add_creature_from_oracle(P3, "Courtly Provocateur", 1, 1, COURTLY_PROVOCATEUR)
         .id();
     let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear_a = sc.add_creature(P3, "P3 Bear A", 2, 2).id();
+    let p3_bear_b = sc.add_creature(P3, "P3 Bear B", 2, 2).id();
     let mut runner = sc.build();
 
     runner.pass_holding_team().expect("active team passes");
@@ -2499,6 +2509,22 @@ fn mandated_avatar_singleton_probes_before_building_subsets() {
     declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
         .expect("the mandated Avatar singleton completes menace");
     let snap = perf_counters::snapshot();
+    // Reach-guard: P3 blocking without the Avatar must fail on the
+    // mandate score (not floors — Trailblazer is fully blocked) —
+    // otherwise the zero below would hold on the empty fast path
+    // instead of the nonempty-requirement path under test.
+    // (Snapshot already taken, so this declaration cannot move it.)
+    let vanilla = attacks[1].0;
+    let error = declare_blockers_as(
+        &mut runner,
+        P3,
+        &[(p3_bear_a, trailblazer), (p3_bear_b, vanilla)],
+    )
+    .expect_err("skipping the mandated Avatar fails the score");
+    assert!(
+        format!("{error:?}").contains("obtainable"),
+        "the rejection is the mandate shortfall: {error:?}"
+    );
     assert_eq!(
         snap.block_lookahead_constraint_builds, 0,
         "the lookahead builds no universe before the singleton probe hits"
@@ -2534,6 +2560,8 @@ fn mandated_avatar_singleton_bounds_lookahead_builds() {
         .add_creature_from_oracle(P3, "Courtly Provocateur", 1, 1, COURTLY_PROVOCATEUR)
         .id();
     let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear_a = sc.add_creature(P3, "P3 Bear A", 2, 2).id();
+    let p3_bear_b = sc.add_creature(P3, "P3 Bear B", 2, 2).id();
     let mut runner = sc.build();
 
     runner.pass_holding_team().expect("active team passes");
@@ -2548,9 +2576,22 @@ fn mandated_avatar_singleton_bounds_lookahead_builds() {
     perf_counters::reset();
     declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
         .expect("the mandated Avatar singleton completes menace");
+    let snap = perf_counters::snapshot();
+    // Reach-guard: P3 blocking without the Avatar must fail on the
+    // mandate score (not floors — Trailblazer is fully blocked).
+    let vanilla = attacks[1].0;
+    let error = declare_blockers_as(
+        &mut runner,
+        P3,
+        &[(p3_bear_a, trailblazer), (p3_bear_b, vanilla)],
+    )
+    .expect_err("skipping the mandated Avatar fails the score");
+    assert!(
+        format!("{error:?}").contains("obtainable"),
+        "the rejection is the mandate shortfall: {error:?}"
+    );
     assert_eq!(
-        perf_counters::snapshot().block_lookahead_constraint_builds,
-        0,
+        snap.block_lookahead_constraint_builds, 0,
         "the lookahead builds no universe before the singleton probe hits"
     );
 }
@@ -2700,6 +2741,438 @@ fn restored_mid_declaration_save_without_record_is_refused() {
                 if message.contains("incompatible mid-declaration save")
         ),
         "the refusal names the incompatibility: {error:?}"
+    );
+}
+
+/// Requirement-free validation builds no subset universe (CodeRabbit
+/// round-4 Q0): 24 Bears attack P3; P2 declines and P3 submits its
+/// untapped Avatar against one Bear alone. Scoring a
+/// requirement-free declaration must not materialize the Avatar's
+/// 2^24 subset universe to learn required and score are both zero.
+#[test]
+fn requirement_free_avatar_singleton_validates_without_building() {
+    let mut sc = team_board();
+    let mut attacks = Vec::new();
+    for index in 0..24 {
+        let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
+        attacks.push((bear, AttackTarget::Player(P3)));
+    }
+    let first = attacks[0].0;
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    // P2 holds a Bear so the engine prompts the decline (a seat with
+    // nothing to block with is skipped outright).
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P3, &[(avatar, first)])
+        .expect("the Avatar singleton blocks one Bear");
+    let built = perf_counters::snapshot().block_declaration_subset_choices_built;
+    assert!(
+        built < 1000,
+        "validation builds no Avatar universe (got {built} choices)"
+    );
+}
+
+/// Small-board companion pinning the requirement-free fast path
+/// (Q0): same shape with eight attackers. Always building would
+/// materialize the Avatar's 256 subsets here; skipping keeps the
+/// counter near zero (toggle-verified).
+#[test]
+fn requirement_free_validation_skips_build_on_small_board() {
+    let mut sc = team_board();
+    let mut attacks = Vec::new();
+    for index in 0..8 {
+        let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
+        attacks.push((bear, AttackTarget::Player(P3)));
+    }
+    let first = attacks[0].0;
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    // P2 holds a Bear so the engine prompts the decline (a seat with
+    // nothing to block with is skipped outright).
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P3, &[(avatar, first)])
+        .expect("the Avatar singleton blocks one Bear");
+    let built = perf_counters::snapshot().block_declaration_subset_choices_built;
+    assert!(
+        built < 100,
+        "validation builds no Avatar universe (got {built} choices)"
+    );
+}
+
+/// Empty-declaration restore (CodeRabbit round-4 Q6): P2 legally
+/// declines (empty assignments, still a recorded declaration) and the
+/// save at P3's prompt round-trips unmodified — a present record with
+/// no assignments is proven emptiness, not missing evidence. Only a
+/// save with decided seats and no record at all is refused.
+#[test]
+fn restored_mid_declaration_save_after_empty_decline_round_trips() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let p3_attacker = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (tiger, AttackTarget::Player(P2)),
+            (p3_attacker, AttackTarget::Player(P3)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 declines");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ),
+        "reach: the save pauses at P3's prompt"
+    );
+
+    let wire = capture_wire(runner.state());
+    let restored = restore_persisted(wire).expect("the empty-decline save restores");
+    assert!(
+        restored
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .declared_block_pairs
+            .is_empty(),
+        "nothing committed means nothing reconstructed"
+    );
+    *runner.state_mut() = restored;
+
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, p3_attacker)])
+        .expect("P3 finishes on its own attacker");
+}
+
+/// Paid commit ignores payment taps (CodeRabbit round-4 Q2): Archangel
+/// of Tithes attacks P2 ({1} per blocker); P2's Birds of Paradise is
+/// P2's only mana source, so paying its own tax taps itself. The
+/// blocker was untapped when chosen (CR 509.1a is a choice-time check)
+/// and tapping to pay during 509.1f costs cannot retroactively
+/// invalidate the choice: the commit lands. (Revalidating at commit
+/// rejects a paid-for declaration after the mana is spent.)
+#[test]
+fn taxed_blocker_tapped_to_pay_its_own_tax_still_commits() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let birds = sc
+        .add_creature_from_oracle(P2, "Birds of Paradise", 0, 1, BIRDS_OF_PARADISE)
+        .id();
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(archangel, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(birds, archangel)])
+        .expect("the taxed declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("paying with the blocker itself commits");
+    assert!(
+        runner.state().objects[&birds].tapped,
+        "reach: the Birds tapped itself to pay"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&archangel)
+            .is_some_and(|blockers| blockers == &vec![birds]),
+        "the paid block is recorded"
+    );
+}
+
+/// Stacked lures keep effect identity in the team maximum (CodeRabbit
+/// round-4 Q3): attacker A carries one Lure, attacker B two, and each
+/// defender holds one Bear that can block either. Both Bears on B
+/// obeys four requirements; P2 blocking A caps the team at three, so
+/// P2's partial is rejected. Collapsing the two B auras into one
+/// entry would report two either way and wrongly accept.
+#[test]
+fn stacked_lure_split_preserves_effect_identity_in_team_maximum() {
+    let mut sc = team_board();
+    let attacker_a = sc.add_creature(P0, "Attacker A", 2, 2).id();
+    let attacker_b = sc.add_creature(P0, "Attacker B", 2, 2).id();
+    let lure_a = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let lure_b1 = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let lure_b2 = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    // Present so the team maximum counts P3's completion, not missing supply.
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+    let mut setup_events = Vec::new();
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure_a, attacker_a, &mut setup_events),
+        "reach: Lure enchants attacker A"
+    );
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure_b1, attacker_b, &mut setup_events),
+        "reach: first Lure enchants attacker B"
+    );
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure_b2, attacker_b, &mut setup_events),
+        "reach: second Lure enchants attacker B"
+    );
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (attacker_a, AttackTarget::Player(P2)),
+            (attacker_b, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_bear, attacker_a)])
+        .expect_err("blocking A caps the team below its maximum");
+    assert!(
+        format!("{error:?}").contains("CR 509.1c"),
+        "the rejection names the requirement rule: {error:?}"
+    );
+}
+
+/// Unexplored team maximum is not zero (CodeRabbit round-4 Q4): Tiger
+/// (max 1) attacks P3; P2 holds one Bear and P3 holds twelve, one
+/// mandated by Courtly Provocateur. The joint space (2^13) trips the
+/// choice-product guard, so the fresh search reports unexplored — but
+/// a greedy feasible witness (the mandated Bear on Tiger) lower-bounds
+/// it at one, and P2 spending Tiger's only slot drops the proven
+/// after-maximum to zero. P2's block is rejected instead of accepted
+/// on an unexplored zero.
+#[test]
+fn optional_block_cannot_spend_mandated_slot_past_guard() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut p3_bears = Vec::new();
+    for index in 0..12 {
+        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
+    }
+    let courtly = sc
+        .add_creature_from_oracle(P3, "Courtly Provocateur", 1, 1, COURTLY_PROVOCATEUR)
+        .id();
+    let mut runner = sc.build();
+
+    runner.pass_holding_team().expect("active team passes");
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes to P3");
+    runner
+        .activate(courtly, 1)
+        .target_object(p3_bears[0])
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tiger, AttackTarget::Player(P3))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[(p2_bear, tiger)])
+        .expect_err("P2 cannot spend the mandated blocker's only slot");
+    assert!(
+        format!("{error:?}").contains("0 of 1 team block requirement"),
+        "the rejection names the dropped maximum: {error:?}"
+    );
+}
+
+/// Counter-cost payment survives the reopen (CodeRabbit round-4 Q7):
+/// same split as the tax-reopen test, but P2's only mana is a
+/// Gemstone Mine. Paying removes a mining counter; P3's decline
+/// reopens the split, and the Mine comes back untapped with all
+/// three counters — otherwise the re-declaration strands on mana.
+#[test]
+fn tax_reopen_restores_spent_mining_counters() {
+    let mining = parse_counter_type("mining");
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mine = sc
+        .add_land_from_oracle(P2, "Gemstone Mine", GEMSTONE_MINE)
+        .id();
+    sc.with_counter(mine, mining.clone(), 3);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)]).expect("P2 starts the split");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax from the Mine");
+    assert_eq!(
+        runner.state().objects[&mine].counters.get(&mining),
+        Some(&2),
+        "reach: payment spent one mining counter"
+    );
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P2,
+            "the decline reopens P2's declaration, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P2 re-prompted, got {other:?}"),
+    }
+    let mine_object = &runner.state().objects[&mine];
+    assert!(
+        !mine_object.tapped,
+        "the reopen untaps the Mine for the re-declaration"
+    );
+    assert_eq!(
+        mine_object.counters.get(&mining),
+        Some(&3),
+        "the reopen restores the spent mining counter"
+    );
+    // Recovery: the refunded Mine pays again and the split finishes.
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("P2 re-declares after the reopen");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays again with refunded counters");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)]).expect("P3 proposes again");
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays and finishes the split");
+}
+
+/// Reopen re-evaluates blocking-gated layers (CodeRabbit round-4 Q9):
+/// same split with Intrepid Ace (+2/+0 while not blocking) as P2's
+/// blocker. After P3's decline reopens, the Ace is no longer blocking
+/// and must read 4/1 again — without the layers mark the flush skips
+/// re-evaluation and the stale blocking value (2/1) survives.
+#[test]
+fn tax_reopen_refreshes_blocking_gated_power() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let ace = sc
+        .add_creature_from_oracle(P2, "Intrepid Ace", 2, 1, INTREPID_ACE)
+        .id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(ace, trailblazer)]).expect("P2 starts the split");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    assert_eq!(
+        runner.state().objects[&ace].power,
+        Some(2),
+        "reach: the blocking Ace loses its bonus"
+    );
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    assert_eq!(
+        runner.state().objects[&ace].power,
+        Some(4),
+        "the reopened (unblocked) Ace regains its bonus"
     );
 }
 
@@ -2998,11 +3471,11 @@ fn landwalk_reads_planeswalker_controller_for_teammate_block() {
 
 /// CR 702.14c + CR 805.10e (R2-F7, R3-F9 fixtures): landwalk against
 /// a battle reads the protector, not the controller. P0 casts a
-/// printed Invasion of Zendikar ({3}{G}); its Siege ETB pauses for a
-/// protector choice (P2 and P3 are both legal opponents) and P0
-/// selects P2, then declines the tutor search. With an Island under
-/// P2, P3's Bear is neither offered nor accepted; with the Island
-/// only under P0 (the controller), P3's Bear blocks.
+/// printed Invasion of Zendikar ({3}{G}); its synthesized as-enters
+/// intrinsic pauses for a protector choice (P2 and P3 are both legal
+/// opponents) and P0 selects P2, then declines the tutor search. With
+/// an Island under P2, P3's Bear is neither offered nor accepted; with
+/// the Island only under P0 (the controller), P3's Bear blocks.
 #[test]
 fn landwalk_reads_battle_protector_for_teammate_block() {
     for island_seat in [P2, P0] {
@@ -3011,8 +3484,7 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
             .add_creature_from_oracle(P0, "River Boa", 2, 1, RIVER_BOA)
             .id();
         let invasion = sc
-            .add_battle_to_hand_from_oracle(P0, "Invasion of Zendikar", INVASION_OF_ZENDIKAR)
-            .with_subtypes(vec!["Siege"])
+            .add_siege_to_hand_from_oracle(P0, "Invasion of Zendikar", INVASION_OF_ZENDIKAR)
             .with_mana_cost(ManaCost::Cost {
                 shards: vec![ManaCostShard::Green],
                 generic: 3,
@@ -3041,43 +3513,58 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
         let mut runner = sc.build();
 
         runner.cast(invasion).resolve();
-        // Printed type-line metadata the Oracle-text ETB object does not
-        // carry (subtypes, defense, counters) — set before passing
-        // priority so later SBA passes don't defeat the counter-less
-        // Siege. The cast, ETB trigger, tutor, and protector choice are
-        // all production paths.
-        let siege = runner
-            .state()
-            .battlefield
-            .iter()
-            .find(|id| {
-                runner.state().objects.get(id).is_some_and(|obj| {
-                    obj.controller == P0
-                        && obj.name == "Invasion of Zendikar"
-                        && obj.card_types.core_types.contains(&CoreType::Battle)
-                })
-            })
-            .copied()
-            .expect("reach: the Siege is on the battlefield");
-        {
-            let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
-            obj.card_types.subtypes = vec!["Siege".to_string()];
-            obj.base_card_types = obj.card_types.clone();
-            obj.defense = Some(3);
-            obj.base_defense = Some(3);
-            obj.counters.insert(CounterType::Defense, 3);
-        }
-        // ETB: the protector choice pauses (two legal opponents), then
-        // the tutor trigger resolves (declined: up to two may find
-        // zero). Step manually: breaking at the first priority would
-        // strand the tutor on the stack.
+        // ETB: the as-enters protector choice pauses first (two legal
+        // opponents), the Siege finishes entering, then the tutor
+        // trigger resolves (declined: up to two may find zero). Step
+        // manually: breaking at the first priority would strand the
+        // tutor on the stack.
         let mut chose_protector = false;
         let mut answered_search = false;
+        let mut siege = None;
         for _ in 0..24 {
+            // Printed type-line metadata the Oracle-text ETB object does
+            // not carry (subtypes, defense, counters) — set as soon as
+            // the Siege lands, before any priority pass lets SBA defeat
+            // the counter-less Siege. The cast, ETB trigger, tutor, and
+            // protector choice are all production paths.
+            if chose_protector && siege.is_none() {
+                let found = runner
+                    .state()
+                    .battlefield
+                    .iter()
+                    .find(|id| {
+                        runner.state().objects.get(id).is_some_and(|obj| {
+                            obj.controller == P0
+                                && obj.name == "Invasion of Zendikar"
+                                && obj.card_types.core_types.contains(&CoreType::Battle)
+                        })
+                    })
+                    .copied();
+                if let Some(id) = found {
+                    let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+                    obj.card_types.subtypes = vec!["Siege".to_string()];
+                    obj.base_card_types = obj.card_types.clone();
+                    obj.defense = Some(3);
+                    obj.base_defense = Some(3);
+                    obj.counters.insert(CounterType::Defense, 3);
+                    siege = Some(id);
+                }
+            }
             match runner.state().waiting_for.clone() {
-                WaitingFor::BattleProtectorChoice { .. } => {
+                // The synthesized Siege intrinsic asks as a named
+                // opponent choice (options are player numbers). No
+                // SBA-backstop arm: if the intrinsic ever stops
+                // installing, this must fail loudly, not pass via the
+                // backstop.
+                WaitingFor::NamedChoice { options, .. } => {
+                    assert!(
+                        options.iter().any(|o| o == "2") && options.iter().any(|o| o == "3"),
+                        "both opponents are legal protectors: {options:?}"
+                    );
                     runner
-                        .act(GameAction::ChooseBattleProtector { protector: P2 })
+                        .act(GameAction::ChooseOption {
+                            choice: "2".to_string(),
+                        })
                         .expect("P0 selects P2 as protector");
                     chose_protector = true;
                 }
@@ -3099,6 +3586,7 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
         }
         assert!(chose_protector, "reach: the ETB asked for a protector");
         assert!(answered_search, "reach: the ETB tutor was answered");
+        let siege = siege.expect("reach: the Siege is on the battlefield");
         assert!(
             runner.state().battlefield.contains(&siege),
             "reach: the Siege survives to combat"

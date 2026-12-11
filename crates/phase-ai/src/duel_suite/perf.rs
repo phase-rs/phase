@@ -83,7 +83,7 @@ use super::run::{drive_game, resolve_matchup};
 /// the report shape or the counter field set changes (a changed field set is
 /// self-flagged by [`PerfCounters::from_snapshot`]'s struct destructure — the
 /// `Removed`/`New` classifications also warn to bump this).
-pub const PERF_SCHEMA_VERSION: u32 = 6; // was 5: added activation-verdict counters
+pub const PERF_SCHEMA_VERSION: u32 = 7; // was 6: added block declaration counters
 
 /// Number of INDEPENDENT cold-process trajectory samples the gate aggregates by
 /// per-counter median. Independence is why each sample must be its own process
@@ -196,6 +196,7 @@ impl PerfCounters {
             sba_empty_battlefield_short_circuits,
             block_declaration_subset_choices_built,
             block_lookahead_constraint_builds,
+            block_completion_search_exhaustions,
             activation_verdict_passes,
             activation_block_display_abilities_examined,
             activation_verdict_flush_clones,
@@ -350,6 +351,10 @@ impl PerfCounters {
         map.insert(
             "block_lookahead_constraint_builds".to_string(),
             block_lookahead_constraint_builds,
+        );
+        map.insert(
+            "block_completion_search_exhaustions".to_string(),
+            block_completion_search_exhaustions,
         );
         map.insert(
             "activation_verdict_passes".to_string(),
@@ -1236,6 +1241,7 @@ mod tests {
             activation_verdict_flush_clones: 45,
             block_declaration_subset_choices_built: 46,
             block_lookahead_constraint_builds: 47,
+            block_completion_search_exhaustions: 48,
         };
         let counters = PerfCounters::from_snapshot(&snapshot);
 

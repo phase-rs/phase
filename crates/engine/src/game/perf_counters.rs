@@ -129,6 +129,11 @@ pub struct PerfCounterSnapshot {
     /// zero exactly instead of hiding inside ambient team-maximum
     /// and prompt builds.
     pub block_lookahead_constraint_builds: u64,
+    /// CR 805.10d (R3-F5): teammate-lookahead searches that exhausted
+    /// the shared budget without exhibiting a completion. Lets tests
+    /// observe exhaustion distinctly from a completed miss (both deny
+    /// the deferral; only the latter claims no completion exists).
+    pub block_completion_search_exhaustions: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -696,6 +701,7 @@ thread_local! {
         sba_empty_battlefield_short_circuits: 0,
         block_declaration_subset_choices_built: 0,
         block_lookahead_constraint_builds: 0,
+        block_completion_search_exhaustions: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -908,6 +914,11 @@ pub fn record_block_declaration_subset_choices_built(count: u64) {
 #[cfg(feature = "test-support")]
 pub(crate) fn record_block_lookahead_constraint_build() {
     with_mut(|s| s.block_lookahead_constraint_builds += 1);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_completion_search_exhaustion() {
+    with_mut(|s| s.block_completion_search_exhaustions += 1);
 }
 
 #[cfg(feature = "test-support")]

@@ -461,11 +461,19 @@ pub(super) fn handle_declare_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
-/// R3-F1: rewind a teammate-committed split the decliner cannot advance
-/// tax-free. Returns true (the caller re-prompts the first defender)
-/// after restoring the pre-first-declaration backup — combat, turn
-/// block ledgers, mana pools, and life totals, so no payment is
-/// retained for the abandoned split. Returns false, leaving state
+/// CR 509.1c + CR 805.10d (R3-F1): rewind a teammate-committed split
+/// the decliner cannot advance tax-free. The decliner is not required
+/// to pay (509.1c), and the defending team has one combined block that
+/// must be legal as a whole (805.10d) — retaining a committed split no
+/// one can advance strands the step, so the engine reopens instead.
+/// (Paper has no take-back rule; this reverses only engine-paused state.)
+/// Returns true (the caller re-prompts the first defender) after
+/// restoring the pre-first-declaration backup — combat, turn block
+/// ledgers, mana pools, life totals, tapped flags, and counters — so
+/// no payment is retained for the abandoned split. Permanents moved by
+/// payment itself (sacrifice-for-mana, a last-resort source) stay moved:
+/// resurrecting them would rewrite zone changes, so the take-back covers
+/// paid resources, never zone membership. Returns false, leaving state
 /// untouched for a plain prompt rebuild, when a tax-free declaration
 /// advances, nobody else committed, or no backup exists for a
 /// pre-backup save (those saves predate deferral, so their commits are
@@ -498,6 +506,10 @@ fn maybe_reopen_block_declaration_on_tax_decline(state: &mut GameState, player: 
         return false;
     };
     state.combat = Some(backup.combat);
+    // Restoring combat un-blocks creatures; the landing path marks layers
+    // dirty only for nonempty declarations, so mark here or blocking-gated
+    // characteristics go stale past the next action boundary.
+    state.layers_dirty.mark_full();
     state.creature_blocked_attackers_this_turn = backup.blocked_attackers_this_turn;
     state.creatures_blocked_this_turn = backup.blocked_this_turn;
     for (player_state, pool) in state.players.iter_mut().zip(backup.pools) {
@@ -509,6 +521,11 @@ fn maybe_reopen_block_declaration_on_tax_decline(state: &mut GameState, player: 
     for (id, was_tapped) in backup.tapped {
         if let Some(object) = state.objects.get_mut(&id) {
             object.tapped = was_tapped;
+        }
+    }
+    for (id, was_counters) in backup.counters {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object.counters = was_counters.into_iter().collect();
         }
     }
     true
@@ -734,7 +751,24 @@ fn resume_declare_blockers(
     if assignments.is_empty() {
         return handle_empty_blockers(state, player, events);
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    // Commit the validated snapshot: payment may only have tapped mana
+    // sources, spent counters, or moved them between zones, none of which
+    // re-opens block legality. Incarnations were already verified when the
+    // caller resolved the snapshot; only the declarer's own creatures may
+    // land, so a control change fails the commit instead of landing a
+    // partial declaration.
+    for &(blocker, _) in assignments {
+        let owned = state
+            .objects
+            .get(&blocker)
+            .is_some_and(|object| object.controller == player);
+        if !owned {
+            return Err(EngineError::InvalidAction(format!(
+                "Blocker {blocker:?} left {player:?}'s control during tax payment"
+            )));
+        }
+    }
+    super::combat::land_block_declaration(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)

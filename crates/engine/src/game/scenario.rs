@@ -949,15 +949,16 @@ impl GameScenario {
         builder
     }
 
-    /// CR 310.1: Add a battle card to hand with abilities parsed from
-    /// Oracle text. Battle-typed from the start, so a cast Siege enters
-    /// as a Siege with its ETB ability — never a converted creature.
-    /// Subtypes (e.g. Siege, CR 310.12) are the caller's concern —
-    /// chain `.with_subtypes(..)` on the returned builder, and set
+    /// CR 310.1 + CR 310.12: Add a Siege card to hand with abilities
+    /// parsed from Oracle text. Siege-subtyped before synthesis so the
+    /// face carries the Siege intrinsics (as-enters protector choice,
+    /// CR 310.12a), and battle-typed from the start, so a cast Siege
+    /// enters as a Siege with its ETB ability — never a converted
+    /// creature. Set
     /// printed defense plus counters on the battlefield object after
-    /// the cast: ETB rebuilds type-line metadata from the card
-    /// definition, which an Oracle-text card does not carry.
-    pub fn add_battle_to_hand_from_oracle(
+    /// the cast (CR 310.4b sets them from the printed card, which an
+    /// Oracle-text card does not carry).
+    pub fn add_siege_to_hand_from_oracle(
         &mut self,
         player: PlayerId,
         name: &str,
@@ -973,6 +974,7 @@ impl GameScenario {
         );
         let obj = self.state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Battle);
+        obj.card_types.subtypes = vec!["Siege".to_string()];
         obj.base_card_types = obj.card_types.clone();
 
         let mut builder = CardBuilder {

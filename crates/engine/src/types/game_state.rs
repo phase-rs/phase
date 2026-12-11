@@ -33529,6 +33529,12 @@ pub struct BlockDeclarationBackup {
     /// the reopen must unwind those taps too (a refunded pool with
     /// tapped lands would strand the re-declaration).
     pub tapped: Vec<(ObjectId, bool)>,
+    /// Counter maps per object id (BTreeMap: deterministic, no census
+    /// registration): counter-cost mana (Gemstone Mine) spends counters
+    /// during payment, and the reopen must restore them — an untapped
+    /// Mine with one counter fewer strands the re-declaration's mana.
+    /// Sorted by object id like `tapped`.
+    pub counters: Vec<(ObjectId, std::collections::BTreeMap<CounterType, u32>)>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
