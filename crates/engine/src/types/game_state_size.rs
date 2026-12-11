@@ -259,6 +259,15 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! `GameState` overflowed 16,896 on x86_64-unknown-linux-gnu (CI E0080) when
+//! #12036's `CombatState::declared_block_pairs` landed: a 24 B `Vec` written
+//! on every block declaration and read in the validation hot loop. The base
+//! was green in CI, so Linux measures in (16,896, 16,920], and the rule maps
+//! that whole range to 17,152 + 256 = 17,408 (Windows measures 16,880 B with
+//! a `size_of` probe). The field is an ordinary hot 24 B `Vec` exactly like
+//! its `removed_attacker_defenders` sibling, which the same rule admitted —
+//! not a large rarely-populated one — so the ceiling moves to 17,408.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!
@@ -268,7 +277,7 @@
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<crate::types::game_state::GameState>() <= 16_896,
+        size_of::<crate::types::game_state::GameState>() <= 17_408,
         "GameState grew past its stack budget. It is moved by value through the \
          phase-server action + AI path, so an overrun is an uncatchable \
          guard-page abort, not a panic. Re-run the -Zprint-type-sizes command in \
