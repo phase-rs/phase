@@ -910,7 +910,9 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
   };
   // "Creatures you control get +1/+1": a power and a toughness modification, both attributed.
   const anthemOf = (applies: boolean) => battlefieldObject({
-    id: 301, name: "Glorious Anthem", controller: applies ? 0 : 1, owner: applies ? 0 : 1,
+    // In the replacement the object is a different card under the other player, so reading it live
+    // (with retained attribution) also changes what the footer names.
+    id: 301, name: applies ? "Glorious Anthem" : "Intangible Virtue", controller: applies ? 0 : 1, owner: applies ? 0 : 1,
     static_definitions: [{ modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }] }],
   });
   const old: Position = {
