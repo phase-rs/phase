@@ -25455,8 +25455,12 @@ mod tests {
         );
         // Reach guards: the rider's and sentence's own replacement parsers fire
         // on those fragments alone, and a fully read clause with the same
-        // token-creation rider keeps its enters-with reading, so each decline
-        // above is the unread placement's.
+        // token-creation rider keeps its enters-with reading, so each
+        // quoted-rider decline above is the unread placement's. The two
+        // sibling-sentence lines decline here as multi-sentence lines
+        // (`multi_sentence_enters_with_decline`) whatever their placement;
+        // `issue_9662_enters_with_second_placement.rs` pins their placement
+        // declines through the whole parse.
         for fragment in [
             DOUBLER,
             "If one or more tokens would be created under your control, twice that many of those tokens are created instead.",
