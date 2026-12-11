@@ -62,7 +62,7 @@ use crate::types::zones::Zone;
 
 use super::casting::{
     ability_mana_payment_excluded_sources, can_pay_effect_mana_cost_after_auto_tap,
-    find_eligible_discard_targets, mana_ability_cost_payment_is_paused, pay_ability_mana_cost,
+    find_eligible_discard_targets, mana_ability_cost_payment_is_paused,
     pay_ability_mana_cost_excluding, pay_effect_mana_cost_with_resume, PausedManaPayment,
 };
 use super::engine::EngineError;
@@ -597,6 +597,7 @@ pub(crate) enum PaymentScope<'a> {
         /// This builds the live activation payment context, including any
         /// source-chosen-color rider and keyword tag.
         ability_index: Option<usize>,
+        grant_payment: Option<&'a crate::types::ability::GrantedActivationPaymentSnapshot>,
     },
     /// `ability` is normally the PAYER-ADJUSTED `ResolvedAbility` clone
     /// (controller swapped to the resolved payer, per `effects/pay.rs`). All
@@ -1208,6 +1209,8 @@ pub fn pay_ability_cost_for_activation(
     cost_removed_counters: &mut Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
+    let grant_payment =
+        super::casting::snapshot_indexed_grant_payment(state, source_id, ability_index);
     pay_ability_cost_for_activation_with_cost_move_replacement(
         state,
         player,
@@ -1216,6 +1219,7 @@ pub fn pay_ability_cost_for_activation(
         ability_index,
         cost_removed_counters,
         None,
+        grant_payment.as_deref(),
         events,
     )
 }
@@ -1229,8 +1233,7 @@ pub(crate) fn pay_ability_cost_for_activation_with_loyalty_tally(
     source_id: ObjectId,
     cost: &AbilityCost,
     ability_index: Option<usize>,
-    cost_removed_counters: &mut Option<u32>,
-    loyalty_counters_removed: &mut Option<u32>,
+    context: &mut crate::types::ability::SpellContext,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
     pay_ability_cost_for_activation_with_cost_move_replacement(
@@ -1239,8 +1242,9 @@ pub(crate) fn pay_ability_cost_for_activation_with_loyalty_tally(
         source_id,
         cost,
         ability_index,
-        cost_removed_counters,
-        Some(loyalty_counters_removed),
+        &mut context.cost_removed_counter_amount,
+        Some(&mut context.loyalty_counters_removed),
+        context.granted_activation_mana_spending.as_deref(),
         events,
     )
 }
@@ -1254,6 +1258,7 @@ fn pay_ability_cost_for_activation_with_cost_move_replacement(
     ability_index: Option<usize>,
     cost_removed_counters: &mut Option<u32>,
     loyalty_counters_removed: Option<&mut Option<u32>>,
+    grant_payment: Option<&crate::types::ability::GrantedActivationPaymentSnapshot>,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
@@ -1266,6 +1271,7 @@ fn pay_ability_cost_for_activation_with_cost_move_replacement(
         &PaymentScope::Activation {
             excluded_sources: &excluded_sources,
             ability_index,
+            grant_payment,
         },
         Some(cost_removed_counters),
         loyalty_counters_removed,
@@ -1684,24 +1690,17 @@ fn pay_ability_cost_inner(
             PaymentScope::Activation {
                 excluded_sources,
                 ability_index,
-                ..
+                grant_payment,
             } => {
                 let resume_at_resolution_depth = state.resolution_stack.len();
-                let payment = if excluded_sources.is_empty() {
-                    pay_ability_mana_cost(state, player, source_id, *ability_index, cost, events)?
-                } else {
-                    pay_ability_mana_cost_excluding(
-                        state,
-                        player,
-                        source_id,
-                        *ability_index,
-                        cost,
-                        events,
-                        excluded_sources,
-                        // Top-level ability cost payment: no outer cost on the stack.
-                        None,
-                    )?
-                };
+                super::layers::flush_layers(state);
+                let context = super::casting::announced_activation_payment_context(
+                    state, source_id, *ability_index, *grant_payment,
+                );
+                let payment = pay_ability_mana_cost_excluding(
+                    state, player, source_id, *ability_index, cost, events,
+                    excluded_sources, Some(context),
+                )?;
                 match payment {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -3557,7 +3556,11 @@ pub(crate) fn can_pay(
     scope: &PaymentScope,
 ) -> bool {
     match scope {
-        PaymentScope::Activation { ability_index, .. } => {
+        PaymentScope::Activation {
+            ability_index,
+            excluded_sources,
+            grant_payment,
+        } => {
             // Un-card: fail payability if the payer has disabled Un-card spoken actions.
             if cost_requires_unavailable_speech(state, payer, cost) {
                 return false;
@@ -3610,6 +3613,13 @@ pub(crate) fn can_pay(
             // CR 601.2h: dry-run the authority on a throwaway clone. A `Failed`
             // outcome (insufficient mana, life, …) or an engine error (e.g. a
             // tapped source for a `{T}` cost) means the cost can't be paid.
+            let offered_grant =
+                super::casting::snapshot_indexed_grant_payment(state, source_id, *ability_index);
+            let dry_run_scope = PaymentScope::Activation {
+                ability_index: *ability_index,
+                excluded_sources,
+                grant_payment: grant_payment.or(offered_grant.as_deref()),
+            };
             let dry_run_ok = matches!(
                 pay_ability_cost_inner(
                     &mut simulated,
@@ -3617,7 +3627,7 @@ pub(crate) fn can_pay(
                     source_id,
                     cost,
                     &mut Vec::new(),
-                    scope,
+                    &dry_run_scope,
                     None,
                     None,
                     None,
@@ -4738,6 +4748,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: None,
+            grant_payment: None,
         };
         assert!(
             !can_pay(runner.state(), P0, source, &cost, &scope),
@@ -4962,6 +4973,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: Some(0),
+            grant_payment: None,
         };
         assert!(can_pay(runner.state(), P0, source, &fixed, &scope));
         runner.state_mut().players[P0.0 as usize].life = 3;
@@ -5580,6 +5592,7 @@ mod tests {
             let scope = PaymentScope::Activation {
                 excluded_sources: &excluded,
                 ability_index: Some(0),
+                grant_payment: None,
             };
             assert!(
                 can_pay(&scenario.state, P0, src, &cost, &scope),
@@ -5619,6 +5632,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: Some(0),
+            grant_payment: None,
         };
         let mut events = Vec::new();
         let outcome = pay_ability_cost_inner(
@@ -5812,6 +5826,7 @@ mod tests {
             &PaymentScope::Activation {
                 excluded_sources: &excluded,
                 ability_index: Some(0),
+                grant_payment: None,
             },
         )
     }
@@ -8099,16 +8114,17 @@ mod loyalty_cost_magnitude_tests {
         let walker = scenario
             .add_planeswalker_from_oracle(P0, "Jace", "Jace", magnitude + 1, "[−3]: Draw a card.")
             .id();
-        let mut aggregate = None;
-        let mut loyalty_tally = Some(0);
+        let mut context = crate::types::ability::SpellContext {
+            loyalty_counters_removed: Some(0),
+            ..Default::default()
+        };
         let paid = pay_ability_cost_for_activation_with_loyalty_tally(
             &mut scenario.state,
             P0,
             walker,
             &AbilityCost::Loyalty { amount: i32::MIN },
             Some(0),
-            &mut aggregate,
-            &mut loyalty_tally,
+            &mut context,
             &mut Vec::new(),
         )
         .expect("the walker has enough loyalty to pay the full fixed cost");
@@ -8118,7 +8134,7 @@ mod loyalty_cost_magnitude_tests {
             1
         );
         assert_eq!(scenario.state.objects[&walker].loyalty, Some(1));
-        assert_eq!(loyalty_tally, Some(magnitude));
-        assert_eq!(aggregate, None);
+        assert_eq!(context.loyalty_counters_removed, Some(magnitude));
+        assert_eq!(context.cost_removed_counter_amount, None);
     }
 }

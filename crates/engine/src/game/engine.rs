@@ -7122,9 +7122,9 @@ fn submit_ordinary_phyrexian_choices(
             .map(|p| p.mana_pool.clone())
             .ok_or_else(|| EngineError::InvalidAction("Player not found".to_string()))?;
         let activation_ability_index = pending_ref.activation_ability_index;
-        let current_shards = if let Some(ability_index) = activation_ability_index {
+        let current_shards = if activation_ability_index.is_some() {
             let activation_context =
-                casting::activation_payment_context(state, spell_object, Some(ability_index));
+                casting::pending_activation_payment_context(state, pending_ref);
             let activation_ctx = activation_context.as_payment_context();
             let mana_spend_permission = casting::player_mana_spend_permission_for_payment(
                 state,
@@ -22887,9 +22887,8 @@ pub(super) fn handle_spend_pool_mana(
     // Owned holders so the context's borrowed slices outlive the eligibility check.
     let spell_meta;
     let activation_context;
-    let ctx = if let Some(ability_index) = activation_ability_index {
-        activation_context =
-            super::casting::activation_payment_context(state, object_id, Some(ability_index));
+    let ctx = if activation_ability_index.is_some() {
+        activation_context = casting::pending_activation_payment_context(state, pending);
         Some(activation_context.as_payment_context())
     } else {
         spell_meta = super::casting::build_spell_meta(state, player, object_id);
@@ -22950,8 +22949,7 @@ fn handle_spend_pool_mana_for_mana_ability(
     let cost = mana_abilities::pending_mana_sub_cost(state, pending)?.ok_or_else(|| {
         EngineError::InvalidAction("This mana ability has no mana cost to pay".to_string())
     })?;
-    let activation_context =
-        casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_context = casting::pending_mana_ability_payment_context(state, pending);
     ensure_pool_unit_can_pay(
         state,
         player,
@@ -23009,7 +23007,7 @@ fn mana_unit_eligible_for_cost(
     unit: &crate::types::mana::ManaShape,
     cost: &crate::types::mana::ManaCost,
     ctx: Option<&crate::types::mana::PaymentContext<'_>>,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> bool {
     use crate::types::mana::{ManaCost, ManaType};
     use mana_payment::ShardRequirement;
@@ -23040,8 +23038,9 @@ fn mana_unit_eligible_for_cost(
         // CR 107.4: a unit pays a shard if its color (or attribute, for {S}/{Z})
         // is among those the shard accepts.
         let accepts = |c: ManaType| {
-            unit.color == c
-                || mana_spend_permission.is_some_and(|permission| permission.allows_payment_as(c))
+            mana_spend_permission
+                .unwrap_or_default()
+                .accepts(unit.color, c)
         };
         match mana_payment::shard_to_mana_type(shard) {
             ShardRequirement::Single(mt) => accepts(mt),
@@ -23049,14 +23048,14 @@ fn mana_unit_eligible_for_cost(
             ShardRequirement::Phyrexian(c) => accepts(c),
             ShardRequirement::HybridPhyrexian(a, b) => accepts(a) || accepts(b),
             // {2/C} and {C/color}: payable with the color, or (for {2/C}) generic.
-            ShardRequirement::TwoGenericHybrid(c) => accepts(c),
+            ShardRequirement::TwoGenericHybrid(_) => true,
             ShardRequirement::ColorlessHybrid(c) => accepts(ManaType::Colorless) || accepts(c),
             ShardRequirement::Snow => unit.is_snow(),
             ShardRequirement::TwoOrMoreColorSource => unit.source_could_produce_two_or_more_colors,
             // {X} contributes nothing off the stack (CR 107.3); generic-payable
             // when X > 0 is already covered by the `generic` check above.
             ShardRequirement::X => false,
-            ShardRequirement::TwoGenericHybridPhyrexian(c) => accepts(c),
+            ShardRequirement::TwoGenericHybridPhyrexian(_) => true,
         }
     })
 }

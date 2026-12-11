@@ -280,6 +280,7 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             handle_rule_mod,
@@ -1413,8 +1414,8 @@ pub(crate) fn object_has_active_cant_phase_in(state: &GameState, object_id: Obje
 /// payments that have no spell object in context (effects, activations without
 /// an activation-source filter) and as the base case of the spell-scoped and
 /// activation-source-scoped checks. Spell-filtered statics (Vizier of the
-/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron /
-/// Joiner Adept) are NOT consulted here; see
+/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron)
+/// are NOT consulted here; see
 /// [`player_mana_spend_permission_for_spell_object`] and
 /// [`player_mana_spend_permission_for_activation_source`].
 pub fn player_board_wide_mana_spend_permission(
@@ -1432,6 +1433,7 @@ pub fn player_board_wide_mana_spend_permission(
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             &StaticCheckContext {
@@ -1448,7 +1450,7 @@ pub fn player_board_wide_mana_spend_permission(
 /// activation-source-filtered
 /// `StaticMode::SpendManaAsAnyColor { activation_source_filter: Some(filter) }`
 /// controlled by `player_id` whose filter `source_id` matches (Agatha's Soul
-/// Cauldron / Joiner Adept: "you may spend mana as though it were mana of any
+/// Cauldron: "you may spend mana as though it were mana of any
 /// color to activate abilities of creatures you control").
 ///
 /// The filtered concession is re-derived against the activating permanent at
@@ -1457,12 +1459,15 @@ pub fn player_mana_spend_permission_for_activation_source(
     state: &GameState,
     player_id: PlayerId,
     source_id: ObjectId,
-) -> Option<ManaSpendPermission> {
-    let mut granted = player_board_wide_mana_spend_permission(state, player_id);
+) -> Option<crate::types::mana::ManaSpendPolicy> {
+    use crate::types::mana::ManaSpendPolicy;
+    let mut granted =
+        player_board_wide_mana_spend_permission(state, player_id).map(ManaSpendPolicy::from);
     for (obj, def) in game_active_statics(state) {
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: Some(ref filter),
+            input_type,
             concession,
         } = def.mode
         else {
@@ -1473,7 +1478,8 @@ pub fn player_mana_spend_permission_for_activation_source(
         }
         let ctx = FilterContext::from_source_with_controller(obj.id, player_id);
         if matches_target_filter(state, source_id, filter, &ctx) {
-            granted = Some(granted.map_or(concession, |g| g.union(concession)));
+            let policy = ManaSpendPolicy::from_concession(concession, input_type);
+            granted = Some(granted.map_or(policy, |g| g.union(policy)));
         }
     }
     granted
@@ -1507,6 +1513,7 @@ pub fn player_mana_spend_permission_for_spell_object(
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: Some(ref filter),
             activation_source_filter: None,
+            input_type: None,
             concession,
         } = def.mode
         else {
@@ -1571,7 +1578,7 @@ pub fn player_life_payment_colors(
 pub fn build_cost_permission_context(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> crate::types::mana::CostPermissionContext {
     build_cost_permission_context_for_payment(state, player_id, mana_spend_permission, None)
 }
@@ -1580,7 +1587,7 @@ pub fn build_cost_permission_context(
 pub(super) fn build_cost_permission_context_for_payment(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
     ctx: Option<&crate::types::mana::PaymentContext<'_>>,
 ) -> crate::types::mana::CostPermissionContext {
     crate::types::mana::CostPermissionContext {

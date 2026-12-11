@@ -1674,6 +1674,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::GainActivatedAbilitiesOfTarget {
             target,
             recipient,
+            mana_spend_concession: _,
             // `scope` is a static compile-time selector of WHICH donor ability
             // categories to snapshot (activated-only vs. all-other); it reads no
             // game state, so it contributes no projected-resource/choice axis.
@@ -7841,6 +7842,8 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,
@@ -9341,7 +9344,9 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         StaticMode::SpendManaAsAnyColor {
             spell_filter,
             activation_source_filter,
-            ..
+            // Printed mana types and the substitution category are constants.
+            input_type: _,
+            concession: _,
         } => census_opt(spell_filter, mode).or(census_opt(activation_source_filter, mode)),
         StaticMode::Continuous
         | StaticMode::DamageNotRemovedDuringCleanup
@@ -13653,6 +13658,7 @@ mod tests {
                 target: f(),
                 recipient: f(),
                 scope: GrantedAbilityScope::ActivatedOnly,
+                mana_spend_concession: None,
                 duration: None,
             },
             Effect::BecomeCopy {
