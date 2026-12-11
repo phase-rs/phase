@@ -1404,6 +1404,8 @@ struct BeforeStep {
     resolving: Option<crate::types::ability::TriggerDefinitionRef>,
     /// What any outcome of the ability resolving, or on top of the stack, can write.
     can_write: Option<OutcomeWrites>,
+    /// An outcome branch of that ability names a choice.
+    branch_choice: bool,
 }
 
 /// CR 705.1 + CR 706.1: what any outcome of a coin flip or die roll can write, read from its
@@ -1473,6 +1475,16 @@ fn outcome_names_choice(
         || crate::game::ability_utils::find_first_target_filter_in_chain(&resolved).is_some()
 }
 
+fn branch_names_choice(
+    effect: &crate::types::ability::Effect,
+    source: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    outcome_branches(effect)
+        .into_iter()
+        .any(|branch| outcome_names_choice(branch, source, controller))
+}
+
 /// CR 603.5: whether the outcome-keyed trigger `def`, on `source` under `controller`, names a
 /// choice through its execute.
 fn keyed_names_choice(
@@ -1522,6 +1534,9 @@ impl BeforeStep {
             resolving: ability.and_then(|ability| ability.trigger_definition_ref.clone()),
             can_write: ability
                 .and_then(|ability| OutcomeWrites::of(&ability.effect, ability.source_id)),
+            branch_choice: ability.is_some_and(|ability| {
+                branch_names_choice(&ability.effect, ability.source_id, ability.controller)
+            }),
         }
     }
 }
@@ -1534,8 +1549,9 @@ impl OutcomeRecord {
             self.kept += drawn;
             let keyed = keyed_triggers(after, events);
             // CR 603.5 + CR 104.4b: an outcome the replay did not draw may still open a choice.
-            self.unseen_choice |= (keyed.firing.iter())
-                .any(|(source, def)| keyed_names_choice(def, source.id, source.controller));
+            self.unseen_choice |= before.branch_choice
+                || (keyed.firing.iter())
+                    .any(|(source, def)| keyed_names_choice(def, source.id, source.controller));
             let wrote = Written::of_step(&before.objects, after);
             if let Some(lifetime) = &mut self.lifetime {
                 // A sampled outcome is one of many: the subject is what any outcome can write,
@@ -8109,10 +8125,10 @@ mod tests {
         assert!(adoptable(None).take_to(11, &start).is_none());
     }
 
-    /// CR 603.5 + CR 115.1 + CR 608.2d: an outcome-keyed trigger names a choice through an
-    /// optional keyed execute or a keyed execute's target, and through nothing else.
+    /// CR 603.5 + CR 115.1 + CR 608.2d: an outcome names a choice through an optional keyed
+    /// execute, a keyed execute's target, or a drawing branch's target or chosen object.
     #[test]
-    fn a_keyed_trigger_names_a_choice_through_its_execute() {
+    fn an_outcome_names_a_choice_through_a_keyed_trigger_or_a_drawing_branch() {
         use crate::types::ability::{CoinFlipResult, DieResultFilter, TriggerDefinition};
         use crate::types::TriggerMode;
         let db = crate::test_support::shared_card_db();
@@ -8180,5 +8196,35 @@ mod tests {
         ] {
             assert!(!named, "{case}");
         }
+        // A drawing branch, read from the ability that draws.
+        let drawing = |name: &str| {
+            let face = face(name);
+            let def = (face.triggers.iter())
+                .filter_map(|trigger| trigger.execute.as_deref())
+                .chain(face.abilities.iter())
+                .find(|def| !outcome_branches(&def.effect).is_empty())
+                .unwrap_or_else(|| panic!("{name} draws an outcome"));
+            let branches: Vec<bool> = outcome_branches(&def.effect)
+                .into_iter()
+                .map(|branch| outcome_names_choice(branch, ObjectId(1), PlayerId(0)))
+                .collect();
+            (
+                branch_names_choice(&def.effect, ObjectId(1), PlayerId(0)),
+                branches,
+            )
+        };
+        assert_eq!(drawing("Myrkul's Edict"), (true, vec![true, true, true]));
+        assert_eq!(
+            drawing("The Deck of Many Things"),
+            (true, vec![false, false, true])
+        );
+        assert_eq!(drawing("Chaotic Goo"), (false, vec![false, false]));
+        assert_eq!(
+            drawing("Swarming Goblins"),
+            (false, vec![false, false, false])
+        );
+        assert_eq!(drawing("Crazed Firecat"), (false, vec![false]));
+        let (named, branches) = drawing("Strategy, Schmategy");
+        assert!(!named && !branches[4], "Strategy, Schmategy: {branches:?}");
     }
 }

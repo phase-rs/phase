@@ -171,6 +171,8 @@ struct Board {
     remember_order: bool,
     /// Dee Kay, Finder of the Lost on this player's battlefield.
     dee_kay: Option<PlayerId>,
+    /// Earth-Cult Elemental on P0's battlefield.
+    earth_cult: bool,
     /// The game's random seed, in place of the scenario's.
     seed: Option<u64>,
     /// Poison counters P0 starts with.
@@ -357,6 +359,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     }
     if let Some(seat) = board.dee_kay {
         scenario.add_creature_from_oracle(seat, "Dee Kay, Finder of the Lost", 1, 4, DEE_KAY);
+    }
+    if board.earth_cult {
+        scenario.add_creature_from_oracle(P0, "Earth-Cult Elemental", 6, 6, EARTH_CULT);
     }
     let opponents_turn = board.opponents_turn.then(|| {
         let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Hand, db);
@@ -816,6 +821,7 @@ const PLAIN: Board = Board {
     tremors: false,
     remember_order: false,
     dee_kay: None,
+    earth_cult: false,
     seed: None,
     p0_poison: 0,
     p1_library: (10, &["Swamp"]),
@@ -4322,6 +4328,12 @@ const DEE_KAY: &str = "When Dee Kay enters, open an Attraction.\nWhenever you ro
                        tap or untap target artifact or creature.\nWhenever you roll a 6, return \
                        target creature card from your graveyard to your hand.";
 
+/// Earth-Cult Elemental's Oracle text.
+const EARTH_CULT: &str = "Siege Monster — When this creature enters, roll a d20.\n1—9 | Each \
+                          player sacrifices a permanent of their choice.\n10—19 | Each opponent \
+                          sacrifices a permanent of their choice.\n20 | Each opponent sacrifices \
+                          two permanents of their choice.";
+
 /// Asserts every drive at `board`, whose loop flips a coin or rolls a die each cycle, is a draw
 /// after the trigger drew an outcome, and that Off runs on.
 fn a_random_outcome_is_drawn(board: Board) {
@@ -6256,6 +6268,147 @@ fn a_die_roll_an_opponents_dee_kay_never_triggers_on_is_a_draw() {
         dee_kay: Some(P1),
         ..GOBLINS
     });
+}
+
+/// CR 104.4b + CR 608.2d: Earth-Cult Elemental ("When this creature enters, roll a d20. 1—9 | Each
+/// player sacrifices a permanent of their choice.") returns with Worldgorger Dragon each cycle.
+/// P1 controls no permanent, so a roll of 10 or more resolves with no choice, but a 1–9 makes P0
+/// choose a permanent to sacrifice, Animate Dead among them, which ends the loop: a roll of 10 or
+/// more is offered with a count.
+#[test]
+fn a_die_roll_whose_unrolled_branch_opens_a_choice_is_offered_a_count() {
+    let board = |seed| Board {
+        earth_cult: true,
+        seed: Some(seed),
+        ..PLAIN
+    };
+    let mut first = None;
+    let Some(counted) = run_observed(
+        board(4),
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        80,
+        |state| {
+            first.get_or_insert(first_natural(state, 20));
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(
+        counted.terminal,
+        Terminal::Offer {
+            predicted_winner: None,
+            mandatory: false
+        }
+    );
+    assert_eq!(
+        offered_count(counted.state()),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR)
+    );
+    assert!(
+        counted.state().rng.outcome_draws() > 0 && first >= Some(10),
+        "reach: a d20 rolled {first:?}"
+    );
+    let Some(opened) = run(board(1), LoopDetectionMode::Interactive, Drive::Pass, 80) else {
+        return;
+    };
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        effect_kind,
+        ..
+    } = &opened.state().waiting_for
+    else {
+        panic!("a 1–9 asks P0: {:?}", opened.state().waiting_for);
+    };
+    let names: Vec<&str> = (cards.iter())
+        .map(|id| opened.state().objects[id].name.as_str())
+        .collect();
+    assert_eq!(
+        (*player, effect_kind),
+        (P0, &engine::types::ability::EffectKind::Sacrifice)
+    );
+    assert!(names.contains(&"Animate Dead"), "{names:?}");
+}
+
+/// Three players in P0's main phase: P0 controls Leyline of Anticipation and Dualcaster Mage,
+/// casts Myrkul's Edict, then Animate Dead on its Worldgorger Dragon over it, under `seed`; the
+/// state at the first offer or opponent choice, and the Edict.
+fn dualcaster_edict(
+    db: &'static engine::database::card_db::CardDatabase,
+    seed: u64,
+) -> (GameState, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Dualcaster Mage", Zone::Battlefield, db);
+    let edict = scenario.add_real_card(P0, "Myrkul's Edict", Zone::Hand, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    for seat in (0..3).map(PlayerId) {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    drop(runner.cast(edict).commit());
+    drop(runner.cast(animate).target_object(dragon).commit());
+    for beat in 0..120 {
+        let state = runner.state();
+        if matches!(
+            state.waiting_for,
+            WaitingFor::LoopShortcut { .. } | WaitingFor::NamedChoice { .. }
+        ) {
+            break;
+        }
+        let Some(action) = archer_beat(state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("legal");
+    }
+    (runner.state().clone(), edict)
+}
+
+/// CR 707.10 + CR 104.4b + CR 608.2d: Dualcaster Mage ("When this creature enters, copy target
+/// instant or sorcery spell.") returns with Worldgorger Dragon each cycle and copies Myrkul's
+/// Edict beneath the loop. A copy is not cast, so its d20 ("1—9 | Choose an opponent. That player
+/// sacrifices a creature of their choice.") resolves inside the mandatory recurrence, and at three
+/// seats a 1–9 asks P0 which of two opponents: a roll of 10 or more is offered with a count.
+#[test]
+fn a_copied_spells_die_roll_whose_unrolled_branch_opens_a_choice_is_offered_a_count() {
+    let Some(db) = shared_card_db() else { return };
+    let (counted, _) = dualcaster_edict(db, 4);
+    assert_eq!(
+        offered_count(&counted),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR)
+    );
+    assert!(counted.rng.outcome_draws() > 0, "reach: a d20 was rolled");
+    let (opened, edict) = dualcaster_edict(db, 1);
+    assert!(
+        matches!(
+            &opened.waiting_for,
+            WaitingFor::NamedChoice {
+                player: P0,
+                choice_type: engine::types::ability::ChoiceType::Opponent { .. },
+                options,
+                ..
+            } if options.len() == 2
+        ),
+        "{:?}",
+        opened.waiting_for
+    );
+    assert!(
+        opened.stack.iter().any(|entry| entry.id == edict),
+        "reach: the cast Edict is still beneath"
+    );
 }
 
 /// CR 104.4b + CR 109.5 + CR 603.2 + CR 603.4: Goblin Blastronauts on P1's battlefield ("Whenever
