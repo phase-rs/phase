@@ -6458,9 +6458,12 @@ fn attacked_with_filter_gates_play_permission() {
             "{}: the window must not lower to a resolution-time cast: {chain:?}",
             case.name
         );
-        let Some((grant_def, permission)) = chain.iter().find_map(|def| match &*def.effect {
-            Effect::GrantCastingPermission { permission, .. } => Some((def, permission)),
-            _ => None,
+        let Some((grant_def, permission)) = chain.iter().find_map(|def| {
+            if let Effect::GrantCastingPermission { permission, .. } = &*def.effect {
+                Some((def, permission))
+            } else {
+                None
+            }
         }) else {
             panic!(
                 "{}: expected a GrantCastingPermission: {chain:?}",
