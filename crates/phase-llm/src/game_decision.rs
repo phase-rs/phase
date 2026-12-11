@@ -9,6 +9,8 @@
 //! authority binding, re-validation on submit) is untouched, so an LLM seat
 //! cannot reach an action a heuristic seat could not.
 
+use std::collections::HashMap;
+
 use engine::ai_support::AiDecisionContract;
 use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
@@ -30,7 +32,7 @@ use crate::prompt::{
     UNTRUSTED_DATA_DECLARATION,
 };
 use crate::provider::WireProtocol;
-use crate::render::action::{describe_action, describe_waiting_for, primary_object_name};
+use crate::render::action::{describe_action, describe_decision, primary_object_name};
 use crate::render::game::{render_board, GameRenderOptions};
 use crate::render::history::{
     push_history, push_since_last_decision, unseen_timeline_entries, HistoryBudget, TurnCycle,
@@ -314,7 +316,7 @@ fn candidate_lines(
     viewer: PlayerId,
     contract: &AiDecisionContract,
 ) -> Vec<String> {
-    contract
+    let lines = contract
         .candidates
         .iter()
         .map(|candidate| {
@@ -324,6 +326,31 @@ fn candidate_lines(
                 None => described,
             };
             option_value(&line)
+        })
+        .collect();
+    number_alike(lines)
+}
+
+/// Options that still read alike once every object is named as the board names
+/// it (two untapped Forests the board lists as one line) are numbered in the
+/// engine's order, `Tap Forest (controlled by You) #2`, so each line is one
+/// candidate. The numbers are the options' own: the board does not print them,
+/// and what reads alike there is interchangeable.
+fn number_alike(lines: Vec<String>) -> Vec<String> {
+    let mut alike: HashMap<String, usize> = HashMap::new();
+    for line in &lines {
+        *alike.entry(line.clone()).or_default() += 1;
+    }
+    let mut numbered: HashMap<String, usize> = HashMap::new();
+    lines
+        .into_iter()
+        .map(|line| {
+            if alike[&line] < 2 {
+                return line;
+            }
+            let number = numbered.entry(line.clone()).or_default();
+            *number += 1;
+            format!("{line} #{number}")
         })
         .collect()
 }
@@ -612,7 +639,7 @@ pub fn build_game_decision_prompt(
         // The VIEWER-PROJECTED prompt, not the authoritative one. A raw
         // `WaitingFor` can name objects and choices this seat may not read —
         // the same reason the board above is rendered from the filtered state.
-        describe_waiting_for(&visible.waiting_for),
+        describe_decision(&visible),
     );
     let position = format!("{board}\n{waiting_for}");
     let chat_options = options.chat_lines();
@@ -752,6 +779,7 @@ mod tests {
     use super::*;
     use crate::format_guidance::GENERIC_STRATEGY;
     use crate::prompt::{UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END};
+    use crate::render::action::describe_waiting_for;
     use crate::wire::LlmReply;
     use engine::ai_support::{ActionMetadata, CandidateAction, TacticalClass};
     use engine::game::create_object;
@@ -780,6 +808,17 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// Options that read alike are numbered in order; the others are left as
+    /// they are.
+    #[test]
+    fn options_that_read_alike_are_numbered() {
+        let lines = ["Tap Forest", "Pass", "Tap Forest"].map(str::to_string);
+        assert_eq!(
+            number_alike(lines.to_vec()),
+            ["Tap Forest #1", "Pass", "Tap Forest #2"]
+        );
     }
 
     fn two_option_contract() -> AiDecisionContract {
@@ -1947,13 +1986,17 @@ mod tests {
     fn the_legend_rules_options_name_what_tells_the_legends_apart() {
         let mut state = GameState::new_two_player(7);
         let mut thalia = || {
-            create_object(
+            let id = create_object(
                 &mut state,
                 CardId(1),
                 PlayerId(0),
                 "Thalia, Guardian of Thraben".to_string(),
                 Zone::Battlefield,
-            )
+            );
+            // CR 302.6: summoning sickness is shown only on a creature.
+            state.objects.get_mut(&id).unwrap().card_types.core_types =
+                vec![engine::types::card_type::CoreType::Creature];
+            id
         };
         // The first attacked this turn; the second was just cast.
         let attacked = thalia();
@@ -3732,6 +3775,78 @@ mod tests {
                 target: Some(engine::types::ability::TargetRef::Object(choice.morph)),
             }
         );
+    }
+
+    /// A printed multikicker reaches the seat through the engine's real kicker
+    /// flow (whose prompt carries no `origin`), and the prompt still names it.
+    #[test]
+    fn a_real_multikicker_prompt_names_the_keyword_and_the_payments() {
+        use engine::game::scenario::GameScenario;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut builder = scenario.add_spell_to_hand_from_oracle(
+            PlayerId(0),
+            "Everflowing Chalice",
+            false,
+            "Multikicker {2} (You may pay an additional {2} any number of times as you cast \
+             this spell.)\nThis artifact enters with a charge counter on it for each time it \
+             was kicked.\n{T}: Add {C} for each charge counter on this artifact.",
+        );
+        builder.as_artifact();
+        builder.with_mana_cost(ManaCost::zero());
+        let chalice = builder.id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&chalice].card_id;
+        for _ in 0..4 {
+            runner.state_mut().players[0].mana_pool.add(ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                Vec::new(),
+            ));
+        }
+        runner
+            .act(GameAction::CastSpell {
+                object_id: chalice,
+                card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("casting the multikicker artifact is accepted");
+        let prompt = |runner: &engine::game::scenario::GameRunner| {
+            let state = runner.state();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::OptionalCostChoice { .. }),
+                "{:?}",
+                state.waiting_for
+            );
+            let contract = AiDecisionContract::issue(state, PlayerId(0));
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[])
+                .expect("a pay-or-not decision is a decision")
+                .prompt
+                .user
+        };
+        let first = prompt(&runner);
+        assert!(
+            first.contains("offered: multikicker {2}, not paid yet"),
+            "{first}"
+        );
+        assert!(first.contains("Pay multikicker {2}"), "{first}");
+        assert!(first.contains("Don't pay multikicker {2}"), "{first}");
+
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("the first kick is accepted");
+        let second = prompt(&runner);
+        assert!(
+            second.contains("offered: multikicker {2}, paid 1 time so far"),
+            "{second}"
+        );
+        assert!(second.contains("Pay multikicker {2} again"), "{second}");
+        assert!(second.contains("Stop paying multikicker {2}"), "{second}");
     }
 
     #[test]
