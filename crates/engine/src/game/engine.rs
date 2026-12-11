@@ -7893,14 +7893,25 @@ pub(crate) fn replay_bounded_offer(
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
+    let mut delta = crate::analysis::resource::ResourceVector::published_period(prior, current);
+    // Populate library_draws from replay events for shared-library decking attribution.
+    let instructed_mills = crate::analysis::resource::period_instructed_mills(
+        state,
+        prior,
+        current,
+        Some(period_events),
+    );
+    if let Some((ref _mills, ref draws_by_seat)) = instructed_mills {
+        delta.library_draws = draws_by_seat.clone();
+    }
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
+        delta,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
         seat_life_charge: Vec::new(),
         cleanup,
-        instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current, Some(period_events)),
+        instructed_mills: instructed_mills.map(|(mills, _)| mills),
         growth,
         seat_life_charge_growth,
         seat_takes,
