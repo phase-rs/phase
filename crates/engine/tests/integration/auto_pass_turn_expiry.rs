@@ -544,8 +544,8 @@ fn a_mulligan_time_auto_pass_ends_for_the_starting_player_at_turn_one() {
     assert_eq!(state.priority_passing_mode(P1), AutoPass);
 }
 
-/// The accepted Gemstone Caverns goes on to an exile choice and never returns to
-/// the beginning-of-game drain, so the mode must already have ended.
+/// The accepted Gemstone Caverns goes on to an exile choice; its answer returns
+/// to the beginning-of-game drain, which ends the mode before the first turn.
 #[test]
 fn an_accepted_begin_game_ability_does_not_keep_auto_pass() {
     let Some(db) = shared_card_db() else { return };
@@ -670,6 +670,26 @@ fn a_mid_game_re_entry_of_the_begin_game_drain_keeps_auto_pass() {
     let mut state = GameState::new_two_player(42);
     state.turn_number = 3;
     state.phase = Phase::PreCombatMain;
+    state.resolving_begin_game_abilities = true;
+    let owner = state.active_player;
+    state
+        .priority_passing_modes
+        .insert(owner, PriorityPassingMode::AutoPass);
+
+    resume_begin_game_abilities(&mut state, &mut Vec::new());
+
+    assert!(!state.resolving_begin_game_abilities, "reach guard");
+    assert_eq!(state.priority_passing_mode(owner), AutoPass);
+}
+
+/// CR 103.8: only turn 1's untap step is the game's beginning. A re-entry in a
+/// later turn's untap step (the flag can stay set after a beginning-of-game
+/// choice) must leave a live AutoPass alone too.
+#[test]
+fn a_later_turns_untap_re_entry_of_the_begin_game_drain_keeps_auto_pass() {
+    let mut state = GameState::new_two_player(42);
+    state.turn_number = 3;
+    state.phase = Phase::Untap;
     state.resolving_begin_game_abilities = true;
     let owner = state.active_player;
     state

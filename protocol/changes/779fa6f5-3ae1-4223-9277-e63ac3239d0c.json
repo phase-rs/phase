@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Auto-pass now ends when its owner's next turn begins and the mode held before it returns (new private GameState field priority_passing_returns, and rewinds keep the live priority preferences). A peer on the previous rule decodes the state but keeps passing after that turn start, so two engines replaying the same actions would hand out different priority windows. Saved states still load: the new field defaults empty. Action recordings older than replay format 9 that select Auto-pass are rejected."
+  "reason": "Auto-pass now ends when its owner's next turn begins and the mode held before it returns (new private GameState field priority_passing_returns, and rewinds keep the live priority preferences). A peer on the previous rule decodes the state but keeps passing after that turn start, so two engines replaying the same actions would hand out different priority windows. Saved states still load: the new field defaults empty. Action recordings older than replay format 10 that select Auto-pass are rejected."
 }
