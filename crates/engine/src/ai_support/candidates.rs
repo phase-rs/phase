@@ -6031,8 +6031,10 @@ fn distinct_quality_select_card_candidates(
     // first. Backfill uncovered representatives, the greedy representative set,
     // and remaining legal singletons before offering same-name swaps. This
     // keeps distinct names in the sample while allowing copies with different
-    // state, such as retained counters, to appear in multi-card choices.
-    let groups_by_name = qualities.contains(&SharedQuality::Name);
+    // state, such as retained counters, to appear in multi-card choices. Only a
+    // name-only constraint groups: with another quality also constrained, two
+    // copies can differ on it, so every card stays in the sample.
+    let groups_by_name = matches!(qualities, [SharedQuality::Name]);
     let mut name_groups = HashMap::<_, Vec<ObjectId>>::new();
     let representatives: Vec<_> = cards
         .iter()
