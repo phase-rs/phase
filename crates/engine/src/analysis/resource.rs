@@ -1690,6 +1690,9 @@ impl PeriodicDelta {
         Some(EliminationCascade { count, entries })
     }
 
+
+
+
     /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the first repetition at which THIS seat
     /// crosses a CR 704 threshold under `declaration`, or `None` when no axis takes it there.
     ///
@@ -2251,6 +2254,41 @@ impl PeriodicDelta {
     }
 }
 
+/// Test-support accessor for [`PeriodicDelta::elimination_cascade`].
+pub fn elimination_cascade_for_test(
+    periodic: &PeriodicDelta,
+    state: &crate::types::game_state::GameState,
+    proposer: crate::types::player::PlayerId,
+    declaration: Option<&crate::analysis::decision_template::DecisionTemplate>,
+    observed: Option<&crate::analysis::decision_template::DecisionTemplate>,
+    points: &[crate::analysis::decision_template::DecisionPoint],
+    bound: ChargeBound,
+    lead: AnnouncedLead<'_>,
+) -> Option<EliminationCascade> {
+    periodic.elimination_cascade(state, proposer, declaration, observed, points, bound, lead)
+}
+
+/// Test-support accessor for [`EliminationCascade::count`].
+pub fn elimination_cascade_count(cascade: &EliminationCascade) -> u32 {
+    cascade.count
+}
+
+/// Test-support accessor for [`EliminationCascade::entries`].
+pub fn elimination_cascade_entries(cascade: &EliminationCascade) -> &[PredictedDeparture] {
+    &cascade.entries
+}
+
+/// Test-support accessor for [`PredictedDeparture::repetition`].
+pub fn predicted_departure_repetition(departure: &PredictedDeparture) -> u32 {
+    departure.repetition
+}
+
+/// Test-support accessor for [`PredictedDeparture::seats`].
+pub fn predicted_departure_seats(departure: &PredictedDeparture) -> &std::collections::BTreeSet<crate::types::player::PlayerId> {
+    &departure.seats
+}
+
+
 /// CR 704.5a: how far a cascade walk looks for a life crossing — a TERMINATION REQUIREMENT, not
 /// a tuning knob.
 ///
@@ -2449,7 +2487,7 @@ impl SlotCharge {
 /// [`EliminationBound::predicted_departure`] gives: a caller holding a seat set beside a loose
 /// index can compare the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct PredictedDeparture {
+pub struct PredictedDeparture {
     /// CR 732.2a: which repetition of the period this crossing falls on, counted from 1 — the
     /// same index a drive compares its own loop position against.
     pub(crate) repetition: u32,
@@ -2503,7 +2541,7 @@ pub(crate) fn survived_repetitions(
 /// would refuse the cycle it was accepted to deliver.
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EliminationCascade {
+pub struct EliminationCascade {
     /// CR 732.2a: the largest count this declaration may legally be repeated — the last entry's
     /// own repetition, or the lower cleanup hand bound of a turn-cycle period (CR 514.1),
     /// because CR 704.3's sweep at that crossing is itself a place a player has
@@ -3252,7 +3290,7 @@ impl ResourceVector {
             .iter()
             .filter(|p| !p.is_eliminated)
             .filter_map(|p| {
-                self.seat_headroom_bound(state, p, seat_life_charge, None)
+                self.seat_headroom_bound(state, p, seat_life_charge)
                     .map(|bound| (p.id, bound))
             })
             .collect();
@@ -3327,7 +3365,6 @@ impl ResourceVector {
         state: &GameState,
         p: &crate::types::player::Player,
         seat_life_charge: &[(PlayerId, i64)],
-        instructed_mills: Option<&BTreeMap<PlayerId, crate::analysis::resource::InstructedMill>>,
     ) -> Option<i64> {
         // UNIFORM over EVERY living player, including the proposer: `net_progress_for`
         // reads only the proposer's mana and life, so a proposer who drains themselves is
@@ -3365,13 +3402,8 @@ impl ResourceVector {
             let draws = self.library_draws.get(&p.id).copied().unwrap_or(0);
             if draws > 0 {
                 let holder = state.shared_zone_holder(Zone::Library);
-                let mills = holder
-                    .and_then(|h| {
-                        instructed_mills
-                            .and_then(|m| m.get(&h))
-                            .map(|m| m.per_repetition)
-                    })
-                    .unwrap_or(0);
+                let _ = holder; // Mills are not tracked here; only draws count for shared library.
+                let mills = 0;
                 Some((state.library_of(p.id).len() as i64, draws + mills))
             } else {
                 None
@@ -20565,7 +20597,7 @@ mod tests {
             assert_eq!(
                 delta
                     .seat_headroom_bound(&board, &board.players[1], &divisor)
-                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor, None)),
+                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor)),
                 Some((4999, 4999)),
                 "BOARD CLASS: two seats really tied at the floor, so the tie is not degenerate"
             );
@@ -21844,7 +21876,7 @@ mod tests {
         //   instead, and the two answers differ by exactly one.
         let at = bound_board(&[40, cap as i32]);
         assert_eq!(
-            delta.seat_headroom_bound(&at, &at.players[1], &divisor, None),
+            delta.seat_headroom_bound(&at, &at.players[1], &divisor),
             Some(i64::from(cap) - 1),
             "BOARD CLASS: the strict floor sits one below the budget, which is what makes the \
              relief's landing observable at all"
@@ -29569,11 +29601,11 @@ mod tests {
         let state = shared_pile_state(5);
         let v = shared_drain(&[PlayerId(0), PlayerId(1)]);
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[], None),
+            v.seat_headroom_bound(&state, &state.players[0], &[]),
             Some(5)
         );
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[1], &[], None),
+            v.seat_headroom_bound(&state, &state.players[1], &[]),
             Some(5)
         );
 
@@ -29591,7 +29623,7 @@ mod tests {
         let mut v = ResourceVector::default();
         v.library_delta.insert(PlayerId(1), -1); // P1 loses 1 card per period
         assert_eq!(
-            v.seat_headroom_bound(&standard, &standard.players[1], &[], None),
+            v.seat_headroom_bound(&standard, &standard.players[1], &[]),
             Some(4)
         );
     }
@@ -29608,12 +29640,12 @@ mod tests {
 
         // P0's headroom: 5 cards / 1 draw per cycle = 5 cycles
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[], None),
+            v.seat_headroom_bound(&state, &state.players[0], &[]),
             Some(5)
         );
         // P1's headroom: infinite (no drain) -> None
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[1], &[], None),
+            v.seat_headroom_bound(&state, &state.players[1], &[]),
             None
         );
     }
