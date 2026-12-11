@@ -18,12 +18,12 @@ use crate::types::ability::{
     AdditionalCost, CardPlayMode, CastFromZoneDriver, CastManaSpentMetric, CastTimingPermission,
     CastingPermission, CastingRestriction, ChoiceType, ChosenSubtypeKind, ContinuousModification,
     ControllerRef, CostReduction, CounterSourceRider, DamageRedirectTarget,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, FilterProp, GuardReading,
-    LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition, PermissionGrantee,
-    PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode,
-    ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter,
-    TypedFilter, UnloweredGuard, VoteSubject,
+    DelayedTriggerCondition, DelayedTriggerLifetime, Duration, Effect, EffectScope, FilterProp,
+    GuardReading, LingeringCastBudget, ModalChoice, ParitySource, ParsedCondition,
+    PermissionGrantee, PlayerFilter, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ReplacementMode, ResolutionCastWindow, SolveCondition, SpellCastingOption, StaticCondition,
+    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerDefinition, TypeFilter, TypedFilter, UnloweredGuard, VoteSubject,
 };
 use crate::types::ability_visit::{
     granter_symbols, visit_ability_def_scoped, visit_direct_effect_ability_payloads,
@@ -3996,6 +3996,9 @@ fn upgrade_host_bound_phase_out_at_head(def: &mut AbilityDefinition) {
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "until this enchantment leaves the battlefield"
+                // states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_ability,
             None,

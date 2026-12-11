@@ -17,14 +17,14 @@ use crate::types::ability::{
     CombatHistoryScope, Comparator, ContinuousModification, ControllerRef, CopyChooseScope,
     CopyRetargetPermission, CountScope, CounterTransferMode, DamageAmountScope,
     DamageAmountThreshold, DamageChannel, DamageModification, DamageSource,
-    DelayedTriggerCondition, DiscardSelfScope, Duration, Effect, EffectScope, FilterProp,
-    ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice, ObjectProperty,
-    ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope, QuantityExpr,
-    QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality, SiblingCondition,
-    SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
-    TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry, XModification,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
+    DelayedTriggerCondition, DelayedTriggerLifetime, DiscardSelfScope, Duration, Effect,
+    EffectScope, FilterProp, ManaContribution, ManaProduction, ManaSpendPermission, ModalChoice,
+    ObjectProperty, ObjectScope, PerPlayerScope, PerpetualGrantModification, PerpetualModification,
+    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValue, PtValueScope,
+    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SeatDirection, SharedQuality,
+    SiblingCondition, SubAbilityLink, TapStateChange, TargetFilter, TriggerCondition,
+    TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter, WheneverEventExpiry,
+    XModification, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner, ZoneRef,
 };
 use crate::types::ability::{
     IllegalTargetsDisposition, NumberQuality, Parity, SpentColor, StaticCondition, StaticDefinition,
@@ -1750,7 +1750,8 @@ fn becomes_target_delayed_payload_fails_honestly() {
     assert!(matches!(
         condition,
         DelayedTriggerCondition::WhenDies {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            ..
         }
     ));
     assert!(matches!(
@@ -1825,7 +1826,8 @@ fn becomes_target_delayed_condition_fails_honestly() {
     assert!(matches!(
         condition,
         DelayedTriggerCondition::WhenDies {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            ..
         }
     ));
     assert!(matches!(
@@ -6771,7 +6773,16 @@ fn trigger_combat_damage_installs_until_next_turn_damage_doubler() {
         replacement.damage_modification,
         Some(DamageModification::Double)
     );
-    assert!(replacement.damage_target_filter.is_none());
+    assert_eq!(
+        replacement.damage_target_filter,
+        Some(
+            crate::types::ability::DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: crate::types::ability::DamageTargetPlayerScope::InstallTarget,
+                permanent_type: None,
+                source_scope: crate::types::ability::SourceExclusion::Include,
+            }
+        )
+    );
 }
 
 #[test]
@@ -12484,6 +12495,7 @@ fn self_return_origin_does_not_stamp_a_delayed_triggers_future_event() {
         Effect::CreateDelayedTrigger {
             condition: DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             effect: Box::new(return_ability),
             uses_tracked_set: false,
@@ -27194,6 +27206,14 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
     );
 
     let execute = def.execute.as_deref().expect("execute ability");
+    // CR 102.3: "each other player" means all players except the controller (teammates included)
+    assert_eq!(
+        execute.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*execute.effect {
         Effect::Sacrifice {
             target,
@@ -27201,10 +27221,10 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
             ..
         } => {
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            assert_eq!(
-                *target,
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-            );
+            // CR 701.21a: the filter carries no controller because the actor
+            // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+            // sacrifice resolver still limits each player to permanents they control.
+            assert_eq!(*target, TargetFilter::Typed(TypedFilter::creature()));
         }
         other => panic!("expected Sacrifice, got {other:?}"),
     }
@@ -39300,6 +39320,7 @@ fn assert_reanimator_chain(oracle: &str, card_name: &str, expect_tapped: bool) {
         *condition,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SelfRef,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         "{card_name}: delayed leaves-battlefield condition on the Aura (SelfRef)",
     );
@@ -39514,6 +39535,7 @@ fn reanimator_aura_grant_etb_lowers_to_grant_chain() {
         *condition,
         DelayedTriggerCondition::WhenLeavesPlayFiltered {
             filter: TargetFilter::SelfRef,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         "delayed leaves-battlefield condition on the enchantment (SelfRef)"
     );

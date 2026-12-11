@@ -585,6 +585,19 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     expect(screen.queryByText("Connection lost")).toBeNull();
   });
 
+  it("gates board input, tap-through included, only while reconnecting", () => {
+    renderGamePage();
+    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    expect(grid().className).not.toContain("pointer-events-none");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    // handTaps.spec.ts proves what these two classes block in a real browser.
+    expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(grid().className).not.toContain("tap-through-events");
+  });
+
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
     renderGamePage("/game/test-game-123?format=TwoHeadedGiant&players=4");
 

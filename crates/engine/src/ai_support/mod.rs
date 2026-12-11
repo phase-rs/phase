@@ -2373,13 +2373,18 @@ pub fn unless_payment_only_continues(state: &GameState) -> bool {
 
 /// Returns the legal actions for the current game state.
 ///
+/// This is the flat list only: it builds neither the spell-cost map nor the
+/// per-object grouping, and it is identical, in order, to
+/// `legal_actions_full(state).0` because both read it from
+/// `with_flat_legal_actions`.
+///
 /// Mana actions are omitted from the flat list returned by [`legal_actions`].
 /// They are still exposed through `legal_actions_by_object` by
 /// [`legal_actions_full`] so the frontend can render and dispatch
 /// engine-authoritative mana affordances without treating them as meaningful
 /// priority decisions.
 pub fn legal_actions(state: &GameState) -> Vec<GameAction> {
-    legal_actions_with_costs(state).0
+    with_flat_legal_actions(state, |_, actions| actions)
 }
 
 /// Engine-authored, stable-order projection of the live CR 116.2c
@@ -2401,11 +2406,16 @@ pub fn end_continuous_effect_offers(actions: &[GameAction]) -> Vec<GameAction> {
 /// CastSpell action's object_id, reflecting all modifiers (alt costs, commander
 /// tax, battlefield reducers, affinity). Frontends use this to display dynamic
 /// mana cost overlays on cards in hand.
+///
+/// It does not build the per-object grouping that [`legal_actions_full`]
+/// additionally returns.
 pub fn legal_actions_with_costs(
     state: &GameState,
 ) -> (Vec<GameAction>, HashMap<ObjectId, ManaCost>) {
-    let (actions, spell_costs, _grouped) = legal_actions_full(state);
-    (actions, spell_costs)
+    with_flat_legal_actions(state, |state, actions| {
+        let spell_costs = display_spell_costs(state);
+        (actions, spell_costs)
+    })
 }
 
 /// Tuple returned by `legal_actions_full`: flat actions, spell-cost map,
@@ -2509,7 +2519,8 @@ fn target_selection_actions_with_nonterminal_fast_path(
 /// The flat priority-action list: validated candidate actions minus mana
 /// abilities. This is the single authority for the non-target-selection action
 /// body so the auto-pass probe (`priority_player_has_meaningful_action`) and
-/// `legal_actions_full` cannot drift. Auto-pass consumes only this list; it does
+/// `with_flat_legal_actions` (behind `legal_actions` and `legal_actions_full`)
+/// cannot drift. Auto-pass consumes only this list; it does
 /// not need the spell-cost map or the grouped per-object map that
 /// `legal_actions_full` additionally builds.
 pub fn flat_priority_actions(state: &GameState) -> Vec<GameAction> {
@@ -2527,14 +2538,20 @@ pub fn flat_priority_actions_with_probe(
         .collect()
 }
 
-/// Returns legal actions, spell costs, AND a per-permanent action grouping.
+/// The single authority for the flat legal-action list and for the state every
+/// legal-action product is read from.
 ///
-/// `legal_actions_by_object` maps each permanent (or hand-zone card) to the
-/// engine-authoritative actions the frontend may offer for that object. The
-/// grouped map includes mana actions that are intentionally absent from the
-/// flat `actions` list; auto-pass consumes the flat list, while board
-/// interaction consumes the grouped map.
-pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
+/// Prepares the state (payment-shadow projection, then the layer flush, wrapped
+/// in a `PriorityCastProbe` at priority), computes the flat list against it,
+/// and hands both to `finish`. Every public entry point ([`legal_actions`],
+/// [`legal_actions_with_costs`], [`legal_actions_full`]) is a finisher over
+/// this function, so their flat lists cannot drift. `finish` is a function
+/// pointer (only a non-capturing closure coerces to it), not an `impl FnOnce`,
+/// so a finisher cannot capture and read the unprepared state.
+fn with_flat_legal_actions<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -2626,6 +2643,33 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
         }
     }
 
+    finish(state, actions)
+}
+
+/// Returns legal actions, spell costs, AND a per-permanent action grouping.
+///
+/// `legal_actions_by_object` maps each permanent (or hand-zone card) to the
+/// engine-authoritative actions the frontend may offer for that object. The
+/// grouped map includes mana actions that are intentionally absent from the
+/// flat `actions` list; auto-pass consumes the flat list, while board
+/// interaction consumes the grouped map.
+///
+/// It is the flat list from `with_flat_legal_actions` plus both display
+/// products, read from the same prepared state.
+pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
+    with_flat_legal_actions(state, |state, actions| {
+        let spell_costs = display_spell_costs(state);
+        let grouped = group_legal_actions_by_object(state, &actions);
+        (actions, spell_costs, grouped)
+    })
+}
+
+/// The engine-effective display cost of every spell in a castable zone that the
+/// priority holder (or, on a shared turn, each teammate) is permitted to cast,
+/// whether or not it is castable or affordable right now, keyed by object. Empty outside
+/// `WaitingFor::Priority`. Reads the state prepared by
+/// `with_flat_legal_actions`.
+fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
     // Build spell costs map. The frontend display layer needs the
     // engine-effective cost (after Affinity / ReduceCost / commander tax / etc.)
     // for every spell the player owns in a castable zone — not just spells the
@@ -2636,57 +2680,65 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
     // `display_spell_cost` is the single engine-authoritative source for cost
     // display — it suppresses situational restrictions (timing, mana, can't-cast
     // statics) but applies every cost-modifying static the cast pipeline would.
+    let WaitingFor::Priority { player } = &state.waiting_for else {
+        return HashMap::new();
+    };
     let mut spell_costs = HashMap::new();
-    if let WaitingFor::Priority { player } = &state.waiting_for {
-        crate::game::perf_counters::record_legal_actions_spell_cost_sweep();
-        // CR 805.5a: every living teammate may cast when the team has priority,
-        // so costs sweep for each member's castables — not just the holder's.
-        // Objects are overwhelmingly single-owner (hands), so the merge rarely
-        // collides; a shared-permission object both members can cast keeps the
-        // last member's cost (viewer-scoped costs are the follow-up).
-        let cost_owners: Vec<PlayerId> =
-            if crate::game::topology::side_takes_shared_turn(state, *player) {
-                crate::game::topology::team_members(state, *player)
-            } else {
-                vec![*player]
-            };
-        // Zone pre-filter is performance-only: skips the battlefield/stack/library
-        // walk that has no chance of yielding a castable spell. Eligibility
-        // (controller, foreign-cast permissions, zone) is decided centrally by
-        // `display_spell_cost`. Do NOT filter by `obj.controller` here — Etali /
-        // Dire Fleet Daredevil / Light-Paws-style `CastFromZone` permissions let
-        // the active player cast cards owned/controlled by an opponent, and a
-        // controller pre-filter would silently hide those cost displays.
-        for owner in cost_owners {
-            for obj in state.objects.values() {
-                if !matches!(
-                    obj.zone,
-                    crate::types::zones::Zone::Hand
-                        | crate::types::zones::Zone::Command
-                        | crate::types::zones::Zone::Exile
-                        | crate::types::zones::Zone::Graveyard
-                        | crate::types::zones::Zone::Library
-                ) {
-                    continue;
-                }
-                if let Some(cost) = crate::game::casting::display_spell_cost(state, owner, obj.id) {
-                    spell_costs.insert(obj.id, cost);
-                }
+    crate::game::perf_counters::record_legal_actions_spell_cost_sweep();
+    // CR 805.5a: every living teammate may cast when the team has priority,
+    // so costs sweep for each member's castables — not just the holder's.
+    // Objects are overwhelmingly single-owner (hands), so the merge rarely
+    // collides; a shared-permission object both members can cast keeps the
+    // last member's cost (viewer-scoped costs are the follow-up).
+    let cost_owners: Vec<PlayerId> =
+        if crate::game::topology::side_takes_shared_turn(state, *player) {
+            crate::game::topology::team_members(state, *player)
+        } else {
+            vec![*player]
+        };
+    // Zone pre-filter is performance-only: skips the battlefield/stack/library
+    // walk that has no chance of yielding a castable spell. Eligibility
+    // (controller, foreign-cast permissions, zone) is decided centrally by
+    // `display_spell_cost`. Do NOT filter by `obj.controller` here — Etali /
+    // Dire Fleet Daredevil / Light-Paws-style `CastFromZone` permissions let
+    // the active player cast cards owned/controlled by an opponent, and a
+    // controller pre-filter would silently hide those cost displays.
+    for owner in cost_owners {
+        for obj in state.objects.values() {
+            if !matches!(
+                obj.zone,
+                crate::types::zones::Zone::Hand
+                    | crate::types::zones::Zone::Command
+                    | crate::types::zones::Zone::Exile
+                    | crate::types::zones::Zone::Graveyard
+                    | crate::types::zones::Zone::Library
+            ) {
+                continue;
+            }
+            if let Some(cost) = crate::game::casting::display_spell_cost(state, owner, obj.id) {
+                spell_costs.insert(obj.id, cost);
             }
         }
     }
+    spell_costs
+}
 
+/// Groups the flat legal actions plus the activatable object mana actions by
+/// source object (the board map). Reads the state prepared by
+/// `with_flat_legal_actions`.
+fn group_legal_actions_by_object(
+    state: &GameState,
+    actions: &[GameAction],
+) -> HashMap<ObjectId, Vec<GameAction>> {
     // Group by source object using the engine-authoritative classifier.
-    let mut grouped_actions = actions.clone();
     let object_mana_actions = {
         let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
             crate::game::perf_counters::LegalityClonePhase::GroupedManaReadiness,
         );
         activatable_object_mana_actions(state)
     };
-    grouped_actions.extend(object_mana_actions);
     let mut grouped: HashMap<ObjectId, Vec<GameAction>> = HashMap::new();
-    for action in &grouped_actions {
+    for action in actions.iter().chain(object_mana_actions.iter()) {
         if let Some(id) = action.source_object() {
             // Dedup per object. During WaitingFor::ManaPayment the flat
             // candidate list already contains non-land mana abilities (e.g.
@@ -2703,8 +2755,7 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
             }
         }
     }
-
-    (actions, spell_costs, grouped)
+    grouped
 }
 
 /// Engine-authored action sequence for the "tap all lands" mana-payment shortcut.
@@ -3154,10 +3205,11 @@ pub fn stuck_decision_diagnostic(state: &GameState) -> Option<StuckDecisionDiagn
         return None;
     }
     // Every authorized submitter resolves to the same global legal-action set
-    // (`legal_actions_for_viewer` returns `legal_actions_full` for any of them),
-    // so compute the emptiness once rather than per submitter. When empty, no
-    // submitter can act and all submitter seats are stuck.
-    if !legal_actions_full(state).0.is_empty() {
+    // (`legal_actions_for_viewer` returns `legal_actions_full`, whose flat list is
+    // `legal_actions`, for any of them), so compute the emptiness once rather
+    // than per submitter. When empty, no submitter can act and all submitter
+    // seats are stuck.
+    if !legal_actions(state).is_empty() {
         return None;
     }
     Some(StuckDecisionDiagnostic {

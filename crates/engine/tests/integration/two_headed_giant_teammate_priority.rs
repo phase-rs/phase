@@ -616,6 +616,310 @@ fn pass_holding_team_stops_when_a_controller_pass_leaves_the_team() {
     );
 }
 
+/// CR 805.8 + CR 723.5: a controller ON the controlled team answers the team's
+/// windows with two passes, its own and then its teammate's. P0 controls its
+/// teammate P1 (so P0 controls the team). P0's first pass records P0 and moves
+/// the window to P1, which P0 answers. P0's second pass records P1, and the
+/// team has passed. The same test pins the two shapes this must not change: an
+/// opposing controller's bare pass records the whole team, and with no
+/// controller the representative's repeat pass leaves the window on its
+/// teammate (CR 805.5b).
+#[test]
+fn controller_on_the_team_passes_for_a_controlled_teammate() {
+    let controlled_window = |controller: Option<PlayerId>| {
+        let mut runner = team_turn_board().build();
+        runner.state_mut().active_player = P0;
+        runner.state_mut().turn_decision_controller = controller;
+        engine::game::public_state::sync_waiting_for(
+            runner.state_mut(),
+            &WaitingFor::Priority { player: P0 },
+        );
+        runner
+    };
+    let holder = |runner: &GameRunner| match runner.state().waiting_for {
+        WaitingFor::Priority { player } => player,
+        ref other => panic!("expected a priority window, got {other:?}"),
+    };
+
+    // On-team controller: P0 controls the P0/P1 team.
+    let mut runner = controlled_window(Some(P0));
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("P0 passes for itself");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
+    assert_eq!(holder(&runner), P1, "reach guard: the window moves to P1");
+    assert_eq!(
+        pending_decision_bindings(runner.state()),
+        vec![DecisionBinding {
+            semantic_owner: P1,
+            authorized_actor: P0,
+        }],
+        "reach guard: P0 answers P1's window"
+    );
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("P0 passes for its controlled teammate");
+    assert_eq!(
+        passes_set(&runner),
+        BTreeSet::from([P0, P1]),
+        "P0's second pass is P1's"
+    );
+    assert_eq!(
+        holder(&runner),
+        P2,
+        "the team has passed; P2's team is next"
+    );
+
+    // Opposing controller: P2's bare pass records the whole team.
+    let mut runner = controlled_window(Some(P2));
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority)
+        .expect("the opposing controller passes");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0, P1]));
+    assert_eq!(holder(&runner), P2);
+
+    // No controller: the representative's repeat pass is not P1's.
+    let mut runner = controlled_window(None);
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("the representative passes");
+    assert_eq!(holder(&runner), P1);
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("a repeat pass is accepted");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P0]));
+    assert_eq!(holder(&runner), P1, "P1 still owes its own pass");
+}
+
+/// CR 805.5b + CR 805.8 + CR 723.5: seat-addressed passes preserve the named
+/// seat. Bare submissions from the holding team choose holder-first, while
+/// an opposing controller's bare submission records the whole team.
+#[test]
+fn pass_attribution_follows_the_addressing_mode() {
+    use engine::game::interaction::bind_interaction_authority;
+    use engine::game::turn_control::authorized_submitter_for_player;
+    use engine::types::interaction::InteractionSessionId;
+
+    #[derive(Clone, Copy, Debug)]
+    enum EntryPath {
+        Submitter,
+        Seat,
+        Interaction,
+    }
+    struct Row {
+        name: &'static str,
+        paths: &'static [EntryPath],
+        controller: Option<PlayerId>,
+        holder: PlayerId,
+        passed: &'static [PlayerId],
+        owner: PlayerId,
+        expected_passes: &'static [PlayerId],
+        next_holder: PlayerId,
+    }
+    let rows = [
+        Row {
+            name: "no controller, representative",
+            paths: &[EntryPath::Submitter, EntryPath::Seat],
+            controller: None,
+            holder: P0,
+            passed: &[],
+            owner: P0,
+            expected_passes: &[P0],
+            next_holder: P1,
+        },
+        Row {
+            name: "no controller, teammate",
+            paths: &[EntryPath::Submitter, EntryPath::Seat],
+            controller: None,
+            holder: P1,
+            passed: &[P0],
+            owner: P1,
+            expected_passes: &[P0, P1],
+            next_holder: P2,
+        },
+        // The current-seat path cannot address the already-passed P0 while
+        // P1 holds the window; this duplicate-pass row is submitter-only.
+        Row {
+            name: "no controller, repeat pass",
+            paths: &[EntryPath::Submitter],
+            controller: None,
+            holder: P1,
+            passed: &[P0],
+            owner: P0,
+            expected_passes: &[P0],
+            next_holder: P1,
+        },
+        Row {
+            name: "on-team controller, own window",
+            paths: &[EntryPath::Submitter, EntryPath::Seat],
+            controller: Some(P0),
+            holder: P0,
+            passed: &[],
+            owner: P0,
+            expected_passes: &[P0],
+            next_holder: P1,
+        },
+        Row {
+            name: "on-team controller, teammate window",
+            paths: &[EntryPath::Submitter, EntryPath::Seat],
+            controller: Some(P0),
+            holder: P1,
+            passed: &[P0],
+            owner: P1,
+            expected_passes: &[P0, P1],
+            next_holder: P2,
+        },
+        Row {
+            name: "off-team controller, bare pass",
+            paths: &[EntryPath::Submitter],
+            controller: Some(P2),
+            holder: P0,
+            passed: &[],
+            owner: P0,
+            expected_passes: &[P0, P1],
+            next_holder: P2,
+        },
+        Row {
+            name: "off-team controller, holder's slot",
+            paths: &[EntryPath::Seat, EntryPath::Interaction],
+            controller: Some(P2),
+            holder: P0,
+            passed: &[],
+            owner: P0,
+            expected_passes: &[P0],
+            next_holder: P1,
+        },
+        Row {
+            name: "off-team controller, non-holder's slot",
+            paths: &[EntryPath::Interaction],
+            controller: Some(P2),
+            holder: P0,
+            passed: &[],
+            owner: P1,
+            expected_passes: &[P1],
+            next_holder: P0,
+        },
+        Row {
+            name: "on-team controlled non-holder interaction",
+            paths: &[EntryPath::Interaction],
+            controller: Some(P0),
+            holder: P0,
+            passed: &[],
+            owner: P1,
+            expected_passes: &[P1],
+            next_holder: P0,
+        },
+        Row {
+            name: "on-team non-representative controller, own slot",
+            paths: &[EntryPath::Interaction],
+            controller: Some(P1),
+            holder: P0,
+            passed: &[],
+            owner: P1,
+            expected_passes: &[P1],
+            next_holder: P0,
+        },
+        Row {
+            name: "on-team non-representative controller, representative's slot",
+            paths: &[
+                EntryPath::Submitter,
+                EntryPath::Seat,
+                EntryPath::Interaction,
+            ],
+            controller: Some(P1),
+            holder: P0,
+            passed: &[],
+            owner: P0,
+            expected_passes: &[P0],
+            next_holder: P1,
+        },
+    ];
+    for row in rows {
+        for &path in row.paths {
+            let mut runner = team_turn_board().build();
+            let state = runner.state_mut();
+            state.active_player = P0;
+            state.turn_decision_controller = row.controller;
+            state.priority_passes.extend(row.passed.iter().copied());
+            engine::game::public_state::sync_waiting_for(
+                state,
+                &WaitingFor::Priority { player: row.holder },
+            );
+            let context = format!("{}, {path:?}", row.name);
+            assert_window(&runner, row.holder);
+            assert_eq!(
+                passes_set(&runner),
+                row.passed.iter().copied().collect(),
+                "reach guard: {context}"
+            );
+            let bindings = pending_decision_bindings(runner.state());
+            for owner in [P0, P1]
+                .into_iter()
+                .filter(|seat| !row.passed.contains(seat))
+            {
+                assert!(
+                    bindings.contains(&DecisionBinding {
+                        semantic_owner: owner,
+                        authorized_actor: row.controller.unwrap_or(owner),
+                    }),
+                    "reach guard: {context}, bindings {bindings:?}"
+                );
+            }
+            let prior_ids = (row.controller == Some(P1) && matches!(path, EntryPath::Submitter))
+                .then(|| {
+                    bind_interaction_authority(
+                        runner.state_mut(),
+                        InteractionSessionId("pass-attribution".into()),
+                    )
+                    .expect("bind the priority slots before the submitter pass");
+                    let slots = &runner.state().active_interaction_slots;
+                    assert_eq!(slots.len(), 2, "reach guard: both team slots are bound");
+                    slots
+                        .iter()
+                        .map(|slot| slot.interaction_id.clone())
+                        .collect::<Vec<_>>()
+                });
+            let submitter = authorized_submitter_for_player(runner.state(), row.owner);
+            let result = match path {
+                EntryPath::Submitter => {
+                    game_engine::apply(runner.state_mut(), submitter, GameAction::PassPriority)
+                }
+                EntryPath::Seat => {
+                    game_engine::apply_as_current(runner.state_mut(), GameAction::PassPriority)
+                }
+                EntryPath::Interaction => game_engine::apply_interaction(
+                    runner.state_mut(),
+                    submitter,
+                    row.owner,
+                    GameAction::PassPriority,
+                ),
+            }
+            .expect("the authorized pass is accepted");
+            assert_eq!(
+                passes_set(&runner),
+                row.expected_passes.iter().copied().collect(),
+                "{context}"
+            );
+            assert_window(&runner, row.next_holder);
+            if let Some(prior_ids) = prior_ids {
+                let slots = &runner.state().active_interaction_slots;
+                assert_eq!(slots.len(), 2, "{context}: the team still has two slots");
+                assert!(
+                    slots
+                        .iter()
+                        .all(|slot| !prior_ids.contains(&slot.interaction_id)),
+                    "{context}: the pass rotates all interaction IDs"
+                );
+            }
+            // This event names the next priority holder, not the passing seat.
+            let event_holders: Vec<_> = result
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::PriorityPassed { player_id } => Some(*player_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(event_holders, vec![row.next_holder], "{context}");
+        }
+    }
+}
+
 /// CR 805.5b: an AI teammate's verified pass authorizes only that teammate.
 /// P1's verified pass over an opposing spell must leave the human
 /// representative P0 unpassed on the parked window and still able to
@@ -739,6 +1043,46 @@ fn ai_teammate_verified_pass_leaves_representative_unpassed_and_able_to_respond(
     );
 }
 
+#[test]
+fn ai_verified_pass_of_a_controllers_own_slot_records_that_seat() {
+    let (mut runner, _) = bolt_setup();
+    runner.state_mut().turn_decision_controller = Some(P1);
+    engine::game::public_state::sync_waiting_for(
+        runner.state_mut(),
+        &WaitingFor::Priority { player: P0 },
+    );
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_eq!(
+        game_engine::verified_ai_stack_pass_player(runner.state(), &GameAction::PassPriority),
+        Some(P0)
+    );
+    assert_eq!(
+        pending_decision_bindings(runner.state()),
+        [P0, P1].map(|semantic_owner| DecisionBinding {
+            semantic_owner,
+            authorized_actor: P1,
+        })
+    );
+    let contract = ai_support::AiDecisionContract::issue(runner.state(), P1);
+    assert_eq!(contract.authorized_actor, P1);
+    game_engine::apply_verified_ai_priority_pass(
+        runner.state_mut(),
+        P1,
+        &contract,
+        GameAction::PassPriority,
+    )
+    .expect("the verified own-slot pass applies");
+
+    assert_eq!(passes_set(&runner), BTreeSet::from([P1, P2, P3]));
+    assert_window(&runner, P0);
+    let session = runner
+        .state()
+        .stack_resolution_session
+        .as_ref()
+        .expect("the verified pass leaves a rechecking session");
+    assert_eq!(session.verified_pass_owners, BTreeSet::from([P1]));
+}
+
 /// CR 709.5e + CR 805.5a: a teammate may unlock their own Room's door on the
 /// team's turn while priority parks on the representative — the candidate
 /// offer and the reducer validate agree. Regression: the offer went
@@ -843,7 +1187,7 @@ fn teammate_room_unlock_offered_and_applies_on_team_priority() {
 use engine::types::ability::TargetRef;
 use engine::types::actions::{ResolveAllConsentDecision, ResolveAllScope};
 use engine::types::game_state::{
-    AutoPassMode, AutoPassRequest, CastPaymentMode, StackResolutionPolicy, TurnBoundary,
+    AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, StackResolutionPolicy, TurnBoundary,
 };
 use engine::types::phase::{PhaseStop, PhaseStopScope};
 use std::collections::BTreeSet;
@@ -2196,6 +2540,19 @@ fn full_control_representative_run_publishes_the_pause_to_its_seat_only() {
         assert_eq!(snapshot(&runner, seat).0.stack_run_pause, None);
     }
     if !runner.stack_names().is_empty() {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player } if player == P1
+            ),
+            "the team's window moved to P1, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(
+            snapshot(&runner, P0).0.stack_run_pause,
+            None,
+            "P1 answers its own window, so P0 gets no pause"
+        );
         game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority)
             .expect("the teammate passes");
     }
@@ -2211,6 +2568,208 @@ fn full_control_representative_run_publishes_the_pause_to_its_seat_only() {
         "the overlay ends with the stack"
     );
     assert!(runner.state().stack_resolution_session.is_none());
+}
+
+/// CR 805.5b + CR 117.1: the representative P0's own Full Control run, with
+/// its teammate P1 on Full Control too. After P0's pass the run stops at P1's
+/// window on P1's own Full Control. P1 answers that window itself, so P0, who
+/// owns the run, gets no pause there, and P1, who owns no run, gets none
+/// either. P1's pass resolves the Bolt and the run ends.
+#[test]
+fn full_control_representative_run_parked_at_a_full_control_teammate_publishes_no_pause() {
+    use engine::game::derived_views::{derive_filtered_views, StackRunPause};
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::{AutoPassMode, PriorityPassingMode};
+
+    let (mut runner, _) = bolt_setup();
+    for seat in [P0, P1] {
+        game_engine::apply(
+            runner.state_mut(),
+            seat,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::FullControl,
+            },
+        )
+        .expect("a seat may choose Full Control");
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("the representative begins Own");
+    let pause = |runner: &GameRunner, seat: PlayerId| {
+        let filtered = filter_state_for_viewer(runner.state(), seat);
+        derive_filtered_views(runner.state(), &filtered, Some(seat)).stack_run_pause
+    };
+    assert_eq!(
+        pause(&runner, P0),
+        Some(StackRunPause::FullControl),
+        "reach guard: P0's run pauses at P0's own window"
+    );
+
+    game_engine::apply(runner.state_mut(), P0, GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P1
+        ),
+        "reach guard: the run stops at P1's window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(
+            runner.state().auto_pass.get(&P0),
+            Some(AutoPassMode::UntilStackEmpty { .. })
+        ),
+        "reach guard: P0's run is still up"
+    );
+    assert_eq!(pause(&runner, P0), None, "P1 answers its own window");
+    assert_eq!(pause(&runner, P1), None, "P1 owns no run");
+
+    game_engine::apply(runner.state_mut(), P1, GameAction::PassPriority).expect("P1 passes");
+    assert!(
+        runner.stack_names().is_empty(),
+        "the Bolt resolves once the team has passed"
+    );
+    assert!(runner.state().stack_resolution_session.is_none());
+    assert_eq!(pause(&runner, P0), None);
+}
+
+/// CR 117.1 + CR 805.5b: a standing teammate passes while the representative's
+/// own Full Control run keeps the window. At rest the session's Pause arm,
+/// rather than the scan's paused-representative skip, supplies the held seat.
+#[test]
+fn full_control_representative_run_stays_paused_after_a_standing_teammate_passes() {
+    use engine::game::derived_views::{derive_filtered_views, StackRunPause};
+    use engine::game::visibility::filter_state_for_viewer;
+
+    let (mut runner, _) = bolt_setup();
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 chooses Full Control");
+    select_auto_pass_mode(&mut runner, P1);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 begins its own run");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_window(&runner, P0);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P1, P2, P3]));
+    assert!(runner.state().stack_resolution_session.is_some());
+    for seat in [P0, P1] {
+        let filtered = filter_state_for_viewer(runner.state(), seat);
+        let views = derive_filtered_views(runner.state(), &filtered, Some(seat));
+        assert_eq!(
+            views.stack_run_pause,
+            (seat == P0).then_some(StackRunPause::FullControl),
+            "only the Full Control run owner sees the pause"
+        );
+    }
+}
+
+/// CR 117.1 + CR 805.5b: a standing teammate's phase stop scrubs its request
+/// without recording its pass. Replanning the settled window then drives that
+/// unarmed standing seat, so the projection must retain the representative's
+/// Full Control pause through the Drive fallback.
+#[test]
+fn full_control_representative_run_pause_survives_a_standing_teammates_phase_stop() {
+    use engine::game::derived_views::{derive_filtered_views, StackRunPause};
+    use engine::game::visibility::filter_state_for_viewer;
+
+    let (mut runner, _) = bolt_setup();
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P0 chooses Full Control");
+    let phase = runner.state().phase;
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::SetPhaseStops {
+            stops: vec![PhaseStop {
+                phase,
+                scope: PhaseStopScope::AllTurns,
+            }],
+        },
+    )
+    .expect("P1 sets a stop at this window");
+    // Arm before selecting standing Auto-pass: P0 holds this window and the
+    // request must survive until the representative's run consults the scan.
+    arm_auto_pass(
+        &mut runner,
+        P1,
+        AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
+        },
+    );
+    assert!(
+        matches!(
+            runner.state().auto_pass.get(&P1),
+            Some(AutoPassMode::UntilTurnBoundary { .. })
+        ),
+        "reach guard: P1's request is armed before the session starts"
+    );
+    select_auto_pass_mode(&mut runner, P1);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 begins its own run");
+    assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+    assert_window(&runner, P0);
+    assert_eq!(passes_set(&runner), BTreeSet::from([P2, P3]));
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1),
+        "reach guard: the stopped-standing tail scrubbed P1 without passing it"
+    );
+    assert_eq!(
+        runner.state().priority_passing_mode(P1),
+        PriorityPassingMode::AutoPass
+    );
+    assert!(runner.state().stack_resolution_session.is_some());
+    assert!(
+        matches!(
+            runner.state().auto_pass.get(&P0),
+            Some(AutoPassMode::UntilStackEmpty {
+                policy: StackResolutionPolicy::Committed,
+                ..
+            })
+        ),
+        "reach guard: P0's committed run remains installed"
+    );
+    for seat in [P0, P1] {
+        let filtered = filter_state_for_viewer(runner.state(), seat);
+        let views = derive_filtered_views(runner.state(), &filtered, Some(seat));
+        assert_eq!(
+            views.stack_run_pause,
+            (seat == P0).then_some(StackRunPause::FullControl),
+            "the stopped teammate cannot hide the representative's pause"
+        );
+    }
 }
 
 /// VM-B2/B3 (F3/D2.6): a teammate's Shared or limited Resolve All is refused
@@ -3884,4 +4443,51 @@ fn a_bounded_request_behind_a_stopped_holder_waits_on_a_side_of_three() {
     assert!(runner.state().auto_pass.contains_key(&P1));
     assert_window(&runner, P1);
     assert_eq!(runner.stack_names(), ["Lightning Bolt"]);
+}
+
+#[test]
+fn archenemy_on_team_controller_passes_each_hero_seat_once() {
+    use engine::game::turn_control::decision_owners;
+
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().turn_decision_controller = Some(P2);
+    engine::game::public_state::sync_waiting_for(
+        runner.state_mut(),
+        &WaitingFor::Priority { player: P1 },
+    );
+    assert_window(&runner, P1);
+    assert!(passes_set(&runner).is_empty());
+    let heroes: BTreeSet<_> = decision_owners(runner.state()).into_iter().collect();
+    assert_eq!(heroes.len(), 3, "reach guard: a three-seat shared turn");
+    assert!(heroes.contains(&P1) && heroes.contains(&P2));
+    assert_eq!(
+        pending_decision_bindings(runner.state()),
+        heroes
+            .iter()
+            .copied()
+            .map(|semantic_owner| DecisionBinding {
+                semantic_owner,
+                authorized_actor: P2,
+            })
+            .collect::<Vec<_>>()
+    );
+
+    game_engine::apply_interaction(runner.state_mut(), P2, P2, GameAction::PassPriority)
+        .expect("P2 explicitly passes its own slot");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P2]));
+    assert_window(&runner, P1);
+
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority)
+        .expect("the first bare pass answers the holder");
+    assert_eq!(passes_set(&runner), BTreeSet::from([P1, P2]));
+    let last_hero = *heroes.difference(&BTreeSet::from([P1, P2])).next().unwrap();
+    assert_window(&runner, last_hero);
+
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority)
+        .expect("the second bare pass answers the remaining hero");
+    assert_eq!(passes_set(&runner), heroes);
+    assert_window(&runner, P0);
 }

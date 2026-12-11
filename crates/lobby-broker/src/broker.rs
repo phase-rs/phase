@@ -414,7 +414,8 @@ pub fn lobby_frame_for_viewer(
         | LobbyServerMessage::TournamentListUpdate { .. }
         | LobbyServerMessage::TournamentActionAck { .. }
         | LobbyServerMessage::TournamentActionRejected { .. }
-        | LobbyServerMessage::TournamentCredentialRenewed { .. } => return Some(msg.clone()),
+        | LobbyServerMessage::TournamentCredentialRenewed { .. }
+        | LobbyServerMessage::HostedSeatRefused { .. } => return Some(msg.clone()),
     };
     match row_delivery(delta, game, viewer_build_commit) {
         RowDelivery::Deliver => Some(msg.clone()),
@@ -738,12 +739,28 @@ impl Broker {
         }
         match persisted_effect(&msg) {
             PersistedEffect::None => {
-                return Handled::unchanged(self.dispatch(conn, msg, request_id, env, &mut None));
+                // The only frames whose handling can produce a hosted-seat
+                // claim are here: a claim reads the event and mutates nothing.
+                let mut hosted_seat_claim = None;
+                let outbounds = self.dispatch(
+                    conn,
+                    msg,
+                    request_id,
+                    env,
+                    &mut None,
+                    &mut hosted_seat_claim,
+                );
+                return Handled {
+                    hosted_seat_claim,
+                    ..Handled::unchanged(outbounds)
+                };
             }
             // A removal only deletes, so it cannot outgrow the store and needs no
             // admission; it does change the persisted value.
             PersistedEffect::Removes => {
-                return Handled::changed(self.dispatch(conn, msg, request_id, env, &mut None));
+                return Handled::changed(
+                    self.dispatch(conn, msg, request_id, env, &mut None, &mut None),
+                );
             }
             PersistedEffect::MayGrow => {}
         }
@@ -753,7 +770,9 @@ impl Broker {
         // the whole-broker accounting below, whose cost is proportional to all
         // retained state, not to the size of the request.
         if self.addresses_missing_tournament(&msg) {
-            return Handled::unchanged(self.dispatch(conn, msg, request_id, env, &mut None));
+            return Handled::unchanged(
+                self.dispatch(conn, msg, request_id, env, &mut None, &mut None),
+            );
         }
         // The persistence boundary. Every frame that can grow the persisted value
         // runs against a checkpoint and is admitted only if the result still fits
@@ -768,12 +787,20 @@ impl Broker {
             conn: conn.clone(),
         };
         let mut tournament_to_host = None;
-        let outbounds = self.dispatch(conn, msg, request_id, env, &mut tournament_to_host);
+        let outbounds = self.dispatch(
+            conn,
+            msg,
+            request_id,
+            env,
+            &mut tournament_to_host,
+            &mut None,
+        );
         match self.admit_or_restore(checkpoint, conn) {
             Ok(persisted) => Handled {
                 outbounds,
                 persisted,
                 tournament_to_host,
+                hosted_seat_claim: None,
             },
             Err(reason) => {
                 warn!(%reason, "write refused at the persistence boundary");
@@ -794,6 +821,9 @@ impl Broker {
             | LobbyClientMessage::SubmitTournamentDeck { code, .. }
             | LobbyClientMessage::DropFromTournament { code, .. }
             | LobbyClientMessage::EndTournament { code, .. } => code,
+            // Never persisted, so it never reaches this check. Its handler
+            // answers an unknown event with its own `HostedSeatRefused`.
+            LobbyClientMessage::ClaimHostedSeat { .. } => return false,
             LobbyClientMessage::CreateGameWithSettings { .. }
             | LobbyClientMessage::JoinGameWithPassword { .. }
             | LobbyClientMessage::LookupJoinTarget { .. }
@@ -885,6 +915,7 @@ impl Broker {
         request_id: Option<TournamentRequestId>,
         env: &impl BrokerEnv,
         tournament_to_host: &mut Option<String>,
+        hosted_seat_claim: &mut Option<HostedSeatClaim>,
     ) -> Vec<Outbound> {
         match msg {
             LobbyClientMessage::ClientHello {
@@ -1067,6 +1098,18 @@ impl Broker {
             } => self.handle_join_tournament(conn, code, player_key, display_name, env),
 
             LobbyClientMessage::GetTournament { code } => self.handle_get_tournament(code),
+
+            LobbyClientMessage::ClaimHostedSeat {
+                code,
+                player_token,
+                request_id,
+            } => self.handle_claim_hosted_seat(
+                code,
+                player_token,
+                request_id,
+                env,
+                hosted_seat_claim,
+            ),
 
             LobbyClientMessage::RenewTournamentCredential {
                 code,
@@ -2200,6 +2243,51 @@ impl Broker {
         })
     }
 
+    /// Player-gated: authenticate a hosted-seat claim. The presented token is
+    /// resolved to its owner through [`Self::authorize_player`], the same gate
+    /// that deck submission uses, so the claimed seat is always the
+    /// presenter's own. On success the claim goes to the adapter through
+    /// `hosted_seat_claim` and no reply is emitted here: the seat credential
+    /// belongs to the server layer that hosts the game. On failure the
+    /// presenter alone gets a `HostedSeatRefused`.
+    fn handle_claim_hosted_seat(
+        &self,
+        code: String,
+        player_token: String,
+        request_id: TournamentRequestId,
+        env: &impl BrokerEnv,
+        hosted_seat_claim: &mut Option<HostedSeatClaim>,
+    ) -> Vec<Outbound> {
+        match self.authorize_player(&code, &player_token, env) {
+            Ok(player_key) => {
+                // The tournament core alone decides which pairing the
+                // entrant is still playing on a hosted table. A pairing
+                // settled by a forfeit, or a finished event, resolves to none,
+                // whatever game the server layer still holds for it.
+                let pairing_id = self
+                    .tournaments
+                    .get(&code)
+                    .and_then(|meta| meta.live_hosted_pairing(&player_key))
+                    .map(|pairing| pairing.id);
+                *hosted_seat_claim = Some(HostedSeatClaim {
+                    code,
+                    player_key,
+                    pairing_id,
+                    request_id,
+                });
+                Vec::new()
+            }
+            Err(reason) => {
+                warn!(tournament = %code, %reason, "ClaimHostedSeat rejected — player not authorized");
+                vec![Outbound::ToSelf(LobbyServerMessage::HostedSeatRefused {
+                    request_id,
+                    code,
+                    reason,
+                })]
+            }
+        }
+    }
+
     /// Player-gated: store the token owner's submitted deck for hosted play.
     /// Resolving the token to its owner ([`Self::authorize_player`]) confines a
     /// submission to the presenting entrant — the key is never taken from the
@@ -2393,6 +2481,7 @@ fn persisted_effect(msg: &LobbyClientMessage) -> PersistedEffect {
         | LobbyClientMessage::SubscribeLobby
         | LobbyClientMessage::UnsubscribeLobby
         | LobbyClientMessage::Ping { .. }
+        | LobbyClientMessage::ClaimHostedSeat { .. }
         | LobbyClientMessage::GetTournament { .. } => PersistedEffect::None,
     }
 }
@@ -2423,6 +2512,39 @@ pub struct Handled {
     pub persisted: PersistedChange,
     /// A committed round start or deck submission may make this tournament hostable.
     pub tournament_to_host: Option<String>,
+    /// An authenticated `ClaimHostedSeat` that the broker cannot answer by
+    /// itself: the seat credential belongs to the server layer that hosts the
+    /// game. When this is `Some`, `outbounds` holds no reply, and the adapter
+    /// must send exactly one point reply: a grant if it hosts a live game for
+    /// this entrant, otherwise [`HostedSeatClaim::refusal`].
+    pub hosted_seat_claim: Option<HostedSeatClaim>,
+}
+
+/// A `ClaimHostedSeat` whose token the broker accepted, resolved to the
+/// presenting entrant. `player_key` comes from the credential, never from the
+/// payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedSeatClaim {
+    pub code: String,
+    pub player_key: String,
+    /// The entrant's live hosted pairing, as the tournament core resolves it
+    /// ([`crate::tournament::TournamentMeta::live_hosted_pairing`]). `None`
+    /// when the entrant is not playing on a hosted table right now. The
+    /// adapter grants a seat only in this pairing's game.
+    pub pairing_id: Option<PairingId>,
+    /// The claim's correlator, echoed on whichever reply answers it.
+    pub request_id: TournamentRequestId,
+}
+
+impl HostedSeatClaim {
+    /// The point reply for a claim that the adapter cannot grant.
+    pub fn refusal(&self, reason: impl Into<String>) -> LobbyServerMessage {
+        LobbyServerMessage::HostedSeatRefused {
+            request_id: self.request_id,
+            code: self.code.clone(),
+            reason: reason.into(),
+        }
+    }
 }
 
 impl Handled {
@@ -2431,6 +2553,7 @@ impl Handled {
             outbounds,
             persisted: PersistedChange::Unchanged,
             tournament_to_host: None,
+            hosted_seat_claim: None,
         }
     }
 
@@ -2439,6 +2562,7 @@ impl Handled {
             outbounds,
             persisted: PersistedChange::Changed,
             tournament_to_host: None,
+            hosted_seat_claim: None,
         }
     }
 }
@@ -4534,6 +4658,102 @@ mod tests {
         let committed = broker.handle_reporting(&mut conn, submit(&player_token), &env);
         assert!(!is_error(&committed.outbounds));
         assert_eq!(committed.tournament_to_host.as_deref(), Some(code.as_str()));
+    }
+
+    /// A hosted-seat claim resolves the presented token to its own entrant
+    /// and hands that identity to the adapter with no reply of its own. The
+    /// entrant always comes from the credential, so each token claims only its
+    /// holder's seat. A bad token, an organizer token or an unknown event gets
+    /// a `HostedSeatRefused` point reply and no claim. Nothing is persisted.
+    #[test]
+    fn claim_hosted_seat_authenticates_the_presenting_entrant() {
+        let env = FakeEnv::new();
+        let mut broker = Broker::new();
+        let mut conn = ConnState::default();
+        let (code, organizer_token, token_a, token_b) = started_event(&mut conn, &mut broker, &env);
+        let claim = |code: &str, token: &str, id: u64| LobbyClientMessage::ClaimHostedSeat {
+            code: code.to_owned(),
+            player_token: token.to_owned(),
+            request_id: TournamentRequestId(id),
+        };
+        let pairing_id = broker.tournaments().get(&code).expect("event").pairings[0].id;
+
+        // Authenticated, before and after the pairing is hosted: the claim
+        // names the live hosted pairing only once there is one.
+        for (hosted, live_pairing) in [(false, None), (true, Some(pairing_id))] {
+            if hosted {
+                broker
+                    .tournaments_mut()
+                    .begin_hosting(&code, pairing_id, &env)
+                    .expect("host the pairing");
+            }
+            for (id, (token, key)) in [(&token_a, "key-a"), (&token_b, "key-b")]
+                .into_iter()
+                .enumerate()
+            {
+                let id = id as u64 + 1;
+                let handled = broker.handle_reporting(&mut conn, claim(&code, token, id), &env);
+                assert!(
+                    handled.outbounds.is_empty(),
+                    "the adapter owns the reply: {:?}",
+                    handled.outbounds
+                );
+                assert_eq!(handled.persisted, PersistedChange::Unchanged);
+                assert_eq!(handled.tournament_to_host, None);
+                assert_eq!(
+                    handled.hosted_seat_claim,
+                    Some(HostedSeatClaim {
+                        code: code.clone(),
+                        player_key: key.to_string(),
+                        pairing_id: live_pairing,
+                        request_id: TournamentRequestId(id),
+                    })
+                );
+            }
+        }
+
+        for (id, (claim_code, token)) in [
+            (code.as_str(), "unknown"),
+            (code.as_str(), organizer_token.as_str()),
+            ("NOPE99", token_a.as_str()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = TournamentRequestId(id as u64 + 10);
+            let handled = broker.handle_reporting(&mut conn, claim(claim_code, token, id.0), &env);
+            assert_eq!(handled.hosted_seat_claim, None);
+            match handled.outbounds.as_slice() {
+                [Outbound::ToSelf(LobbyServerMessage::HostedSeatRefused {
+                    request_id,
+                    code: c,
+                    ..
+                })] => {
+                    assert_eq!(c, claim_code);
+                    assert_eq!(*request_id, id, "a refusal answers its own claim");
+                }
+                other => panic!("expected one HostedSeatRefused, got {other:?}"),
+            }
+        }
+
+        // A claim refused at the bounds guard still answers its correlator.
+        let id = TournamentRequestId(20);
+        let handled = broker.handle_reporting(
+            &mut conn,
+            claim(
+                &code,
+                &"t".repeat(crate::validation::MAX_TOKEN_LEN + 1),
+                id.0,
+            ),
+            &env,
+        );
+        assert_eq!(handled.hosted_seat_claim, None);
+        match handled.outbounds.as_slice() {
+            [Outbound::ToSelf(LobbyServerMessage::TournamentActionRejected {
+                request_id, ..
+            })] => assert_eq!(*request_id, id),
+            other => panic!("expected a correlated rejection, got {other:?}"),
+        }
     }
 
     // -- Row 1: organizer token reaches only its creator --------------------

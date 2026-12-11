@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
@@ -121,6 +122,11 @@ export function DialogShell({
   const titleId = useId();
   const peek = useOptionalDialogPeek();
   const isNarrow = useIsNarrowViewport();
+  const reduceMotion = useReducedMotion();
+  const effectPace = usePreferencesStore(
+    (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects,
+  );
+  const entranceDuration = reduceMotion ? 0 : 0.2 * effectPace;
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -196,8 +202,8 @@ export function DialogShell({
         ref={constraintsRef}
         className={OVERLAY_CLASS}
         data-card-preview-dock="side"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
+        initial={entranceDuration > 0 ? { opacity: 0 } : false}
+        animate={{ opacity: 1, transition: { duration: entranceDuration } }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.2 }}
         onKeyDown={onKeyDown}
@@ -216,8 +222,8 @@ export function DialogShell({
           // tell it from any other dialog (Preferences) on the page.
           data-trapped-dialog={trapFocus ? "" : undefined}
           aria-labelledby={titleId}
-          initial={{ scale: 0.95, opacity: 0, y: 10 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
+          initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
+          animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
           exit={{ scale: 0.95, opacity: 0, y: 10 }}
           transition={{ duration: 0.2, ease: "easeOut" }}
           drag
@@ -417,7 +423,7 @@ function CloseButton({ onClose }: { onClose: () => void }) {
       onClick={onClose}
       aria-label={t("dialogShell.close")}
       title={t("dialogShell.closeTitle")}
-      className="absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 lg:right-3 lg:top-3"
+      className="absolute right-2 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-full text-slate-400 touch-tablet:before:absolute touch-tablet:before:-left-1 touch-tablet:before:-top-2 touch-tablet:before:-right-2 touch-tablet:before:-bottom-1 touch-tablet:before:content-[''] transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 lg:right-3 lg:top-3"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

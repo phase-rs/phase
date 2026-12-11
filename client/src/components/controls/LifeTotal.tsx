@@ -1,9 +1,9 @@
-import { motion, useReducedMotion } from "framer-motion";
+import { motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { lifePopOwnsStep } from "../../animation/lifePop.ts";
-import { stepLandings } from "../../animation/stepLandings.ts";
+import { landingOrder, stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import {
   formatLifeReadout,
@@ -11,8 +11,11 @@ import {
   lifeTierClass,
 } from "../../hooks/useDisplayedLife.ts";
 import { useLifeBarModel } from "../../hooks/useLifeBar.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { HordeClockReadout } from "./HordeClockReadout.tsx";
 
 interface LifeTotalProps {
@@ -45,9 +48,48 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
   // Mock-up `.pop`: the engine's change amount floats up from the number.
   // Display only: it is the event's own amount, never a second life total.
   const [pop, setPop] = useState<{ amount: number; key: number } | null>(null);
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const flashTimerRef = useRef<number | undefined>(undefined);
+  // The pace the last flash landed at: its fade-out keeps it.
+  const [flashPace, setFlashPace] = useState<number | null>(null);
+  // A change that landed before this readout showed this seat (a switch to the
+  // split board, or of the focused opponent, mid-step) is over: only a later
+  // landing flashes here.
+  const [shown, setShown] = useState(() => ({ playerId, since: landingOrder() }));
+  if (shown.playerId !== playerId) {
+    setShown({ playerId, since: landingOrder() });
+    // The last seat's flash is not this one's: end it with no fade.
+    setFlashColor(null);
+    setFlashPace(0);
+  }
+  const shownSince = shown.since;
   const lastFlashedEffectRef = useRef<StepEffect | null>(null);
+
+  const effectMultiplier = usePreferencesStore((s) => s.pacingMultipliers.effects);
+  const effectPace = usePresentationPace() * effectMultiplier;
+  // Reduced motion drops the scale pop only; the colour flash is not motion.
+  const popDuration = reducedMotion ? 0 : 0.2 * effectPace;
+  // Read through a ref when the hit lands, so moving the effects slider never
+  // disturbs a landing still being waited for or a flash already running.
+  const effectPaceRef = useRef(effectPace);
+  effectPaceRef.current = effectPace;
+
+  useEffect(() => () => {
+    clearTimeout(flashTimerRef.current);
+    // StrictMode replays effects on the same refs: let the replay flash again,
+    // or the flash it already showed would keep no timer to end it.
+    lastFlashedEffectRef.current = null;
+  }, []);
+
+  // Instant effects end a running flash, so slowing effects again cannot bring
+  // it back.
+  const instantEffects = effectPace <= 0;
+  useEffect(() => {
+    if (!instantEffects) return;
+    clearTimeout(flashTimerRef.current);
+    setFlashColor(null);
+    setFlashPace(null);
+  }, [instantEffects]);
 
   // Engine-supplied totals are the sole authority for the displayed number —
   // the committed snapshot, or, while its animation is still playing, the
@@ -69,18 +111,22 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
     if (effect?.event.type === "LifeChanged") {
       const lifeEvent = effect.event;
 
-      return stepLandings(activeStep.effects).whenLife(effect, () => {
+      return stepLandings(activeStep.effects).whenLife(effect, (landedAt) => {
         if (lastFlashedEffectRef.current === effect) return;
         lastFlashedEffectRef.current = effect;
-        setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
-        clearTimeout(flashTimerRef.current);
-        flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400);
+        const landedPace = effectPaceRef.current;
+        if (landedPace > 0 && landedAt > shownSince) {
+          setFlashColor(lifeEvent.data.amount < 0 ? "red" : "green");
+          setFlashPace(landedPace);
+          clearTimeout(flashTimerRef.current);
+          flashTimerRef.current = window.setTimeout(() => setFlashColor(null), 400 * landedPace);
+        }
         if (popsAmount && !reducedMotion && lifeEvent.data.amount !== 0 && lifePopOwnsStep(activeStep.effects, playerId)) {
           setPop((previous) => ({ amount: lifeEvent.data.amount, key: (previous?.key ?? 0) + 1 }));
         }
       });
     }
-  }, [activeStep, playerId, reducedMotion, popsAmount]);
+  }, [activeStep, playerId, reducedMotion, popsAmount, shownSince]);
 
   const colorClass = model?.numberColorHex ? "" : lifeTierClass(readout);
   const numberColor = model?.numberColorHex ?? null;
@@ -93,11 +139,13 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
       : undefined;
 
   const flashBg =
-    flashColor === "red"
-      ? "bg-red-500/30"
-      : flashColor === "green"
-        ? "bg-green-500/30"
-        : "bg-transparent";
+    instantEffects
+      ? "bg-transparent"
+      : flashColor === "red"
+        ? "bg-red-500/30"
+        : flashColor === "green"
+          ? "bg-green-500/30"
+          : "bg-transparent";
   const sizeClass = size === "lg"
     ? "text-lg lg:text-2xl"
     : size === "sm"
@@ -123,13 +171,19 @@ export function LifeTotal({ playerId, size = "default", hideLabel = false, pop: 
       {!hideLabel && <span className="text-xs text-slate-400">{t("lifeTotal.playerLabel", { seat: playerId + 1 })}</span>}
       <motion.span
         key={`life-total-${life}`}
-        initial={{ scale: 1.3 }}
+        initial={popDuration > 0 ? { scale: 1.3 } : false}
         animate={{ scale: 1 }}
-        transition={{ duration: 0.2 }}
+        transition={{ duration: popDuration }}
         title={surplusLabel ?? title}
         aria-label={surplusLabel ?? title}
-        style={numberColor ? { color: numberColor } : undefined}
-        className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors duration-400 ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${colorClass} ${flashBg}`}
+        style={{
+          transitionDuration: `${400 * (flashPace ?? effectPace)}ms`,
+          // A shorter duration would not stop a fade already running.
+          // (A flash pace of 0 marks a readout that has just changed seats.)
+          ...(instantEffects || flashPace === 0 ? { transitionProperty: "none" } : {}),
+          ...(numberColor ? { color: numberColor } : {}),
+        }}
+        className={`rounded-md px-1 py-0.5 font-bold tabular-nums transition-colors ${size === "sm" ? "" : "lg:px-1.5"} ${sizeClass} ${colorClass} ${flashBg}`}
       >
         {life}
       </motion.span>
