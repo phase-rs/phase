@@ -14435,6 +14435,12 @@ fn apply_action(
         (WaitingFor::Priority { player }, _) => {
             resolve_team_priority_owner(state, *player, actor, &action)
         }
+        // CR 805.5b + CR 805.10b: the combined attack declaration is
+        // team-owned — a teammate's deliberate declaration clears their
+        // own request (stored under them), not the parked holder's.
+        (WaitingFor::DeclareAttackers { player, .. }, _) => {
+            resolve_team_priority_owner(state, *player, actor, &action)
+        }
         _ => semantic_actor,
     };
     // CR 605.3a + CR 605.3b: a mana ability may be activated while holding

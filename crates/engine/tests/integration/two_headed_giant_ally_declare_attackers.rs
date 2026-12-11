@@ -505,8 +505,15 @@ fn ally_pass_turn_during_declare_attackers_binds_the_ally() {
         "the preference stores under the acting ally"
     );
 
+    // N6: the acting ally's deliberate declaration clears their own
+    // request — preference cleanup resolves through the same owner
+    // authority as the store, not the parked holder.
     declare_as(&mut runner, P1, &[(ally_bear, AttackTarget::Player(P2))])
         .expect("the ally still submits the attack afterwards");
+    assert!(
+        !runner.state().auto_pass.contains_key(&P1),
+        "the ally's deliberate declaration clears their own request"
+    );
     assert!(
         attackers_of(&runner)
             .iter()
