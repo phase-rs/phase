@@ -937,8 +937,8 @@ function isNamedGain({ event }: StepEffect): boolean {
 /** The one ordering rule for every placement path: a named gain is never presented
  *  before an earlier-reported life change that can share its displayed total, whether
  *  that change was placed at once or held for a later flurry, fallback flurry or merge.
- *  The HUD rejects a reading reported earlier but shown later (animationStore
- *  `recordDisplayedLife`), so a gain placed ahead of one would be lost.
+ *  If a later-reported gain lands first, the HUD discards the earlier reading
+ *  when it eventually lands (`recordDisplayedLife` in animationStore).
  *
  *  Changes that can share a total: the same seat; seats the engine's `shared_life`
  *  puts on one side (CR 810.9, Two-Headed Giant); and any other seat's gain
