@@ -23,9 +23,10 @@ const relic = {
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
+type PrintedCard = Pick<typeof forest, "name" | "mana_cost" | "card_type">;
 const database = { forest, "seam test relic": relic };
 
-function object(id: number, card: typeof forest, owner: number, zone: string) {
+function object(id: number, card: PrintedCard, owner: number, zone: string) {
   return {
     ...objectContract,
     id, card_id: id, owner, controller: owner, zone,
@@ -44,7 +45,7 @@ function boardState(seats: number) {
   const template = native.players[0];
   let next = 1;
   const objects: Array<ReturnType<typeof object>> = [];
-  const add = (card: typeof forest, owner: number, zone: string) => {
+  const add = (card: PrintedCard, owner: number, zone: string) => {
     const made = object(next++, card, owner, zone);
     objects.push(made);
     return made.id;
