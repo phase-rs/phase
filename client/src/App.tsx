@@ -38,6 +38,8 @@ const CampaignCollectionPage = lazy(() => import("./pages/CampaignCollectionPage
 const CampaignShopPage = lazy(() => import("./pages/CampaignShopPage").then((m) => ({ default: m.CampaignShopPage })));
 const CampaignRecyclePage = lazy(() => import("./pages/CampaignRecyclePage").then((m) => ({ default: m.CampaignRecyclePage })));
 const CampaignQuickMatchPage = lazy(() => import("./pages/CampaignQuickMatchPage").then((m) => ({ default: m.CampaignQuickMatchPage })));
+const CampaignMissionsPage = lazy(() => import("./pages/CampaignMissionsPage").then((m) => ({ default: m.CampaignMissionsPage })));
+const CampaignStatsPage = lazy(() => import("./pages/CampaignStatsPage").then((m) => ({ default: m.CampaignStatsPage })));
 const CampaignTournamentPage = lazy(() => import("./pages/CampaignTournamentPage").then((m) => ({ default: m.CampaignTournamentPage })));
 const CampaignDeckPage = lazy(() => import("./pages/CampaignDeckPage").then((m) => ({ default: m.CampaignDeckPage })));
 const MultiplayerPage = lazy(() => import("./pages/MultiplayerPage").then((m) => ({ default: m.MultiplayerPage })));
@@ -159,6 +161,8 @@ function AppContent() {
             <Route path="/campaign/:id/shop" element={<DevStrict><CampaignShopPage /></DevStrict>} />
             <Route path="/campaign/:id/quick" element={<DevStrict><CampaignQuickMatchPage /></DevStrict>} />
             <Route path="/campaign/:id/tournament" element={<DevStrict><CampaignTournamentPage /></DevStrict>} />
+            <Route path="/campaign/:id/missions" element={<DevStrict><CampaignMissionsPage /></DevStrict>} />
+            <Route path="/campaign/:id/stats" element={<DevStrict><CampaignStatsPage /></DevStrict>} />
             <Route path="/campaign/:id/recycle" element={<DevStrict><CampaignRecyclePage /></DevStrict>} />
             <Route path="/campaign/:id/decks/:deckId" element={<DevStrict><CampaignDeckPage /></DevStrict>} />
             <Route path="/multiplayer" element={<DevStrict><MultiplayerPage /></DevStrict>} />

@@ -369,5 +369,75 @@
     },
     "prizeEdition": "Os boosters do prêmio saem de {{edition}}.",
     "result": "Resultado: {{result}}"
+  },
+  "missions": {
+    "open": "Missões",
+    "title": "Missões",
+    "description": "Metas diárias e semanais. O progresso conta enquanto você joga; colete cada prêmio na mão.",
+    "daily": "Missões diárias",
+    "weekly": "Missões semanais",
+    "prize": "Prêmio",
+    "claim": "Coletar",
+    "claiming": "Coletando…",
+    "claimed": "Coletado",
+    "dailyResets": "As missões diárias mudam amanhã. O que não for coletado se perde.",
+    "weeklyResets": "As missões semanais mudam em {{count}} dia(s). O que não for coletado se perde.",
+    "claimError": "Não foi possível coletar o prêmio.",
+    "refusals": {
+      "no-mission": "Essa missão não existe mais.",
+      "not-done": "Essa missão ainda não foi cumprida.",
+      "already-claimed": "Você já coletou esse prêmio.",
+      "unknown-campaign": "Campanha não encontrada."
+    },
+    "reward": {
+      "gold": "{{count}} de ouro",
+      "boosters_one": "{{count}} booster fechado",
+      "boosters_other": "{{count}} boosters fechados",
+      "wildcard": "Wildcard {{rarity}}"
+    },
+    "items": {
+      "dayWin2": "Vença 2 partidas rápidas",
+      "dayWinHard1": "Vença 1 partida rápida acima da dificuldade Média",
+      "dayTwoColors2": "Vença 2 partidas rápidas com um deck de duas cores",
+      "dayOneColor1": "Vença 1 partida rápida com um deck de uma cor",
+      "dayOpen2": "Abra 2 boosters",
+      "dayBuy1": "Compre 1 carta",
+      "dayRecycle1": "Recicle repetidas uma vez",
+      "weekWin8": "Vença 8 partidas rápidas",
+      "weekWinHard3": "Vença 3 partidas rápidas acima da dificuldade Média",
+      "weekTwoColors3": "Vença 3 partidas rápidas com um deck de duas cores",
+      "weekOneColor3": "Vença 3 partidas rápidas com um deck de uma cor",
+      "weekOpen5": "Abra 5 boosters",
+      "weekBuy3": "Compre 3 cartas",
+      "weekRecycle2": "Recicle repetidas duas vezes",
+      "weekTopTwo": "Chegue à final de um campeonato",
+      "weekChampion": "Vença um campeonato Ouro ou Semanal"
+    }
+  },
+  "stats": {
+    "open": "Estatísticas",
+    "title": "Estatísticas",
+    "description": "Seu histórico nesta campanha, a partir das partidas que ainda estão no histórico.",
+    "matches": "Partidas",
+    "noMatches": "Nenhuma partida jogada ainda.",
+    "played": "Jogadas",
+    "wins": "Vitórias",
+    "winRate": "Taxa de vitória",
+    "currentStreak": "Sequência atual",
+    "bestStreak": "Melhor sequência",
+    "totalGold": "Ouro ganho",
+    "byDeck": "Por deck",
+    "byEnemyColor": "Por cor do inimigo",
+    "record": "{{wins}} de {{played}} vencidas",
+    "topCards": "Cartas mais usadas em vitórias",
+    "copiesInWins": "{{count}} cópias",
+    "collection": "Coleção",
+    "boostersOpened": "Boosters abertos",
+    "rareOwned": "Raras que você tem",
+    "mythicOwned": "Míticas que você tem",
+    "holdings": "{{copies}} cópias, {{unique}} diferentes"
+  },
+  "home": {
+    "weeklyAvailable": "O campeonato semanal está aberto nesta semana."
   }
 }

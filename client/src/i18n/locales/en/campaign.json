@@ -369,5 +369,75 @@
     },
     "prizeEdition": "Prize boosters come from {{edition}}.",
     "result": "Result: {{result}}"
+  },
+  "missions": {
+    "open": "Missions",
+    "title": "Missions",
+    "description": "Daily and weekly goals. Progress counts as you play; collect each prize by hand.",
+    "daily": "Daily missions",
+    "weekly": "Weekly missions",
+    "prize": "Prize",
+    "claim": "Collect",
+    "claiming": "Collecting…",
+    "claimed": "Collected",
+    "dailyResets": "Daily missions change tomorrow. What you did not collect is lost.",
+    "weeklyResets": "Weekly missions change in {{count}} day(s). What you did not collect is lost.",
+    "claimError": "Could not collect the prize.",
+    "refusals": {
+      "no-mission": "That mission does not exist anymore.",
+      "not-done": "This mission is not finished yet.",
+      "already-claimed": "You already collected this prize.",
+      "unknown-campaign": "Campaign not found."
+    },
+    "reward": {
+      "gold": "{{count}} gold",
+      "boosters_one": "{{count}} closed booster",
+      "boosters_other": "{{count}} closed boosters",
+      "wildcard": "{{rarity}} Wildcard"
+    },
+    "items": {
+      "dayWin2": "Win 2 quick matches",
+      "dayWinHard1": "Win 1 quick match above Medium difficulty",
+      "dayTwoColors2": "Win 2 quick matches with a two-color deck",
+      "dayOneColor1": "Win 1 quick match with a one-color deck",
+      "dayOpen2": "Open 2 boosters",
+      "dayBuy1": "Buy 1 card",
+      "dayRecycle1": "Recycle duplicates once",
+      "weekWin8": "Win 8 quick matches",
+      "weekWinHard3": "Win 3 quick matches above Medium difficulty",
+      "weekTwoColors3": "Win 3 quick matches with a two-color deck",
+      "weekOneColor3": "Win 3 quick matches with a one-color deck",
+      "weekOpen5": "Open 5 boosters",
+      "weekBuy3": "Buy 3 cards",
+      "weekRecycle2": "Recycle duplicates twice",
+      "weekTopTwo": "Reach the final of a tournament",
+      "weekChampion": "Win a Gold or Weekly tournament"
+    }
+  },
+  "stats": {
+    "open": "Statistics",
+    "title": "Statistics",
+    "description": "Your record in this campaign, from the matches still in the history.",
+    "matches": "Matches",
+    "noMatches": "No matches played yet.",
+    "played": "Played",
+    "wins": "Wins",
+    "winRate": "Win rate",
+    "currentStreak": "Current streak",
+    "bestStreak": "Best streak",
+    "totalGold": "Gold earned",
+    "byDeck": "By deck",
+    "byEnemyColor": "By enemy color",
+    "record": "{{wins}} of {{played}} won",
+    "topCards": "Most used cards in wins",
+    "copiesInWins": "{{count}} copies",
+    "collection": "Collection",
+    "boostersOpened": "Boosters opened",
+    "rareOwned": "Rares owned",
+    "mythicOwned": "Mythics owned",
+    "holdings": "{{copies}} copies, {{unique}} different"
+  },
+  "home": {
+    "weeklyAvailable": "The weekly tournament is open this week."
   }
 }

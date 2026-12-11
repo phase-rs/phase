@@ -10,7 +10,8 @@ import { CampaignStatusBar } from "../campaign/CampaignStatusBar";
 import type { BoosterCard } from "../campaign/core/boosters";
 import { baseKey } from "../campaign/core/cardKey";
 import { totalCards } from "../campaign/core/inventory";
-import { useCampaignStore, type OpenedBooster } from "../campaign/store/campaignStore";
+import { tierAvailable, weekStart } from "../campaign/core/tournament";
+import { localDay, useCampaignStore, type OpenedBooster } from "../campaign/store/campaignStore";
 import { useLimitedPools } from "../campaign/useLimitedPools";
 
 const RARITY_TEXT: Record<BoosterCard["rarity"], string> = {
@@ -92,6 +93,8 @@ export function CampaignDetailPage() {
     navigate(`/campaign/${id}/decks/${deck.id}`);
   }
 
+  const now = new Date();
+  const weeklyOpen = save ? tierAvailable(save.tournamentDays, "weekly", localDay(now), weekStart(now)) : false;
   const missing = status === "ready" && !save;
 
   return (
@@ -125,6 +128,12 @@ export function CampaignDetailPage() {
                     <button type="button" onClick={() => navigate(`/campaign/${id}/tournament`)} className={menuButtonClass({ tone: "indigo", size: "sm" })}>
                       {t("tournament.open")}
                     </button>
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/missions`)} className={menuButtonClass({ tone: "amber", size: "sm" })}>
+                      {t("missions.open")}
+                    </button>
+                    <button type="button" onClick={() => navigate(`/campaign/${id}/stats`)} className={menuButtonClass({ tone: "slate", size: "sm" })}>
+                      {t("stats.open")}
+                    </button>
                     <button type="button" onClick={() => navigate(`/campaign/${id}/collection`)} className={menuButtonClass({ tone: "blue", size: "sm" })}>
                       {t("collection.open")}
                     </button>
@@ -135,6 +144,7 @@ export function CampaignDetailPage() {
                       {t("recycle.open")}
                     </button>
                   </div>
+                  {weeklyOpen && <p className="mt-3 text-sm text-indigo-200">{t("home.weeklyAvailable")}</p>}
                 </MenuPanel>
               )}
 
