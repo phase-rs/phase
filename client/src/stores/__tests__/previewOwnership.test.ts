@@ -133,3 +133,85 @@ describe("a request a refusal held back", () => {
     expect(state().inspectedObjectId).toBeNull();
   });
 });
+
+// The ordering matrix. Events are written as the store sees them: a sticky request (long press,
+// click, log link) by an owner, a hover enter or leave, an owner's close (blur, Escape, menu,
+// departure), a refusal's suppression and release, and a dismissal. Cards: A and B are stack
+// entries' sources (owners a and b), L a log card, H a hand card, W a wing card, P a battlefield card.
+describe("the preview ordering matrix", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const ID = { A: 5, B: 6, L: 7, H: 9, W: 11, P: 12 } as const;
+  type Card = keyof typeof ID;
+  type Event =
+    | ["mark"]
+    | ["sticky", Card, string?]
+    | ["enter", Card, string?]
+    | ["leave"]
+    | ["close", string]
+    | ["suppress", string, boolean?]
+    | ["release", string]
+    | ["dismiss"]
+    | ["flush"];
+
+  function play(events: Event[]) {
+    const state = () => useUiStore.getState() as unknown as Loose;
+    let mark = 0;
+    act(() => {
+      for (const event of events) {
+        switch (event[0]) {
+          case "mark": mark = state().previewRequestMark(); break;
+          case "sticky": state().inspectObjectSticky(ID[event[1]], 0, "cursor", undefined, event[2] ? "stack" : undefined, event[2]); break;
+          case "enter": state().inspectObject(ID[event[1]], undefined, "immediate", "cursor", event[2] ? "stack" : undefined, event[2]); break;
+          case "leave": state().inspectObject(null); break;
+          case "close": state().closePreviewOf(event[1]); break;
+          case "suppress": state().suppressCardReturnPreview(event[1], event[2] ? { restoreRequestsSince: mark } : undefined); break;
+          case "release": state().releaseCardReturnPreview(event[1]); break;
+          case "dismiss": state().dismissPreview(); break;
+          case "flush": vi.advanceTimersByTime(80); break;
+        }
+      }
+    });
+    const { inspectedObjectId, previewSticky } = state();
+    return { id: inspectedObjectId, sticky: previewSticky };
+  }
+
+  const shownA = { id: ID.A, sticky: true };
+  const nothing = { id: null, sticky: false };
+
+  it.each<[string, Event[], { id: number | null; sticky: boolean }]>([
+    ["F1: a suppressed focus closed by Escape leaves the other entry's request",
+      [["suppress", "r"], ["sticky", "A", "a"], ["enter", "B", "b"], ["close", "b"], ["release", "r"]], shownA],
+    ["the owner's close during the refusal keeps it from reopening",
+      [["suppress", "r"], ["sticky", "A", "a"], ["close", "a"], ["release", "r"]], nothing],
+    ["F2: a hover that came and went in the refusal does not outlive the owner's later close",
+      [["suppress", "r"], ["enter", "A", "a"], ["sticky", "A", "a"], ["enter", "H"], ["leave"], ["release", "r"], ["close", "a"], ["flush"]], nothing],
+    ["F2 with the focus accepted before the refusal",
+      [["enter", "A", "a"], ["suppress", "r"], ["sticky", "A", "a"], ["enter", "B"], ["leave"], ["release", "r"], ["close", "a"], ["flush"]], nothing],
+    ["a leave after the refusal does not close the held-back request",
+      [["suppress", "r"], ["sticky", "A", "a"], ["enter", "W"], ["release", "r"], ["leave"], ["flush"]], shownA],
+    ["a wing leave and the owner's blur in the same moment close it",
+      [["enter", "A", "a"], ["suppress", "r"], ["sticky", "A", "a"], ["enter", "W"], ["release", "r"], ["leave"], ["close", "a"], ["flush"]], nothing],
+    ["a log request survives a hover that came and went before the refusal",
+      [["mark"], ["sticky", "L"], ["enter", "H"], ["leave"], ["flush"], ["suppress", "r", true], ["release", "r"]], { id: ID.L, sticky: true }],
+    ["a request survives another entry's focus accepted before the refusal",
+      [["mark"], ["sticky", "A", "a"], ["enter", "B", "b"], ["suppress", "r", true], ["close", "b"], ["release", "r"]], shownA],
+    ["a request whose owner left before the refusal is not reopened",
+      [["mark"], ["sticky", "A", "a"], ["enter", "P"], ["close", "a"], ["suppress", "r", true], ["release", "r"]], nothing],
+    ["a menu close by another entry of the same source keeps the request",
+      [["mark"], ["sticky", "A", "a"], ["enter", "A", "b"], ["close", "b"], ["suppress", "r", true], ["release", "r"]], shownA],
+    ["an owner's blur before the refusal is not undone by it",
+      [["mark"], ["enter", "A", "a"], ["sticky", "A", "a"], ["close", "a"], ["flush"], ["suppress", "r", true], ["release", "r"]], nothing],
+    ["a dismissed request is not restored",
+      [["mark"], ["sticky", "L"], ["dismiss"], ["suppress", "r", true], ["release", "r"]], nothing],
+    ["a request made in the refusal shows after it",
+      [["suppress", "r"], ["sticky", "B"], ["release", "r"]], { id: ID.B, sticky: true }],
+    ["overlapping refusals keep the latest request until the last ends",
+      [["suppress", "r1"], ["sticky", "A"], ["suppress", "r2"], ["release", "r1"], ["sticky", "B"], ["release", "r2"]], { id: ID.B, sticky: true }],
+    ["after the refusal an ordinary hover and leave close as usual",
+      [["suppress", "r"], ["sticky", "A"], ["release", "r"], ["enter", "H"], ["leave"], ["flush"]], nothing],
+  ])("%s", (_name, events, expected) => {
+    expect(play(events)).toEqual(expected);
+  });
+});
