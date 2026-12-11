@@ -4353,11 +4353,11 @@ impl ResolvedRulesJournal {
     /// proposal node opened there that they leave holding only its opening slot.
     ///
     /// The shortcut rules settle how many times a loop's actions repeat without the players
-    /// performing each one, so each committed repetition of a taken shortcut keeps only the
-    /// entries read after its action; the board it leaves is its result. Kept entries keep their
-    /// ordinals and nodes, so command and node ordinals from `start` on may skip, and each retired
-    /// ordinal leaves its node's metadata with it. A proposal node goes with its opening slot
-    /// unless it records mana or a later node names it.
+    /// performing each one, so each committed repetition of a taken shortcut keeps only the entries
+    /// read after its action; the board it leaves is its result. Kept entries keep their ordinals
+    /// and nodes, so command ordinals from `start` on may skip, and each retired ordinal leaves its
+    /// node's metadata with it. A proposal node goes with its opening slot unless it records mana
+    /// or a later node names it, so node ordinals may skip too.
     pub fn retire_action_scoped_since(&mut self, start: usize) {
         if start >= self.entries.len() {
             return;
