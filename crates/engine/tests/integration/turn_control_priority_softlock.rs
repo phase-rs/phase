@@ -22,6 +22,7 @@
 
 use std::collections::BTreeSet;
 
+use engine::ai_support;
 use engine::game::engine::{
     apply, apply_as_current, apply_interaction_for_simulation, EngineError,
 };
@@ -32,8 +33,10 @@ use engine::game::turn_control::{
     authorized_submitter_for_player, pending_decision_bindings, DecisionBinding,
 };
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, GameState, PriorityPassingMode, WaitingFor};
+use engine::types::actions::{GameAction, PriorityYieldOp};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PriorityPassingMode, WaitingFor, YieldScope,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -190,6 +193,123 @@ fn auto_pass_on_a_mindslaver_turn_follows_the_controller_over_a_live_activation(
     pass(&mut runner, P2);
     assert_eq!(runner.state().players[1].life, life - 1);
     assert!(runner.stack_names().is_empty());
+}
+
+/// P0 controls P1's turn with Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You
+/// control target player during that player's next turn."). P2 owns Howling Mine
+/// ("At the beginning of each player's draw step, if this artifact is untapped,
+/// that player draws an additional card."), and P1 holds Lightning Bolt with an
+/// untapped Mountain, so P1's window is one the seat answering for it would not
+/// pass by default. Returns the runner at P1's draw step, Howling Mine's trigger
+/// on top of the stack, and the Mine.
+fn mindslaver_turn_at_an_opposing_draw_trigger(seats: u8) -> (GameRunner, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_n_player(seats, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in (0..seats).map(PlayerId) {
+        for _ in 0..8 {
+            scenario.add_card_to_library_top(seat, "Forest");
+        }
+    }
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    let mine = scenario.add_real_card(P2, "Howling Mine", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .activate(mindslaver, 0)
+        .target_player(P1)
+        .pay_with(&[mindslaver])
+        .resolve();
+    assert_eq!(
+        runner.state().scheduled_turn_controls.len(),
+        1,
+        "reach: the activation resolved"
+    );
+
+    for _ in 0..96 {
+        if runner.state().active_player == P1
+            && runner.state().phase == Phase::Draw
+            && !runner.state().stack.is_empty()
+            && runner.state().waiting_for == (WaitingFor::Priority { player: P1 })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the window passes");
+    }
+    assert_eq!(runner.state().active_player, P1, "reach: P1's turn");
+    assert_eq!(runner.state().phase, Phase::Draw, "reach: P1's draw step");
+    assert_priority(&runner, P1);
+    assert_eq!(runner.state().turn_decision_controller, Some(P0));
+    assert_eq!(authorized_submitter_for_player(runner.state(), P1), P0);
+    let top = runner.state().stack.back().expect("reach: a trigger is up");
+    assert_eq!(
+        top.source_id, mine,
+        "reach: Howling Mine's trigger is on top"
+    );
+    assert_eq!(top.controller, P2);
+    (runner, mine)
+}
+
+/// What the client asks the engine: whether `viewer` should pass this window.
+fn pass_recommended(runner: &GameRunner, viewer: PlayerId) -> bool {
+    let (actions, _, _) = ai_support::legal_actions_for_viewer(runner.state(), viewer);
+    ai_support::auto_pass_recommended_for_viewer(runner.state(), viewer, &actions)
+}
+
+/// CR 723.5 + CR 117.3d: a priority yield is a standing preference, so on a
+/// controlled turn it belongs to the player who makes the decision, as Full
+/// Control, the passing mode and phase stops already do. P1's yield to Howling
+/// Mine's trigger must not pass P1's window for P0, and P0's yield must.
+#[test]
+fn a_priority_yield_on_a_mindslaver_turn_belongs_to_the_controller() {
+    for seats in [3u8, 4] {
+        let yield_to = |runner: &mut GameRunner, seat: PlayerId, mine: ObjectId| {
+            apply(
+                runner.state_mut(),
+                seat,
+                GameAction::SetPriorityYield {
+                    op: PriorityYieldOp::Add {
+                        source_id: mine,
+                        scope: YieldScope::AllCopies,
+                    },
+                },
+            )
+            .expect("a seat may always set its own yield");
+        };
+
+        // Reach: with no yield the controller keeps the window, because P1 can
+        // cast Lightning Bolt.
+        let (mut runner, mine) = mindslaver_turn_at_an_opposing_draw_trigger(seats);
+        assert!(
+            !pass_recommended(&runner, P0),
+            "{seats} seats: no yield, a castable Bolt holds the window"
+        );
+
+        // The controlled player's own yield is not the decision maker's.
+        yield_to(&mut runner, P1, mine);
+        assert!(
+            !pass_recommended(&runner, P0),
+            "{seats} seats: P1's yield must not pass the window P0 answers"
+        );
+
+        // The controller's yield is.
+        let (mut runner, mine) = mindslaver_turn_at_an_opposing_draw_trigger(seats);
+        yield_to(&mut runner, P0, mine);
+        assert!(
+            pass_recommended(&runner, P0),
+            "{seats} seats: P0's yield passes the window P0 answers"
+        );
+    }
 }
 
 /// With an empty stack, two consecutive passes (the controlled seat, then the
