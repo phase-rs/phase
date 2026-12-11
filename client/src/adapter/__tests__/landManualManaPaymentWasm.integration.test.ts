@@ -186,7 +186,9 @@ it("carries a Manual Overflowing Basin tap into its payment window across the WA
     const submit = (seat: number, action: GameAction) =>
       seat === 0 ? host.submitAction(action, 0) : guest!.submitAction(action, 1);
     const legalFor = (seat: number) => (seat === 0 ? host.getLegalActions() : guest!.getLegalActions());
-    const stateOf = () => host.getState();
+    // CR 400.2: each seat sees its own hand. Resolve a private hand action
+    // against the acting seat's projection, not the host's redacted view.
+    const stateOf = (seat = 0) => (seat === 0 ? host.getState() : guest!.getState());
 
     /** Answers every public prompt until `seat` holds priority in its own
      * precombat main phase with an empty stack. */
@@ -219,13 +221,13 @@ it("carries a Manual Overflowing Basin tap into its payment window across the WA
     };
 
     const playLand = async (seat: number, name: string) => {
-      const state = await stateOf();
+      const state = await stateOf(seat);
       const play = (await legalFor(seat)).actions.find(
         (action) => action.type === "PlayLand" && state.objects[action.data.object_id]?.name === name,
       );
       if (!play) throw new Error(`seat ${seat} cannot play ${name}`);
       await submit(seat, play);
-      const placed = ownedOnField(await stateOf(), seat, name);
+      const placed = ownedOnField(await stateOf(seat), seat, name);
       if (placed === undefined) throw new Error(`seat ${seat}'s ${name} is not on the battlefield`);
       return placed;
     };
@@ -278,7 +280,7 @@ it("carries a Manual Overflowing Basin tap into its payment window across the WA
     const guestTap = offeredLandTap(await legalFor(1), guestBasin);
     link.guest.sent.length = 0;
     await submit(1, stampedManual(guestTap));
-    state = await stateOf();
+    state = await stateOf(1);
     expect(state.waiting_for.type).toBe("ManaAbilityManaPayment");
     expect(state.waiting_for.type === "ManaAbilityManaPayment" && state.waiting_for.data.player).toBe(1);
     expect(windowSource(state)).toBe(guestBasin);
