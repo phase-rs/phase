@@ -152,6 +152,10 @@ export class DraftPodGuestAdapter {
     return this._seatIndex;
   }
 
+  get draftToken(): string | null {
+    return this.guest?.token ?? null;
+  }
+
   get draftCode(): string | null {
     return this._draftCode;
   }

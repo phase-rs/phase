@@ -1838,8 +1838,11 @@ function DraftPodPageContent() {
   const routeState = location.state as {
     draftRoomCleanup?: DraftRoomLeaveReference;
     draftDestinationVisit?: string;
+    joinedDraftPodVisit?: string;
   } | null;
   const cleanup = routeState?.draftRoomCleanup;
+  const guestCapabilityId = cleanup?.capabilityId;
+  const joinedVisit = navigationType === "POP" ? undefined : routeState?.joinedDraftPodVisit;
   const destinationVisit = navigationType === "POP" ? undefined : routeState?.draftDestinationVisit;
   const visitController = useRef<AbortController | null>(null);
   const departureForVisit = useRef<{ visit: string; reason?: string } | null>(null);
@@ -1851,9 +1854,11 @@ function DraftPodPageContent() {
   // the fifth kind adds a map entry in `draftKind.ts` and nothing here.
   const requestedKind = draftKindForEntry(searchParams.get("kind"));
   const resumeRequested = searchParams.get("resume") === "1";
-  const entryMode = entry === "host" || entry === "guest" || entry === "auto" || entry === "native"
+  const requestedEntry = entry === "host" || entry === "guest" || entry === "auto" || entry === "native"
     ? entry
     : resumeRequested ? "host" : "auto";
+  // A closed match's room reference names the guest capability to recover.
+  const entryMode = guestCapabilityId ? "guest" : requestedEntry;
   // The URL names no server: a native setup has authority only when this
   // navigation's history state names the setup the pod store admitted.
   const routeSetupGeneration = entryMode === "native" ? nativeDraftSetupRouteGeneration(location.state) : null;
@@ -1996,7 +2001,7 @@ function DraftPodPageContent() {
     const routeToken = ++generation.current;
     const controller = new AbortController();
     visitController.current = controller;
-    scopeDraftPodTerminalPresentation(controller.signal);
+    scopeDraftPodTerminalPresentation(controller.signal, joinedVisit);
 
     void (async () => {
       if (destinationVisit && departureForVisit.current?.visit !== destinationVisit) {
@@ -2040,6 +2045,7 @@ function DraftPodPageContent() {
         const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
           routeToken,
           signal: controller.signal,
+          capabilityId: guestCapabilityId,
         });
         if (generation.current !== routeToken || guestOutcome === "superseded") return;
         return;
@@ -2052,7 +2058,7 @@ function DraftPodPageContent() {
       retryController.current = null;
       if (generation.current === routeToken) generation.current++;
     };
-  }, [destinationVisit, entryMode, location.key, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
+  }, [destinationVisit, entryMode, guestCapabilityId, joinedVisit, location.key, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
 
   const retryGuestRecovery = useCallback(() => {
     retryController.current?.abort();
@@ -2062,10 +2068,10 @@ function DraftPodPageContent() {
     // The explicit retry supersedes a pending automatic entry recovery, the
     // pod store's own steps included, and clears the failure it would leave.
     retireHostedPodRecoveryFailure();
-    void resumeDraft({ routeToken, signal: controller.signal, ownerSignal: visitController.current?.signal }).finally(() => {
+    void resumeDraft({ routeToken, signal: controller.signal, ownerSignal: visitController.current?.signal, capabilityId: guestCapabilityId }).finally(() => {
       if (retryController.current === controller) retryController.current = null;
     });
-  }, [resumeDraft, retireHostedPodRecoveryFailure]);
+  }, [guestCapabilityId, resumeDraft, retireHostedPodRecoveryFailure]);
 
   const retryHostedRecovery = useCallback((failure: HostedPodRecoveryFailure | null) => {
     if (!failure || !isHostedPodRecoveryFailureCurrent(failure, entryGeneration.current)) return;

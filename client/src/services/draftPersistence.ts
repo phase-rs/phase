@@ -377,7 +377,7 @@ export async function saveDraftRoomLaunch(
 }
 
 export async function loadDraftRoomLaunch(
-  owner: PersistedDraftGuestSession,
+  owner: Pick<PersistedDraftGuestSession, "capabilityId" | "draftToken" | "seatIndex">,
   gameId: string,
 ): Promise<RecoverableDraftRoomLaunch | null> {
   if (!owner.capabilityId) return null;
@@ -395,7 +395,7 @@ export async function loadDraftRoomLaunch(
 }
 
 export async function clearDraftRoomLaunch(
-  owner: PersistedDraftGuestSession, gameId: string, lifetime: string,
+  owner: Pick<PersistedDraftGuestSession, "capabilityId">, gameId: string, lifetime: string,
 ): Promise<void> {
   if (owner.capabilityId) {
     const key = `${DRAFT_ROOM_LAUNCH_PREFIX}${owner.capabilityId}:${gameId}`;

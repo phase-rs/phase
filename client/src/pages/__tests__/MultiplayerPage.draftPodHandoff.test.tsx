@@ -315,15 +315,15 @@ describe("MultiplayerPage draft pod handoff", () => {
     expect(useMultiplayerDraftStore.getState().role).toBe("guest");
   });
 
-  it.each(["mounted", "suspended"] as const)("clears a host departure after entering a %s pod from Multiplayer", async (entry) => {
+  it.each(["mounted", "suspended", "abandoned"] as const)("scopes a host departure to the %s Multiplayer pod visit", async (entry) => {
     let releasePod!: () => void;
     const podReady = new Promise<void>((resolve) => { releasePod = resolve; });
     const LazyPodPage = lazy(async () => {
       await podReady;
       return { default: DraftPodPage };
     });
-    joinFromLobbyRow(entry === "suspended" ? LazyPodPage : DraftPodPage);
-    await screen.findByText(entry === "suspended" ? "Loading pod" : "Waiting for host to start the draft...");
+    joinFromLobbyRow(entry === "mounted" ? DraftPodPage : LazyPodPage);
+    await screen.findByText(entry === "mounted" ? "Waiting for host to start the draft..." : "Loading pod");
     expect(screen.getByTestId("loc")).toHaveTextContent("/draft-pod?entry=guest");
 
     harness.lobbyAction = null;
@@ -334,11 +334,13 @@ describe("MultiplayerPage draft pod handoff", () => {
       expect(screen.getByText("Loading pod")).toBeInTheDocument();
       await act(async () => { releasePod(); });
     }
-    expect(await screen.findByText("Host left the draft")).toBeInTheDocument();
+    if (entry === "abandoned") expect(screen.getByText("Loading pod")).toBeInTheDocument();
+    else expect(await screen.findByText("Host left the draft")).toBeInTheDocument();
 
     act(() => navigateTo?.(-1));
     expect(screen.getByTestId("loc")).toHaveTextContent("/multiplayer");
     act(() => navigateTo?.("/draft-pod"));
+    await act(async () => { releasePod(); });
     expect(await screen.findByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
     expect(screen.queryByText("Host left the draft")).not.toBeInTheDocument();
     expect(net.joinRoom).toHaveBeenCalledOnce();
