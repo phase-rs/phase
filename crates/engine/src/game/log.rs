@@ -2187,9 +2187,13 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                     text(" energy"),
                 ]
             } else {
+                // CR 107.14: paying {E} removes energy counters, and an effect such
+                // as Final Act's "Each opponent loses all counters" removes them
+                // without a payment. `EnergyChanged` does not say which, so the
+                // removal reads as a loss, which is true of both.
                 vec![
                     player_seg(state, *player),
-                    text(" pays "),
+                    text(" loses "),
                     num(-*delta),
                     text(" energy"),
                 ]
@@ -2519,6 +2523,42 @@ mod tests {
     use crate::types::identifiers::CardId;
     use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
+
+    /// CR 107.14 + CR 122.1: an energy decrease is narrated as a loss, since the same event
+    /// records both a payment of {E} and Final Act's "Each opponent loses all counters"; an
+    /// increase is still narrated as getting energy.
+    #[test]
+    fn energy_decrease_reads_as_a_loss_and_increase_as_a_gain() {
+        let state = GameState::new_two_player(42);
+        let words = |delta: i32| -> Vec<LogSegment> {
+            format_segments(
+                &GameEvent::EnergyChanged {
+                    player: PlayerId(1),
+                    delta,
+                },
+                &state,
+            )
+            .into_iter()
+            .filter(|segment| !matches!(segment, LogSegment::PlayerName { .. }))
+            .collect()
+        };
+        assert_eq!(
+            words(-3),
+            vec![
+                LogSegment::Text(" loses ".to_string()),
+                LogSegment::Number(3),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+        assert_eq!(
+            words(2),
+            vec![
+                LogSegment::Text(" gets ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+    }
 
     /// CR 701.17a + CR 701.17c: the paired `ZoneChanged` names the milled card, so the
     /// trigger-facing mill event is dropped rather than narrated twice.
