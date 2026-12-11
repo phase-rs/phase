@@ -2829,7 +2829,12 @@ mod tests {
                 ..Default::default()
             }
         }
-        let cases: &[(&str, &[(&[&str], &[&str])], (&[&str], &[&str]))] = &[
+        type SpellRow<'a> = (
+            &'a str,
+            &'a [(&'a [&'a str], &'a [&'a str])],
+            (&'a [&'a str], &'a [&'a str]),
+        );
+        let cases: &[SpellRow<'_>] = &[
             (
                 "Vampire, Cleric, And/or Demon",
                 &[
