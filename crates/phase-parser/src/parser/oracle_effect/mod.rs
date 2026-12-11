@@ -96,7 +96,7 @@ use nom::Parser;
 use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
-use super::oracle_nom::condition::parse_reflexive_conditional_connector;
+use super::oracle_nom::condition::{parse_it_is, parse_reflexive_conditional_connector};
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
 use super::oracle_nom::error::OracleResult;
 use super::oracle_nom::filter as nom_filter;
@@ -3254,18 +3254,19 @@ fn parse_delayed_condition_keyword(
             DelayedConditionKind::EntersBattlefield,
             tag("enters the battlefield"),
         ),
-        // CR 700.4: "is put into a graveyard" from battlefield = dies
+        // CR 700.4: "is put into a graveyard" from the battlefield = dies. The copula
+        // is one axis: "is" after a separate subject, or the contraction fused to a
+        // bare "it" ("it's", Melira, the Living Cure). The shared word-boundary
+        // scanner restarts only after spaces, so the contraction is consumed with its
+        // host pronoun.
         value(
             DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into a graveyard"),
-        ),
-        value(
-            DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into your graveyard"),
-        ),
-        value(
-            DelayedConditionKind::PutIntoGraveyard,
-            tag("is put into their graveyard"),
+            (
+                alt((tag("is"), parse_it_is)),
+                tag(" put into "),
+                alt((tag("a"), tag("your"), tag("their"))),
+                tag(" graveyard"),
+            ),
         ),
         value(DelayedConditionKind::Dies, tag("dies")),
         value(DelayedConditionKind::Dies, tag("die")),
@@ -3313,19 +3314,10 @@ fn scan_delayed_subject(text: &str) -> Option<TargetFilter> {
     {
         return Some(filter);
     }
-    // Fallback: bare "it" at any word boundary (end of string or followed by space,
-    // but NOT "its " which is possessive, not a pronoun reference)
+    // Bare "it" at a word boundary, including the contraction "it's"; "its"
+    // (possessive) is not the pronoun.
     if nom_primitives::scan_at_word_boundaries(text, |input| {
-        let (rest, _) = tag::<_, _, OracleError<'_>>("it").parse(input)?;
-        // Require word boundary: end of string, space (but not "its"), or punctuation
-        if rest.is_empty() || rest.starts_with(' ') && !rest.starts_with("s ") {
-            Ok((rest, ()))
-        } else {
-            Err(nom::Err::Error(OracleError::new(
-                input,
-                nom::error::ErrorKind::Fail,
-            )))
-        }
+        crate::parser::oracle_target::parse_word_bounded(input, "it")
     })
     .is_some()
     {
@@ -7220,15 +7212,24 @@ fn try_parse_inline_delayed_trigger(
         effect_text = body;
         condition
     } else {
+        // CR 603.7b + CR 514.2: a stated "this turn" duration ends the trigger at
+        // the creating turn's cleanup; without one it waits for its event on any turn.
+        let lifetime = if parse_delayed_this_turn_head(tp).is_some() {
+            DelayedTriggerLifetime::ThisTurn
+        } else {
+            DelayedTriggerLifetime::Persistent
+        };
         match scan_delayed_condition_kind(condition_text) {
             Some(DelayedConditionKind::Dies | DelayedConditionKind::PutIntoGraveyard) => {
                 DelayedTriggerCondition::WhenDies {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::LeavesPlay) => {
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             Some(DelayedConditionKind::EntersBattlefield) => {
@@ -7240,6 +7241,7 @@ fn try_parse_inline_delayed_trigger(
                 }
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: parse_delayed_subject_filter(condition_text, ctx),
+                    lifetime,
                 }
             }
             None => return None,
@@ -7262,10 +7264,10 @@ fn try_parse_inline_delayed_trigger(
             .valid_card
             .as_ref()
             .map(|_| TargetFilter::ParentTarget),
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter.clone()),
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => Some(filter.clone()),
         _ => None,
     };
     // CR 603.7c: For a self-referential disjunctive trigger, route the inner
@@ -7275,12 +7277,39 @@ fn try_parse_inline_delayed_trigger(
     if self_disjunction {
         inner_ctx.subject = Some(TargetFilter::SelfRef);
     }
-    let inner_lowered = parse_nested_effect_chain_with_damage_context_and_provenance(
-        effect_text,
-        AbilityKind::Spell,
-        &mut inner_ctx,
-        DamageTargetContext::InheritedTargets,
+    // CR 608.2c + CR 603.7e + CR 400.7: in the body of a delayed trigger that
+    // watches its own source leave, the departing source is the enclosing
+    // antecedent of a bare object pronoun (Golden Guardian: "When this creature
+    // dies this turn, return it …"). A nearer antecedent the body introduces
+    // still wins ("that creature's controller sacrifices it": the subject seed's
+    // own pin nests inside this one). Filter variants only: the self-disjunctive
+    // `WhenNextEvent` keeps its parent-target rebind, and a subject the
+    // declared-slot resolver made `ParentTarget` is not a self-departure. A source
+    // that left and returned before the trigger fires is a new object; the
+    // payload's `SelfRef` currency check refuses it.
+    let source_departure = matches!(
+        &condition,
+        DelayedTriggerCondition::WhenDies {
+            filter: TargetFilter::SelfRef,
+            ..
+        } | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter: TargetFilter::SelfRef,
+            ..
+        }
     );
+    let parse_body = |ctx: &mut ParseContext| {
+        parse_nested_effect_chain_with_damage_context_and_provenance(
+            effect_text,
+            AbilityKind::Spell,
+            ctx,
+            DamageTargetContext::InheritedTargets,
+        )
+    };
+    let inner_lowered = if source_departure {
+        inner_ctx.with_object_pronoun_ref(TargetFilter::SelfRef, parse_body)
+    } else {
+        parse_body(&mut inner_ctx)
+    };
     let mut inner = inner_lowered.value;
     if self_disjunction {
         rebind_triggering_source_to_parent_target(&mut inner);
@@ -7316,24 +7345,34 @@ fn try_parse_inline_delayed_trigger(
 
 /// Map delayed trigger condition subjects to TargetFilter.
 /// CR 603.7c: Delayed triggers track objects by reference.
+/// bare "it"/"them" naming the chain's unique declared target → ParentTarget (resolve_pronoun_declared_slot_anaphor).
 /// "that creature"/"that permanent"/"that token"/"that card" → ParentTarget (parent spell's target).
 /// "the exiled creature"/"the exiled card"/"the creature"/"the permanent" → ParentTarget (back-reference).
 /// "the targeted creature" → ParentTarget.
-/// "it"/"this creature"/"this permanent"/"this artifact" → SelfRef (source object).
+/// otherwise "it"/"this creature"/"this permanent"/"this artifact" → SelfRef (source object).
 /// "target creature" → ParentTarget (named target in the condition).
 fn parse_delayed_subject_filter(condition_text: &str, ctx: &mut ParseContext) -> TargetFilter {
-    let subject = scan_delayed_subject(condition_text).unwrap_or_else(|| {
-        ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
-            context: "unrecognized delayed subject".into(),
-            text: condition_text.trim().into(),
-            line_index: 0,
+    // CR 608.2c + CR 601.2c + CR 603.7c: a bare "it"/"them" subject whose only
+    // antecedent is the chain's unique declared target names that target (Turn
+    // Inside Out, Desperate Measures, Melira, the Living Cure). The resolver
+    // declines on zero/several/unnumbered slots, an Indeterminate registry or a
+    // modal body; the subject then keeps its base reading.
+    let subject = resolve_pronoun_declared_slot_anaphor(condition_text, ctx)
+        .map(|_| TargetFilter::ParentTarget)
+        .or_else(|| scan_delayed_subject(condition_text))
+        .unwrap_or_else(|| {
+            ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
+                context: "unrecognized delayed subject".into(),
+                text: condition_text.trim().into(),
+                line_index: 0,
+            });
+            TargetFilter::Any
         });
-        TargetFilter::Any
-    });
 
-    // CR 109.5 + CR 603.7e: "your" names the delayed ability's controller,
-    // fixed when its creating ability resolves. Keep that predicate alongside
-    // the subject so the tracked-set binder can still bind the latter.
+    // CR 109.5 + CR 603.7d / CR 603.7e: "your" names the delayed ability's
+    // controller — the controller of the creating spell (603.7d) or ability
+    // (603.7e) as it resolved. Keep that predicate alongside the subject so the
+    // tracked-set binder can still bind the latter.
     if matches!(subject, TargetFilter::ParentTarget)
         && (nom_primitives::scan_at_word_boundaries(condition_text, |input| {
             verify(parse_control_clause, |possessor| {
@@ -9426,6 +9465,8 @@ fn try_parse_earthbend_clause(tp: TextPair<'_>, ctx: &ParseContext) -> Option<Pa
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                // CR 603.7b: "When it dies or is exiled" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             return_effect,
             None,
@@ -21777,6 +21818,8 @@ fn build_aura_attach_clause(
         Effect::create_delayed_trigger(
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                // CR 603.7b: "When ~ leaves the battlefield" states no duration.
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             sacrifice,
             None,
@@ -34252,8 +34295,10 @@ fn declared_slot_named_by(
 /// the start of `phrase_lower` to the unique NUMBERED declared slot of the
 /// chain's registry.
 ///
-/// Deliberately a separate entry point with a single caller
-/// (`imperative::parse_attached_set_referent`): widening the shared resolver
+/// Deliberately a separate entry point. Its callers are
+/// `imperative::parse_attached_set_referent` (the D2 attached-set referent) and
+/// `parse_delayed_subject_filter` (a delayed trigger's bare-pronoun condition
+/// subject): widening the shared resolver
 /// would change its second consumer, the die-exile rider antecedent binder,
 /// which requires a definite noun. Here a bare pronoun is exactly the
 /// D2 family's shape ("… you gain control of all Equipment that were attached
