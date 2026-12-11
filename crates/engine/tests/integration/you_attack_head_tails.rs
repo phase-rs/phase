@@ -74,7 +74,7 @@ fn ainok_triggers_when_it_or_your_commander_attacks() {
 }
 
 /// The census row that marked Ainok `trigger_wrong` described the pre-#11099
-/// parse; the fixed head (V5 above) makes it stale. With the row retired, the
+/// parse; the fixed head (pinned by `ainok_triggers_when_it_or_your_commander_attacks` above) makes it stale. With the row retired, the
 /// production stamper leaves the exported face unmarked and both coverage
 /// authorities report it supported. Positive control: a one-row registry naming
 /// this key marks the same face `Misparse:trigger_wrong`.
