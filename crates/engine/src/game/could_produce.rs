@@ -2595,6 +2595,7 @@ mod tests {
     fn castability_estimators_credit_an_unbound_referent() {
         use crate::game::mana_sources::{
             can_cover_shards_with_activatable_mana, feasible_mana_capacity,
+            RepeatableActivationPlan,
         };
 
         let mut state = main_phase_state();
@@ -2613,7 +2614,8 @@ mod tests {
                 P0_ID,
                 None,
                 None,
-                &[ManaCostShard::Green]
+                &[ManaCostShard::Green],
+                &RepeatableActivationPlan::for_payment(&state, P0_ID, None, None),
             ),
             (true, 1)
         );
@@ -2632,6 +2634,7 @@ mod tests {
                 None,
                 None,
                 &[ManaCostShard::Green],
+                &RepeatableActivationPlan::for_payment(&wilds_only, P0_ID, None, None),
             ),
             (false, 0)
         );

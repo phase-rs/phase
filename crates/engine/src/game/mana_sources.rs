@@ -2957,13 +2957,10 @@ fn mana_ability_allowed_for_payment(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityUse {
     /// Castability: colored shards are assigned first, and a color chosen on
-    /// activation is charged for what that color adds.
+    /// activation is charged for what that color adds. One activation per
+    /// ability; the manual payment route sizes repeated activations through
+    /// [`RepeatableActivationPlan`].
     Castability,
-    /// CR 601.2g-h: an alternative cost's reservation probe. As `Castability`,
-    /// except that a repeatable consuming mana ability (Ashnod's Altar) is sized
-    /// by its eligible fuel; the probe's held objects can't be sacrificed, so
-    /// they aren't fuel.
-    ReservedOffer,
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
     /// with unequal devotion) is left out: the ceiling fails closed.
@@ -3008,31 +3005,12 @@ pub(crate) fn feasible_mana_capacity_for_cast(
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
-    cast_mana_capacity(
-        state,
-        object_id,
-        controller,
-        payment_context,
-        casting_spell,
-        CapacityUse::Castability,
-    )
-}
-
-/// [`feasible_mana_capacity_for_cast`] under the estimate `capacity_use` names.
-pub(crate) fn cast_mana_capacity(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-    payment_context: Option<&PaymentContext<'_>>,
-    casting_spell: Option<ObjectId>,
-    capacity_use: CapacityUse,
-) -> u32 {
     mana_capacity(
         state,
         object_id,
         controller,
         payment_context,
-        capacity_use,
+        CapacityUse::Castability,
         casting_spell,
     )
 }
@@ -3044,6 +3022,28 @@ fn mana_capacity(
     payment_context: Option<&PaymentContext<'_>>,
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
+) -> u32 {
+    mana_capacity_where(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        capacity_use,
+        casting_spell,
+        |_, _| true,
+    )
+}
+
+/// The largest single-activation net of the object's usable payment mana
+/// abilities that `counts` admits.
+fn mana_capacity_where(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    capacity_use: CapacityUse,
+    casting_spell: Option<ObjectId>,
+    counts: impl Fn(usize, &AbilityDefinition) -> bool,
 ) -> u32 {
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
@@ -3057,6 +3057,7 @@ fn mana_capacity(
         .enumerate()
         .filter(|(idx, ability)| {
             is_payment_mana_ability(ability)
+                && counts(*idx, ability)
                 && mana_ability_usable_for_payment(
                     state,
                     controller,
@@ -3067,91 +3068,555 @@ fn mana_capacity(
                 )
         })
         .filter_map(|(_, ability)| {
-            let net = usable_mana_ability_net(
+            usable_mana_ability_net(
                 state,
                 object_id,
                 controller,
                 ability,
                 capacity_use,
                 casting_spell,
-            )?;
-            Some(if capacity_use == CapacityUse::ReservedOffer {
-                net.saturating_mul(repeatable_consuming_activations(
-                    state, object_id, controller, ability,
-                ))
-            } else {
-                net
-            })
+            )
         })
         .max()
         .unwrap_or(0)
 }
 
-/// CR 601.2g + CR 605.3a: how many times a repeatable consuming mana ability
-/// (Ashnod's Altar's "Sacrifice a creature: Add {C}{C}.") can be activated
-/// during one payment: its eligible fuel, through the shared sacrifice gate,
-/// divided by the count each activation sacrifices. An ability with a tap or
-/// untap cost, an activation restriction, any other cost component, or an
-/// amount that reads the game counts once.
-fn repeatable_consuming_activations(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-    ability: &AbilityDefinition,
-) -> u32 {
-    if has_tap_component(&ability.cost)
-        || has_untap_component(&ability.cost)
-        || !ability.activation_restrictions.is_empty()
-    {
-        return 1;
-    }
-    let components = match &ability.cost {
-        Some(AbilityCost::Composite { costs }) => costs.as_slice(),
-        Some(leaf) => std::slice::from_ref(leaf),
-        None => return 1,
-    };
-    let mut sacrifice = None;
-    for component in components {
-        match component {
-            AbilityCost::Sacrifice(cost)
-                if cost.target != TargetFilter::SelfRef && sacrifice.is_none() =>
-            {
-                sacrifice = Some(cost)
-            }
-            AbilityCost::Mana { .. } => {}
-            _ => return 1,
+/// CR 605.3a + CR 601.2g: What one activation of a repeatable mana ability
+/// spends from a supply that all of its controller's mana abilities share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RepeatableManaDraw {
+    /// CR 119.4: a fixed amount of life.
+    Life(u32),
+    /// CR 701.21a: a fixed number of permanents, chosen from the cost's
+    /// candidates (which may include the source itself, as for Krark-Clan
+    /// Ironworks' "Sacrifice an artifact").
+    Sacrifice(u32),
+}
+
+impl RepeatableManaDraw {
+    /// Supply units one activation spends.
+    fn units(self) -> u32 {
+        match self {
+            Self::Life(units) | Self::Sacrifice(units) => units,
         }
     }
-    let Some((sacrifice, count)) = sacrifice.and_then(|cost| {
-        cost.requirement
-            .fixed_count()
-            .filter(|&count| count > 0)
-            .map(|count| (cost, count))
-    }) else {
-        return 1;
-    };
+}
+
+/// CR 605.3a + CR 118.3: The supply one activation of `ability` draws on,
+/// when nothing but that supply limits how often it can be activated during
+/// one payment: no activation restriction, a fixed output, and a cost of mana
+/// plus exactly one fixed life payment (Treasonous Ogre's "Pay 3 life") or one
+/// fixed sacrifice of a chosen permanent (Ashnod's Altar's "Sacrifice a
+/// creature"). `None` for every other ability; the planners count it once.
+fn repeatable_mana_draw(ability: &AbilityDefinition) -> Option<RepeatableManaDraw> {
+    if !ability.activation_restrictions.is_empty() {
+        return None;
+    }
     let Effect::Mana { produced, .. } = &*ability.effect else {
-        return 1;
+        return None;
     };
     let mut fixed = true;
     produced.for_each_quantity_expr(&mut |quantity| {
         fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
     });
     if !fixed {
-        return 1;
+        return None;
     }
-    let fuel = super::casting::find_eligible_sacrifice_targets(
+    let mut draw = None;
+    collect_repeatable_draw(ability.cost.as_ref()?, &mut draw)?;
+    draw
+}
+
+/// Fold one cost leaf into `draw`; `None` when the leaf (or a second
+/// supply-drawing leaf) makes the ability non-repeatable.
+fn collect_repeatable_draw(
+    cost: &AbilityCost,
+    draw: &mut Option<RepeatableManaDraw>,
+) -> Option<()> {
+    let leaf = match cost {
+        AbilityCost::Composite { costs } => {
+            for cost in costs {
+                collect_repeatable_draw(cost, draw)?;
+            }
+            return Some(());
+        }
+        // CR 601.2g: mana is paid from other sources; its net is already
+        // charged against the activation's output.
+        AbilityCost::Mana { .. } => return Some(()),
+        AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value },
+        } => RepeatableManaDraw::Life(u32::try_from(*value).ok().filter(|&life| life > 0)?),
+        AbilityCost::Sacrifice(SacrificeCost {
+            target,
+            requirement,
+        }) if *target != TargetFilter::SelfRef => {
+            RepeatableManaDraw::Sacrifice(requirement.fixed_count().filter(|&count| count > 0)?)
+        }
+        // CR 107.5 + CR 107.6: a permanent already tapped (untapped) can't be
+        // tapped (untapped) again, and every other supply bounds the ability
+        // by a count these planners don't model; such an ability counts once.
+        AbilityCost::PayLife { .. }
+        | AbilityCost::Sacrifice(_)
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PayEnergy { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => return None,
+    };
+    match draw.replace(leaf) {
+        Some(_) => None,
+        None => Some(()),
+    }
+}
+
+/// One repeatable mana ability's share of a [`RepeatableActivationPlan`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PlannedActivations {
+    draw: RepeatableManaDraw,
+    /// Net mana of one activation.
+    net: u32,
+    /// Activations the plan gives it from the shared supply (possibly 0).
+    activations: u32,
+    /// Activations its supply could pay for if no other source drew on it.
+    alone: u32,
+}
+
+/// The rate (mana, supply units) of the lowest-yield source a plan spent a
+/// supply on: what one more unit of that supply is worth to the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SupplyRate {
+    mana: u32,
+    units: u32,
+}
+
+impl SupplyRate {
+    /// `self` is a worse yield than `other` (mana per unit).
+    fn below(self, other: Self) -> bool {
+        u64::from(self.mana) * u64::from(other.units)
+            < u64::from(other.mana) * u64::from(self.units)
+    }
+}
+
+/// CR 601.2g + CR 605.3a: How often each of a payer's repeatable mana
+/// abilities ([`repeatable_mana_draw`]) is planned to activate during one
+/// payment, with each shared supply spent once across every source: the
+/// payer's life (CR 119.4, the team's in Two-Headed Giant per CR 119.4a), and
+/// each permanent sacrificed (CR 118.3 + CR 701.21a). Two Treasonous Ogres at
+/// 5 life make one {R}, not one each; Ashnod's Altar and Phyrexian Altar with
+/// one creature make {C}{C}, not three mana.
+///
+/// The generic estimate ([`planned_mana_capacity`]) spends each supply
+/// greedily, best mana per unit first. The colored-shard search may instead
+/// spend it on any source the supply can pay for (Phyrexian Altar's {B} from
+/// the creature Ashnod's Altar was planned to take): each such activation is
+/// charged what its supply units were worth to the generic plan, and the
+/// search never spends more of a supply than exists. A permanent whose own
+/// self-sacrifice makes more than an outlet would (Composite Golem's five
+/// mana against Ashnod's Altar's two) keeps itself and is not fodder. A
+/// permanent planned as fodder that could also sacrifice itself for mana
+/// (Lotus Petal beside Krark-Clan Ironworks) makes that mana only from the
+/// same supply. Fodder made or returned mid-payment (Scrap Trawler) is not
+/// modelled (#1235).
+#[derive(Debug, Default)]
+pub(crate) struct RepeatableActivationPlan {
+    /// Every usable repeatable payment mana ability with a positive net, by
+    /// (object, ability index).
+    planned: std::collections::BTreeMap<(ObjectId, usize), PlannedActivations>,
+    /// Permanents the generic plan sacrifices.
+    fodder: std::collections::BTreeSet<ObjectId>,
+    /// CR 119.4 + CR 119.4a: life that may be paid, down to 0.
+    life: u32,
+    /// Distinct permanents any planned sacrifice could take.
+    sacrificeable: u32,
+    life_rate: Option<SupplyRate>,
+    sacrifice_rate: Option<SupplyRate>,
+}
+
+impl RepeatableActivationPlan {
+    /// Plan `player`'s repeatable mana abilities for a payment under
+    /// `payment_context`, leaving out `exclude` (the spell being cast).
+    pub(crate) fn for_payment(
+        state: &GameState,
+        player: PlayerId,
+        exclude: Option<ObjectId>,
+        payment_context: Option<&PaymentContext<'_>>,
+    ) -> Self {
+        let mut plan = Self {
+            life: u32::try_from(super::players::team_life_total(state, player).max(0)).unwrap_or(0),
+            ..Self::default()
+        };
+        let mut candidates: Vec<SupplyCandidate> = Vec::new();
+        let mut sacrificeable = std::collections::BTreeSet::new();
+        for &object_id in &state.battlefield {
+            if Some(object_id) == exclude {
+                continue;
+            }
+            let Some(obj) = state.objects.get(&object_id) else {
+                continue;
+            };
+            if obj.zone != Zone::Battlefield || obj.controller != player {
+                continue;
+            }
+            for (idx, ability) in obj.abilities.iter().enumerate() {
+                if !is_payment_mana_ability(ability) {
+                    continue;
+                }
+                let Some(draw) = repeatable_mana_draw(ability) else {
+                    continue;
+                };
+                // A net-zero ability (Blood Celebrant's "{B}, Pay 1 life: Add
+                // one mana of any color.") only converts mana; it stays with
+                // the single-activation planners.
+                let Some(net) = usable_mana_ability_net(
+                    state,
+                    object_id,
+                    player,
+                    ability,
+                    CapacityUse::Castability,
+                    exclude,
+                )
+                .filter(|&net| net > 0) else {
+                    continue;
+                };
+                if !mana_ability_usable_for_payment(
+                    state,
+                    player,
+                    object_id,
+                    idx,
+                    ability,
+                    payment_context,
+                ) {
+                    continue;
+                }
+                let choices = match draw {
+                    RepeatableManaDraw::Life(_) => Vec::new(),
+                    RepeatableManaDraw::Sacrifice(_) => {
+                        let Some((_, choices)) = mana_abilities::sacrifice_cost_choice(
+                            state, player, object_id, ability,
+                        ) else {
+                            continue;
+                        };
+                        sacrificeable.extend(choices.iter().copied());
+                        choices
+                    }
+                };
+                candidates.push(SupplyCandidate {
+                    object_id,
+                    net,
+                    draw,
+                    role: SupplyRole::Repeatable {
+                        ability_index: idx,
+                        choices,
+                    },
+                });
+            }
+        }
+        // CR 701.21a: a permanent an outlet could sacrifice may instead
+        // sacrifice itself for mana; it competes for itself at that yield.
+        candidates.extend(sacrificeable.iter().filter_map(|&object_id| {
+            self_sacrifice_net(state, player, object_id, exclude, payment_context).map(|net| {
+                SupplyCandidate {
+                    object_id,
+                    net,
+                    draw: RepeatableManaDraw::Sacrifice(1),
+                    role: SupplyRole::SelfSacrifice,
+                }
+            })
+        }));
+        // Best mana per supply unit first; at equal yield a permanent keeps
+        // itself; then a stable object order.
+        candidates.sort_by(|a, b| {
+            let (a_rate, b_rate) = (a.rate(), b.rate());
+            match (a_rate.below(b_rate), b_rate.below(a_rate)) {
+                (false, true) => std::cmp::Ordering::Less,
+                (true, false) => std::cmp::Ordering::Greater,
+                _ => a.order_key().cmp(&b.order_key()),
+            }
+        });
+
+        let mut life = plan.life;
+        let mut kept = std::collections::BTreeSet::new();
+        for SupplyCandidate {
+            object_id,
+            net,
+            draw,
+            role,
+        } in candidates
+        {
+            let (idx, choices) = match role {
+                SupplyRole::SelfSacrifice => {
+                    if !plan.fodder.contains(&object_id) {
+                        kept.insert(object_id);
+                    }
+                    continue;
+                }
+                SupplyRole::Repeatable {
+                    ability_index,
+                    choices,
+                } => (ability_index, choices),
+            };
+            let per = draw.units();
+            let (alone, activations) = match draw {
+                RepeatableManaDraw::Life(_) => {
+                    let activations = life / per;
+                    life -= activations * per;
+                    (plan.life / per, activations)
+                }
+                RepeatableManaDraw::Sacrifice(_) => {
+                    let alone = u32::try_from(choices.len()).unwrap_or(u32::MAX) / per;
+                    // Fodder that makes no mana by sacrificing itself goes first.
+                    let mut available: Vec<ObjectId> = choices
+                        .into_iter()
+                        .filter(|id| !plan.fodder.contains(id) && !kept.contains(id))
+                        .collect();
+                    available.sort_by_key(|id| (sacrifices_itself_for_mana(state, *id), *id));
+                    let activations = u32::try_from(available.len()).unwrap_or(u32::MAX) / per;
+                    let spent = usize::try_from(activations * per).unwrap_or(usize::MAX);
+                    plan.fodder.extend(available.into_iter().take(spent));
+                    (alone, activations)
+                }
+            };
+            if activations > 0 {
+                let rate = SupplyRate {
+                    mana: net,
+                    units: per,
+                };
+                let slot = match draw {
+                    RepeatableManaDraw::Life(_) => &mut plan.life_rate,
+                    RepeatableManaDraw::Sacrifice(_) => &mut plan.sacrifice_rate,
+                };
+                if slot.is_none_or(|marginal| rate.below(marginal)) {
+                    *slot = Some(rate);
+                }
+            }
+            plan.planned.insert(
+                (object_id, idx),
+                PlannedActivations {
+                    draw,
+                    net,
+                    activations,
+                    alone,
+                },
+            );
+        }
+        // Permanents that keep themselves are not part of the shared pool.
+        plan.sacrificeable =
+            u32::try_from(sacrificeable.difference(&kept).count()).unwrap_or(u32::MAX);
+        plan
+    }
+
+    /// Whether the single-activation planners count `ability` of `object_id`:
+    /// not a planned repeatable ability, and not a self-sacrifice of a
+    /// permanent planned as fodder (that mana comes from the sacrifice supply).
+    fn counts_once(&self, object_id: ObjectId, idx: usize, ability: &AbilityDefinition) -> bool {
+        !self.planned.contains_key(&(object_id, idx))
+            && self.self_sacrifice_supply(object_id, ability).is_none()
+    }
+
+    /// CR 701.21a: a planned-fodder permanent's own self-sacrifice draws one
+    /// permanent from the sacrifice supply.
+    fn self_sacrifice_supply(
+        &self,
+        object_id: ObjectId,
+        ability: &AbilityDefinition,
+    ) -> Option<RepeatableManaDraw> {
+        (self.fodder.contains(&object_id)
+            && has_unambiguous_self_sacrifice_component(&ability.cost))
+        .then_some(RepeatableManaDraw::Sacrifice(1))
+    }
+
+    /// How the colored-shard search may activate `ability` of `object_id`
+    /// against a shared supply: how often, and what each activation costs the
+    /// generic plan. `None` for an ability with no supply.
+    fn supply_profile(
+        &self,
+        object_id: ObjectId,
+        idx: usize,
+        ability: &AbilityDefinition,
+    ) -> Option<SupplyProfile> {
+        if let Some(planned) = self.planned.get(&(object_id, idx)) {
+            return Some(SupplyProfile {
+                draw: planned.draw,
+                activations: planned.alone,
+                worth: self.worth(planned.draw),
+            });
+        }
+        let draw = self.self_sacrifice_supply(object_id, ability)?;
+        Some(SupplyProfile {
+            draw,
+            activations: 1,
+            worth: self.worth(draw),
+        })
+    }
+
+    /// The generic mana `draw`'s supply units are worth to this plan, at the
+    /// yield of the lowest-yield source it spent that supply on (0 when it
+    /// spent none).
+    fn worth(&self, draw: RepeatableManaDraw) -> u32 {
+        let rate = match draw {
+            RepeatableManaDraw::Life(_) => self.life_rate,
+            RepeatableManaDraw::Sacrifice(_) => self.sacrifice_rate,
+        };
+        rate.map_or(0, |rate| {
+            u32::try_from(u64::from(draw.units()) * u64::from(rate.mana) / u64::from(rate.units))
+                .unwrap_or(u32::MAX)
+        })
+    }
+
+    /// The supply units that exist for the shard search to spend.
+    fn supply_limit(&self) -> SupplyUnits {
+        SupplyUnits {
+            life: self.life,
+            sacrificed: self.sacrificeable,
+        }
+    }
+}
+
+/// One source competing for a shared supply in [`RepeatableActivationPlan`].
+struct SupplyCandidate {
+    object_id: ObjectId,
+    /// Net mana of one activation.
+    net: u32,
+    draw: RepeatableManaDraw,
+    role: SupplyRole,
+}
+
+enum SupplyRole {
+    /// A repeatable mana ability, with the permanents its sacrifice could take.
+    Repeatable {
+        ability_index: usize,
+        choices: Vec<ObjectId>,
+    },
+    /// A permanent's own self-sacrifice mana ability: it can only take itself.
+    SelfSacrifice,
+}
+
+impl SupplyCandidate {
+    fn rate(&self) -> SupplyRate {
+        SupplyRate {
+            mana: self.net,
+            units: self.draw.units(),
+        }
+    }
+
+    fn order_key(&self) -> (bool, ObjectId, usize) {
+        match self.role {
+            SupplyRole::SelfSacrifice => (false, self.object_id, 0),
+            SupplyRole::Repeatable { ability_index, .. } => (true, self.object_id, ability_index),
+        }
+    }
+}
+
+/// CR 701.21a: the most net mana `object_id` makes by sacrificing itself to a
+/// usable payment mana ability (Lotus Petal, Composite Golem), if any.
+fn self_sacrifice_net(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    exclude: Option<ObjectId>,
+    payment_context: Option<&PaymentContext<'_>>,
+) -> Option<u32> {
+    let obj = state.objects.get(&object_id)?;
+    obj.abilities
+        .iter()
+        .enumerate()
+        .filter(|(idx, ability)| {
+            is_payment_mana_ability(ability)
+                && has_unambiguous_self_sacrifice_component(&ability.cost)
+                && mana_ability_usable_for_payment(
+                    state,
+                    player,
+                    object_id,
+                    *idx,
+                    ability,
+                    payment_context,
+                )
+        })
+        .filter_map(|(_, ability)| {
+            usable_mana_ability_net(
+                state,
+                object_id,
+                player,
+                ability,
+                CapacityUse::Castability,
+                exclude,
+            )
+        })
+        .filter(|&net| net > 0)
+        .max()
+}
+
+/// How the colored-shard search may spend a shared supply on one ability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SupplyProfile {
+    draw: RepeatableManaDraw,
+    /// Activations the supply could pay for on its own.
+    activations: u32,
+    /// Generic mana each activation's supply units were worth to the plan.
+    worth: u32,
+}
+
+/// Whether a permanent has a mana ability that sacrifices itself (Treasure,
+/// Lotus Petal), which it can't activate once sacrificed to another cost.
+fn sacrifices_itself_for_mana(state: &GameState, object_id: ObjectId) -> bool {
+    state.objects.get(&object_id).is_some_and(|obj| {
+        obj.abilities.iter().any(|ability| {
+            is_payment_mana_ability(ability)
+                && has_unambiguous_self_sacrifice_component(&ability.cost)
+        })
+    })
+}
+
+/// CR 117.1d + CR 601.2g + CR 605.3a: One permanent's mana toward the manual
+/// payment route under `plan`: the largest single activation of the abilities
+/// the plan leaves to it, plus every planned activation of its repeatable
+/// abilities (neither taps the permanent for the other).
+pub(crate) fn planned_mana_capacity(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    casting_spell: Option<ObjectId>,
+    plan: &RepeatableActivationPlan,
+) -> u32 {
+    let once = mana_capacity_where(
         state,
-        controller,
         object_id,
-        None,
-        &sacrifice.target,
-    )
-    .len();
-    u32::try_from(fuel)
-        .unwrap_or(u32::MAX)
-        .div_euclid(count)
-        .max(1)
+        controller,
+        payment_context,
+        CapacityUse::Castability,
+        casting_spell,
+        |idx, ability| plan.counts_once(object_id, idx, ability),
+    );
+    plan.planned
+        .range((object_id, 0)..=(object_id, usize::MAX))
+        .map(|(_, planned)| planned.net.saturating_mul(planned.activations))
+        .fold(once, u32::saturating_add)
 }
 
 /// CR 605.1a: An activated mana ability.
@@ -3675,11 +4140,30 @@ impl ActivatableManaProfileKind {
 #[derive(Debug, Clone)]
 struct ActivatableManaProfile {
     object_id: ObjectId,
-    /// The object's planned mana capacity (`feasible_mana_capacity`), which
-    /// the generic-mana sum counts for it. A shard assignment that uses an
-    /// activation producing less than this is charged the difference.
+    slot: ProfileSlot,
+    /// The generic mana the summed capacity counts for this activation: the
+    /// object's planned capacity, or what a supply activation's supply units
+    /// are worth to the plan. A shard assignment that uses an activation
+    /// producing less than this is charged the difference.
     capacity: u32,
+    /// The shared supply one activation spends, if any.
+    supply: Option<RepeatableManaDraw>,
     kind: ActivatableManaProfileKind,
+}
+
+/// Which of an object's activations a profile is. The shard search spends each
+/// slot at most once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ProfileSlot {
+    /// One activation of the abilities the plan leaves to the single-activation
+    /// planners (one {T} ability, say).
+    Once,
+    /// The `activation`th activation of the ability at `ability_index`, paid
+    /// from a shared supply ([`RepeatableActivationPlan`]).
+    Supply {
+        ability_index: usize,
+        activation: u32,
+    },
 }
 
 /// One way to spend an activation on colored shards.
@@ -3887,18 +4371,84 @@ fn profile_kind_from_production(
     }
 }
 
+/// CR 117.1d + CR 601.2g + CR 605.3a: The castability shard profiles of one
+/// object under `plan`: one activation of the abilities the plan leaves to it,
+/// and, for each ability that spends a shared supply, one profile per
+/// activation that supply could pay for, up to `max_activations` (the shards
+/// to cover; one Treasonous Ogre covers {R}{R}{R}).
 fn activatable_mana_profiles_for_object(
     state: &GameState,
     object_id: ObjectId,
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
+    plan: &RepeatableActivationPlan,
+    max_activations: u32,
 ) -> Vec<ActivatableManaProfile> {
     let Some(obj) = state.objects.get(&object_id) else {
         return Vec::new();
     };
+    let (capacity, kinds) = profile_kinds_where(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        casting_spell,
+        |idx, ability| plan.counts_once(object_id, idx, ability),
+    );
+    let mut profiles: Vec<ActivatableManaProfile> = kinds
+        .into_iter()
+        .map(|kind| ActivatableManaProfile {
+            object_id,
+            slot: ProfileSlot::Once,
+            capacity,
+            supply: None,
+            kind,
+        })
+        .collect();
+    for (ability_index, ability) in obj.abilities.iter().enumerate() {
+        let Some(supply) = plan.supply_profile(object_id, ability_index, ability) else {
+            continue;
+        };
+        let (_, kinds) = profile_kinds_where(
+            state,
+            object_id,
+            controller,
+            payment_context,
+            casting_spell,
+            |idx, _| idx == ability_index,
+        );
+        for activation in 0..supply.activations.min(max_activations) {
+            profiles.extend(kinds.iter().cloned().map(|kind| ActivatableManaProfile {
+                object_id,
+                slot: ProfileSlot::Supply {
+                    ability_index,
+                    activation,
+                },
+                capacity: supply.worth,
+                supply: Some(supply.draw),
+                kind,
+            }));
+        }
+    }
+    profiles
+}
+
+/// The planned capacity and shard profile kinds of the object's payment mana
+/// abilities that `included` admits, as one activation.
+fn profile_kinds_where(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    casting_spell: Option<ObjectId>,
+    included: impl Fn(usize, &AbilityDefinition) -> bool,
+) -> (u32, Vec<ActivatableManaProfileKind>) {
+    let Some(obj) = state.objects.get(&object_id) else {
+        return (0, Vec::new());
+    };
     if obj.zone != Zone::Battlefield || obj.controller != controller {
-        return Vec::new();
+        return (0, Vec::new());
     }
 
     // CR 601.2g: A tap mana ability that itself needs mana (such as a filter
@@ -3912,7 +4462,7 @@ fn activatable_mana_profiles_for_object(
         .abilities
         .iter()
         .enumerate()
-        .filter(|(_, ability)| is_payment_mana_ability(ability))
+        .filter(|(idx, ability)| is_payment_mana_ability(ability) && included(*idx, ability))
         .partition(|(_, ability)| {
             !(has_tap_component(&ability.cost)
                 && mana_abilities::mana_sub_cost_of(&ability.cost).is_some())
@@ -4044,7 +4594,7 @@ fn activatable_mana_profiles_for_object(
         kinds.extend(ability_kinds);
     }
     if kinds.is_empty() {
-        return Vec::new();
+        return (0, Vec::new());
     }
     for (idx, ability) in capacity_only {
         if mana_ability_usable_for_payment(
@@ -4067,14 +4617,7 @@ fn activatable_mana_profiles_for_object(
             }
         }
     }
-    kinds
-        .into_iter()
-        .map(|kind| ActivatableManaProfile {
-            object_id,
-            capacity,
-            kind,
-        })
-        .collect()
+    (capacity, kinds)
 }
 
 /// CR 106.6: An activation's mana-color rider constrains actual produced mana,
@@ -4132,6 +4675,8 @@ fn collect_activatable_mana_profiles(
     player: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
+    plan: &RepeatableActivationPlan,
+    max_activations: u32,
 ) -> Vec<ActivatableManaProfile> {
     state
         .battlefield
@@ -4139,7 +4684,15 @@ fn collect_activatable_mana_profiles(
         .filter(|id| Some(**id) != exclude)
         .flat_map(|&id| {
             // `exclude` is the spell being cast when payment is planned for a cast.
-            activatable_mana_profiles_for_object(state, id, player, payment_context, exclude)
+            activatable_mana_profiles_for_object(
+                state,
+                id,
+                player,
+                payment_context,
+                exclude,
+                plan,
+                max_activations,
+            )
         })
         .collect()
 }
@@ -4162,24 +4715,61 @@ fn shard_payment_options(shard: ManaCostShard) -> Option<Vec<ManaType>> {
     })
 }
 
-fn group_profiles_by_object(
-    profiles: Vec<ActivatableManaProfile>,
-) -> Vec<(ObjectId, u32, Vec<ActivatableManaProfileKind>)> {
+/// One activation slot the shard search may spend: its capacity in the summed
+/// generic estimate, the shared supply it draws on, and the shapes it can make.
+#[derive(Debug, Clone)]
+struct ShardSource {
+    capacity: u32,
+    supply: Option<RepeatableManaDraw>,
+    kinds: Vec<ActivatableManaProfileKind>,
+}
+
+/// The shared supply units the shard search may spend (see
+/// [`RepeatableActivationPlan`]), or has spent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct SupplyUnits {
+    /// CR 119.4: life.
+    life: u32,
+    /// CR 701.21a: permanents sacrificed.
+    sacrificed: u32,
+}
+
+impl SupplyUnits {
+    /// `self` after one activation drawing `draw`, or `None` past `limit`.
+    fn spend(self, draw: RepeatableManaDraw, limit: Self) -> Option<Self> {
+        let next = match draw {
+            RepeatableManaDraw::Life(units) => Self {
+                life: self.life.checked_add(units)?,
+                ..self
+            },
+            RepeatableManaDraw::Sacrifice(units) => Self {
+                sacrificed: self.sacrificed.checked_add(units)?,
+                ..self
+            },
+        };
+        (next.life <= limit.life && next.sacrificed <= limit.sacrificed).then_some(next)
+    }
+}
+
+fn group_profiles_by_object(profiles: Vec<ActivatableManaProfile>) -> Vec<ShardSource> {
     // Issue #4878: BTreeMap (not HashMap) so the grouped Vec below is
     // ObjectId-sorted and deterministic across processes, rather than
-    // following per-process HashMap iteration order.
+    // following per-process HashMap iteration order. Each activation slot is
+    // its own group: the search spends each at most once.
     use std::collections::BTreeMap;
-    let mut grouped: BTreeMap<ObjectId, (u32, Vec<ActivatableManaProfileKind>)> = BTreeMap::new();
+    let mut grouped: BTreeMap<(ObjectId, ProfileSlot), ShardSource> = BTreeMap::new();
     for profile in profiles {
-        let entry = grouped
-            .entry(profile.object_id)
-            .or_insert_with(|| (profile.capacity, Vec::new()));
-        entry.1.push(profile.kind);
+        grouped
+            .entry((profile.object_id, profile.slot))
+            .or_insert_with(|| ShardSource {
+                capacity: profile.capacity,
+                supply: profile.supply,
+                kinds: Vec::new(),
+            })
+            .kinds
+            .push(profile.kind);
     }
-    grouped
-        .into_iter()
-        .map(|(object_id, (capacity, kinds))| (object_id, capacity, kinds))
-        .collect()
+    grouped.into_values().collect()
 }
 
 /// CR 106.1 + CR 601.2g: The colored shards one activation can cover, with the
@@ -4279,6 +4869,9 @@ fn place_units(
     }
 }
 
+/// (object index, residual shards, supply spent).
+type ShardSubproblem = (usize, Vec<Vec<ManaType>>, SupplyUnits);
+
 /// CR 117.1d + CR 601.2g + CR 106.4: The cheapest way for the objects to
 /// cover `requirements`, measured as the generic capacity it uses up. Each
 /// covered shard costs one unit; an activation whose output is below the
@@ -4286,21 +4879,28 @@ fn place_units(
 /// also forgoes the difference, and its unassigned units stay available for
 /// generic.
 ///
-/// Each (object index, residual shards) subproblem has one exact minimum, so
-/// it is solved once per invocation: identical profiles reach the same
-/// residuals by many paths.
+/// A source drawing on a shared supply ([`RepeatableActivationPlan`]) is
+/// charged what its supply units were worth to the generic plan, and no
+/// assignment spends more of a supply than exists (CR 118.3).
+///
+/// Each (object index, residual shards, supply spent) subproblem has one
+/// exact minimum, so it is solved once per invocation: identical profiles
+/// reach the same residuals by many paths.
 struct ResidualShardSearch<'a> {
-    objects: &'a [(ObjectId, u32, Vec<ActivatableManaProfileKind>)],
-    memo: std::collections::HashMap<(usize, Vec<Vec<ManaType>>), Option<u32>>,
+    objects: &'a [ShardSource],
+    /// The shared supply that exists.
+    limit: SupplyUnits,
+    memo: std::collections::HashMap<ShardSubproblem, Option<u32>>,
     /// Subproblems actually solved (memo misses).
     #[cfg(test)]
     steps: u32,
 }
 
 impl<'a> ResidualShardSearch<'a> {
-    fn new(objects: &'a [(ObjectId, u32, Vec<ActivatableManaProfileKind>)]) -> Self {
+    fn new(objects: &'a [ShardSource], limit: SupplyUnits) -> Self {
         Self {
             objects,
+            limit,
             memo: std::collections::HashMap::new(),
             #[cfg(test)]
             steps: 0,
@@ -4311,6 +4911,7 @@ impl<'a> ResidualShardSearch<'a> {
         &mut self,
         object_index: usize,
         mut requirements: Vec<Vec<ManaType>>,
+        spent: SupplyUnits,
     ) -> Option<u32> {
         if requirements.is_empty() {
             return Some(0);
@@ -4321,7 +4922,7 @@ impl<'a> ResidualShardSearch<'a> {
         // The minimum does not depend on shard order, so equal residuals share
         // one entry.
         requirements.sort();
-        let key = (object_index, requirements);
+        let key = (object_index, requirements, spent);
         if let Some(cached) = self.memo.get(&key) {
             return *cached;
         }
@@ -4329,28 +4930,44 @@ impl<'a> ResidualShardSearch<'a> {
         {
             self.steps += 1;
         }
-        let best = self.solve(object_index, &key.1);
+        let best = self.solve(object_index, &key.1, spent);
         self.memo.insert(key, best);
         best
     }
 
-    fn solve(&mut self, object_index: usize, requirements: &[Vec<ManaType>]) -> Option<u32> {
+    fn solve(
+        &mut self,
+        object_index: usize,
+        requirements: &[Vec<ManaType>],
+        spent: SupplyUnits,
+    ) -> Option<u32> {
         // Every shard costs at least the unit that pays it.
         let floor = requirements.len() as u32;
-        let mut best = self.min_charge(object_index + 1, requirements.to_vec());
+        let mut best = self.min_charge(object_index + 1, requirements.to_vec(), spent);
         if best == Some(floor) {
             return best;
         }
         let objects = self.objects;
-        let (_, capacity, profiles) = &objects[object_index];
-        for profile in profiles {
+        let source = &objects[object_index];
+        let spent_after = match source.supply {
+            Some(draw) => match spent.spend(draw, self.limit) {
+                Some(after) => after,
+                // CR 118.3: the supply this activation needs is already spent.
+                None => return best,
+            },
+            None => spent,
+        };
+        for profile in &source.kinds {
             for application in profile_applications(profile, requirements) {
-                let charge = application.assigned + capacity.saturating_sub(application.output);
+                let charge =
+                    application.assigned + source.capacity.saturating_sub(application.output);
                 let lower_bound = charge + application.remaining.len() as u32;
                 if best.is_some_and(|best| lower_bound >= best) {
                     continue;
                 }
-                if let Some(rest) = self.min_charge(object_index + 1, application.remaining) {
+                if let Some(rest) =
+                    self.min_charge(object_index + 1, application.remaining, spent_after)
+                {
                     let total = charge + rest;
                     if best.is_none_or(|best| total < best) {
                         best = Some(total);
@@ -4368,6 +4985,7 @@ impl<'a> ResidualShardSearch<'a> {
 fn assign_profiles_to_shards(
     profiles: &[ActivatableManaProfile],
     shards: &[ManaCostShard],
+    limit: SupplyUnits,
 ) -> Option<u32> {
     let requirements: Vec<Vec<ManaType>> = shards
         .iter()
@@ -4377,7 +4995,7 @@ fn assign_profiles_to_shards(
         return None;
     }
     let grouped = group_profiles_by_object(profiles.to_vec());
-    ResidualShardSearch::new(&grouped).min_charge(0, requirements)
+    ResidualShardSearch::new(&grouped, limit).min_charge(0, requirements, SupplyUnits::default())
 }
 
 /// CR 117.1d + CR 601.2g: Whether residual mana shards could be paid by
@@ -4387,20 +5005,35 @@ fn assign_profiles_to_shards(
 /// Returns `(covered, capacity_charge)`: the generic capacity the cheapest
 /// covering assignment uses up (each covered shard, plus any output an
 /// activation forgoes against its object's planned capacity). Callers must
-/// subtract it from the summed `feasible_mana_capacity` to avoid counting one
+/// subtract it from the summed [`planned_mana_capacity`] to avoid counting one
 /// activation twice or crediting a color that was not chosen.
+///
+/// A repeatable ability covers shards once per activation its supply could pay
+/// for (one Treasonous Ogre pays {R}{R}{R}), up to one activation per shard: an
+/// activation beyond that can only add generic mana, which the summed capacity
+/// already counts. Every source drawing on one supply shares it, so Ashnod's
+/// Altar and Phyrexian Altar with one creature pay {B} or {C}{C}, not both.
 pub(crate) fn can_cover_shards_with_activatable_mana(
     state: &GameState,
     player: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
     shards: &[ManaCostShard],
+    plan: &RepeatableActivationPlan,
 ) -> (bool, u32) {
     if shards.is_empty() {
         return (true, 0);
     }
-    let profiles = collect_activatable_mana_profiles(state, player, exclude, payment_context);
-    assign_profiles_to_shards(&profiles, shards)
+    let max_activations = u32::try_from(shards.len()).unwrap_or(u32::MAX);
+    let profiles = collect_activatable_mana_profiles(
+        state,
+        player,
+        exclude,
+        payment_context,
+        plan,
+        max_activations,
+    );
+    assign_profiles_to_shards(&profiles, shards, plan.supply_limit())
         .map(|consumed| (true, consumed))
         .unwrap_or((false, 0))
 }
@@ -5551,10 +6184,18 @@ mod tests {
             options: vec![(ManaType::Green, 3), (ManaType::Blue, 1)],
         };
         let objects: Vec<_> = (0..OBJECTS)
-            .map(|index| (ObjectId(index as u64 + 1), 3, vec![lotus.clone()]))
+            .map(|_| ShardSource {
+                capacity: 3,
+                supply: None,
+                kinds: vec![lotus.clone()],
+            })
             .collect();
-        let mut search = ResidualShardSearch::new(&objects);
-        let charge = search.min_charge(0, vec![vec![ManaType::Blue]; SHARDS]);
+        let mut search = ResidualShardSearch::new(&objects, SupplyUnits::default());
+        let charge = search.min_charge(
+            0,
+            vec![vec![ManaType::Blue]; SHARDS],
+            SupplyUnits::default(),
+        );
         assert_eq!(charge, Some(SHARDS as u32 * 3));
         let subproblems = ((OBJECTS + 1) * (SHARDS + 1)) as u32;
         assert!(
@@ -8624,10 +9265,18 @@ mod paid_object_label_tests {
     /// battlefield before it.
     fn profiles(member: &str, others: &[&str]) -> Vec<ActivatableManaProfileKind> {
         let (runner, id) = board(member, others);
-        activatable_mana_profiles_for_object(runner.state(), id, P0, None, None)
-            .into_iter()
-            .map(|profile| profile.kind)
-            .collect()
+        activatable_mana_profiles_for_object(
+            runner.state(),
+            id,
+            P0,
+            None,
+            None,
+            &RepeatableActivationPlan::default(),
+            1,
+        )
+        .into_iter()
+        .map(|profile| profile.kind)
+        .collect()
     }
 
     /// Phyrexian Altar ("Sacrifice a creature: Add one mana of any color.")

@@ -14813,7 +14813,6 @@ pub(super) fn reserved_assignment_payable(
         } else {
             PausedManaPayment::Unresumable
         },
-        super::mana_sources::CapacityUse::ReservedOffer,
     )
 }
 
@@ -28151,23 +28150,9 @@ pub(crate) fn spell_payment_manual_route(
     if super::casting_costs::cost_has_x(cost) {
         let mut concrete = cost.clone();
         concrete.concretize_x(0);
-        return manual_mana_payment_route(
-            state,
-            player,
-            Some(source_id),
-            &concrete,
-            None,
-            super::mana_sources::CapacityUse::Castability,
-        );
+        return manual_mana_payment_route(state, player, Some(source_id), &concrete, None);
     }
-    manual_mana_payment_route(
-        state,
-        player,
-        Some(source_id),
-        cost,
-        None,
-        super::mana_sources::CapacityUse::Castability,
-    )
+    manual_mana_payment_route(state, player, Some(source_id), cost, None)
 }
 
 /// CR 601.2g-h: Choose the payment mode for an already-prepared spell cost.
@@ -28729,36 +28714,26 @@ fn can_feasibly_pay_mana_cost_without_x_with_probe(
         cost,
         probe,
         PausedManaPayment::Resumable,
-        super::mana_sources::CapacityUse::Castability,
     )
 }
 
 /// CR 601.2f + CR 601.2g-h: [`can_feasibly_pay_mana_cost`] with the paused-Auto
 /// capability explicit (`Unresumable` doesn't count a paused Auto preview as a
-/// payment) and the manual route's capacity estimate named by `capacity_use`.
+/// payment).
 pub(super) fn can_feasibly_pay_mana_cost_with_options(
     state: &GameState,
     player: PlayerId,
     source_id: Option<ObjectId>,
     cost: &crate::types::mana::ManaCost,
     paused: PausedManaPayment,
-    capacity_use: super::mana_sources::CapacityUse,
 ) -> bool {
     // CR 107.1b: X = 0 is the cheapest concrete probe, as in the default entry.
     if source_id.is_some() && super::casting_costs::cost_has_x(cost) {
         let mut concrete = cost.clone();
         concrete.concretize_x(0);
-        return feasibly_payable_without_x(
-            state,
-            player,
-            source_id,
-            &concrete,
-            None,
-            paused,
-            capacity_use,
-        );
+        return feasibly_payable_without_x(state, player, source_id, &concrete, None, paused);
     }
-    feasibly_payable_without_x(state, player, source_id, cost, None, paused, capacity_use)
+    feasibly_payable_without_x(state, player, source_id, cost, None, paused)
 }
 
 fn feasibly_payable_without_x(
@@ -28768,7 +28743,6 @@ fn feasibly_payable_without_x(
     cost: &crate::types::mana::ManaCost,
     probe: Option<&PriorityCastProbe>,
     paused: PausedManaPayment,
-    capacity_use: super::mana_sources::CapacityUse,
 ) -> bool {
     // CR 117.1d: Auto-tap path remains the fast path. Anything that can be
     // paid with only `{T}` activations was castable before this predicate
@@ -28800,8 +28774,7 @@ fn feasibly_payable_without_x(
         ) => return true,
     }
 
-    manual_mana_payment_route(state, player, source_id, cost, probe, capacity_use)
-        == ManualPaymentRoute::Feasible
+    manual_mana_payment_route(state, player, source_id, cost, probe) == ManualPaymentRoute::Feasible
 }
 
 /// CR 601.2h: The unpaid part of `cost` once the caster's floating mana is
@@ -28842,7 +28815,6 @@ fn manual_mana_payment_route(
     source_id: Option<ObjectId>,
     cost: &ManaCost,
     probe: Option<&PriorityCastProbe>,
-    capacity_use: super::mana_sources::CapacityUse,
 ) -> ManualPaymentRoute {
     // CR 117.1d + CR 601.2g + CR 605.3a + CR 605.3b: Before the residual approximation
     // rejects the cast for lacking a manually activated non-tap source, prove
@@ -28888,6 +28860,17 @@ fn manual_mana_payment_route(
         crate::types::mana::ManaCost::Cost { shards, generic } => (shards, *generic),
     };
 
+    // CR 601.2g + CR 605.3a + CR 119.4 + CR 701.21a: one plan of how often each
+    // repeatable mana ability (Treasonous Ogre, Ashnod's Altar) activates, with
+    // the caster's life and sacrifice fodder spent once across every source.
+    // Both the shard coverage and the generic sum below read it.
+    let plan = super::mana_sources::RepeatableActivationPlan::for_payment(
+        state,
+        player,
+        source_id,
+        spell_ctx.as_ref(),
+    );
+
     // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
     // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
     let (shards_covered, shard_charge) =
@@ -28897,6 +28880,7 @@ fn manual_mana_payment_route(
             source_id,
             spell_ctx.as_ref(),
             residual_shards,
+            &plan,
         );
     if !residual_shards.is_empty() && !shards_covered {
         return ManualPaymentRoute::Infeasible;
@@ -28905,11 +28889,12 @@ fn manual_mana_payment_route(
         return ManualPaymentRoute::Feasible;
     }
 
-    // CR 117.1d + CR 605.3a: Sum the per-permanent feasible mana capacity
+    // CR 117.1d + CR 605.3a: Sum the per-permanent planned mana capacity
     // across the controller's untapped non-excluded battlefield permanents.
-    // Each contribution is the largest single mana-ability output the
-    // controller could currently activate (covering Sacrifice / Discard /
-    // PayLife costs that auto-tap cannot simulate).
+    // Each contribution is the planned activations of its repeatable mana
+    // ability, or else the largest single mana-ability output the controller
+    // could currently activate (covering Sacrifice / Discard / PayLife costs
+    // that auto-tap cannot simulate).
     //
     // Subtract the capacity shard coverage used up, so one activation is not
     // counted twice (issue #583 review: power-2 Vivi must not cover {1}
@@ -28917,25 +28902,24 @@ fn manual_mana_payment_route(
     // the color it was planned to make (blue from Nyx Lotus adds its blue
     // amount, not its larger green amount).
     //
-    // The per-permanent sum over-counts in chain-sacrifice configurations
-    // (e.g. 2× KCI + 1 fodder reports cap=4 when the actual reachable yield
-    // is 2). The trade-off — over-count rather than under-count, since
-    // under-count was the original #562 bug — is intentional. A bounded-
-    // flow model that respects sacrifice/discard/life supply is tracked in
-    // issue #1235.
+    // The plan spends life and sacrifice fodder once (Ashnod's Altar and
+    // Phyrexian Altar with one creature make {C}{C}, not three mana). Discard fodder and permanents
+    // made or returned mid-payment are not modelled; over-counting there
+    // rather than under-counting (the original #562 bug) is intentional, and a
+    // full bounded-flow model is tracked in issue #1235.
     let excluded = source_id;
     let capacity: u32 = state
         .battlefield
         .iter()
         .filter(|id| Some(**id) != excluded)
         .map(|&id| {
-            super::mana_sources::cast_mana_capacity(
+            super::mana_sources::planned_mana_capacity(
                 state,
                 id,
                 player,
                 spell_ctx.as_ref(),
                 source_id,
-                capacity_use,
+                &plan,
             )
         })
         .sum::<u32>()

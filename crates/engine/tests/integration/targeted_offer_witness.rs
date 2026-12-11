@@ -323,8 +323,9 @@ fn issue_board_nyx_lotus_targeted_cast_is_offered_and_completes() {
 }
 
 /// Controls: with {U}{C} floating both are offered at base already; and
-/// Inspiration ({3}{U}, three Ogre activations) stays with the castability
-/// gate, which credits one activation per permanent (#1234).
+/// Inspiration ({3}{U}) is offered and completes with three activations of the
+/// one Ogre (CR 605.3a: nothing but its cost limits how often "Pay 3 life:
+/// Add {R}" is activated; #10958).
 #[test]
 fn controls_floating_mana_and_inspiration() {
     let floating = ogre_board(BlueSource::Floating);
@@ -332,10 +333,22 @@ fn controls_floating_mana_and_inspiration() {
         &floating.runner,
         &auto_cast(&floating.runner, floating.unsubstantiate)
     ));
-    let nyx = ogre_board(BlueSource::NyxLotus);
+    let mut nyx = ogre_board(BlueSource::NyxLotus);
     let inspiration = auto_cast(&nyx.runner, nyx.inspiration);
-    assert!(!generated(&nyx.runner, &inspiration));
-    assert!(!offered(&nyx.runner, &inspiration));
+    assert!(generated(&nyx.runner, &inspiration));
+    assert!(offered(&nyx.runner, &inspiration));
+    announce_to_payment(&mut nyx.runner, inspiration, vec![TargetRef::Player(P0)]);
+    for _ in 0..3 {
+        activate_paying(&mut nyx.runner, nyx.ogre, |_| true, ManaType::Red).expect("the Ogre pays");
+    }
+    pay_and_resolve(&mut nyx.runner, nyx.inspiration);
+    let s = nyx.runner.state();
+    assert_eq!(s.players[0].life, 11, "three 3-life payments");
+    assert!(
+        s.objects[&nyx.blue_source.unwrap()].tapped,
+        "the Lotus paid {{U}}"
+    );
+    assert_eq!(s.objects[&nyx.inspiration].zone, Zone::Graveyard);
 }
 
 struct SkirgeBoard {
@@ -549,21 +562,18 @@ fn arc_trail_board(life: i32) -> (GameRunner, ObjectId, [ObjectId; 2], ObjectId)
 fn arc_trail_two_slots_two_ogres_share_one_life_total() {
     let targets = |bear| vec![TargetRef::Player(P1), TargetRef::Object(bear)];
 
-    let (runner, spell, ogres, bear) = arc_trail_board(5);
+    let (runner, spell, _, bear) = arc_trail_board(5);
     let action = auto_cast(&runner, spell);
-    assert_generated_not_offered(&runner, &action);
+    // #10958: the castability gate shares the life total across both Ogres
+    // too, so it no longer generates the cast for the witness to refuse.
+    assert!(!generated(&runner, &action));
+    assert!(!offered(&runner, &action));
+    // CR 601.2h + CR 119.4: the reducer refuses the announced cast once its
+    // targets are chosen, because 5 life pays for one "Pay 3 life", not two.
     let mut announced = GameRunner::from_state(runner.state().clone());
-    announce_to_payment(&mut announced, action, targets(bear));
-    activate_paying(&mut announced, ogres[0], |_| true, ManaType::Red).expect("first Ogre");
-    assert_eq!(announced.state().players[0].life, 2);
-    assert!(
-        announced.act(activate(ogres[1])).is_err(),
-        "CR 119.4: 2 life can't pay 3"
-    );
-    assert!(
-        announced.act(GameAction::PassPriority).is_err(),
-        "{{R}} can't pay {{1}}{{R}}"
-    );
+    let refusal = announce_and_target(&mut announced, action, targets(bear))
+        .expect_err("5 life can't pay for {1}{R}");
+    assert!(refusal.contains("Cannot pay mana cost"), "{refusal}");
     assert_eq!(verdict(&runner, spell, 64), TargetedCastVerdict::NotFound);
     let (mut runner, spell, ogres, bear) = arc_trail_board(7);
     let action = auto_cast(&runner, spell);
