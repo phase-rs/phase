@@ -949,9 +949,12 @@ pub(crate) mod constrained_dig_fixture {
         id
     }
 
-    /// Ao, the Dawn Sky's first mode, with the budget as a parameter: look at
-    /// the top five cards, put any number of them onto the battlefield, and
-    /// put the rest on the bottom of the library in a random order.
+    /// A constructed dig keep in the shape of Ao, the Dawn Sky's first mode
+    /// ("Look at the top seven cards of your library. Put any number of nonland
+    /// permanent cards with total mana value 4 or less from among them onto the
+    /// battlefield. Put the rest on the bottom of your library in a random
+    /// order."), narrowed for unit tests: it looks at the top five cards and
+    /// keeps any card, with the whole-set constraint as a parameter.
     pub(crate) fn budget_dig(constraint: Option<ChooseFromZoneConstraint>) -> Effect {
         Effect::Dig {
             player: TargetFilter::Controller,

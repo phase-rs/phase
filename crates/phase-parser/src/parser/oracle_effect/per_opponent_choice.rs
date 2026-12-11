@@ -603,7 +603,7 @@ fn is_controller_library_reveal(effect: &Effect) -> bool {
             source: DigSource::Library,
             enter_with_counters,
             second_keep: None,
-            constraint: _,
+            constraint: None,
         } => *value >= 0 && enter_with_counters.is_empty(),
         _ => false,
     }
@@ -1276,11 +1276,48 @@ mod tests {
 #[cfg(test)]
 mod revealed_choice_tests {
     use super::*;
-    use crate::types::ability::{AbilityKind, InstructionResultDeclaration, LibraryPosition};
+    use crate::types::ability::{
+        AbilityKind, ChooseFromZoneConstraint, Comparator, DigRestOrder, DigRestRemainder,
+        DigSource, InstructionResultDeclaration, LibraryPosition, QuantityExpr,
+    };
 
     const REVEAL: &str = "Reveal the top ten cards of your library.";
     const CHOICE: &str = "Starting with the next opponent in turn order, each opponent chooses a different nonland card from among them.";
     const DISPOSITION: &str = "Put the chosen cards into your hand and the rest on the bottom of your library in a random order.";
+
+    /// CR 701.20a: a constrained Dig is never the plain-reveal shape, so it is
+    /// never rewritten to RevealTop (which would drop the constraint).
+    #[test]
+    fn constrained_dig_is_not_a_controller_library_reveal() {
+        let dig = |constraint| Effect::Dig {
+            player: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 3 },
+            destination: None,
+            keep_count: None,
+            keep_count_expr: None,
+            up_to: false,
+            filter: TargetFilter::Any,
+            rest_destination: None,
+            rest_remainder: DigRestRemainder::Route,
+            rest_split_top_count: None,
+            rest_order: DigRestOrder::Preserve,
+            reveal: true,
+            enter_tapped: false,
+            enters_attacking: false,
+            source: DigSource::Library,
+            enter_with_counters: vec![],
+            second_keep: None,
+            constraint,
+        };
+
+        assert!(is_controller_library_reveal(&dig(None)));
+        assert!(!is_controller_library_reveal(&dig(Some(
+            ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::LE,
+                value: 4,
+            }
+        ))));
+    }
 
     #[test]
     fn per_opponent_choice_binds_both_disposition_legs_to_the_reveal_collector() {
