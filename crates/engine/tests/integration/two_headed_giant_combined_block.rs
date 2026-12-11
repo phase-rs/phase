@@ -642,7 +642,7 @@ fn cant_block_alone_defers_to_companion_against_another_attacker() {
     );
 }
 
-/// CR 506.5 + CR 509.1c: no deferral past a combat-wide blocker cap ("no
+/// CR 506.5 + CR 509.1b: no deferral past a combat-wide blocker cap ("no
 /// more than one creature can block each combat" — the block half of Silent
 /// Arbiter). The Flunkies-shaped blocker already fills the cap, so a
 /// companion would be illegal and the lone block is rejected at once.
