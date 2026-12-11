@@ -128,3 +128,41 @@ export const RECYCLE_KEEP_COPIES = 4;
 
 /** Reward for owning every eligible card of an edition (once per edition). */
 export const EDITION_COMPLETE_REWARD = { gold: 600, boosters: 3 } as const;
+
+// --- Phase 5: quick match, enemy sealed deck (reference spec, section 11) ---
+
+/**
+ * Enemy sealed deck: opens {@link ENEMY_DECK.boosters} normal boosters (never a
+ * god pack), keeps the best two-color pair and builds 23 spells + basic lands
+ * up to 40 cards. The card-quality weights are our own (the repository has no
+ * draft ranking data; reference spec, section 18).
+ */
+export const ENEMY_DECK = {
+  boosters: 6,
+  spells: 23,
+  deckSize: 40,
+  creatureTarget: 15,
+  /** At most this many spells with mana value 5 or more, so the curve stays playable. */
+  expensiveCap: 4,
+  expensiveFrom: 5,
+  rarityScore: { common: 1, uncommon: 2, rare: 4, mythic: 5 },
+  /** Score per point of (power + toughness) per mana spent, capped. */
+  statsPerManaWeight: 0.5,
+  statsPerManaCap: 3,
+  keywordBonus: 0.5,
+  keywords: [
+    "Flying",
+    "First strike",
+    "Double strike",
+    "Deathtouch",
+    "Lifelink",
+    "Trample",
+    "Haste",
+    "Vigilance",
+    "Menace",
+    "Reach",
+    "Hexproof",
+  ],
+  /** Score lost per mana value above {@link ENEMY_DECK.expensiveFrom} minus one. */
+  expensivePenalty: 0.15,
+} as const;
