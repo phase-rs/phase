@@ -65,6 +65,8 @@ const GUARD = 102;
 const LIONS = 200;
 const GUIDE = 201;
 const CONFIDANT = 202;
+// The pile scenario: three identical Savannah Lions attack beside Goblin Guide.
+const PILE = [200, 203, 204];
 
 function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
   const card = database[key];
@@ -80,20 +82,27 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function blockState(seats: number) {
+function blockState(seats: number, scenario: "mixed" | "pile" = "mixed") {
   const withStatic = (statics: unknown[]) => ({ static_definitions: statics, base_static_definitions: statics });
-  const objects = [
-    boardObject("foriysian brigade", BRIGADE, 0, withStatic([brigadeStatic])),
-    boardObject("grizzly bears", BEARS, 0),
-    boardObject("palace guard", GUARD, 0, withStatic([guardStatic])),
-    boardObject("savannah lions", LIONS, 1, { tapped: true }),
-    boardObject("goblin guide", GUIDE, 1, { tapped: true }),
-    boardObject("dark confidant", CONFIDANT, 1, { tapped: true }),
-  ];
+  const objects = scenario === "pile"
+    ? [
+      boardObject("foriysian brigade", BRIGADE, 0, withStatic([brigadeStatic])),
+      boardObject("grizzly bears", BEARS, 0),
+      ...PILE.map((id) => boardObject("savannah lions", id, 1, { tapped: true })),
+      boardObject("goblin guide", GUIDE, 1, { tapped: true }),
+    ]
+    : [
+      boardObject("foriysian brigade", BRIGADE, 0, withStatic([brigadeStatic])),
+      boardObject("grizzly bears", BEARS, 0),
+      boardObject("palace guard", GUARD, 0, withStatic([guardStatic])),
+      boardObject("savannah lions", LIONS, 1, { tapped: true }),
+      boardObject("goblin guide", GUIDE, 1, { tapped: true }),
+      boardObject("dark confidant", CONFIDANT, 1, { tapped: true }),
+    ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
   for (let seat = 2; seat < seats; seat++) objects.push(boardObject("llanowar elves", 300 + seat, seat));
-  const attackers = [LIONS, GUIDE, CONFIDANT];
-  const blockers = [BRIGADE, BEARS, GUARD];
+  const attackers = scenario === "pile" ? [...PILE, GUIDE] : [LIONS, GUIDE, CONFIDANT];
+  const blockers = scenario === "pile" ? [BRIGADE, BEARS] : [BRIGADE, BEARS, GUARD];
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
@@ -109,7 +118,7 @@ function blockState(seats: number) {
       data: {
         player: 0, valid_blocker_ids: blockers,
         valid_block_targets: Object.fromEntries(blockers.map((blocker) => [blocker, attackers])),
-        block_capacities: { [BRIGADE]: 2, [BEARS]: 1, [GUARD]: null },
+        block_capacities: scenario === "pile" ? { [BRIGADE]: 2, [BEARS]: 1 } : { [BRIGADE]: 2, [BEARS]: 1, [GUARD]: null },
       },
     },
     priority_passing_modes: { 0: "FullControl" },
@@ -121,7 +130,7 @@ function blockState(seats: number) {
   };
 }
 
-async function loadPrompt(page: Page, seats: number) {
+async function loadPrompt(page: Page, seats: number, scenario: "mixed" | "pile" = "mixed") {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   // Every card has an image (a blank one), so the full card face is drawn as it is with art.
@@ -147,7 +156,7 @@ async function loadPrompt(page: Page, seats: number) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, scenario)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -209,6 +218,46 @@ for (const { name, viewport } of SETUPS) {
       await confirm(page, 6).click();
       await expect(page.getByRole("button", { name: "Block with None", exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+    });
+  }
+}
+
+// Change in what a player sees: while blockers are being chosen, a pile of identical attackers opens into separate cards only
+// where the picked blocker can still be added (or already holds one of the pile); before, it opened whenever any blocker was offered it.
+for (const { name, viewport } of SETUPS) {
+  for (const seats of [2, 4]) {
+    test(`${name}, ${seats} seats: a pile of identical attackers opens only while the picked blocker can still be added to it`, async ({ page }, testInfo) => {
+      await page.setViewportSize(viewport);
+      await loadPrompt(page, seats, "pile");
+      const frame = async (stage: string) => {
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${seats}p-pile-${stage}.png`) });
+      };
+      // Cards painted for the three Savannah Lions: one when the pile is stacked, three when it has opened.
+      const lionCards = () => page.locator(PILE.map((id) => `[data-permanent-card="${id}"]`).join(", ")).count();
+      await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+
+      // Nothing picked: the blockers can still be added to the pile, so it is open.
+      await page.waitForTimeout(500);
+      expect.soft(await lionCards(), "the pile of Lions is open with nothing picked").toBe(PILE.length);
+      await frame("1-nothing-picked");
+
+      // Grizzly Bears block one creature, and now hold Goblin Guide: it cannot be added to the Lions.
+      await click(page, BEARS);
+      await click(page, GUIDE);
+      await expect(confirm(page, 1)).toBeVisible();
+      await page.waitForTimeout(500);
+      await frame("2-bears-full");
+      const closed = await lionCards();
+      expect.soft(closed, "the pile of Lions stays stacked while Grizzly Bears (full) is the picked blocker").toBeLessThan(PILE.length);
+
+      // Foriysian Brigade can block two: the pile opens again and a Lion can be picked.
+      await click(page, BRIGADE);
+      await page.waitForTimeout(500);
+      expect.soft(await lionCards(), "the pile of Lions opens for Foriysian Brigade").toBe(PILE.length);
+      await frame("3-brigade-picked");
+      await click(page, PILE[1]);
+      await expect(confirm(page, 2)).toBeVisible();
     });
   }
 }
