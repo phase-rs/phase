@@ -133,6 +133,15 @@ function flushPendingShow(): void {
   apply();
 }
 
+interface DeliberateInspection {
+  mark: number;
+  id: ObjectId;
+  faceIndex: number;
+  placement: PreviewPlacement;
+  fallbackCardName: string | null;
+  source: PreviewSource | null;
+}
+
 const CLEARED_PREVIEW = {
   inspectedObjectId: null,
   inspectedCardName: null,
@@ -311,6 +320,9 @@ interface UiStoreState {
   blockerAssignments: BlockerAssignments;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** The last explicit request for a preview (tap, click, long press), kept apart
+   *  from hover so a hover cannot take its place across a pending refusal. */
+  deliberateInspection: DeliberateInspection | null;
   /** Object id of the hand card the on-screen hand zoom grew out of, or null.
    *  Published by the preview while it renders; the hand fan reads it to hide
    *  that card's face (its zoom replaces it) while neighbours stay visible.
@@ -501,10 +513,11 @@ interface UiStoreActions {
   /** Release one owner's hold. Another owner's hold is untouched. */
   releaseCardGestureHold: (owner: string) => void;
   /**
-   * `keepStickyInspection`: an explicit request made after the release (a tap
-   * or long press) survives entering suppression; only hover is cleared.
+   * `restoreRequestsSince`: the `previewRequestMark` taken at release. An
+   * explicit request made after it (a tap, click or long press) is shown again
+   * once the return settles, whatever hover came in between; hover is cleared.
    */
-  suppressCardReturnPreview: (owner: string, options?: { keepStickyInspection?: boolean }) => void;
+  suppressCardReturnPreview: (owner: string, options?: { restoreRequestsSince?: number }) => void;
   releaseCardReturnPreview: (owner: string) => void;
   setBoardChoiceLayerActive: (active: boolean) => void;
   setHandZoomSourceId: (id: ObjectId | null) => void;
@@ -616,6 +629,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   blockerAssignments: new Map(),
   combatClickHandler: null,
   previewSticky: false,
+  deliberateInspection: null,
   handZoomSourceId: null,
   handZoomOwner: null,
   handZoomGeneration: null,
@@ -777,12 +791,20 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       previewSticky: true,
       // Re-inspecting the same card keeps an Alt pin, as the hover path does.
       altHeld: get().inspectedObjectId === id ? get().altHeld : false,
+      deliberateInspection: {
+        mark: previewRequestCount,
+        id,
+        faceIndex,
+        placement,
+        fallbackCardName: fallbackCardName ?? null,
+        source: source ?? null,
+      },
     });
   },
 
   dismissPreview: () => {
     cancelPreviewTimers();
-    set({ ...CLEARED_PREVIEW, mobileHandGesture: null });
+    set({ ...CLEARED_PREVIEW, deliberateInspection: null, mobileHandGesture: null });
   },
 
   addSelectedCard: (cardId) =>
@@ -915,7 +937,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => {
-    if (!sticky || get().cardReturnPreviewOwners.size === 0) set({ previewSticky: sticky });
+    if (!sticky) set({ previewSticky: false, deliberateInspection: null });
+    else if (get().cardReturnPreviewOwners.size === 0) set({ previewSticky: true });
   },
   acquireCardGestureHold: (owner, options) =>
     set((state) => {
@@ -955,10 +978,20 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // Entering suppression clears the old preview. A later overlapping
       // return must not clear a deliberate request made during suppression.
       if (state.cardReturnPreviewOwners.size > 0) return { cardReturnPreviewOwners: owners };
-      if (options?.keepStickyInspection === true && state.previewSticky) {
-        return { cardReturnPreviewOwners: owners };
+      const request = state.deliberateInspection;
+      if (options?.restoreRequestsSince !== undefined && request && request.mark > options.restoreRequestsSince) {
+        return {
+          inspectedObjectId: request.id,
+          inspectedCardName: request.fallbackCardName,
+          inspectedFaceIndex: request.faceIndex,
+          previewPlacement: request.placement,
+          previewSource: request.source,
+          previewSticky: true,
+          altHeld: state.inspectedObjectId === request.id ? state.altHeld : false,
+          cardReturnPreviewOwners: owners,
+        };
       }
-      return { ...CLEARED_PREVIEW, cardReturnPreviewOwners: owners };
+      return { ...CLEARED_PREVIEW, deliberateInspection: null, cardReturnPreviewOwners: owners };
     });
   },
   releaseCardReturnPreview: (owner) =>

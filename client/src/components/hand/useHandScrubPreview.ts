@@ -89,6 +89,8 @@ export function useHandScrubPreview(
   const holdOwnerRef = useRef<string | null>(null);
   /** The owner of preview suppression during the current refusal glide, if any. */
   const returnPreviewOwnerRef = useRef<string | null>(null);
+  /** The timer that ends the refusal glide; at most one is live. */
+  const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Read by a deferred settlement: a disabled hand must not start a glide. */
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -110,6 +112,18 @@ export function useHandScrubPreview(
     if (returnPreviewOwnerRef.current === owner) returnPreviewOwnerRef.current = null;
     useUiStore.getState().releaseCardReturnPreview(owner);
   }, []);
+
+  /** End the refusal glide now: the pose, the suppression and its timer go together. */
+  const endGlide = useCallback(() => {
+    if (glideTimerRef.current != null) {
+      clearTimeout(glideTimerRef.current);
+      glideTimerRef.current = null;
+    }
+    const owner = returnPreviewOwnerRef.current;
+    if (owner === null) return;
+    if (useUiStore.getState().mobileHandGesture?.refused) setMobileHandGesture(null);
+    releaseReturnPreview(owner);
+  }, [releaseReturnPreview, setMobileHandGesture]);
 
   const clearClickSuppression = useCallback(() => {
     suppressClickRef.current = false;
@@ -227,6 +241,8 @@ export function useHandScrubPreview(
         );
       }
     }
+    // Requests made after this point (a tap, click or long press) outlast a refusal.
+    const releaseMark = useUiStore.getState().previewRequestMark();
     const settle = (refused: boolean) => {
       releaseHold(owner);
       if (gestureGenerationRef.current !== generation) return;
@@ -235,10 +251,12 @@ export function useHandScrubPreview(
         return;
       }
       returnPreviewOwnerRef.current = owner;
-      // A tap or long press made while the cast was pending is deliberate: keep it.
-      useUiStore.getState().suppressCardReturnPreview(owner, { keepStickyInspection: true });
+      // A tap or long press made while the cast was pending is deliberate: it is
+      // shown again once the return ends, whatever hover came in between.
+      useUiStore.getState().suppressCardReturnPreview(owner, { restoreRequestsSince: releaseMark });
       setMobileHandGesture({ ...heldGesture, castReady: false, refused: true });
-      setTimeout(() => {
+      glideTimerRef.current = setTimeout(() => {
+        glideTimerRef.current = null;
         if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
         releaseReturnPreview(owner);
       }, UNPLAYABLE_GLIDE_MS);
@@ -279,11 +297,11 @@ export function useHandScrubPreview(
         useUiStore.getState().releaseCardGestureHold(owner);
       }
       heldOwnersRef.current.clear();
-      releaseReturnPreview(returnPreviewOwnerRef.current);
+      endGlide();
       setMobileHandGesture(null);
       if (scrubbingRef.current) dismissPreview();
     };
-  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, releaseReturnPreview, setMobileHandGesture]);
+  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, endGlide, setMobileHandGesture]);
 
   // A second finger that lands anywhere else never reaches the hand's React
   // pointer stream. Observe contacts at the window while a gesture is live so
@@ -314,9 +332,9 @@ export function useHandScrubPreview(
   useEffect(() => {
     if (enabled) return;
     cancelScrub();
-    // A glide already running ends with the surface.
-    releaseReturnPreview(returnPreviewOwnerRef.current);
-  }, [cancelScrub, enabled, releaseReturnPreview]);
+    // A glide already running ends with the surface: no held card on the desktop hand.
+    endGlide();
+  }, [cancelScrub, enabled, endGlide]);
 
   // The cancellations the hand's pointer stream cannot see. The same sources
   // cancel a desktop gesture: undo, a session change, a prompt change and a
@@ -385,7 +403,7 @@ export function useHandScrubPreview(
       // A new gesture owns a new generation: an older in-flight submission
       // settling later must not clear this gesture's pose or hold.
       gestureGenerationRef.current += 1;
-      releaseReturnPreview(returnPreviewOwnerRef.current);
+      endGlide();
       const owner = newCardGestureHoldOwner();
       holdOwnerRef.current = owner;
       pointerIdRef.current = event.pointerId;
@@ -407,7 +425,7 @@ export function useHandScrubPreview(
         }
       }, HOLD_DELAY_MS);
     },
-    [acquireHold, clearClickSuppression, clearHoldTimer, enabled, inspectAtPoint, releaseReturnPreview, setMobileHandGesture, updateGesture],
+    [acquireHold, clearClickSuppression, clearHoldTimer, enabled, endGlide, inspectAtPoint, setMobileHandGesture, updateGesture],
   );
 
   const onPointerMove = useCallback(

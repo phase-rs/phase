@@ -780,6 +780,79 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState()).toMatchObject(stickyInspection);
   });
 
+  it("shows an explicit inspection after the glide when a hover over another card followed it", async () => {
+    vi.useFakeTimers();
+    const { props, refuse } = deferredRefusal();
+    render(<ScrubHarness {...props} />);
+    const explicit = { inspectedObjectId: 42, previewSticky: true };
+
+    liftHeldCard()();
+    expect(props.onReleaseToCast).toHaveBeenCalledWith(11);
+    act(() => useUiStore.getState().inspectObjectSticky(42));
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    expect(useUiStore.getState().inspectedObjectId).toBe(13);
+    await refuse();
+
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(1);
+    expect(useUiStore.getState()).toMatchObject(explicit);
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    expect(useUiStore.getState()).toMatchObject(explicit);
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(useUiStore.getState()).toMatchObject(explicit);
+  });
+
+  it("shows an explicit inspection after the glide when a hover came and went", async () => {
+    vi.useFakeTimers();
+    const { props, refuse } = deferredRefusal();
+    render(<ScrubHarness {...props} />);
+
+    liftHeldCard()();
+    act(() => useUiStore.getState().inspectObjectSticky(42));
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    act(() => useUiStore.getState().inspectObject(null));
+    act(() => vi.advanceTimersByTime(100));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    await refuse();
+
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+  });
+
+  it("forgets an explicit inspection the player dismissed before the refusal", async () => {
+    vi.useFakeTimers();
+    const { props, refuse } = deferredRefusal();
+    render(<ScrubHarness {...props} />);
+
+    liftHeldCard()();
+    act(() => useUiStore.getState().inspectObjectSticky(42));
+    act(() => useUiStore.getState().dismissPreview());
+    await refuse();
+
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("removes the held pose and the suppression together when the hand is disabled mid-glide", () => {
+    vi.useFakeTimers();
+    const onOpen = vi.fn();
+    const { rerender } = render(<ScrubHarness onOpen={onOpen} />);
+
+    liftHeldCard()();
+    expect(useUiStore.getState().mobileHandGesture?.refused).toBe(true);
+
+    rerender(<ScrubHarness onOpen={onOpen} enabled={false} />);
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    fireEvent.mouseEnter(screen.getByTestId("zone-wing"));
+    expect(useUiStore.getState().inspectedObjectId).toBe(13);
+
+    // The old timer must not clear a pose from a hand that came back.
+    rerender(<ScrubHarness onOpen={onOpen} />);
+    const release = liftHeldCard(120, 9);
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
+    release();
+  });
+
   it("clears a hover-only preview when a deferred cast refusal starts the glide", async () => {
     vi.useFakeTimers();
     const { props, refuse } = deferredRefusal();

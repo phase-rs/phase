@@ -505,6 +505,39 @@ describe("hand card surface", () => {
     }
   });
 
+  it("opens a hand card's long press that completes during the static refusal once the hold ends", async () => {
+    vi.useFakeTimers();
+    const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "side" });
+    try {
+      const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
+      const forest = gameObjectFactory.withId(303).inHand().named("Forest").build();
+      const state = gameStateFactory.withPlayers({ id: 0, hand: [HAND_CARD, 303] }, 1)
+        .withObjects(counterspell, forest).build();
+      seed({ state });
+      const { container } = render(<><PlayerHand /><GameCardPreview /></>);
+      const card = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
+      const other = container.querySelector(`[data-hand-card][data-object-id="303"]`)!;
+      dragDouble.scope.current = card;
+
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      fireEvent.pointerDown(other, contact);
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+      fireEvent.pointerUp(other, contact);
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
+      expect(useUiStore.getState().inspectedObjectId).toBe(303);
+      expect(useUiStore.getState().previewSticky).toBe(true);
+    } finally {
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode });
+      });
+    }
+  });
+
   it("returns a sideways drag quietly and leaves hover enabled at motion speed zero", async () => {
     const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0 });
@@ -768,6 +801,60 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+    } finally {
+      finishGlide();
+      await settle();
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        useUiStore.setState({ logPanelOpen });
+        usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice });
+      });
+    }
+  });
+
+  it("keeps a log card clicked while a cast is pending when a hover over another card follows", async () => {
+    const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
+    const { logPanelOpen } = useUiStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    const card = setup({
+      battlefield: [permanent],
+      besideHand: <><GameLogPanel /><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
+    });
+    act(() => useGameStore.setState({
+      logHistory: [{
+        seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack",
+        segments: [
+          { type: "Text", value: "Cast " },
+          { type: "CardName", value: { object_id: 42, name: "Lightning Bolt" } },
+        ],
+        presentation: { importance: "Essential", tone: "Informational", boundary: "None", visibility: "Public" },
+      }],
+    }));
+    let reject!: (error: unknown) => void;
+    adapter.submitAction.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    const finishGlide = suspendRefusalGlide(card);
+    try {
+      drive(card, { x: 0, y: -120 });
+      await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+
+      fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
+      fireEvent.pointerEnter(document.querySelector(`[data-permanent-card="${permanent.id}"]`)!, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(permanent.id);
+      await act(async () => {
+        reject(new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected", true));
+        await Promise.resolve();
+      });
+      await settle();
+      expect(document.querySelector("[data-card-preview]")).toBe(null);
+
+      finishGlide();
+      await settle();
+      expect(useUiStore.getState().inspectedObjectId).toBe(42);
+      expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
+        image.closest("[data-card-preview]") !== null,
+      )).toBe(false);
       expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
     } finally {
       finishGlide();

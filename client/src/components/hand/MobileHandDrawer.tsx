@@ -382,8 +382,7 @@ const DrawerCard = memo(function DrawerCard({
   onPlay,
   onDebugOpen,
 }: DrawerCardProps) {
-  const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { src, rungs, advanceFailedSource, ownerFace } = useCardImage(cardName, {
     size: "normal",
@@ -425,11 +424,10 @@ const DrawerCard = memo(function DrawerCard({
         onPlay(objectId);
       } else {
         nudge(cardRef.current);
-        inspectObject(objectId, undefined, "hover", "cursor", "playerHand");
-        setPreviewSticky(true);
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
       }
     },
-    [objectId, isPlayable, onPlay, onDebugOpen, inspectObject, setPreviewSticky, firedRef, nudge],
+    [objectId, isPlayable, onPlay, onDebugOpen, inspectObjectSticky, firedRef, nudge],
   );
 
   // The button clips its children, so the open chooser's ring replaces the

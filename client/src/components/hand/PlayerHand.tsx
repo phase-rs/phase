@@ -1091,10 +1091,10 @@ const HandCard = memo(function HandCard({
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, manaCost);
   const backFace = useBackFaceSpellCost(objectId, backFaceManaCost);
 
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
-    inspectObject(objectId, undefined, "hover", "cursor", "playerHand");
-    setPreviewSticky(true);
+    // A deliberate request: it waits out a refusal instead of being dropped.
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
   });
 
   // The open chooser's ring replaces the playable glow and selection ring: all
@@ -1384,10 +1384,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
   onMouseLeave,
 }: ZoneFanCardProps) {
   const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(() => {
-    inspectObject(objectId, undefined, "hover", "cursor", "playerHand");
-    setPreviewSticky(true);
+    // A deliberate request: it waits out a refusal instead of being dropped.
+    inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand");
   });
   const flightHidden = useFlightVeil(objectId);
   const choosing = useAbilityChoiceRing(objectId);

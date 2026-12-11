@@ -323,7 +323,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     // An inspection requested after the release (a log link, say) is deliberate:
     // it waits out the return instead of being cleared with the hover.
     useUiStore.getState().suppressCardReturnPreview(gesture.owner, {
-      keepStickyInspection: useUiStore.getState().previewRequestMark() !== gesture.releaseMark,
+      restoreRequestsSince: gesture.releaseMark,
     });
     endHold(gesture.owner);
     setRefusing(true);
