@@ -679,6 +679,26 @@ describe("ActionButton", () => {
     expect([...(useUiStore.getState().blockerAssignments.get(100) ?? [])]).toEqual([200]);
   });
 
+  it("never submits a staged set that exceeds the engine's rooms, whoever wrote it", () => {
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: { player: 0, valid_blocker_ids: [100], valid_block_targets: { "100": [200, 201] }, block_capacities: { "100": 1 } },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1] });
+    // A writer that bypasses the guarded mutators: Grizzly Bears (100) can block one creature.
+    useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200, 201])]]) });
+    render(<ActionButton />);
+    vi.mocked(dispatchAction).mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" }));
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    act(() => useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200])]]) }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
   it("opens no draft for a prompt the engine has not answered yet", () => {
     const wf = blockerPrompt();
     useUiStore.setState({ blockOffer: null, blockerAssignments: new Map([[100, new Set([200])]]) });
