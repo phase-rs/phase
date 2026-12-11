@@ -44,6 +44,9 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 
 use super::engine::EngineError;
 use super::players;
@@ -2242,6 +2245,18 @@ impl TargetSlotSpec {
     }
 }
 
+#[derive(Default)]
+struct SignedPoolCache {
+    power: OnceCell<Vec<SignedPoolRun>>,
+    toughness: OnceCell<Vec<SignedPoolRun>>,
+}
+
+struct SignedPoolRun {
+    end: usize,
+    instance: TargetInstanceId,
+    entries: Vec<(i32, ObjectId)>,
+}
+
 #[derive(Clone, Copy)]
 struct AbilityTargetingView<'a> {
     state: &'a GameState,
@@ -2249,9 +2264,10 @@ struct AbilityTargetingView<'a> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
 }
 
-impl AbilityTargetingView<'_> {
+impl<'a> AbilityTargetingView<'a> {
     fn validate(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
         validate_selected_slots_with_specs(
             self.state,
@@ -2335,8 +2351,8 @@ impl AbilityTargetingView<'_> {
         self,
         selected: &[Option<TargetRef>],
         property: ObjectProperty,
-    ) -> impl Iterator<Item = TargetRef> {
-        let mut counted: std::collections::HashSet<_> = self
+    ) -> impl Iterator<Item = TargetRef> + 'a {
+        let counted: HashSet<_> = self
             .specs
             .iter()
             .zip(selected)
@@ -2345,46 +2361,98 @@ impl AbilityTargetingView<'_> {
                 Some(TargetRef::Player(_)) | None => None,
             })
             .collect();
-        let mut negatives = Vec::new();
-        let remaining = self.target_slots.iter().skip(selected.len());
-        let capacity = remaining.len();
-        // These pools cover every prior binding. Taking the lowest values
-        // across their union can still overestimate which targets fit together.
-        for (spec, slot) in self.specs.iter().skip(selected.len()).zip(remaining) {
-            for target in &slot.legal_targets {
-                let TargetRef::Object(id) = target else {
-                    continue;
-                };
-                if !counted.insert((spec.instance, *id)) {
-                    continue;
+        let runs = self.signed_pool_runs(property);
+        let runs = &runs[runs.partition_point(|run| run.end <= selected.len())..];
+        let capacity = self.target_slots.len() - selected.len();
+        // Merge the disjoint, sorted run pools lazily up to the original
+        // capacity across all remaining slots.
+        let mut next = BinaryHeap::from(
+            runs.iter()
+                .enumerate()
+                .filter_map(|(run, pool)| {
+                    let &(value, id) = pool.entries.first()?;
+                    record_signed_pool_visits(0, 1);
+                    Some(Reverse((value, run, 0, id)))
+                })
+                .collect::<Vec<_>>(),
+        );
+        std::iter::from_fn(move || {
+            while let Some(Reverse((_, run, entry, id))) = next.pop() {
+                let pool = &runs[run];
+                if let Some(&(value, next_id)) = pool.entries.get(entry + 1) {
+                    record_signed_pool_visits(0, 1);
+                    next.push(Reverse((value, run, entry + 1, next_id)));
                 }
-                let value =
-                    self.state.objects.get(id).and_then(|object| {
-                        CharacteristicView::Object(object).property_value(property)
-                    });
-                if let Some(value) = value.filter(|&value| value < 0) {
-                    negatives.push((value, target.clone()));
+                if !counted.contains(&(pool.instance, id)) {
+                    return Some(TargetRef::Object(id));
                 }
             }
+            None
+        })
+        .take(capacity)
+    }
+
+    fn signed_pool_runs(self, property: ObjectProperty) -> &'a [SignedPoolRun] {
+        let cache = match property {
+            ObjectProperty::Power => &self.signed_pools.power,
+            ObjectProperty::Toughness => &self.signed_pools.toughness,
+            ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+                unreachable!("only signed properties have an optimistic negative pool")
+            }
+        };
+        cache.get_or_init(|| self.build_signed_pool_runs(property))
+    }
+
+    fn build_signed_pool_runs(self, property: ObjectProperty) -> Vec<SignedPoolRun> {
+        let mut runs: Vec<SignedPoolRun> = Vec::new();
+        for (index, (spec, slot)) in self.specs.iter().zip(self.target_slots).enumerate() {
+            if index > 0
+                && spec == &self.specs[index - 1]
+                && signed_pools_match(
+                    &slot.legal_targets,
+                    &self.target_slots[index - 1].legal_targets,
+                )
+            {
+                runs.last_mut().expect("previous slot belongs to a run").end = index + 1;
+                continue;
+            }
+            // These pools cover every prior binding. Their union may still
+            // overestimate which targets can be chosen together.
+            record_signed_pool_visits(slot.legal_targets.len(), 0);
+            let entries = slot
+                .legal_targets
+                .iter()
+                .filter_map(|target| {
+                    let TargetRef::Object(id) = target else {
+                        return None;
+                    };
+                    let object = self.state.objects.get(id)?;
+                    let value = CharacteristicView::Object(object).property_value(property)?;
+                    (value < 0).then_some((value, *id))
+                })
+                .collect();
+            runs.push(SignedPoolRun {
+                end: index + 1,
+                instance: spec.instance,
+                entries,
+            });
         }
-        negatives.sort_unstable_by_key(|&(value, _)| value);
-        negatives
-            .into_iter()
-            .take(capacity)
-            .map(|(_, target)| target)
+        // A credit belongs to the last run in which it appears. Every suffix
+        // that contains an earlier copy also contains that last copy.
+        let mut seen = HashSet::new();
+        for run in runs.iter_mut().rev() {
+            record_signed_pool_visits(run.entries.len(), 0);
+            run.entries
+                .retain(|&(_, id)| seen.insert((run.instance, id)));
+            run.entries.sort_unstable_by_key(|&(value, _)| value);
+        }
+        runs
     }
 
     fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
         if held.is_empty() {
-            return has_legal_completion_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                self.target_slots,
-                self.constraints,
-                selected.len(),
-                selected,
-            );
+            return target_completion_outcome(self, selected.len(), selected)
+                == WalkOutcome::Accepted;
         }
         TargetCompletionWalk {
             state: self.state,
@@ -2392,6 +2460,7 @@ impl AbilityTargetingView<'_> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
             visitor: &mut ExistenceVisitor,
             budget: &mut WorkBudget::unlimited(),
             held,
@@ -2591,6 +2660,7 @@ pub fn choose_target_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         next_slot,
         selected_slots,
@@ -3143,6 +3213,7 @@ pub(super) fn rebuild_target_selection_progress(
             specs: walk_specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         answers.map(|capture| capture.receipt.as_ref()),
     )
@@ -3182,6 +3253,7 @@ pub(super) fn replay_announcing_receipt(
             specs: &specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         (!receipt.answers.is_empty()).then_some(receipt),
     )
@@ -3420,6 +3492,7 @@ pub(super) fn restore_active_target_repair(
             specs: &receipt.specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         Some(&receipt),
     )
@@ -11312,6 +11385,7 @@ fn walk_target_assignments(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
     };
     let mut current = Vec::with_capacity(target_slots.len());
     visit(&view, &mut current)
@@ -11462,6 +11536,7 @@ pub(crate) fn build_target_selection_progress_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         current_slot,
         selected_slots,
@@ -11481,6 +11556,7 @@ fn build_target_selection_progress_with_specs(
         specs,
         target_slots,
         constraints,
+        ..
     } = view;
     if current_slot > target_slots.len() || selected_slots.len() != current_slot {
         return Err(EngineError::InvalidAction(
@@ -11543,7 +11619,11 @@ fn build_target_selection_progress_with_specs(
     if slot.optional && (!held.is_empty() || current_legal_targets.is_empty()) {
         let mut skipped_slots = selected_slots.clone();
         let end = if held.is_empty() {
-            current_slot + 1
+            if can_skip_empty_signed_target_suffix(view, current_slot) {
+                target_slots.len()
+            } else {
+                current_slot + 1
+            }
         } else {
             target_decline_end(specs, target_slots, current_slot)
         };
@@ -11768,6 +11848,43 @@ fn legal_targets_for_spec_slot(
     legal_targets_for_selected_slot(state, ability, spec, &specs[..current_slot], selected_slots)
 }
 
+/// CR 115.6 + CR 601.2c: With no held answers, a single optional run for
+/// one chooser can be declined together once its first slot offers no target.
+/// The uniform declaration, independent filter, and equal pools make the slots
+/// interchangeable. Moving the first choice of any later completion into the
+/// first slot preserves the ordered targets, same-instance distinctness, and
+/// fixed signed total. Such a choice would already have been offered there.
+fn can_skip_empty_signed_target_suffix(view: AbilityTargetingView<'_>, index: usize) -> bool {
+    let [TargetSelectionConstraint::Total {
+        property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+        comparator: Comparator::LE | Comparator::LT,
+        value: QuantityExpr::Fixed { .. },
+    }] = view.constraints
+    else {
+        return false;
+    };
+    let Some(first) = view.specs.get(index) else {
+        return false;
+    };
+    matches!(first.instance, TargetInstanceId::Ordinary(_))
+        && first.path.is_empty()
+        && first.shared_qualities.is_empty()
+        && relative_controller_kind(&first.filter).is_none()
+        && !target_filter_needs_ability_context(&first.filter)
+        && !target_filter_binds_prior_target(&first.filter)
+        && !crate::types::ability::filter_reads_declared_slot(&first.filter)
+        && super::filter::declared_groups(&first.filter).is_empty()
+        && view.specs.len() == view.target_slots.len()
+        && matches!(node_slot_filters(view.ability), NodeSlotFilters::UniformRun(filter) if filter == first.filter)
+        && view.target_slots[index..]
+            .iter()
+            .all(|slot| slot.optional && slot.chooser.is_none())
+        && {
+            let runs = view.signed_pool_runs(*property);
+            runs.len() - runs.partition_point(|run| run.end <= index) == 1
+        }
+}
+
 fn target_decline_end(
     specs: &[TargetSlotSpec],
     slots: &[TargetSelectionSlot],
@@ -11983,6 +12100,7 @@ pub fn walk_target_completions<V: CompletionVisitor>(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
         visitor,
         budget,
         held: &[],
@@ -11996,6 +12114,7 @@ struct TargetCompletionWalk<'a, V> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
     visitor: &'a mut V,
     budget: &'a mut WorkBudget,
     held: &'a [HeldTargetAnswer],
@@ -12166,6 +12285,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
         }
     }
 
@@ -12200,6 +12320,20 @@ fn record_walk_work(_op: WalkOp) {
     crate::game::perf_counters::record_completion_walk_work(_op);
 }
 
+fn signed_pools_match(left: &[TargetRef], right: &[TargetRef]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            record_signed_pool_visits(2, 0);
+            left == right
+        })
+}
+
+#[inline]
+fn record_signed_pool_visits(_build: usize, _merge: usize) {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_signed_pool_visits(_build, _merge);
+}
+
 fn has_legal_completion_with_specs(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -12229,13 +12363,33 @@ fn target_completion_outcome_with_specs(
     index: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> WalkOutcome {
+    target_completion_outcome(
+        AbilityTargetingView {
+            state,
+            ability,
+            specs,
+            target_slots,
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        index,
+        selected_slots,
+    )
+}
+
+fn target_completion_outcome(
+    view: AbilityTargetingView<'_>,
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
     let mut budget = WorkBudget::unlimited();
     let mut walk = TargetCompletionWalk {
-        state,
-        ability,
-        specs,
-        target_slots,
-        constraints,
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
         visitor: &mut ExistenceVisitor,
         budget: &mut budget,
         held: &[],
@@ -12248,11 +12402,11 @@ fn target_completion_outcome_with_specs(
     #[cfg(test)]
     {
         let reference = has_legal_completion_with_specs_reference(
-            state,
-            ability,
-            specs,
-            target_slots,
-            constraints,
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            view.constraints,
             index,
             selected_slots,
         );
@@ -31718,6 +31872,7 @@ mod tests {
                 specs: &specs,
                 target_slots: &target_slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             0,
             &[],
@@ -33985,6 +34140,7 @@ mod tests {
             specs: &specs[..2],
             target_slots: &slots[..2],
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         };
         assert!(one_slot_left
             .validate_prefix(std::slice::from_ref(&ghalta))
@@ -34821,6 +34977,7 @@ mod tests {
                 specs: &live.specs,
                 target_slots: &live.slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             Some(receipt),
         )
@@ -34980,6 +35137,7 @@ mod tests {
             specs: &specs,
             target_slots: &slots,
             constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
         };
 
         let matching = rebuild_checked_progress(view, Some(&receipt))

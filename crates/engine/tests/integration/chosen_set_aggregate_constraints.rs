@@ -1,8 +1,10 @@
-use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::ai_support::{
+    legal_actions, legal_actions_full, validated_candidate_actions_for_semantic_owner,
+};
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::WalkOp;
 use engine::game::combat::AttackTarget;
-use engine::game::perf_counters::completion_walk_work_snapshot;
+use engine::game::perf_counters::{completion_walk_work_snapshot, signed_pool_visits_snapshot};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -186,6 +188,65 @@ fn reunion_offers_yargle_within_bounded_completion_work() {
         assert_zone(&runner, reunion, Zone::Exile);
         assert_complete(&runner);
     }
+}
+
+#[test]
+fn reunion_finishes_signed_targeting_with_bounded_pool_work() {
+    let mut setup = GameScenario::new_with_format(FormatConfig::legacy(), 2, 42);
+    setup
+        .at_phase(Phase::PreCombatMain)
+        .with_mana_pool(P0, mana_units(&[(ManaType::White, 7)]));
+    let reunion = hand(&mut setup, "Reunion of the House");
+    let apostles: Vec<_> = (0..400)
+        .map(|_| grave(&mut setup, "Shadowborn Apostle"))
+        .collect();
+    let targets = [
+        grave(&mut setup, "Ghalta, Primal Hunger"),
+        grave(&mut setup, "Char-Rumbler"),
+        grave(&mut setup, "Char-Rumbler"),
+    ];
+    let mut runner = setup.build();
+    let pool_before = signed_pool_visits_snapshot();
+    let walk_before = completion_walk_work_snapshot();
+    begin_cast(&mut runner, reunion);
+
+    // CR 107.1b + CR 601.2c: 12 - 1 - 1 reaches exactly 10.
+    let recursive_entry = WalkOp::RecursiveEntry as usize;
+    let choice_frames = targets.map(|target| {
+        assert!(offered_targets(&runner).contains(&TargetRef::Object(target)));
+        let before = completion_walk_work_snapshot().per_op[recursive_entry];
+        runner.act(choose(target)).unwrap();
+        completion_walk_work_snapshot().per_op[recursive_entry] - before
+    });
+    let pool_after = signed_pool_visits_snapshot();
+    let build_visits = pool_after.build - pool_before.build;
+    let merge_visits = pool_after.merge - pool_before.merge;
+    let walk_after = completion_walk_work_snapshot();
+    let walk_work =
+        WalkOp::ALL.map(|op| walk_after.per_op[op as usize] - walk_before.per_op[op as usize]);
+    assert!(build_visits > 0 && merge_visits > 0);
+    assert!(
+        build_visits + merge_visits < 1_400_000,
+        "signed targeting visited {build_visits} pool entries during construction and {merge_visits} during lookup"
+    );
+    assert!(walk_work[recursive_entry] > 0);
+    assert!(walk_work.into_iter().sum::<u32>() < 4_000);
+    assert!(choice_frames[2] < 10);
+
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(
+        runner.state().stack[0].ability().unwrap().targets,
+        targets.map(TargetRef::Object)
+    );
+    runner.resolve_top();
+    for target in targets {
+        assert_zone(&runner, target, Zone::Battlefield);
+    }
+    for apostle in apostles {
+        assert_zone(&runner, apostle, Zone::Graveyard);
+    }
+    assert_zone(&runner, reunion, Zone::Exile);
+    assert_complete(&runner);
 }
 
 #[test]
@@ -636,6 +697,64 @@ fn eerie_chooses_on_resolution_and_returns_the_set_together() {
         assert_zone(&runner, eerie, Zone::Graveyard);
         assert_complete(&runner);
     }
+}
+
+#[test]
+fn eerie_ai_preserves_the_last_bounded_pair() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    setup.with_life(P1, 1);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let pool = [
+        "Plains",
+        "Island",
+        "Swamp",
+        "Mountain",
+        "Forest",
+        "Impact Tremors",
+        "Wastes",
+        "Ancient Tomb",
+        "City of Brass",
+        "Mana Confluence",
+        "Shivan Reef",
+        "Grizzly Bears",
+        "Abyssal Persecutor",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert_eq!(cards.as_slice(), &pool);
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    // This pool fills the 64-entry selection cap before reaching any triple.
+    assert!(candidates.len() <= 64);
+    // CR 603.6a + CR 101.2: Tremors sees Bears enter, and leaving Persecutor
+    // in the graveyard allows the opponent to lose.
+    let pair = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(
+                &candidate.action, GameAction::SelectCards { cards }
+                    if cards.len() == 2 && cards.contains(&pool[5]) && cards.contains(&pool[11])
+            )
+        })
+        .expect("the last generated pair survives the cap");
+    runner.act(pair.action).unwrap();
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
 }
 
 #[test]

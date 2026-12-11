@@ -1734,20 +1734,25 @@ pub fn candidate_actions_broad_with_probe(
                 ..
             }) = constraint
             {
-                // The bounded combination pool can be entirely one name.
-                // Grow a legal set across the full pool before applying the output cap.
-                let mut maximal = Vec::new();
-                for &card in cards.iter() {
-                    if maximal.len() == *count {
-                        break;
+                // The bounded pool can contain only one name. Recover a
+                // multi-card choice from the full pool when the sample missed
+                // every such choice and there is room to keep it.
+                if selections.len() < SELECTION_CANDIDATE_CAP
+                    && selections.iter().all(|selection| selection.len() < 2)
+                {
+                    let mut maximal = Vec::new();
+                    for &card in cards.iter() {
+                        if maximal.len() == *count {
+                            break;
+                        }
+                        maximal.push(card);
+                        if !legal(&maximal) {
+                            maximal.pop();
+                        }
                     }
-                    maximal.push(card);
-                    if !legal(&maximal) {
-                        maximal.pop();
+                    if maximal.len() >= 2 && (*up_to || maximal.len() == *count) {
+                        selections.insert(0, maximal);
                     }
-                }
-                if (*up_to || maximal.len() == *count) && !selections.contains(&maximal) {
-                    selections.insert(0, maximal);
                 }
                 if *up_to && *count > 0 {
                     for &card in cards.iter() {
@@ -1760,7 +1765,6 @@ pub fn candidate_actions_broad_with_probe(
                         }
                     }
                 }
-                selections.truncate(SELECTION_CANDIDATE_CAP);
             }
             selections
                 .into_iter()

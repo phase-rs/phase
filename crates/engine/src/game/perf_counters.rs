@@ -278,6 +278,14 @@ pub struct CompletionWalkWork {
     pub per_op: [u32; crate::game::ability_utils::WalkOp::COUNT],
 }
 
+/// Test-only signed bound pool entries inspected during construction and lookup.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignedPoolVisits {
+    pub build: u64,
+    pub merge: u64,
+}
+
 /// Test-only work counter for the CR 610.3b latch pass in
 /// `engine::check_exile_returns`. Kept out of [`PerfCounterSnapshot`] for the
 /// same reason as the counter sets above: that struct's serialized field set
@@ -748,6 +756,10 @@ thread_local! {
         Cell::new(CompletionWalkWork {
             per_op: [0; crate::game::ability_utils::WalkOp::COUNT],
         })
+    };
+    #[cfg(feature = "test-support")]
+    static SIGNED_POOL_VISITS: Cell<SignedPoolVisits> = const {
+        Cell::new(SignedPoolVisits { build: 0, merge: 0 })
     };
     #[cfg(feature = "test-support")]
     static TAKE_COST_COUNTERS: Cell<TakeCostCounters> = const {
@@ -1447,6 +1459,21 @@ pub fn completion_walk_work_snapshot() -> CompletionWalkWork {
     COMPLETION_WALK_WORK.with(Cell::get)
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn record_signed_pool_visits(build: usize, merge: usize) {
+    SIGNED_POOL_VISITS.with(|cell| {
+        let mut visits = cell.get();
+        visits.build += build as u64;
+        visits.merge += merge as u64;
+        cell.set(visits);
+    });
+}
+
+#[cfg(feature = "test-support")]
+pub fn signed_pool_visits_snapshot() -> SignedPoolVisits {
+    SIGNED_POOL_VISITS.with(Cell::get)
+}
+
 /// CR 610.3b: one search of the latch pass's event buffer for a holder's trigger event.
 #[cfg(feature = "test-support")]
 pub fn record_exile_return_trigger_origin_lookup() {
@@ -1696,6 +1723,8 @@ pub fn reset() {
         .with(|counters| counters.set(ActivationCostRouteCounters::default()));
     #[cfg(feature = "test-support")]
     COMPLETION_WALK_WORK.with(|counters| counters.set(CompletionWalkWork::default()));
+    #[cfg(feature = "test-support")]
+    SIGNED_POOL_VISITS.with(|counters| counters.set(SignedPoolVisits::default()));
     #[cfg(feature = "test-support")]
     reset_take_cost();
     #[cfg(feature = "test-support")]
