@@ -910,6 +910,7 @@ fn direct_dig_action_preserves_own_target_and_binds_current_conditional_result()
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             };
             let pending = runner.state().active_ability_continuation().unwrap();
             assert_eq!(pending.chain.targets, expected_targets);
@@ -1028,6 +1029,7 @@ fn paused_dig_action_preserves_own_target_and_binds_settled_result() {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             };
             let mut events = runner
                 .act(GameAction::SelectCards {

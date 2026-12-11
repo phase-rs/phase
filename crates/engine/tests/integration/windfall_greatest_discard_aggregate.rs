@@ -29,6 +29,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
@@ -798,5 +799,39 @@ fn windfall_counts_a_card_redirected_out_of_the_graveyard_mid_batch() {
         },
         "a card redirected out of the graveyard mid-batch was still discarded \
          (CR 614.6 + CR 701.9a) and must still be counted"
+    );
+}
+
+/// CR 102.3: in Two-Headed Giant (P0+P1 team A, P2+P3 team B), Syphon Mind's
+/// "each other player discards a card" includes the caster's teammate P1.
+/// Restoring the old `Opponent` scope would skip P1: P1's graveyard stays
+/// empty and P0 draws two instead of three.
+#[test]
+fn syphon_mind_in_two_headed_giant_makes_teammate_discard_and_draws_three() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for seat in SEATS {
+        seed_hand(&mut scenario, seat, 1);
+        seed_library(&mut scenario, seat, LIBRARY_DEPTH);
+    }
+    let syphon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Syphon Mind", false, SYPHON_MIND)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(syphon).resolve();
+
+    for seat in [P1, P2, P3] {
+        assert_eq!(
+            zone_len(&outcome, seat, Zone::Graveyard),
+            1,
+            "CR 102.3: {seat:?} (teammate P1 included) discards exactly one card"
+        );
+    }
+    let drawn = LIBRARY_DEPTH - zone_len(&outcome, P0, Zone::Library);
+    assert_eq!(
+        drawn, 3,
+        "P0 draws one per card discarded this way, teammate included"
     );
 }

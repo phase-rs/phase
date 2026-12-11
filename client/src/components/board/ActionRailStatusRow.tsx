@@ -45,6 +45,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
     <div
       ref={setRow}
       data-testid="action-rail-status-row"
+      data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
       className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
@@ -60,7 +61,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           <PriorityModeChip />
         </>
       ) : (
-        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
+        <div data-tap-through className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <MobilePhaseChip compact={isMobile} />
           {isMobile && <PriorityModeChip />}
         </div>

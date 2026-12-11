@@ -2349,7 +2349,7 @@ fn t_z4_lagrella_does_not_counter_opponents_returned_card() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let delayed = &runner.state().delayed_triggers[0];
     assert_eq!(delayed.controller, P0);
-    let DelayedTriggerCondition::WhenEntersBattlefield { filter } = &delayed.condition else {
+    let DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } = &delayed.condition else {
         panic!(
             "reach-guard: expected a delayed entry condition, got {:?}",
             delayed.condition
