@@ -8404,7 +8404,8 @@ fn parse_attacking_defender_suffix(
     // `trimmed`, after the "that's "/"that is "/"that are " relative-clause intro
     // has already been stripped, which is what makes Ordruun Mentor's and Echoing
     // Assault's "that's attacking that player" work with no extra grammar. The
-    // pronoun axis covers both "that player" and "them".
+    // same combinator also reads "them" (CR 608.2c), which names the player the
+    // instructions already named rather than a defending player.
     if let Ok((rest, prop)) = parse_attacking_defender_anaphor(trimmed, antecedents) {
         return Some((prop, text.len() - rest.len()));
     }
