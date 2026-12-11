@@ -91,14 +91,18 @@ describe("StateLight", () => {
     ).toContain("state-light-breathe");
   });
 
-  it("draws no edge line, only a fade that carries on below the box", () => {
+  it("draws no edge line and no skirt: the fade itself reaches the screen's bottom", () => {
     const css = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
     const generated = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)]
       .map((rule) => rule[1].trim())
       .filter((selector) => selector.includes(".state-light") && /::?(before|after)\b/.test(selector));
-    const fade = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before';
-    expect(generated).toEqual([fade]);
-    expect(declarations(fade).get("top")).toBe("100%");
-    expect(declarations(fade).get("background")).toContain("transparent 92%");
+    expect(generated).toEqual([]);
+    // The local seat's wash grows by the room under the board row, which the
+    // page publishes, so it ends at the screen's bottom edge.
+    const bottom = declarations('.state-light[data-state-side="bottom"]');
+    expect(bottom.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
+    expect(bottom.get("height")).toBe("calc(50% + var(--wash-below, 0px))");
+    expect(declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]').get("height"))
+      .toBe("calc(58% + var(--wash-below, 0px))");
   });
 });
