@@ -332,6 +332,22 @@ fn parse_budgeted_dig_probe(body: &str) -> ParsedAbilities {
     )
 }
 
+/// The same body as the first mode of a two-mode dies trigger (CR 700.2).
+fn parse_budgeted_dig_mode_probe(body: &str) -> ParsedAbilities {
+    let mut chars = body.chars();
+    let first = chars.next().expect("non-empty body").to_ascii_uppercase();
+    parse_oracle_text(
+        &format!(
+            "When this creature dies, choose one —\n• {first}{}\n• You gain 3 life.",
+            chars.as_str()
+        ),
+        "Probe Creature",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    )
+}
+
 fn trigger_execute_effects(parsed: &ParsedAbilities) -> Vec<&Effect> {
     let mut effects = Vec::new();
     collect_all_effects(
@@ -367,10 +383,25 @@ fn has_constrained_dig(effects: &[&Effect]) -> bool {
 }
 
 /// CR 608.2d + CR 107.1c: every budgeted keep shape the Dig cannot enforce
-/// fails closed with a typed receipt, and no constrained Dig survives it. Each
-/// budgeted body is paired with its no-budget twin as a reach-guard: the twin
-/// lowers without any Unimplemented (or, for the conditional second keep, with
-/// the same existing fence), so the receipt comes from the budget alone.
+/// fails closed with a typed receipt, and no constrained Dig survives it.
+/// No printed card has any of these budgeted shapes; the bodies are
+/// synthetic. Nearest printed cards: Michelangelo's Technique (exact count,
+/// mass, "or greater"); Birthing Ritual (intervening sacrifice); Wakanda
+/// Forever! (second keep); Smuggler's Surprise (milled set); Siphon Insight
+/// (exile face down); Follow the Lumarets ("instead" alternative); Planar
+/// Genesis (conditional second keep); Smelting Vat (dynamic bound). No
+/// printed card puts kept cards onto the battlefield and then exiles them.
+/// Where a row has a no-budget twin, the twin lowers without any
+/// Unimplemented, so the receipt comes from the budget alone. The exact,
+/// mass and "or greater" rows take their reach-guard from Michelangelo's
+/// Technique (`michelangelos_technique_lowers_to_budgeted_dig`).
+/// The conditional-second-keep and dynamic-bound rows pin existing fences.
+/// A budget in a keep position the dig reader binds no budget from (after
+/// "from among them", on an "<n> of them" keep, on a "milled this way"
+/// keep; nearest printed cards Deploy the Gatewatch, Thassa's Intervention
+/// and Random Encounter) is refused
+/// as an unreadable filter, both as a trigger and as a modal mode, and each
+/// such row has a no-budget twin.
 #[test]
 fn budgeted_dig_keep_refused_shapes_fail_closed() {
     let rows: &[(&str, &str, &str, Option<&str>)] = &[
@@ -445,9 +476,31 @@ fn budgeted_dig_keep_refused_shapes_fail_closed() {
             None,
         ),
     ];
+    // Budget positions the dig reader binds no budget from.
+    let unread_positions: &[(&str, &str, &str)] = &[
+        (
+            "after from among",
+            "look at the top seven cards of your library. Put any number of creature cards from among them with total mana value 4 or less onto the battlefield and the rest on the bottom of your library in a random order.",
+            "look at the top seven cards of your library. Put any number of creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "of them",
+            "look at the top seven cards of your library. Put up to two of them with total mana value 4 or less onto the battlefield and the rest on the bottom of your library in a random order.",
+            "look at the top seven cards of your library. Put up to two of them onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "milled this way",
+            "mill four cards. Put up to two creature cards milled this way with total mana value 4 or less onto the battlefield.",
+            "mill four cards. Put up to two creature cards milled this way onto the battlefield.",
+        ),
+    ];
 
-    for (label, body, receipt, plain_twin) in rows {
-        let parsed = parse_budgeted_dig_probe(body);
+    let assert_refused = |label: &str,
+                          parse: fn(&str) -> ParsedAbilities,
+                          body: &str,
+                          receipt: &str,
+                          plain_twin: Option<&str>| {
+        let parsed = parse(body);
         let effects = trigger_execute_effects(&parsed);
         assert!(
             unimplemented_names(&effects)
@@ -460,7 +513,7 @@ fn budgeted_dig_keep_refused_shapes_fail_closed() {
             "{label}: no constrained Dig may survive a refused shape, got {effects:?}"
         );
         if let Some(plain) = plain_twin {
-            let plain_parsed = parse_budgeted_dig_probe(plain);
+            let plain_parsed = parse(plain);
             let plain_effects = trigger_execute_effects(&plain_parsed);
             assert_eq!(
                 unimplemented_names(&plain_effects),
@@ -468,60 +521,82 @@ fn budgeted_dig_keep_refused_shapes_fail_closed() {
                 "{label}: the no-budget twin reaches the same pipeline without a receipt"
             );
         }
+    };
+
+    for (label, body, receipt, plain_twin) in rows {
+        assert_refused(label, parse_budgeted_dig_probe, body, receipt, *plain_twin);
+    }
+    for (label, body, plain_twin) in unread_positions {
+        assert_refused(
+            label,
+            parse_budgeted_dig_probe,
+            body,
+            UNREADABLE_DIG_FILTER,
+            Some(plain_twin),
+        );
+        assert_refused(
+            &format!("{label} (modal mode)"),
+            parse_budgeted_dig_mode_probe,
+            body,
+            UNREADABLE_DIG_FILTER,
+            Some(plain_twin),
+        );
     }
 }
 
-/// CR 701.20e + CR 608.2d + CR 202.3: an "up to N" keep with a literal "or
-/// less" budget binds the budget to the first-keep Dig and leaves no target
-/// constraint behind. Its no-budget sibling lowers the same Dig unbudgeted.
+/// CR 701.20e: Deploy the Gatewatch keeps up to two looked-at planeswalker
+/// cards with no budget, so its Dig carries no constraint.
 #[test]
-fn budgeted_up_to_dig_keep_binds_the_budget_to_the_first_keep() {
-    for (body, expected_constraint) in [
-        (
-            "look at the top eight cards of your library. Put up to two creature cards with total mana value 6 or less from among them onto the battlefield and the rest on the bottom of your library in a random order.",
-            Some(ChooseFromZoneConstraint::TotalManaValue {
-                comparator: Comparator::LE,
-                value: 6,
-            }),
-        ),
-        (
-            "look at the top eight cards of your library. Put up to two creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.",
-            None,
-        ),
-    ] {
-        let parsed = parse_budgeted_dig_probe(body);
-        let execute = parsed.triggers[0]
-            .execute
-            .as_deref()
-            .expect("trigger execute");
-        let Effect::Dig {
-            count,
-            destination,
-            keep_count,
-            up_to,
-            filter,
-            rest_destination,
-            rest_order,
-            constraint,
-            ..
-        } = &*execute.effect
-        else {
-            panic!("expected a Dig, got {:?}", execute.effect);
-        };
-        assert_eq!(*count, QuantityExpr::Fixed { value: 8 });
-        assert_eq!(*destination, Some(Zone::Battlefield));
-        assert_eq!(*keep_count, Some(2));
-        assert!(*up_to);
-        assert_eq!(*filter, TargetFilter::Typed(TypedFilter::creature()));
-        assert_eq!(*rest_destination, Some(Zone::Library));
-        assert_eq!(*rest_order, DigRestOrder::Random);
-        assert_eq!(*constraint, expected_constraint);
-        assert!(execute.target_constraints.is_empty());
-        assert_eq!(
-            unimplemented_names(&trigger_execute_effects(&parsed)),
-            Vec::<String>::new()
-        );
+fn deploy_the_gatewatch_lowers_to_unbudgeted_dig() {
+    const DEPLOY_THE_GATEWATCH: &str = "Look at the top seven cards of your library. Put up to two planeswalker cards from among them onto the battlefield. Put the rest on the bottom of your library in a random order.";
+    let parsed = parse_oracle_text(
+        DEPLOY_THE_GATEWATCH,
+        "Deploy the Gatewatch",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let spell = parsed
+        .abilities
+        .iter()
+        .find(|ability| ability.kind == AbilityKind::Spell)
+        .expect("spell ability");
+    let Effect::Dig {
+        count,
+        destination,
+        keep_count,
+        up_to,
+        filter,
+        rest_destination,
+        rest_order,
+        constraint,
+        ..
+    } = &*spell.effect
+    else {
+        panic!("expected a Dig, got {:?}", spell.effect);
+    };
+    assert_eq!(*count, QuantityExpr::Fixed { value: 7 });
+    assert_eq!(*destination, Some(Zone::Battlefield));
+    assert_eq!(*keep_count, Some(2));
+    assert!(*up_to);
+    assert_eq!(
+        *filter,
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Planeswalker],
+            controller: None,
+            properties: vec![],
+        })
+    );
+    assert_eq!(*rest_destination, Some(Zone::Library));
+    assert_eq!(*rest_order, DigRestOrder::Random);
+    assert_eq!(*constraint, None);
+    assert!(spell.target_constraints.is_empty());
+
+    let mut effects = Vec::new();
+    for ability in &parsed.abilities {
+        collect_all_effects(ability, &mut effects);
     }
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
 /// CR 701.20e + CR 608.2d + CR 202.3: Michelangelo's Technique keeps up to two

@@ -6971,9 +6971,10 @@ pub(super) fn apply_clause_continuation(
 
                     if let Some(sac_pos) = sac_pos {
                         // CR 608.2d: no printed card budgets a keep behind an
-                        // intervening optional cost (charter D-3.3),
-                        // and demoting an anchor that already carries a budget
-                        // would leave it on a look-only Dig; fail closed.
+                        // intervening optional cost (Birthing Ritual, the one
+                        // printed shape, bounds each card's mana value, not the
+                        // total), and demoting an anchor that already carries a
+                        // budget would leave it on a look-only Dig; fail closed.
                         if budget.is_some()
                             || matches!(
                                 &*defs[dig_pos].effect,
@@ -9230,6 +9231,7 @@ pub(super) fn parse_dig_from_among(
         ))
         .parse(rest.trim())
         .is_err()
+            || names_total_mana_value_budget(lower)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -9355,6 +9357,7 @@ pub(super) fn parse_dig_from_among(
             .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
             .is_empty()
             || parse_dig_from_among_source(source_tail).is_err()
+            || names_total_mana_value_budget(source_tail)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -9426,6 +9429,11 @@ pub(super) fn parse_dig_from_among(
     {
         let before_of = before_of.trim();
         if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
+            if names_total_mana_value_budget(lower) {
+                return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                    fragment: original.to_owned(),
+                });
+            }
             // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
             // selection; the kept cards go to exile.
             let destination = if verb == DigKeepVerb::Exile {
@@ -9562,6 +9570,14 @@ pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_
     let (input, _) = opt(tag(".")).parse(input)?;
     let (input, _) = eof(input)?;
     Ok((input, ()))
+}
+
+/// CR 608.2d + CR 202.3: whether `text` names a whole-set total mana value
+/// budget. A keep position the dig reader binds no budget from (the text after
+/// "from among them", the "<n> of them" keep, the "milled this way" keep)
+/// refuses the clause rather than drop the budget.
+fn names_total_mana_value_budget(text: &str) -> bool {
+    nom_primitives::scan_contains(text, "with total mana value ")
 }
 
 fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
