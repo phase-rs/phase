@@ -180,7 +180,27 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       const cap = Math.max(1, height * heightFraction - 2);
       // Probe outside the zoomed row: used-height rounding must not feed back
       // into the denominator. Fit the whole swept group, including fixed peeks.
-      const reservedHeight = parseFloat(getComputedStyle(probe).height);
+      // Decorations (badges, peeks, exile ghosts) grow with the screen only into
+      // room the row has to spare. A row that already needs fitting keeps them at
+      // their base size, so its faces fit exactly as they would without the growth.
+      const readReserved = (decoScale: number) => {
+        // The row paints with it; its probe, outside the zoomed row, measures with it.
+        fittedRow.style.setProperty("--deco-scale", String(decoScale));
+        probe.parentElement?.style.setProperty("--deco-scale", String(decoScale));
+        return parseFloat(getComputedStyle(probe).height);
+      };
+      const screenScale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1;
+      const baseReserved = readReserved(1);
+      let decoScale = 1;
+      if (screenScale > 1 && baseReserved > 0 && baseReserved < cap) {
+        const grownReserved = readReserved(screenScale);
+        if (grownReserved > baseReserved) {
+          decoScale = Math.min(screenScale, 1 + ((cap - baseReserved) * (screenScale - 1)) / (grownReserved - baseReserved));
+        } else {
+          decoScale = screenScale;
+        }
+      }
+      const reservedHeight = decoScale === 1 ? baseReserved : readReserved(decoScale);
       let zoom = reservedHeight > 0 ? Math.min(1, cap / reservedHeight) : null;
       const probeZoom = zoom ?? 1;
       const apply = (value: number | null) => {
@@ -260,6 +280,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       cancelAnimationFrame(frame);
       window.clearTimeout(settled);
       fittedRow.style.zoom = "";
+      fittedRow.style.removeProperty("--deco-scale");
+      probe.parentElement?.style.removeProperty("--deco-scale");
     };
   }, [style, heightFraction, fitActual]);
   const variables = Object.fromEntries(Object.entries(style).filter(([key]) => key.startsWith("--"))) as CSSProperties;
@@ -462,7 +484,7 @@ export function PlayerArea({
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
       if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--screen-scale))`;
+        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`;
         starts.push(badge);
         ends.push(badge);
         inlines.push(badge);
@@ -483,7 +505,7 @@ export function PlayerArea({
     // BattlefieldRow's one-line footprint includes 8px of layout slack. Fit a
     // whole swept attachment group, not the combined height of all rows: other
     // rows and wrapped lines must still overflow and remain scrollable.
-    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock}px * var(--screen-scale) + 8px + ${blockStart} + ${blockEnd})`;
+    const paintHeight = `calc(var(${faceVar}-h) * ${scale} + ${layoutBlock}px * var(--deco-scale, var(--screen-scale)) + 8px + ${blockStart} + ${blockEnd})`;
     return {
       paddingBlockStart: blockStart,
       paddingBlockEnd: blockEnd,

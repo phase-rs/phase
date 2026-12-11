@@ -3093,3 +3093,30 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
     expect(await lanes()).toEqual(Array.from({ length: 7 }, () => ({ panes: 7, cards: 10, inside: true })));
   });
 }
+
+// The fit zoom of a focused opponent's land row with N Wild Growth attached, on
+// upstream main (0a9f324d56) with this same scene: a face never fits smaller than this.
+const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
+  "art_crop 2560": [0.946099, 0.878033, 0.594129],
+  "art_crop 3840": [1, 0.967824, 0.718229],
+  "full_card 2560": [0.98374, 0.910361, 0.608047],
+  "full_card 3840": [1, 1, 0.738866],
+};
+for (const display of ["art_crop", "full_card"] as const) {
+  for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
+    for (const [index, auraCount] of [1, 2, 8].entries()) {
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
+        const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
+        await page.setViewportSize({ width, height });
+        await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
+        const area = page.getByTestId("player-area-1");
+        const land = area.locator('[data-permanent-card="111"]');
+        if (auraCount > 1) await land.dispatchEvent("click");
+        await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
+        await page.waitForTimeout(2000);
+        const zoom = () => land.evaluate((element) => Number((element.closest("[data-opponent-paint-row='lands']") as HTMLElement).style.zoom || 1));
+        await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.005);
+      });
+    }
+  }
+}

@@ -46,8 +46,8 @@ export function permanentKeywordStrip(
   const width = `calc(var(${face}-w) * ${faceScale})`;
   const height = `calc(var(${face}-h) * ${faceScale})`;
   const badgeSize = artCrop
-    ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--screen-scale)))`
-    : `clamp(13px, calc(${width} * 0.2), calc(26px * var(--screen-scale)))`;
+    ? `clamp(11px, calc(${width} * 0.22), calc(22px * var(--deco-scale, var(--screen-scale))))`
+    : `clamp(13px, calc(${width} * 0.2), calc(26px * var(--deco-scale, var(--screen-scale))))`;
   const maxVisible = artCrop ? 4 : 5;
   const cells = Math.min(keywordCount, maxVisible);
   const { top, leftOverlap, gap, detailFontScale, detailOffset } = KEYWORD_STRIP_GEOMETRY;
@@ -84,7 +84,7 @@ export function permanentPaintEnvelope(
   path.add(objectId);
   const outsets = [object.class_level != null ? "5px" : "0px"];
   let rotations = 1;
-  if (object.attachments.length > 0) outsets.push(`calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--screen-scale))`);
+  if (object.attachments.length > 0) outsets.push(`calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   const starts: string[] = [];
   const ends: string[] = [];
   const inlines: string[] = [];
@@ -94,16 +94,16 @@ export function permanentPaintEnvelope(
     const peek = attachmentPeekPx(index);
     // This center offset rotates with its ancestors, not with the child itself.
     const offset = tapOffsetSweep(peek, tapAngle * path.size);
-    starts.push(`calc(${offset.blockStart}px * var(--screen-scale) + ${child.blockStart})`);
-    ends.push(`calc(${offset.blockEnd}px * var(--screen-scale) + ${child.blockEnd})`);
-    inlines.push(`calc(${peek}px * var(--screen-scale) + ${child.inline})`);
+    starts.push(`calc(${offset.blockStart}px * var(--deco-scale, var(--screen-scale)) + ${child.blockStart})`);
+    ends.push(`calc(${offset.blockEnd}px * var(--deco-scale, var(--screen-scale)) + ${child.blockEnd})`);
+    inlines.push(`calc(${peek}px * var(--deco-scale, var(--screen-scale)) + ${child.inline})`);
     // A nested permanent can rotate independently inside its rotating host.
     rotations = Math.max(rotations, child.rotations + 1);
   });
   const exileCount = derived?.linked_exile_ids?.[objectId]?.length ?? 0;
   if (exileCount > 0) {
     // Ghosts offset in BOTH axes. Include the collapsed +N badge as well.
-    outsets.push(`calc(${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px * var(--screen-scale))`);
+    outsets.push(`calc(${Math.SQRT2 * exileCount * EXILE_GHOST_OFFSET_PX + PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`);
   }
   const strip = permanentKeywordStrip(
     display, showKeywordStrip, derived?.battlefield_keyword_badges?.[objectId]?.length ?? 0, faceScale,

@@ -61,7 +61,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
-import { KEEP_SCALED_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { KEEP_DECO_TAP_SIZE, KEEP_SCALED_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -1247,11 +1247,11 @@ export const PermanentCard = memo(function PermanentCard({
   // strip / tap glyph) so it stays a corner affordance instead of covering
   // half of a small battlefield card.
   const attachmentBadgeSize = useArtCrop
-    ? "clamp(calc(20px * var(--screen-scale)), calc(var(--art-crop-w) * 0.24), calc(26px * var(--screen-scale)))"
-    : "clamp(calc(20px * var(--screen-scale)), calc(var(--card-w) * 0.22), calc(28px * var(--screen-scale)))";
+    ? "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.24), calc(26px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.22), calc(28px * var(--deco-scale, var(--screen-scale))))";
   const attachmentBadgeFontSize = useArtCrop
-    ? "clamp(calc(12px * var(--screen-scale)), calc(var(--art-crop-w) * 0.13), calc(14px * var(--screen-scale)))"
-    : "clamp(calc(12px * var(--screen-scale)), calc(var(--card-w) * 0.12), calc(15px * var(--screen-scale)))";
+    ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
   return (
     <motion.div
@@ -1294,7 +1294,7 @@ export const PermanentCard = memo(function PermanentCard({
         // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
         marginBottom:
           visibleExileLinks.length > 0
-            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--screen-scale))`
+            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
             : reservesTilt && fanReserve > 0 && tapAngle > 45
               ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
               : undefined,
@@ -1351,7 +1351,7 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px * var(--screen-scale)))`,
+              transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
           >
@@ -1368,10 +1368,10 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="game-scaled-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="game-deco-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           aria-label={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
-          style={KEEP_SCALED_TAP_SIZE}
+          style={KEEP_DECO_TAP_SIZE}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={openAttachmentFan}
         >
@@ -1686,7 +1686,7 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute left-[calc(-0.625rem*var(--screen-scale))] top-[calc(-0.625rem*var(--screen-scale))] z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute left-[calc(-0.625rem*var(--deco-scale, var(--screen-scale)))] top-[calc(-0.625rem*var(--deco-scale, var(--screen-scale)))] z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,
@@ -1738,7 +1738,7 @@ const AttachmentTypeBadge = memo(function AttachmentTypeBadge({ attachId }: { at
   return (
     <span
       aria-hidden
-      style={{ zoom: "var(--screen-scale)" }}
+      style={{ zoom: "var(--deco-scale, var(--screen-scale))" }}
       data-attachment-type-badge
       // pointer-events-none so the badge doesn't intercept clicks/hovers on
       // the underlying PermanentCard — events must continue to reach the
@@ -1782,7 +1782,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
     <div
       data-exile-ghost={objectId}
       className="absolute z-0 cursor-default opacity-70"
-      style={{ bottom: `calc(-${offset}px * var(--screen-scale))`, left: `calc(${offset}px * var(--screen-scale))`, visibility: flightHidden ? "hidden" : undefined }}
+      style={{ bottom: `calc(-${offset}px * var(--deco-scale, var(--screen-scale)))`, left: `calc(${offset}px * var(--deco-scale, var(--screen-scale)))`, visibility: flightHidden ? "hidden" : undefined }}
       {...hoverHandlers}
     >
       {/* Purple exile tint */}

@@ -128,17 +128,17 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   }
 
   const headerHeight = isCompactHeight
-    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), calc(12px * var(--screen-scale)))"
-    : "clamp(8px, calc(var(--art-crop-h) * 0.18), calc(20px * var(--screen-scale)))";
-  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), calc(6px * var(--screen-scale)))";
+    ? "clamp(8px, calc(var(--art-crop-h) * 0.16), 12px)"
+    : "clamp(8px, calc(var(--art-crop-h) * 0.18), 20px)";
+  const headerInlinePadding = "clamp(3px, calc(var(--art-crop-w) * 0.045), 6px)";
   const headerStyle = {
     height: headerHeight,
     paddingInline: headerInlinePadding,
   } as CSSProperties;
   const headerTextStyle = {
     fontSize: isCompactHeight
-      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(8px * var(--screen-scale)))"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))",
+      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
+      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 11.5px)",
   } as CSSProperties;
   const counterStyle = {
     width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",

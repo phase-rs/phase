@@ -603,8 +603,18 @@ select.select-dark option {
   zoom: var(--screen-scale);
 }
 
+/* Decorations that protrude past a permanent's face (attachment and keyword
+   badges, peeks, exile ghosts). A fitted opponent row sets --deco-scale so they
+   grow with the screen only into room the row has to spare; the faces keep the
+   fit they have on main. */
+.game-deco-chrome {
+  zoom: var(--deco-scale, var(--screen-scale));
+}
+
+/* The corner column grows only into the room the hand's fan leaves beside it
+   (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
 .game-scaled-chrome[data-corner-controls] {
-  zoom: var(--corner-scale);
+  zoom: min(var(--corner-scale), var(--corner-grow-cap, 99));
 }
 
 /* Split pile faces stop growing in dense lanes; their badges follow the same

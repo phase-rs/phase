@@ -1571,6 +1571,14 @@ function GamePageContent({
     if (!rail) return;
     const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
     const publish = () => {
+      // The corner column grows with the screen (index.css), but the rail keeps
+      // the limits it has at its base size: room, scale cap and hand reserve are
+      // all taken from the column without that growth, which is then held to the
+      // room left beside the bar and the fan.
+      const column = rail.querySelector<HTMLElement>("[data-corner-controls]");
+      const grown = column ? Number.parseFloat(getComputedStyle(column).zoom) || 1 : 1;
+      const baseOffsetWidth = rail.offsetWidth / grown;
+      let roomForRail = Infinity;
       const hud = slot?.querySelector<HTMLElement>("[data-player-hud]");
       if (slot && hud?.offsetHeight && rail.offsetWidth) {
         const screenScale = hud.getBoundingClientRect().height / hud.offsetHeight;
@@ -1578,18 +1586,42 @@ function GamePageContent({
         // beside the rail, and the narrowest bar.
         const room = slot.clientWidth - parseFloat(getComputedStyle(slot).paddingLeft)
           - 24 - MIN_BAR_BESIDE_RAIL_PX * screenScale;
-        setRailMaxScale(Math.max(1, room / rail.offsetWidth));
+        setRailMaxScale(Math.max(1, room / baseOffsetWidth));
+        roomForRail = room;
       } else {
         setRailMaxScale(Infinity);
       }
-      const width = rail.getBoundingClientRect().width;
-      page.style.setProperty("--corner-column-width", `${width}px`);
-      page.style.setProperty("--corner-hand-reserve", `${width + 16}px`);
+      const box = rail.getBoundingClientRect();
+      const baseWidth = box.width / grown;
+      page.style.setProperty("--corner-column-width", `${baseWidth}px`);
+      page.style.setProperty("--corner-hand-reserve", `${baseWidth + 16}px`);
+      let fanCap = Infinity;
+      let fanRight = -Infinity;
+      for (const card of document.querySelectorAll("[data-flex-zone='playerHandRow'] [data-hand-card]")) {
+        fanRight = Math.max(fanRight, card.getBoundingClientRect().right);
+      }
+      if (Number.isFinite(fanRight) && baseWidth > 0) {
+        const spare = box.right - 16 - fanRight;
+        fanCap = spare / baseWidth;
+      }
+      // Beside the bar, a rail already at its scale cap has no room to grow.
+      const railScaleNow = box.width / rail.offsetWidth;
+      const barCap = Number.isFinite(roomForRail) && railScaleNow > 0 ? roomForRail / (railScaleNow * baseOffsetWidth) : Infinity;
+      const cap = Math.min(fanCap, barCap);
+      if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
+      else page.style.removeProperty("--corner-grow-cap");
     };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(rail);
     if (slot) observer.observe(slot);
+    // The fan's right edge moves with its cards and the row's width.
+    const handRow = document.querySelector<HTMLElement>("[data-flex-zone='playerHandRow']");
+    const handObserver = new MutationObserver(publish);
+    if (handRow) {
+      observer.observe(handRow);
+      handObserver.observe(handRow, { childList: true, subtree: true });
+    }
     // Flex Layout scales and moves the rail with a transform, which resizes
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
@@ -1597,6 +1629,8 @@ function GamePageContent({
     return () => {
       observer.disconnect();
       styleObserver.disconnect();
+      handObserver.disconnect();
+      page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
     };
