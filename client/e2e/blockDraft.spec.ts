@@ -150,7 +150,7 @@ async function loadPrompt(page: Page, seats: number, scenario: "mixed" | "pile" 
         language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
         battlefieldCardDisplay: "full_card", tapRotation: "mtga", logPanelLastChoice: "closed",
-        cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+        cardPreviewMode: "shift", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
       },
     }));
   });
@@ -176,6 +176,10 @@ for (const { name, viewport } of SETUPS) {
       await page.setViewportSize(viewport);
       await loadPrompt(page, seats);
       const frame = async (stage: string) => {
+        // Frames are compared build against build: no card preview (shift mode) and the pointer parked on empty table, so
+        // only the draft differs between them.
+        await page.mouse.move(40, Math.round(viewport.height / 2));
+        await page.waitForTimeout(400);
         await page.screenshot({ path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${seats}p-${stage}.png`) });
       };
       await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
@@ -232,6 +236,10 @@ for (const { name, viewport } of SETUPS) {
       await page.setViewportSize(viewport);
       await loadPrompt(page, seats, "pile");
       const frame = async (stage: string) => {
+        // Frames are compared build against build: no card preview (shift mode) and the pointer parked on empty table, so
+        // only the draft differs between them.
+        await page.mouse.move(40, Math.round(viewport.height / 2));
+        await page.waitForTimeout(400);
         await page.screenshot({ path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${seats}p-pile-${stage}.png`) });
       };
       // Spread of the Lions' left edges, in widths of one card (Goblin Guide, tapped like them, is the yardstick).
