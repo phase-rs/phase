@@ -1,9 +1,8 @@
 //! CR 707.9a: a copy exception whose "has" grant list names "this ability" next
 //! to other members — "except it has flying and this ability" — makes the
 //! ability that contains the copy effect part of the copy's copiable values,
-//! along with the granted keywords. Before the fix the has-list reader only read
-//! keywords and silently dropped the "this ability" member, so the copy lost the
-//! very ability that made it and could never copy again.
+//! along with the granted keywords ("This ability becomes part of the copiable
+//! values for the copy, along with any other abilities that were copied.").
 //!
 //! The class (verbatim Oracle text):
 //!
@@ -23,28 +22,57 @@
 //!   opponent's graveyard from anywhere, you may have Lazav become a copy of that
 //!   card, except its name is Lazav, Dimir Mastermind, it's legendary in addition
 //!   to its other types, and it has hexproof and this ability."
-//! - Mimeoplasm, Revered One: "{2}: Mimeoplasm becomes a copy of target creature
-//!   card exiled with it, except it's 0/0 and has this ability." (parser rows
-//!   only: its "As Mimeoplasm enters …" line is unsupported).
+//! - Dimir Doppelganger: "{1}{U}{B}: Exile target creature card from a
+//!   graveyard. This creature becomes a copy of that card, except it has this
+//!   ability." (the copy effect sits in a sub-ability of the activation)
+//!
+//! "This ability" is the resolving ability itself: the stack object "has the
+//! text of the ability that created it" (CR 602.2a) and exists independently of
+//! its source (CR 113.7a). So a copy of a copy keeps it — Clone of a
+//! Looter-copy, Clone of a Hulkling-copy, Clone of a Lazav-copy, Clone of a
+//! Doppelganger-copy, a token copy (CR 707.2: copiable values "as modified by
+//! other copy effects") — and so does a permanent that has the ability through
+//! a layer-6 grant (Experiment Kraj: "Experiment Kraj has all activated
+//! abilities of each other creature with a +1/+1 counter on it."; Locus of
+//! Enlightenment: "Locus of Enlightenment has each activated ability of the
+//! exiled cards used to craft it. You may activate each of those abilities only
+//! once each turn."). The copy keeps the ability's text, not the grant and not
+//! a use restriction that applies "only to that ability as acquired from that
+//! object" (CR 602.5c). Removing or stripping the granting donor in response
+//! does not remove it either (CR 113.7a).
+//!
+//! CR 113.2c: "this ability" is an instance of its own even when the copied
+//! values already hold an equal one — Hulkling copying another Hulkling has two
+//! cast triggers, each with its own target; Likeness Looter copying a Likeness
+//! Looter card has two {X} abilities.
 //!
 //! CR 707.2: the copy takes only the copiable values of the original plus the
 //! listed exceptions — so Likeness Looter keeps its {X} ability but not its {T}
 //! loot ability. CR 602.5d: the retained {X} ability keeps its "Activate only as
 //! a sorcery" restriction. The class cards are built from their live Oracle text
 //! (not the card-data fixture) so these tests read the parser under test; the
-//! textless or one-line partner cards come from the card-data fixture.
+//! partner cards come from the card-data fixture. Every flow runs through public
+//! actions: the scenario runner's cast / activation builders for ordinary flow,
+//! and one explicit step for each prompt a test observes.
 
+use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, TargetRef};
+use engine::types::ability::{
+    AbilityDefinition, AbilityProvenance, ActivationRestriction, Effect, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::game_state::{
+    AbilityUsageKey, CastPaymentMode, ExileLink, ExileLinkKind, StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -58,13 +86,14 @@ const KIMAHRI_ORACLE: &str = "Vigilance\nRonso Rage — At the beginning of comb
 
 const LAZAV_ORACLE: &str = "Hexproof\nWhenever a creature card is put into an opponent's graveyard from anywhere, you may have Lazav become a copy of that card, except its name is Lazav, Dimir Mastermind, it's legendary in addition to its other types, and it has hexproof and this ability.";
 
+const DOPPELGANGER_ORACLE: &str = "{1}{U}{B}: Exile target creature card from a graveyard. This creature becomes a copy of that card, except it has this ability.";
+
+// ---------------------------------------------------------------------------
+// Board helpers (setup and observation only — no prompt answering)
+// ---------------------------------------------------------------------------
+
 /// Place a printed card from the card-data fixture.
-fn printed(
-    scenario: &mut GameScenario,
-    player: engine::types::player::PlayerId,
-    name: &str,
-    zone: Zone,
-) -> ObjectId {
+fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     scenario.add_real_card(
         player,
         name,
@@ -79,160 +108,302 @@ fn pool(kind: ManaType, count: usize) -> Vec<ManaUnit> {
         .collect()
 }
 
-/// How the driver answers the prompts of one action.
-struct Answers {
-    /// The announced X (CR 602.2b + CR 601.2b), when the action has one.
-    x: Option<u32>,
-    /// Target answers, in prompt order (spell targets and trigger targets alike).
-    targets: Vec<ObjectId>,
-    /// The answer to every `OptionalEffectChoice` ("you may", CR 603.5).
-    accept_optional: bool,
+/// Likeness Looter, built from its Oracle text, on `player`'s battlefield.
+fn add_likeness_looter(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Likeness Looter", 1, 1)
+        .with_subtypes(vec!["Faerie", "Shapeshifter"])
+        .from_oracle_text_with_keywords(&["flying"], LIKENESS_ORACLE)
+        .id()
 }
 
-/// What the driver saw while it ran.
-#[derive(Default)]
-struct Prompts {
-    /// Legal targets of each triggered-ability target prompt, in order.
-    trigger_targets: Vec<Vec<TargetRef>>,
-    /// Number of `OptionalEffectChoice` prompts the engine issued.
-    optional: usize,
+/// Hulkling, Young Avenger, built from its Oracle text, on `player`'s battlefield.
+fn add_hulkling(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Hulkling, Young Avenger", 4, 4)
+        .as_legendary()
+        .with_subtypes(vec!["Kree", "Skrull", "Hero"])
+        .from_oracle_text_with_keywords(&["flying"], HULKLING_ORACLE)
+        .id()
 }
 
-/// Answer prompts until the stack is empty and a player has priority (the
-/// completion state). Every prompt the engine issues is answered; any window the
-/// driver does not expect panics, so a missing or extra decision is audible.
-fn drive(runner: &mut GameRunner, mut answers: Answers) -> Prompts {
-    let mut prompts = Prompts::default();
-    for _ in 0..64 {
-        let action = match runner.state().waiting_for.clone() {
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    return prompts;
-                }
-                GameAction::PassPriority
-            }
-            WaitingFor::ChooseXValue { .. } => GameAction::ChooseX {
-                value: answers.x.expect("an X prompt arrived without an X answer"),
-            },
-            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
-            WaitingFor::TargetSelection {
-                target_slots,
-                selection,
-                ..
-            } => choose_target(
-                &mut answers.targets,
-                &target_slots[selection.current_slot].legal_targets,
-            ),
-            WaitingFor::TriggerTargetSelection {
-                target_slots,
-                selection,
-                ..
-            } => {
-                let legal = target_slots[selection.current_slot].legal_targets.clone();
-                let action = choose_target(&mut answers.targets, &legal);
-                prompts.trigger_targets.push(legal);
-                action
-            }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                prompts.optional += 1;
-                GameAction::DecideOptionalEffect {
-                    accept: answers.accept_optional,
-                }
-            }
-            other => panic!("drive: unexpected window {other:?}"),
-        };
-        runner
-            .act(action)
-            .unwrap_or_else(|err| panic!("drive: action rejected: {err:?}"));
-    }
-    panic!("drive: the stack did not empty within the iteration budget");
+/// Lazav, Dimir Mastermind, built from its Oracle text, on P0's battlefield.
+fn add_lazav(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Lazav, Dimir Mastermind", 3, 3)
+        .as_legendary()
+        .with_subtypes(vec!["Shapeshifter"])
+        .from_oracle_text_with_keywords(&["hexproof"], LAZAV_ORACLE)
+        .id()
 }
 
-fn choose_target(queue: &mut Vec<ObjectId>, legal: &[TargetRef]) -> GameAction {
-    assert!(
-        !queue.is_empty(),
-        "a target prompt arrived with no queued answer; legal = {legal:?}"
-    );
-    let target = TargetRef::Object(queue.remove(0));
-    assert!(
-        legal.contains(&target),
-        "queued target {target:?} is not legal here: {legal:?}"
-    );
-    GameAction::ChooseTarget {
-        target: Some(target),
-    }
-}
-
-fn cast(runner: &mut GameRunner, spell: ObjectId) {
-    runner
-        .act(GameAction::CastSpell {
-            object_id: spell,
-            card_id: runner.state().objects[&spell].card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("casting the spell must be accepted");
+/// Whether `definition` contains a copy effect, at its root or in its
+/// sub-ability chain (Dimir Doppelganger's copy is the sub-ability).
+fn has_become_copy(definition: &AbilityDefinition) -> bool {
+    matches!(*definition.effect, Effect::BecomeCopy { .. })
+        || definition
+            .sub_ability
+            .as_deref()
+            .is_some_and(has_become_copy)
 }
 
 fn copy_ability_index(runner: &GameRunner, id: ObjectId) -> Option<usize> {
     runner.state().objects[&id]
         .abilities
         .iter()
-        .position(|a| matches!(*a.effect, Effect::BecomeCopy { .. }))
+        .position(has_become_copy)
+}
+
+fn copy_ability_count(runner: &GameRunner, id: ObjectId) -> usize {
+    runner.state().objects[&id]
+        .abilities
+        .iter()
+        .filter(|ability| has_become_copy(ability))
+        .count()
+}
+
+fn has_loot_ability(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .abilities
+        .iter()
+        .any(|ability| matches!(*ability.effect, Effect::Draw { .. }))
 }
 
 fn subtypes(runner: &GameRunner, id: ObjectId) -> Vec<String> {
     runner.state().objects[&id].card_types.subtypes.clone()
 }
 
-fn has_trigger(runner: &GameRunner, id: ObjectId, mode: TriggerMode) -> bool {
+fn trigger_count(runner: &GameRunner, id: ObjectId, mode: TriggerMode) -> usize {
     runner.state().objects[&id]
         .trigger_definitions
         .iter_all()
-        .any(|entry| entry.definition.mode == mode)
+        .filter(|entry| entry.definition.mode == mode)
+        .count()
 }
 
-/// Activate the copy ability of `looter` with the announced X and target.
-fn activate_copy(runner: &mut GameRunner, looter: ObjectId, x: u32, target: ObjectId) {
-    let ability_index = copy_ability_index(runner, looter).expect(
-        "CR 707.9a: the creature must still have its copy ability (\"this ability\") to activate",
+fn stamp(runner: &GameRunner, id: ObjectId) -> ObjectIncarnationRef {
+    ObjectIncarnationRef::from_object(&runner.state().objects[&id])
+}
+
+/// Completion: a player holds priority over an empty stack.
+fn assert_completed(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "completion expects a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "completion expects an empty stack, got {:?}",
+        runner.state().stack
+    );
+}
+
+fn assert_priority(runner: &GameRunner, expected: PlayerId) {
+    let WaitingFor::Priority { player } = runner.state().waiting_for else {
+        panic!(
+            "expected a priority window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, expected, "the wrong player holds priority");
+}
+
+/// The targets of each triggered ability `source` has on the stack.
+fn stack_triggers_from(runner: &GameRunner, source: ObjectId) -> Vec<Vec<TargetRef>> {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == source)
+        .filter_map(|entry| {
+            let StackEntryKind::TriggeredAbility { ability, .. } = &entry.kind else {
+                return None;
+            };
+            Some(ability.targets.clone())
+        })
+        .collect()
+}
+
+/// The announced usage key of `source`'s activated ability on the stack.
+fn stacked_activation_key(runner: &GameRunner, source: ObjectId) -> AbilityUsageKey {
+    runner
+        .state()
+        .stack
+        .iter()
+        .find_map(|entry| {
+            let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+                return None;
+            };
+            (entry.source_id == source)
+                .then(|| ability.announced_usage_key.as_deref().cloned())
+                .flatten()
+        })
+        .expect("the activated ability waits on the stack with its announced key")
+}
+
+// ---------------------------------------------------------------------------
+// Explicit prompt steps (each answers exactly one expected prompt)
+// ---------------------------------------------------------------------------
+
+/// What one triggered-ability target prompt offered.
+struct TriggerPrompt {
+    source: Option<ObjectId>,
+    legal: Vec<TargetRef>,
+}
+
+fn cast_spell_action(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("casting the spell must be accepted");
+}
+
+/// CR 601.2c: answer the spell's own target prompt.
+fn choose_spell_target(runner: &mut GameRunner, target: ObjectId) {
+    let WaitingFor::TargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected the spell's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let legal = &target_slots[selection.current_slot].legal_targets;
+    assert!(
+        legal.contains(&TargetRef::Object(target)),
+        "{target:?} must be a legal spell target, got {legal:?}"
     );
     runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the spell target must be accepted");
+}
+
+/// CR 603.3d: answer one triggered ability's target prompt.
+fn choose_trigger_target(runner: &mut GameRunner, target: ObjectId) -> TriggerPrompt {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        source_id,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected a triggered ability's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let legal = target_slots[selection.current_slot].legal_targets.clone();
+    assert!(
+        legal.contains(&TargetRef::Object(target)),
+        "{target:?} must be a legal trigger target, got {legal:?}"
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the trigger target must be accepted");
+    TriggerPrompt {
+        source: source_id,
+        legal,
+    }
+}
+
+/// A noncreature spell whose cast triggers two targeted abilities of P0: the
+/// spell's target, the CR 603.3b order of the two triggers, then each
+/// trigger's own target (CR 603.3d), in prompt order.
+fn cast_triggering_twice(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    spell_target: ObjectId,
+    trigger_targets: [ObjectId; 2],
+) -> [TriggerPrompt; 2] {
+    cast_spell_action(runner, spell);
+    choose_spell_target(runner, spell_target);
+    let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "CR 603.3b: two targeted triggers ask for their order, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(triggers.len(), 2, "two triggers to order, got {triggers:?}");
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("the trigger order must be accepted");
+    let prompts = trigger_targets.map(|target| choose_trigger_target(runner, target));
+    assert_priority(runner, P0);
+    prompts
+}
+
+/// CR 602.2b + CR 601.2b: announce an {X} activation with its X and stop with
+/// the ability on the stack and its controller holding priority (the response
+/// window). The target is the sole legal one for that X, so it is chosen
+/// without a prompt.
+fn announce_x_activation(runner: &mut GameRunner, source: ObjectId, index: usize, x: u32) {
+    runner
         .act(GameAction::ActivateAbility {
-            source_id: looter,
-            ability_index,
+            source_id: source,
+            ability_index: index,
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activating the copy ability must be accepted");
-    // The target prompt appears only when the target is not the sole legal one.
-    drive(
-        runner,
-        Answers {
-            x: Some(x),
-            targets: vec![target],
-            accept_optional: true,
-        },
-    );
+    let WaitingFor::ChooseXValue { .. } = runner.state().waiting_for else {
+        panic!(
+            "CR 601.2b: the activation announces X, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .act(GameAction::ChooseX { value: x })
+        .expect("the announced X must be accepted");
+    assert_priority(runner, P0);
 }
+
+/// Cast Murder on `target`, resolve it, and stop at the one "you may" copy
+/// decision of the triggered ability it causes (CR 603.5 + CR 608.2d).
+fn murder_to_optional(runner: &mut GameRunner, murder: ObjectId, target: ObjectId) {
+    let outcome = runner
+        .cast(murder)
+        .target_object(target)
+        .commit()
+        .stop_at_optional()
+        .resolve();
+    let WaitingFor::OptionalEffectChoice { .. } = outcome.final_waiting_for() else {
+        panic!(
+            "the graveyard trigger asks its \"you may\" copy decision, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Printed holders (parser rows of run 1, now on the scenario runner)
+// ---------------------------------------------------------------------------
 
 /// CR 707.9a + CR 707.2 + CR 602.5d: Likeness Looter becomes a copy of a
 /// graveyard creature card, keeps flying and its {X} ability, loses the {T} loot
 /// ability, and activates the retained {X} ability again to copy another card.
 ///
-/// REVERT DISCRIMINATOR: at base the copy has no `BecomeCopy` ability, so the
-/// "abilities contain a BecomeCopy" assertion after activation 1 fails (and the
-/// second activation has no ability to find).
+/// REVERT DISCRIMINATOR (parser): at the parser base the copy has no
+/// `BecomeCopy` ability, so the "keeps this ability" assertion after
+/// activation 1 fails.
 #[test]
 fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     // Funds X = 2 and then X = 3 from the pool.
     scenario.with_mana_pool(P0, pool(ManaType::Colorless, 5));
-    let looter = scenario
-        .add_creature(P0, "Likeness Looter", 1, 1)
-        .with_subtypes(vec!["Faerie", "Shapeshifter"])
-        .from_oracle_text_with_keywords(&["flying"], LIKENESS_ORACLE)
-        .id();
+    let looter = add_likeness_looter(&mut scenario, P0);
     // Mana value 2 and mana value 3 creature cards in the graveyard.
     let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
     let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
@@ -240,14 +411,17 @@ fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
 
     // Reach-guard: the printed card has both activated abilities.
     assert!(
-        runner.state().objects[&looter]
-            .abilities
-            .iter()
-            .any(|a| matches!(*a.effect, Effect::Draw { .. })),
+        has_loot_ability(&runner, looter),
         "the printed Likeness Looter must have its {{T}} loot ability"
     );
+    let index = copy_ability_index(&runner, looter).expect("the printed {X} ability");
 
-    activate_copy(&mut runner, looter, 2, bears);
+    runner
+        .activate(looter, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
     {
         let obj = &runner.state().objects[&looter];
         assert_eq!(obj.name, "Grizzly Bears", "X = 2 copies Grizzly Bears");
@@ -257,23 +431,26 @@ fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
             obj.has_keyword(&Keyword::Flying),
             "CR 707.9a: the copy has flying"
         );
-        assert!(
-            copy_ability_index(&runner, looter).is_some(),
-            "CR 707.9a: the copy keeps \"this ability\" (the {{X}} copy ability), got {:?}",
-            obj.abilities
-        );
-        assert!(
-            !obj.abilities
-                .iter()
-                .any(|a| matches!(*a.effect, Effect::Draw { .. })),
-            "CR 707.2: the {{T}} loot ability is not part of the copy, got {:?}",
-            obj.abilities
-        );
     }
+    let index = copy_ability_index(&runner, looter).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: the copy keeps \"this ability\" (the {{X}} copy ability), got {:?}",
+            runner.state().objects[&looter].abilities
+        )
+    });
+    assert!(
+        !has_loot_ability(&runner, looter),
+        "CR 707.2: the {{T}} loot ability is not part of the copy"
+    );
 
     // The retained ability is activated again from the copy (a fresh copy
     // effect), with its sorcery-speed restriction satisfied in the main phase.
-    activate_copy(&mut runner, looter, 3, courser);
+    runner
+        .activate(looter, index)
+        .x(3)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
     let obj = &runner.state().objects[&looter];
     assert_eq!(obj.name, "Centaur Courser", "X = 3 copies Centaur Courser");
     assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
@@ -290,50 +467,45 @@ fn likeness_looter_keeps_its_copy_ability_and_copies_again() {
 /// of turn, keeps its name, 4/4, flying, and its cast trigger — so the next
 /// noncreature spell triggers it again from the copy.
 ///
-/// REVERT DISCRIMINATOR: at base the copy has no cast trigger, so the second
-/// Giant Growth produces no Hulkling trigger prompt.
+/// REVERT DISCRIMINATOR (parser): at the parser base the copy has no cast
+/// trigger, so the second Giant Growth puts no Hulkling trigger on the stack.
 #[test]
 fn hulkling_retained_trigger_fires_again_from_the_copy() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, pool(ManaType::Green, 2));
-    let hulkling = scenario
-        .add_creature(P0, "Hulkling, Young Avenger", 4, 4)
-        .as_legendary()
-        .with_subtypes(vec!["Kree", "Skrull", "Hero"])
-        .from_oracle_text_with_keywords(&["flying"], HULKLING_ORACLE)
-        .id();
+    let hulkling = add_hulkling(&mut scenario, P0);
     let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
     let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
     let growth_1 = printed(&mut scenario, P0, "Giant Growth", Zone::Hand);
     let growth_2 = printed(&mut scenario, P0, "Giant Growth", Zone::Hand);
     let mut runner = scenario.build();
 
-    // Both Giant Growths target Grizzly Bears, never Hulkling, so Hulkling's own
-    // P/T stays the copy exception's 4/4.
-    cast(&mut runner, growth_1);
-    let first = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![bears, bears],
-            accept_optional: true,
-        },
-    );
+    // The first Giant Growth is driven step by step to observe the trigger's
+    // legal targets. Giant Growth targets Grizzly Bears, never Hulkling, so
+    // Hulkling's own P/T stays the copy exception's 4/4.
+    cast_spell_action(&mut runner, growth_1);
+    choose_spell_target(&mut runner, bears);
+    let prompt = choose_trigger_target(&mut runner, bears);
     assert_eq!(
-        first.trigger_targets.len(),
-        1,
-        "the printed Hulkling triggers on the first noncreature spell"
-    );
-    let legal = &first.trigger_targets[0];
-    assert!(
-        legal.contains(&TargetRef::Object(bears)) && legal.contains(&TargetRef::Object(courser)),
-        "the other creatures are legal targets, got {legal:?}"
+        prompt.source,
+        Some(hulkling),
+        "the printed Hulkling triggers"
     );
     assert!(
-        !legal.contains(&TargetRef::Object(hulkling)),
-        "\"other target creature\" excludes Hulkling itself, got {legal:?}"
+        prompt.legal.contains(&TargetRef::Object(bears))
+            && prompt.legal.contains(&TargetRef::Object(courser)),
+        "the other creatures are legal targets, got {:?}",
+        prompt.legal
     );
+    assert!(
+        !prompt.legal.contains(&TargetRef::Object(hulkling)),
+        "\"other target creature\" excludes Hulkling itself, got {:?}",
+        prompt.legal
+    );
+    assert_priority(&runner, P0);
+    runner.advance_until_stack_empty();
+    assert_completed(&runner);
     {
         let obj = &runner.state().objects[&hulkling];
         assert_eq!(obj.name, "Hulkling, Young Avenger");
@@ -344,26 +516,30 @@ fn hulkling_retained_trigger_fires_again_from_the_copy() {
         );
         assert!(obj.has_keyword(&Keyword::Flying));
         assert_eq!(subtypes(&runner, hulkling), ["Bear"]);
-        assert!(
-            has_trigger(&runner, hulkling, TriggerMode::SpellCast),
+        assert_eq!(
+            trigger_count(&runner, hulkling, TriggerMode::SpellCast),
+            1,
             "CR 707.9a: the copy keeps \"this ability\" (the cast trigger)"
         );
     }
 
-    cast(&mut runner, growth_2);
-    let second = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![bears, courser],
-            accept_optional: true,
-        },
-    );
+    // Both the spell and the trigger choose Centaur Courser; the pump on the
+    // original is not a copiable value.
+    let commit = runner.cast(growth_2).target_objects(&[courser]).commit();
+    let on_stack: Vec<_> = commit
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| entry.source_id == hulkling)
+        .filter(|entry| matches!(entry.kind, StackEntryKind::TriggeredAbility { .. }))
+        .collect();
     assert_eq!(
-        second.trigger_targets.len(),
+        on_stack.len(),
         1,
         "CR 707.9a: the retained cast trigger fires again from the copy"
     );
+    commit.resolve();
+    assert_completed(&runner);
     let obj = &runner.state().objects[&hulkling];
     assert_eq!(obj.name, "Hulkling, Young Avenger");
     assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
@@ -372,8 +548,9 @@ fn hulkling_retained_trigger_fires_again_from_the_copy() {
 }
 
 /// Kimahri on P0's battlefield; Hill Giant and Grizzly Bears on P1's (two legal
-/// targets, so the trigger's target prompt is interactive).
-fn kimahri_board() -> (GameRunner, ObjectId, ObjectId) {
+/// targets, so the trigger's target prompt is interactive). Advanced to the
+/// beginning of combat, where Ronso Rage asks for its target.
+fn kimahri_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let kimahri = scenario
@@ -383,30 +560,57 @@ fn kimahri_board() -> (GameRunner, ObjectId, ObjectId) {
         .from_oracle_text_with_keywords(&["ronso rage", "vigilance"], KIMAHRI_ORACLE)
         .id();
     let giant = printed(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
-    printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
     let mut runner = scenario.build();
     runner.advance_to_phase(Phase::BeginCombat);
-    (runner, kimahri, giant)
+    (runner, kimahri, giant, bears)
 }
 
-/// CR 707.9a + CR 707.9b + CR 707.2 + CR 122.1a: Kimahri taps Hill Giant, gets a +1/+1
-/// counter, and becomes a copy of Hill Giant named Kimahri with vigilance and
-/// the Ronso Rage trigger. The counter is not a copiable value and stays.
+/// Ronso Rage's target prompt (Hill Giant chosen), then resolution up to its one
+/// "you may" copy decision (CR 608.2d).
+fn kimahri_to_optional(
+    runner: &mut GameRunner,
+    kimahri: ObjectId,
+    giant: ObjectId,
+    bears: ObjectId,
+) {
+    let prompt = choose_trigger_target(runner, giant);
+    assert_eq!(prompt.source, Some(kimahri), "Ronso Rage triggers once");
+    assert!(
+        prompt.legal.contains(&TargetRef::Object(bears)),
+        "the opponent's other creature is legal too, got {:?}",
+        prompt.legal
+    );
+    assert!(
+        !prompt.legal.contains(&TargetRef::Object(kimahri)),
+        "\"target creature an opponent controls\" excludes Kimahri, got {:?}",
+        prompt.legal
+    );
+    assert_priority(runner, P0);
+    runner.resolve_top();
+    let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for else {
+        panic!(
+            "Ronso Rage asks its \"you may\" copy decision, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+}
+
+/// CR 707.9a + CR 707.9b + CR 707.2 + CR 122.1a: Kimahri taps Hill Giant, gets
+/// a +1/+1 counter, and becomes a copy of Hill Giant named Kimahri with
+/// vigilance and the Ronso Rage trigger. The counter is not a copiable value and
+/// stays. Exactly one optional decision: after it the game is complete.
 ///
-/// REVERT DISCRIMINATOR: at base the copy has no beginning-of-combat trigger.
+/// REVERT DISCRIMINATOR (parser): at the parser base the copy has no
+/// beginning-of-combat trigger.
 #[test]
 fn kimahri_copy_keeps_vigilance_and_ronso_rage() {
-    let (mut runner, kimahri, giant) = kimahri_board();
-    let prompts = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![giant],
-            accept_optional: true,
-        },
-    );
-    assert_eq!(prompts.trigger_targets.len(), 1, "Ronso Rage triggers once");
-    assert_eq!(prompts.optional, 1, "one \"you may\" copy decision");
+    let (mut runner, kimahri, giant, bears) = kimahri_board();
+    kimahri_to_optional(&mut runner, kimahri, giant, bears);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
     assert!(
         runner.state().objects[&giant].tapped,
         "Hill Giant is tapped"
@@ -421,8 +625,9 @@ fn kimahri_copy_keeps_vigilance_and_ronso_rage() {
         (Some(4), Some(4)),
         "Hill Giant's 3/3 plus the +1/+1 counter"
     );
-    assert!(
-        has_trigger(&runner, kimahri, TriggerMode::Phase),
+    assert_eq!(
+        trigger_count(&runner, kimahri, TriggerMode::Phase),
+        1,
         "CR 707.9a: the copy keeps \"this ability\" (Ronso Rage)"
     );
 }
@@ -431,17 +636,12 @@ fn kimahri_copy_keeps_vigilance_and_ronso_rage() {
 /// the counter and the tapped Hill Giant from the earlier instructions.
 #[test]
 fn kimahri_declined_copy_leaves_it_uncopied() {
-    let (mut runner, kimahri, giant) = kimahri_board();
-    let prompts = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![giant],
-            accept_optional: false,
-        },
-    );
-    assert_eq!(prompts.trigger_targets.len(), 1, "Ronso Rage triggers once");
-    assert_eq!(prompts.optional, 1, "one \"you may\" copy decision");
+    let (mut runner, kimahri, giant, bears) = kimahri_board();
+    kimahri_to_optional(&mut runner, kimahri, giant, bears);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the copy must be accepted");
+    assert_completed(&runner);
     assert!(runner.state().objects[&giant].tapped);
     let obj = &runner.state().objects[&kimahri];
     assert_eq!(subtypes(&runner, kimahri), ["Cat", "Warrior"]);
@@ -455,12 +655,7 @@ fn lazav_board() -> (GameRunner, ObjectId, [ObjectId; 2], [ObjectId; 2]) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(P0, pool(ManaType::Black, 6));
-    let lazav = scenario
-        .add_creature(P0, "Lazav, Dimir Mastermind", 3, 3)
-        .as_legendary()
-        .with_subtypes(vec!["Shapeshifter"])
-        .from_oracle_text_with_keywords(&["hexproof"], LAZAV_ORACLE)
-        .id();
+    let lazav = add_lazav(&mut scenario);
     let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
     let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
     let murder_1 = printed(&mut scenario, P0, "Murder", Zone::Hand);
@@ -476,26 +671,21 @@ fn lazav_board() -> (GameRunner, ObjectId, [ObjectId; 2], [ObjectId; 2]) {
 /// CR 707.9a + CR 707.9b + CR 603.5 + CR 608.2d: each creature card put into
 /// an opponent's graveyard triggers Lazav; accepting makes Lazav a copy of that
 /// card named Lazav, legendary, with hexproof and the trigger itself — so the
-/// next creature card triggers it again from the copy. The driver answers every
-/// optional prompt the engine issues and counts them: the trigger has one "you
-/// may", so each resolution asks exactly once.
+/// next creature card triggers it again from the copy. The trigger has one
+/// "you may", so each resolution asks exactly once: after the one answer the
+/// game is complete.
 ///
-/// REVERT DISCRIMINATOR: at base the copy has no trigger, so the second Murder
-/// produces no optional prompt (count 0, not 1).
+/// REVERT DISCRIMINATOR (parser): at the parser base the copy has no trigger,
+/// so the second Murder produces no optional prompt.
 #[test]
 fn lazav_dimir_mastermind_retained_trigger_fires_again_from_the_copy() {
     let (mut runner, lazav, [bears, courser], [murder_1, murder_2]) = lazav_board();
 
-    cast(&mut runner, murder_1);
-    let first = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![bears],
-            accept_optional: true,
-        },
-    );
-    assert_eq!(first.optional, 1, "one \"you may\" decision per resolution");
+    murder_to_optional(&mut runner, murder_1, bears);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
     {
         let obj = &runner.state().objects[&lazav];
         assert_eq!(obj.name, "Lazav, Dimir Mastermind");
@@ -503,25 +693,18 @@ fn lazav_dimir_mastermind_retained_trigger_fires_again_from_the_copy() {
         assert!(obj.has_keyword(&Keyword::Hexproof));
         assert_eq!(subtypes(&runner, lazav), ["Bear"]);
         assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
-        assert!(
-            has_trigger(&runner, lazav, TriggerMode::ChangesZone),
+        assert_eq!(
+            trigger_count(&runner, lazav, TriggerMode::ChangesZone),
+            1,
             "CR 707.9a: the copy keeps \"this ability\" (the graveyard trigger)"
         );
     }
 
-    cast(&mut runner, murder_2);
-    let second = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![courser],
-            accept_optional: true,
-        },
-    );
-    assert_eq!(
-        second.optional, 1,
-        "CR 707.9a: the retained trigger fires again from the copy and asks once"
-    );
+    murder_to_optional(&mut runner, murder_2, courser);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
     let obj = &runner.state().objects[&lazav];
     assert_eq!(obj.name, "Lazav, Dimir Mastermind");
     assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
@@ -536,21 +719,994 @@ fn lazav_dimir_mastermind_retained_trigger_fires_again_from_the_copy() {
 fn lazav_dimir_mastermind_declined_copy_leaves_it_uncopied() {
     let (mut runner, lazav, [bears, _], [murder_1, _]) = lazav_board();
 
-    cast(&mut runner, murder_1);
-    let prompts = drive(
-        &mut runner,
-        Answers {
-            x: None,
-            targets: vec![bears],
-            accept_optional: false,
-        },
-    );
-    assert_eq!(
-        prompts.optional, 1,
-        "one \"you may\" decision per resolution"
-    );
+    murder_to_optional(&mut runner, murder_1, bears);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("declining the copy must be accepted");
+    assert_completed(&runner);
     let obj = &runner.state().objects[&lazav];
     assert_eq!(obj.name, "Lazav, Dimir Mastermind");
     assert_eq!(subtypes(&runner, lazav), ["Shapeshifter"]);
     assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+}
+
+// ---------------------------------------------------------------------------
+// "This ability" on a holder that did not print it (F1 class)
+// ---------------------------------------------------------------------------
+
+/// Likeness Looter, Grizzly Bears and Centaur Courser in P0's graveyard; the
+/// Looter has already copied Grizzly Bears (X = 2).
+fn looter_copying_bears(scenario: GameScenario, looter: ObjectId, bears: ObjectId) -> GameRunner {
+    let mut runner = scenario.build();
+    let index = copy_ability_index(&runner, looter).expect("the printed {X} ability");
+    runner
+        .activate(looter, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&looter].name, "Grizzly Bears");
+    runner
+}
+
+/// F1: Likeness Looter copies Grizzly Bears; Clone enters as a copy of that
+/// Looter (CR 707.2: "as modified by other copy effects", so it has flying and
+/// the {X} ability, CR 707.9a); Clone activates the inherited {X} (X = 3,
+/// Centaur Courser) and keeps it, then activates it again (X = 2, Grizzly
+/// Bears) and keeps it (CR 602.2a + CR 113.7a: "this ability" is the resolving
+/// ability).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Clone's own printed
+/// slot 1 (Clone prints no activated ability), so after Clone's first
+/// activation `copy_ability_index(clone).is_some()` fails.
+#[test]
+fn clone_of_a_looter_copy_keeps_the_x_ability_and_uses_it_again() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Colorless, 10), pool(ManaType::Blue, 4)].concat(),
+    );
+    let looter = add_likeness_looter(&mut scenario, P0);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let clone = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let mut runner = looter_copying_bears(scenario, looter, bears);
+
+    runner
+        .cast(clone)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(looter)
+        .resolve();
+    assert_completed(&runner);
+    // Reach-guard: Clone is the Looter-copy, with flying and the {X} ability.
+    assert_eq!(runner.state().objects[&clone].name, "Grizzly Bears");
+    assert!(runner.state().objects[&clone].has_keyword(&Keyword::Flying));
+    let index = copy_ability_index(&runner, clone)
+        .expect("CR 707.2 + CR 707.9a: Clone copies the Looter-copy's {X} ability");
+
+    runner
+        .activate(clone, index)
+        .x(3)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    {
+        let obj = &runner.state().objects[&clone];
+        assert_eq!(obj.name, "Centaur Courser");
+        assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+        assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
+        assert!(obj.has_keyword(&Keyword::Flying));
+    }
+    let index = copy_ability_index(&runner, clone).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: Clone keeps \"this ability\" after using it, got {:?}",
+            runner.state().objects[&clone].abilities
+        )
+    });
+    assert!(
+        !has_loot_ability(&runner, clone),
+        "CR 707.2: the {{T}} loot ability is not part of the copy"
+    );
+
+    runner
+        .activate(clone, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&clone];
+    assert_eq!(obj.name, "Grizzly Bears");
+    assert!(obj.has_keyword(&Keyword::Flying));
+    assert!(
+        copy_ability_index(&runner, clone).is_some(),
+        "the third copy keeps the {{X}} ability too, got {:?}",
+        obj.abilities
+    );
+}
+
+/// Hostile: as above, Clone activates the inherited {X} (X = 3, Centaur
+/// Courser); in response Turn to Frog ("Until end of turn, target creature
+/// loses all abilities and becomes a blue Frog with base power and toughness
+/// 1/1.") strips Clone in layer 6. "This ability" is read from Clone's copiable
+/// values (CR 613.1a), not from its live abilities (CR 613.1f): a second Clone
+/// that enters as a copy of the first afterwards has the {X} ability
+/// (CR 707.9a; Unstable Shapeshifter ruling: the gained ability is removed by
+/// ability-removing effects, but stays a copiable value).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the first Clone's new copy effect
+/// carries no {X} (printed slot 1 is empty), so `copy_ability_index(clone_2)`
+/// is `None`; an implementation that reads the live ability list fails here
+/// too.
+#[test]
+fn clone_of_a_looter_copy_keeps_the_x_ability_through_turn_to_frog_in_response() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Colorless, 12), pool(ManaType::Blue, 5)].concat(),
+    );
+    let looter = add_likeness_looter(&mut scenario, P0);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let clone_1 = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let clone_2 = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let frog = printed(&mut scenario, P0, "Turn to Frog", Zone::Hand);
+    let mut runner = looter_copying_bears(scenario, looter, bears);
+
+    runner
+        .cast(clone_1)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(looter)
+        .resolve();
+    assert_completed(&runner);
+    let index = copy_ability_index(&runner, clone_1).expect("Clone has the {X} ability");
+
+    // X = 3: Centaur Courser is the sole legal target.
+    announce_x_activation(&mut runner, clone_1, index, 3);
+    runner.cast(frog).target_object(clone_1).commit();
+    runner.resolve_top();
+    // Reach-guard: Turn to Frog resolved, the {X} ability is still on the stack.
+    {
+        let obj = &runner.state().objects[&clone_1];
+        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+        assert!(!obj.has_keyword(&Keyword::Flying), "it lost all abilities");
+        assert!(
+            copy_ability_index(&runner, clone_1).is_none(),
+            "Turn to Frog removed the {{X}} ability from the live list"
+        );
+    }
+    assert_eq!(runner.state().stack.len(), 1, "the {{X}} ability waits");
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&clone_1].name, "Centaur Courser");
+
+    runner
+        .cast(clone_2)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(clone_1)
+        .resolve();
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&clone_2];
+    assert_eq!(obj.name, "Centaur Courser");
+    assert!(obj.has_keyword(&Keyword::Flying));
+    assert!(
+        copy_ability_index(&runner, clone_2).is_some(),
+        "CR 707.9a: the {{X}} ability is a copiable value of the first Clone, got {:?}",
+        obj.abilities
+    );
+}
+
+/// Sibling (token copy, materialized base): Likeness Looter copies Grizzly
+/// Bears; Cackling Counterpart ("Create a token that's a copy of target creature
+/// you control.") makes a token copy of it; the token activates the {X} ability
+/// (X = 3, Centaur Courser) and keeps it (CR 707.2, CR 707.9a).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the token's printed slot 1 is empty
+/// (its materialized base holds only the {X} ability, at slot 0), so after the
+/// token's activation `copy_ability_index(token).is_some()` fails.
+#[test]
+fn token_copy_of_a_looter_copy_keeps_the_x_ability() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Colorless, 6), pool(ManaType::Blue, 5)].concat(),
+    );
+    let looter = add_likeness_looter(&mut scenario, P0);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let counterpart = printed(&mut scenario, P0, "Cackling Counterpart", Zone::Hand);
+    let mut runner = looter_copying_bears(scenario, looter, bears);
+
+    let outcome = runner.cast(counterpart).target_object(looter).resolve();
+    assert_completed(&runner);
+    let token = outcome
+        .find_object(|obj| obj.is_token && obj.zone == Zone::Battlefield)
+        .expect("Cackling Counterpart creates the token copy");
+    // Reach-guard: the token is the Looter-copy, with flying and {X}.
+    assert_eq!(runner.state().objects[&token].name, "Grizzly Bears");
+    assert!(runner.state().objects[&token].has_keyword(&Keyword::Flying));
+    let index = copy_ability_index(&runner, token).expect("the token has the {X} ability");
+
+    runner
+        .activate(token, index)
+        .x(3)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&token];
+    assert_eq!(obj.name, "Centaur Courser");
+    assert!(obj.has_keyword(&Keyword::Flying));
+    assert!(
+        copy_ability_index(&runner, token).is_some(),
+        "CR 707.9a: the token keeps \"this ability\", got {:?}",
+        obj.abilities
+    );
+}
+
+/// F1 trigger variant: Hulkling copies Grizzly Bears; Clone enters as a copy of
+/// that Hulkling (one cast trigger, copied). The next Giant Growth triggers both;
+/// Clone's trigger makes Clone a copy of Centaur Courser named Hulkling with
+/// exactly one cast trigger; the Giant Growth after that puts exactly one
+/// Clone-sourced trigger on the stack (CR 707.9a, CR 603.3d).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Clone's own printed
+/// trigger slot 0 (Clone prints none), so after the second Giant Growth
+/// `trigger_count(clone, SpellCast) == 1` fails (0).
+#[test]
+fn clone_of_a_hulkling_copy_keeps_its_cast_trigger() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Green, 6),
+            pool(ManaType::Colorless, 3),
+            pool(ManaType::Blue, 2),
+        ]
+        .concat(),
+    );
+    let hulkling = add_hulkling(&mut scenario, P0);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
+    let clone = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let growths = [
+        printed(&mut scenario, P0, "Giant Growth", Zone::Hand),
+        printed(&mut scenario, P0, "Giant Growth", Zone::Hand),
+        printed(&mut scenario, P0, "Giant Growth", Zone::Hand),
+    ];
+    let mut runner = scenario.build();
+
+    runner.cast(growths[0]).target_objects(&[bears]).resolve();
+    assert_completed(&runner);
+    assert_eq!(subtypes(&runner, hulkling), ["Bear"]);
+
+    runner
+        .cast(clone)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(hulkling)
+        .resolve();
+    assert_completed(&runner);
+    // Reach-guard: Clone is the Hulkling-copy with one (copied) cast trigger.
+    assert_eq!(
+        runner.state().objects[&clone].name,
+        "Hulkling, Young Avenger"
+    );
+    assert_eq!(subtypes(&runner, clone), ["Bear"]);
+    assert_eq!(trigger_count(&runner, clone, TriggerMode::SpellCast), 1);
+
+    // Both triggers choose Centaur Courser ("up to one other target creature").
+    let prompts = cast_triggering_twice(&mut runner, growths[1], bears, [courser, courser]);
+    let mut sources: Vec<_> = prompts.iter().map(|prompt| prompt.source).collect();
+    sources.sort();
+    let mut expected = vec![Some(hulkling), Some(clone)];
+    expected.sort();
+    assert_eq!(
+        sources, expected,
+        "one trigger each from Hulkling and Clone"
+    );
+    runner.advance_until_stack_empty();
+    assert_completed(&runner);
+    {
+        let obj = &runner.state().objects[&clone];
+        assert_eq!(obj.name, "Hulkling, Young Avenger");
+        assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+        assert!(obj.has_keyword(&Keyword::Flying));
+        assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
+    }
+    assert_eq!(
+        trigger_count(&runner, clone, TriggerMode::SpellCast),
+        1,
+        "CR 707.9a: Clone keeps \"this ability\" after using it"
+    );
+
+    cast_triggering_twice(&mut runner, growths[2], bears, [courser, courser]);
+    assert_eq!(
+        stack_triggers_from(&runner, clone).len(),
+        1,
+        "the retained trigger fires again from Clone"
+    );
+    runner.advance_until_stack_empty();
+    assert_completed(&runner);
+}
+
+// ---------------------------------------------------------------------------
+// "This ability" stays a distinct instance (F2 class)
+// ---------------------------------------------------------------------------
+
+/// F2: one Hulkling per player. P0's Giant Growth makes P0's Hulkling a copy of
+/// P1's Hulkling: it has P1's Hulkling's cast trigger (copied) and its own
+/// (gained, CR 707.9a "along with any other abilities that were copied") — two
+/// instances that function independently (CR 113.2c; Vesuvan Doppelganger and
+/// Unstable Shapeshifter rulings). The next Giant Growth puts two of its
+/// triggers on the stack, each with its own target (CR 603.3d). After both
+/// resolve it has exactly one again (the later copy replaces the earlier one).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the fold's equality guard drops the
+/// gained trigger, so `trigger_count(hulkling_a, SpellCast) == 2` after the
+/// first Giant Growth fails (1).
+#[test]
+fn hulkling_copying_the_opposing_hulkling_has_two_independent_cast_triggers() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Green, 2));
+    let hulkling_a = add_hulkling(&mut scenario, P0);
+    let hulkling_b = add_hulkling(&mut scenario, P1);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
+    let growth_1 = printed(&mut scenario, P0, "Giant Growth", Zone::Hand);
+    let growth_2 = printed(&mut scenario, P0, "Giant Growth", Zone::Hand);
+    let mut runner = scenario.build();
+
+    runner
+        .cast(growth_1)
+        .target_objects(&[hulkling_b])
+        .resolve();
+    assert_completed(&runner);
+    {
+        // Reach-guard: P0's Hulkling is the copy (different controllers, so no
+        // legend rule).
+        let obj = &runner.state().objects[&hulkling_a];
+        assert_eq!(obj.name, "Hulkling, Young Avenger");
+        assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+        assert!(obj.has_keyword(&Keyword::Flying));
+        assert_eq!(obj.zone, Zone::Battlefield);
+    }
+    assert_eq!(
+        trigger_count(&runner, hulkling_a, TriggerMode::SpellCast),
+        2,
+        "CR 707.9a + CR 113.2c: the copied trigger and the gained one are two instances"
+    );
+
+    let prompts = cast_triggering_twice(&mut runner, growth_2, bears, [bears, courser]);
+    assert!(
+        prompts
+            .iter()
+            .all(|prompt| prompt.source == Some(hulkling_a)),
+        "both triggers are P0's Hulkling's"
+    );
+    let mut targets = stack_triggers_from(&runner, hulkling_a);
+    targets.sort();
+    let mut expected = vec![
+        vec![TargetRef::Object(bears)],
+        vec![TargetRef::Object(courser)],
+    ];
+    expected.sort();
+    assert_eq!(
+        targets, expected,
+        "CR 113.2c + CR 603.3d: two independent triggers, each with its own target"
+    );
+
+    runner.advance_until_stack_empty();
+    assert_completed(&runner);
+    assert_eq!(
+        trigger_count(&runner, hulkling_a, TriggerMode::SpellCast),
+        1,
+        "the later copy has its own instance only"
+    );
+}
+
+/// F2 activated sibling: Likeness Looter becomes a copy of a Likeness Looter
+/// card in the graveyard (X = 2). It has the copied {X} ability and the gained
+/// one — two instances (CR 707.2, CR 707.9a, CR 113.2c; Mizzium Transreliquat
+/// ruling: "unless it copied itself or another Mizzium Transreliquat") — and
+/// the copied {T} loot ability. Both class cards come from the fixture, so the
+/// two definitions are equal.
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the fold's equality guard drops the
+/// gained ability, so `copy_ability_count(looter) == 2` fails (1).
+#[test]
+fn likeness_looter_copying_a_likeness_looter_card_has_two_x_abilities() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 2));
+    let looter = printed(&mut scenario, P0, "Likeness Looter", Zone::Battlefield);
+    let looter_card = printed(&mut scenario, P0, "Likeness Looter", Zone::Graveyard);
+    let mut runner = scenario.build();
+    let index = copy_ability_index(&runner, looter).expect("the printed {X} ability");
+
+    runner
+        .activate(looter, index)
+        .x(2)
+        .target_object(looter_card)
+        .resolve();
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&looter];
+    // Reach-guard: the copy resolved and took the card's copiable values.
+    assert_eq!(obj.name, "Likeness Looter");
+    assert!(obj.has_keyword(&Keyword::Flying));
+    assert!(has_loot_ability(&runner, looter), "the copied loot ability");
+    assert_eq!(
+        copy_ability_count(&runner, looter),
+        2,
+        "CR 113.2c: the copied {{X}} ability and \"this ability\" are two instances, got {:?}",
+        obj.abilities
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Optional continuation and sub-ability nodes on a copy holder
+// ---------------------------------------------------------------------------
+
+/// Lazav, Dimir Mastermind copies Grizzly Bears (Murder 1); Clone enters as a
+/// copy of that Lazav and the legend rule keeps Clone (CR 704.5j). Murder 2 on
+/// Hill Giant triggers Clone, which asks once and becomes Hill Giant named
+/// Lazav with the trigger; Murder 3 on Centaur Courser asks exactly once again
+/// (CR 707.9a, CR 608.2d, CR 113.7a).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Clone's own printed
+/// trigger slot 0 (none), so after Murder 2 `trigger_count(clone,
+/// ChangesZone) == 1` fails (0).
+#[test]
+fn clone_of_a_lazav_copy_keeps_its_graveyard_trigger() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Black, 9),
+            pool(ManaType::Colorless, 3),
+            pool(ManaType::Blue, 2),
+        ]
+        .concat(),
+    );
+    let lazav = add_lazav(&mut scenario);
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let giant = printed(&mut scenario, P1, "Hill Giant", Zone::Battlefield);
+    let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
+    let clone = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let murders = [
+        printed(&mut scenario, P0, "Murder", Zone::Hand),
+        printed(&mut scenario, P0, "Murder", Zone::Hand),
+        printed(&mut scenario, P0, "Murder", Zone::Hand),
+    ];
+    let mut runner = scenario.build();
+
+    murder_to_optional(&mut runner, murders[0], bears);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
+    assert_eq!(subtypes(&runner, lazav), ["Bear"]);
+
+    let outcome = runner
+        .cast(clone)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(lazav)
+        .resolve();
+    let WaitingFor::ChooseLegend { candidates, .. } = outcome.final_waiting_for() else {
+        panic!(
+            "CR 704.5j: two legendary Lazavs ask which to keep, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    assert!(
+        candidates.contains(&lazav) && candidates.contains(&clone),
+        "both Lazavs are candidates, got {candidates:?}"
+    );
+    runner
+        .act(GameAction::ChooseLegend { keep: clone })
+        .expect("keeping Clone must be accepted");
+    assert_completed(&runner);
+    {
+        // Reach-guard: Clone is the Lazav-copy with the copied trigger.
+        let obj = &runner.state().objects[&clone];
+        assert_eq!(obj.name, "Lazav, Dimir Mastermind");
+        assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
+        assert!(obj.has_keyword(&Keyword::Hexproof));
+        assert_eq!(runner.state().objects[&lazav].zone, Zone::Graveyard);
+    }
+    assert_eq!(trigger_count(&runner, clone, TriggerMode::ChangesZone), 1);
+
+    murder_to_optional(&mut runner, murders[1], giant);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
+    assert_eq!(subtypes(&runner, clone), ["Giant"]);
+    assert_eq!(
+        trigger_count(&runner, clone, TriggerMode::ChangesZone),
+        1,
+        "CR 707.9a: Clone keeps \"this ability\" after using it"
+    );
+
+    murder_to_optional(&mut runner, murders[2], courser);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the copy must be accepted");
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&clone];
+    assert_eq!(obj.name, "Lazav, Dimir Mastermind");
+    assert_eq!(subtypes(&runner, clone), ["Centaur", "Warrior"]);
+    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+}
+
+/// Dimir Doppelganger exiles Grizzly Bears and becomes a copy of it with its
+/// ability (the copy effect is the activation's sub-ability). Clone enters as a
+/// copy of it, then uses the ability on Centaur Courser and on Hill Giant,
+/// keeping it each time (CR 707.9a, CR 602.2a, CR 608.2c).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Clone's own printed
+/// slot 0 (Clone prints no activated ability), so after Clone's first
+/// activation `copy_ability_index(clone).is_some()` fails.
+#[test]
+fn clone_of_a_dimir_doppelganger_copy_keeps_the_exile_and_copy_ability() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Colorless, 6),
+            pool(ManaType::Blue, 6),
+            pool(ManaType::Black, 5),
+        ]
+        .concat(),
+    );
+    let doppelganger = scenario
+        .add_creature(P0, "Dimir Doppelganger", 0, 2)
+        .with_subtypes(vec!["Shapeshifter"])
+        .from_oracle_text(DOPPELGANGER_ORACLE)
+        .id();
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Graveyard);
+    let clone = printed(&mut scenario, P0, "Clone", Zone::Hand);
+    let mut runner = scenario.build();
+
+    let index = copy_ability_index(&runner, doppelganger).expect("the printed ability");
+    runner
+        .activate(doppelganger, index)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    // Reach-guard (printed holder, resolving-entry root key): the printed
+    // Doppelganger keeps its ability.
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&doppelganger].name, "Grizzly Bears");
+    assert!(
+        copy_ability_index(&runner, doppelganger).is_some(),
+        "the printed Doppelganger keeps \"this ability\""
+    );
+
+    runner
+        .cast(clone)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(doppelganger)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&clone].name, "Grizzly Bears");
+    let index = copy_ability_index(&runner, clone).expect("Clone copies the ability");
+
+    runner
+        .activate(clone, index)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&clone].name, "Centaur Courser");
+    let index = copy_ability_index(&runner, clone).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: Clone keeps \"this ability\" after using it, got {:?}",
+            runner.state().objects[&clone].abilities
+        )
+    });
+
+    runner.activate(clone, index).target_object(giant).resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&clone].name, "Hill Giant");
+    assert!(copy_ability_index(&runner, clone).is_some());
+}
+
+// ---------------------------------------------------------------------------
+// "This ability" acquired through a layer-6 grant
+// ---------------------------------------------------------------------------
+
+/// Experiment Kraj and a Likeness Looter with a +1/+1 counter on P0's
+/// battlefield; Grizzly Bears and Centaur Courser in P0's graveyard.
+fn kraj_board(scenario: &mut GameScenario) -> (ObjectId, ObjectId, ObjectId, ObjectId) {
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 5));
+    let kraj = printed(scenario, P0, "Experiment Kraj", Zone::Battlefield);
+    let looter = add_likeness_looter(scenario, P0);
+    scenario.with_counter(looter, CounterType::Plus1Plus1, 1);
+    let bears = printed(scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(scenario, P0, "Centaur Courser", Zone::Graveyard);
+    (kraj, looter, bears, courser)
+}
+
+/// The granted {X} on `holder` (CR 613.1f), asserted to be a layer-6 grant.
+fn granted_copy_ability(runner: &GameRunner, holder: ObjectId) -> usize {
+    let index = copy_ability_index(runner, holder).expect("the granted {X} ability");
+    assert_eq!(
+        runner.state().objects[&holder].activated_ability_provenance(index),
+        AbilityProvenance::Granted,
+        "the {{X}} ability is acquired in layer 6"
+    );
+    index
+}
+
+/// After the granted {X} resolved: the holder is Grizzly Bears with flying and
+/// the {X} ability as a characteristic (no granter stamp, no lineage), without
+/// the loot ability; then it uses that {X} on Centaur Courser and keeps it.
+fn assert_kept_granted_x_and_reuse(runner: &mut GameRunner, holder: ObjectId, courser: ObjectId) {
+    {
+        let obj = &runner.state().objects[&holder];
+        assert_eq!(obj.name, "Grizzly Bears");
+        assert!(obj.has_keyword(&Keyword::Flying));
+    }
+    let index = copy_ability_index(runner, holder).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: the copy keeps \"this ability\", got {:?}",
+            runner.state().objects[&holder].abilities
+        )
+    });
+    {
+        let retained = &runner.state().objects[&holder].abilities[index];
+        assert_eq!(
+            retained.granting_object, None,
+            "CR 707.9a: the copy keeps the ability's text, not the grant"
+        );
+        assert!(retained.grant_chain.is_empty());
+    }
+    assert!(
+        !has_loot_ability(runner, holder),
+        "the loot ability is gone with the grant"
+    );
+
+    runner
+        .activate(holder, index)
+        .x(3)
+        .target_object(courser)
+        .resolve();
+    assert_completed(runner);
+    let obj = &runner.state().objects[&holder];
+    assert_eq!(obj.name, "Centaur Courser");
+    assert!(obj.has_keyword(&Keyword::Flying));
+    assert!(copy_ability_index(runner, holder).is_some());
+}
+
+/// Experiment Kraj has the {X} ability of the countered Likeness Looter
+/// (layer 6) and activates it (X = 2): Kraj becomes Grizzly Bears with flying
+/// and the {X} ability, then uses it again (X = 3) and keeps it (CR 707.9a,
+/// CR 602.2a, CR 613.1f, CR 201.5a).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Kraj's printed slot 1
+/// (Kraj prints one activated ability), so after the first activation
+/// `copy_ability_index(kraj).is_some()` fails.
+#[test]
+fn experiment_kraj_keeps_a_granted_looter_ability_through_its_copy() {
+    let mut scenario = GameScenario::new();
+    let (kraj, _looter, bears, courser) = kraj_board(&mut scenario);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = granted_copy_ability(&runner, kraj);
+
+    runner
+        .activate(kraj, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    assert_kept_granted_x_and_reuse(&mut runner, kraj, courser);
+}
+
+/// Hostile: as above, but P1 casts Murder on the Likeness Looter in response to
+/// Kraj's {X}. Murder resolves (the Looter dies, Kraj's grant ends), then the
+/// {X} ability resolves and Kraj keeps it (CR 113.7a: "Destruction or removal
+/// of the source after that time won't affect the ability"; CR 400.7;
+/// CR 707.9a). "This ability" is read from the Looter's last-known copiable
+/// values.
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Kraj's printed slot 1
+/// (absent), so after the {X} ability resolves `copy_ability_index(kraj)` is
+/// `None`; a read of the donor's live state fails here too.
+#[test]
+fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_dies_in_response() {
+    let mut scenario = GameScenario::new();
+    let (kraj, looter, bears, courser) = kraj_board(&mut scenario);
+    scenario.with_mana_pool(
+        P1,
+        [pool(ManaType::Black, 3), pool(ManaType::Colorless, 1)].concat(),
+    );
+    let murder = printed(&mut scenario, P1, "Murder", Zone::Hand);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = granted_copy_ability(&runner, kraj);
+
+    // X = 2: Grizzly Bears is the sole legal target.
+    announce_x_activation(&mut runner, kraj, index, 2);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority must be accepted");
+    assert_priority(&runner, P1);
+    runner.cast(murder).target_object(looter).commit();
+    runner.resolve_top();
+
+    // Reach-guard: the Looter is gone, Kraj lost the grant, {X} still waits.
+    assert_eq!(runner.state().objects[&looter].zone, Zone::Graveyard);
+    assert!(
+        copy_ability_index(&runner, kraj).is_none(),
+        "Kraj's grant ended with the Looter"
+    );
+    let key = stacked_activation_key(&runner, kraj);
+    let donor = key.provenance.expect("a granted key names its donor");
+    assert_eq!(donor.object_id, looter, "the key names the Looter");
+    // The departed donor's last-known copiable values hold the ability.
+    assert!(
+        runner
+            .state()
+            .lki_copiable_values_by_incarnation
+            .get(&donor.object_id)
+            .and_then(|by_incarnation| by_incarnation.get(&donor.incarnation))
+            .is_some_and(|values| values.abilities.iter().any(has_become_copy)),
+        "CR 400.7: the Looter's last-known copiable values are recorded"
+    );
+
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_kept_granted_x_and_reuse(&mut runner, kraj, courser);
+}
+
+/// Hostile: as above, but P1 casts Turn to Frog ("Until end of turn, target
+/// creature loses all abilities and becomes a blue Frog with base power and
+/// toughness 1/1.") on the Likeness Looter in response. The Looter stays on the
+/// battlefield as a blue Frog with base power and toughness 1/1 and no
+/// abilities — 2/2 with its +1/+1 counter, which keeps it a Kraj provider — so
+/// Kraj gets nothing from it. The {X} ability resolves and Kraj keeps it: the
+/// donor's copiable values (CR 613.1a) are untouched by the layer-6 loss
+/// (CR 613.1f); Turn to Frog ruling: "Turn to Frog doesn't counter abilities
+/// that have already triggered or been activated." (CR 113.7a, CR 707.9a).
+///
+/// REVERT DISCRIMINATOR: as for the Murder row; a read of the donor's live
+/// abilities fails here too, and so does a last-known-only read.
+#[test]
+fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_turns_into_a_frog_in_response() {
+    let mut scenario = GameScenario::new();
+    let (kraj, looter, bears, courser) = kraj_board(&mut scenario);
+    scenario.with_mana_pool(
+        P1,
+        [pool(ManaType::Blue, 2), pool(ManaType::Colorless, 1)].concat(),
+    );
+    let frog = printed(&mut scenario, P1, "Turn to Frog", Zone::Hand);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = granted_copy_ability(&runner, kraj);
+
+    announce_x_activation(&mut runner, kraj, index, 2);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority must be accepted");
+    assert_priority(&runner, P1);
+    runner.cast(frog).target_object(looter).commit();
+    runner.resolve_top();
+
+    // Reach-guard: the Looter is a 2/2 Frog with no abilities, on the
+    // battlefield; Kraj lost the grant; {X} still waits.
+    {
+        let obj = &runner.state().objects[&looter];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+        assert!(obj.abilities.is_empty(), "it lost all abilities");
+    }
+    assert!(
+        copy_ability_index(&runner, kraj).is_none(),
+        "Kraj gets nothing from the stripped Looter"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the {{X}} ability waits");
+
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_kept_granted_x_and_reuse(&mut runner, kraj, courser);
+}
+
+/// Hostile (re-donation): Experiment Kraj A (P1's, with a +1/+1 counter) has
+/// the countered Likeness Looter's {X}; Experiment Kraj B (P0's) has every
+/// activated ability of Kraj A, so it holds that {X} re-donated through Kraj A
+/// (granter stamp Kraj A, lineage the Looter). The two Krajs have different
+/// controllers, so the legend rule does not apply. Kraj B activates the
+/// re-donated {X}; P1 casts Murder on Kraj A in response; the {X} ability
+/// resolves and Kraj B keeps it — its text is read through the key's grant
+/// lineage (CR 113.7a, CR 602.5c, CR 707.9a).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Kraj B's printed slot
+/// 1 (absent); a read of the stamped donor only (Kraj A's last-known copiable
+/// values, then its live list) fails here too.
+#[test]
+fn experiment_kraj_keeps_a_redonated_looter_ability_when_the_carrier_dies_in_response() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 5));
+    scenario.with_mana_pool(
+        P1,
+        [pool(ManaType::Black, 3), pool(ManaType::Colorless, 1)].concat(),
+    );
+    let looter = add_likeness_looter(&mut scenario, P0);
+    scenario.with_counter(looter, CounterType::Plus1Plus1, 1);
+    let kraj_a = printed(&mut scenario, P1, "Experiment Kraj", Zone::Battlefield);
+    scenario.with_counter(kraj_a, CounterType::Plus1Plus1, 1);
+    let kraj_b = printed(&mut scenario, P0, "Experiment Kraj", Zone::Battlefield);
+    printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let murder = printed(&mut scenario, P1, "Murder", Zone::Hand);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+
+    let carrier = stamp(&runner, kraj_a);
+    let origin = stamp(&runner, looter);
+    let index = runner.state().objects[&kraj_b]
+        .abilities
+        .iter()
+        .position(|ability| has_become_copy(ability) && ability.granting_object == Some(carrier))
+        .unwrap_or_else(|| {
+            panic!(
+                "Kraj B holds the {{X}} re-donated through Kraj A, got {:?}",
+                runner.state().objects[&kraj_b].abilities
+            )
+        });
+    // Reach-guard: the re-donated instance names its lineage.
+    assert_eq!(
+        runner.state().objects[&kraj_b].abilities[index].grant_chain,
+        vec![origin],
+        "the re-donated {{X}} names the Looter as its origin"
+    );
+
+    announce_x_activation(&mut runner, kraj_b, index, 2);
+    let key = stacked_activation_key(&runner, kraj_b);
+    assert_eq!(key.provenance, Some(carrier), "the key's stamp is Kraj A");
+    assert_eq!(key.grant_chain, vec![origin], "the key carries the lineage");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority must be accepted");
+    assert_priority(&runner, P1);
+    runner.cast(murder).target_object(kraj_a).commit();
+    runner.resolve_top();
+
+    // Reach-guard: the carrier is gone and with it the re-donated instance.
+    assert_eq!(runner.state().objects[&kraj_a].zone, Zone::Graveyard);
+    assert!(
+        !runner.state().objects[&kraj_b]
+            .abilities
+            .iter()
+            .any(|ability| ability.granting_object == Some(carrier)),
+        "nothing on Kraj B comes from the dead Kraj A"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the {{X}} ability waits");
+
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_kept_granted_x_and_reuse(&mut runner, kraj_b, courser);
+}
+
+/// Hostile (grant with a use restriction that ends before resolution): Locus of
+/// Enlightenment has the {X} ability of a Likeness Looter card exiled to craft
+/// it, capped at "only once each turn". Locus activates it (X = 2); its own
+/// trigger ("Whenever you activate an ability that isn't a mana ability, copy
+/// it. You may choose new targets for the copy.") copies the activation
+/// (CR 707.10). The copy resolves first and Locus becomes Grizzly Bears; then
+/// the original resolves although Locus no longer has the grant (CR 113.7a).
+/// Locus keeps exactly one {X}, without the cap (CR 602.5c: the restriction
+/// "applies only to that ability as acquired from that object"), and uses it
+/// twice more in the same turn (CR 707.9a).
+///
+/// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Locus's printed slot 1
+/// (Locus prints no activated ability), so after the first activation's
+/// resolutions `copy_ability_index(locus).is_some()` fails; an implementation
+/// that reads the holder's donated entry drops {X} at the original's resolution
+/// or keeps the cap.
+#[test]
+fn locus_keeps_a_crafted_looter_ability_without_the_once_each_turn_cap() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 7));
+    let locus = printed(
+        &mut scenario,
+        P0,
+        "Locus of Enlightenment",
+        Zone::Battlefield,
+    );
+    let looter_card = scenario
+        .add_creature_to_exile(P0, "Likeness Looter", 1, 1)
+        .with_subtypes(vec!["Faerie", "Shapeshifter"])
+        .from_oracle_text_with_keywords(&["flying"], LIKENESS_ORACLE)
+        .id();
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+    // CR 702.167c: the Looter card is one of the exiled cards used to craft Locus.
+    runner.state_mut().exile_links.push(ExileLink {
+        exiled_id: looter_card,
+        source_id: locus,
+        kind: ExileLinkKind::CraftMaterial,
+        supplier: None,
+    });
+    evaluate_layers(runner.state_mut());
+
+    let index = granted_copy_ability(&runner, locus);
+    assert!(
+        runner.state().objects[&locus].abilities[index]
+            .activation_restrictions
+            .contains(&ActivationRestriction::OnlyOnceEachTurn),
+        "reach-guard: the donated {{X}} carries Locus's once-each-turn cap"
+    );
+
+    let outcome = runner
+        .activate(locus, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    let WaitingFor::CopyRetarget { .. } = outcome.final_waiting_for() else {
+        panic!(
+            "CR 707.10c: Locus's copy may choose new targets, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    runner
+        .act(GameAction::KeepAllCopyTargets)
+        .expect("keeping the copy's targets must be accepted");
+    runner.advance_until_stack_empty();
+    assert_completed(&runner);
+    {
+        let obj = &runner.state().objects[&locus];
+        assert_eq!(obj.name, "Grizzly Bears");
+        assert!(obj.has_keyword(&Keyword::Flying));
+    }
+    assert_eq!(
+        copy_ability_count(&runner, locus),
+        1,
+        "CR 707.9a: exactly one {{X}}, got {:?}",
+        runner.state().objects[&locus].abilities
+    );
+    let index = copy_ability_index(&runner, locus).expect("Locus keeps \"this ability\"");
+    assert!(
+        !runner.state().objects[&locus].abilities[index]
+            .activation_restrictions
+            .contains(&ActivationRestriction::OnlyOnceEachTurn),
+        "CR 602.5c: the cap applied only to the ability as acquired from Locus"
+    );
+
+    runner
+        .activate(locus, index)
+        .x(3)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&locus].name, "Centaur Courser");
+    let index = copy_ability_index(&runner, locus).expect("Locus keeps \"this ability\"");
+
+    runner
+        .activate(locus, index)
+        .x(2)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&locus].name, "Grizzly Bears");
+    assert!(copy_ability_index(&runner, locus).is_some());
 }

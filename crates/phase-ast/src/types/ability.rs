@@ -48767,9 +48767,12 @@ pub enum ContinuousModification {
     /// so the cycle continues each turn.
     ///
     /// Applied at Layer 1 because CR 707.9a states the granted ability "becomes
-    /// part of the copiable values for the copy". The runtime reads the source
-    /// object's `base_trigger_definitions[source_trigger_index]` and pushes a
-    /// clone onto the affected object's `trigger_definitions`.
+    /// part of the copiable values for the copy". The engine binds "this
+    /// ability" at resolution to the resolving ability's own identity (its
+    /// trigger occurrence) and folds it into the copy's copiable values, so a
+    /// copy of a copy keeps it too. `source_trigger_index` is the printed slot
+    /// on the authoring card; the engine reads it only for copy effects
+    /// installed before that binding existed.
     RetainPrintedTriggerFromSource {
         source_trigger_index: usize,
     },
@@ -48780,9 +48783,13 @@ pub enum ContinuousModification {
     /// activated ability containing the BecomeCopy effect.
     ///
     /// Applied at Layer 1 because CR 707.9a states the granted ability
-    /// "becomes part of the copiable values for the copy". The runtime reads
-    /// the source object's `base_abilities[source_ability_index]` and pushes
-    /// a clone onto the affected object's `abilities`.
+    /// "becomes part of the copiable values for the copy". The engine binds
+    /// "this ability" at resolution to the resolving ability's own identity
+    /// (its activation usage key and provenance) and folds it into the copy's
+    /// copiable values, so a copy of a copy keeps it too.
+    /// `source_ability_index` is the printed slot on the authoring card; the
+    /// engine reads it only for copy effects installed before that binding
+    /// existed.
     RetainPrintedAbilityFromSource {
         source_ability_index: usize,
     },

@@ -13234,6 +13234,7 @@ fn apply_continuous_effect_filtered(
     // `base_trigger_definitions`. Reads here (immutable) before we take the
     // per-object mutable borrow inside the loop. Cloning out the trigger keeps
     // the dispatch arm's mutation site free of nested borrows.
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_trigger = if let ContinuousModification::RetainPrintedTriggerFromSource {
         source_trigger_index,
     } = &effect.modification
@@ -13256,6 +13257,7 @@ fn apply_continuous_effect_filtered(
     // CR 707.9a: Pre-read the printed activated ability to retain from the
     // source object's `base_abilities`. Cloned before the per-object mutable
     // borrow inside the loop (mirrors the trigger retain pre-read above).
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_ability = if let ContinuousModification::RetainPrintedAbilityFromSource {
         source_ability_index,
     } = &effect.modification
@@ -13944,6 +13946,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed trigger back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same trigger structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource { .. } => {
                 if let Some((trigger, source_base_set, source_printed_index)) =
                     retained_printed_trigger.clone()
@@ -13964,6 +13967,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed ability back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same ability structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource { .. } => {
                 if let Some(ability) = retained_printed_ability.clone() {
                     if !obj.abilities.iter().any(|a| a == &ability) {
@@ -14427,6 +14431,7 @@ fn compute_copiable_values_where(
             // index, mirroring the write-side application in
             // `apply_continuous_effect`. Idempotent under stacking: a
             // structurally-equal trigger already present is not duplicated.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource {
                 source_trigger_index,
             } => {
@@ -14453,6 +14458,7 @@ fn compute_copiable_values_where(
             // that ability part of the copiable values of the copy. Read the
             // printed ability from the effect's source object by index,
             // mirroring the trigger retain path above.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource {
                 source_ability_index,
             } => {
