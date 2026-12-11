@@ -686,8 +686,19 @@ test("eight-seat crowded split at 1440p preserves main's 85px creature floor on 
       Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
     )).toBeGreaterThanOrEqual(85);
     const header = page.getByTestId(`opponent-seat-header-${seat}`);
-    await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56, 0);
+    // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
+    await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
   }
+});
+
+test("eight-seat split: every opponent header keeps main's size, 56px at 1080p and 112px at 4K", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "split", scene: "zone-counts" });
+  const heights = () => page.locator("[data-testid^='opponent-seat-header-']").evaluateAll((headers) =>
+    headers.map((header) => Math.round(header.getBoundingClientRect().height)));
+  await expect.poll(heights).toEqual(Array.from({ length: 7 }, () => 56));
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await expect.poll(heights).toEqual(Array.from({ length: 7 }, () => 112));
 });
 
 test("2 seats: action buttons and life plate grow with a 4K window", async ({ page }) => {

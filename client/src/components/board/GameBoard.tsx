@@ -274,8 +274,10 @@ export const GameBoard = memo(function GameBoard({
         ) : splitBoardActive ? (
           <div
             className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
-            // Dense split columns keep the unscaled header height so wrapped creature rows fit.
-            style={{ "--split-chrome-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
+            // The header and band follow the screen scale as on main. Only the pile
+            // and hand faces stay at main's size in dense lanes, whose tracks are too
+            // narrow for scaled fans.
+            style={{ "--split-face-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
           >
             {opponents.length > 0 ? (
               <div

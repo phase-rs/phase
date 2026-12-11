@@ -28,8 +28,8 @@ interface OpponentSeatPaneProps {
 }
 
 const zoneRailStyle = {
-  "--card-w": "calc(clamp(26px, 2.2vw, 38px) * var(--split-chrome-scale, var(--screen-scale)))",
-  "--card-h": "calc(clamp(36px, 3.1vw, 53px) * var(--split-chrome-scale, var(--screen-scale)))",
+  "--card-w": "calc(clamp(26px, 2.2vw, 38px) * var(--split-face-scale, var(--screen-scale)))",
+  "--card-h": "calc(clamp(36px, 3.1vw, 53px) * var(--split-face-scale, var(--screen-scale)))",
   // A narrow seat has no room for horizontal hit extensions. Keep the supplied
   // face size; vertical extensions remain available without crossing seats.
   "--pile-hit-width": "var(--card-w)",
@@ -37,8 +37,8 @@ const zoneRailStyle = {
 
 // Dense lanes are too narrow for a screen-scaled fan.
 const handStyle = {
-  "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--split-chrome-scale, var(--screen-scale)))",
-  "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--split-chrome-scale, var(--screen-scale)))",
+  "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--split-face-scale, var(--screen-scale)))",
+  "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--split-face-scale, var(--screen-scale)))",
 } as CSSProperties;
 
 const pileSize = { width: "var(--card-w)", height: "var(--card-h)" };

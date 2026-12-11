@@ -596,7 +596,7 @@ select.select-dark option {
 /* Split pile faces stop growing in dense lanes; their badges follow the same
    scale, so a count never grows across its own wordmark or the next pile. */
 .game-scaled-chrome[data-pile-count] {
-  zoom: var(--split-chrome-scale, var(--screen-scale));
+  zoom: var(--split-face-scale, var(--screen-scale));
 }
 
 /* Only dense split lanes need to trade surplus summary width for room beside
