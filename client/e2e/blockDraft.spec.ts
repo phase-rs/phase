@@ -224,6 +224,8 @@ for (const { name, viewport } of SETUPS) {
 
 // Change in what a player sees: while blockers are being chosen, a pile of identical attackers opens into separate cards only
 // where the picked blocker can still be added (or already holds one of the pile); before, it opened whenever any blocker was offered it.
+// A stacked pile paints its three cards a stagger apart; an open pile paints them a card apart, so the horizontal spread of the
+// three Lions against a card's own width tells the two apart exactly (the DOM holds all three nodes either way).
 for (const { name, viewport } of SETUPS) {
   for (const seats of [2, 4]) {
     test(`${name}, ${seats} seats: a pile of identical attackers opens only while the picked blocker can still be added to it`, async ({ page }, testInfo) => {
@@ -232,29 +234,34 @@ for (const { name, viewport } of SETUPS) {
       const frame = async (stage: string) => {
         await page.screenshot({ path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${seats}p-pile-${stage}.png`) });
       };
-      // Cards painted for the three Savannah Lions: one when the pile is stacked, three when it has opened.
-      const lionCards = () => page.locator(PILE.map((id) => `[data-permanent-card="${id}"]`).join(", ")).count();
+      // Spread of the Lions' left edges, in widths of one card (Goblin Guide, tapped like them, is the yardstick).
+      const lionSpread = async () => {
+        const lefts = await Promise.all(PILE.map(async (id) => (await card(page, id).boundingBox())?.x ?? Number.NaN));
+        const guide = await card(page, GUIDE).boundingBox();
+        expect(guide, "Goblin Guide is painted").not.toBeNull();
+        return (Math.max(...lefts) - Math.min(...lefts)) / (guide?.width ?? Number.NaN);
+      };
+      const pickPrompt = page.getByText("Select the attacker this blocker should defend against", { exact: true });
       await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
 
       // Nothing picked: the blockers can still be added to the pile, so it is open.
-      await page.waitForTimeout(500);
-      expect.soft(await lionCards(), "the pile of Lions is open with nothing picked").toBe(PILE.length);
+      await expect.poll(lionSpread, { message: "the pile is open with nothing picked" }).toBeGreaterThan(1.5);
       await frame("1-nothing-picked");
 
       // Grizzly Bears block one creature, and now hold Goblin Guide: it cannot be added to the Lions.
       await click(page, BEARS);
+      await expect(pickPrompt, "precondition: Grizzly Bears is the picked blocker").toBeVisible();
       await click(page, GUIDE);
-      await expect(confirm(page, 1)).toBeVisible();
-      await page.waitForTimeout(500);
+      await expect(confirm(page, 1), "precondition: Grizzly Bears already holds its one block").toBeVisible();
+      await expect(pickPrompt, "precondition: Grizzly Bears is still the picked blocker").toBeVisible();
+      await expect.poll(lionSpread, { message: "the pile of Lions is stacked while Grizzly Bears (full) is the picked blocker" }).toBeLessThan(0.5);
       await frame("2-bears-full");
-      const closed = await lionCards();
-      expect.soft(closed, "the pile of Lions stays stacked while Grizzly Bears (full) is the picked blocker").toBeLessThan(PILE.length);
 
       // Foriysian Brigade can block two: the pile opens again and a Lion can be picked.
       await click(page, BRIGADE);
-      await page.waitForTimeout(500);
-      expect.soft(await lionCards(), "the pile of Lions opens for Foriysian Brigade").toBe(PILE.length);
+      await expect(pickPrompt, "precondition: Foriysian Brigade is the picked blocker").toBeVisible();
+      await expect.poll(lionSpread, { message: "the pile of Lions opens for Foriysian Brigade" }).toBeGreaterThan(1.5);
       await frame("3-brigade-picked");
       await click(page, PILE[1]);
       await expect(confirm(page, 2)).toBeVisible();
