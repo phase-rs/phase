@@ -37474,6 +37474,8 @@ const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
     "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
 
+pub const LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_PENDING_SHORTCUT_TAKE: This saved game was made by an earlier version of the game after a loop shortcut was accepted and before its repetitions were carried out, so it cannot be continued as the rules require. Restore a save from before the shortcut was accepted or from after its repetitions were carried out.";
+
 const SERIALIZED_TRIGGER_DEFINITION_CORE_FIELDS: &[&str] = &[
     "execute",
     "valid_card",
@@ -37623,6 +37625,23 @@ fn reject_legacy_deferred_random_discard_cost(value: &serde_json::Value) -> Resu
         | serde_json::Value::Number(_)
         | serde_json::Value::String(_) => Ok(()),
     }
+}
+
+/// CR 732.2c: a predecessor performed an accepted shortcut's repetitions at the next step and
+/// held them in these keys until then; this build has no route that performs them, so a save
+/// owing them is refused. Absent, `null` and `{}` owe nothing.
+fn reject_legacy_pending_shortcut_take(value: &serde_json::Value) -> Result<(), String> {
+    for key in [
+        "pending_unbounded_materialization",
+        "pending_materialization_count",
+    ] {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::Object(owed)) if owed.is_empty() => {}
+            Some(_) => return Err(LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR.to_string()),
+        }
+    }
+    Ok(())
 }
 
 fn reject_legacy_exploit_event_evidence(value: &serde_json::Value) -> Result<(), String> {
@@ -39951,6 +39970,7 @@ impl GameStateDecode {
                 return Err("invalid persisted resolution-state decode mode".to_string());
             }
         }
+        reject_legacy_pending_shortcut_take(&value)?;
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);

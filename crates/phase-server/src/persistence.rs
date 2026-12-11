@@ -2022,6 +2022,76 @@ mod tests {
         );
     }
 
+    /// Saves a Full session, then rewrites its stored game state to a save the
+    /// released v0.143.0 engine wrote (`v0_143_0.provenance`).
+    fn save_row_with_v143_state(db: &GameDb, fixture: &[u8]) -> String {
+        use std::io::Read;
+
+        let (mgr, code) = seeded_full_session(db);
+        assert_eq!(save(db, &mgr, &code), FullPersistDisposition::Applied);
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(fixture)
+            .read_to_string(&mut json)
+            .expect("the fixture inflates");
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&column::<String>(db, "session_state_json", &code))
+                .expect("the stored payload decodes");
+        payload["state"] = serde_json::from_str(&json).expect("the fixture is JSON");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE game_sessions SET session_state_json = ?1 WHERE game_code = ?2",
+                params![serde_json::to_string(&payload).unwrap(), code],
+            )
+            .expect("rewrite the payload");
+        code
+    }
+
+    /// CR 732.2c: a row whose save still owes an accepted shortcut's
+    /// repetitions is refused at boot; the same game saved after they were
+    /// performed restores.
+    #[test]
+    fn a_row_owing_an_accepted_shortcut_take_is_refused() {
+        let db = test_db();
+        let refused = save_row_with_v143_state(
+            &db,
+            include_bytes!(
+                "../../engine/tests/fixtures/legacy_saves/v0_143_0/sprout_swarm_take_pending.json.gz"
+            ),
+        );
+        let restored = save_row_with_v143_state(
+            &db,
+            include_bytes!(
+                "../../engine/tests/fixtures/legacy_saves/v0_143_0/sprout_swarm_after_collapse.json.gz"
+            ),
+        );
+
+        let loaded = db.load_active_full_sessions().expect("read back");
+        let found = |code: &str| loaded.iter().any(|snapshot| snapshot.key.game_code == code);
+        assert!(!found(&refused), "the row owing the take is not restored");
+        assert!(found(&restored), "the row after the collapse restores");
+
+        let refusal = PersistedSession::decode_row(
+            &column::<String>(&db, "session_state_json", &refused),
+            &column::<String>(&db, "deck_pools_json", &refused),
+        )
+        .expect_err("the row decoder refuses the row owing the take");
+        assert!(
+            refusal.starts_with("RESTORE_INCOMPATIBLE_PENDING_SHORTCUT_TAKE:"),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains(engine::types::game_state::LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR),
+            "{refusal}"
+        );
+        PersistedSession::decode_row(
+            &column::<String>(&db, "session_state_json", &restored),
+            &column::<String>(&db, "deck_pools_json", &restored),
+        )
+        .expect("the row decoder admits the row after the collapse");
+    }
+
     /// A row whose pools column is NULL is skipped like a payload that fails
     /// to decode, not propagated out of the reader — one such row must not
     /// cost the boot every other game.

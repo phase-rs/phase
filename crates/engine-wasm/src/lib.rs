@@ -9115,6 +9115,58 @@ mod legacy_event_referent_restore_tests {
 }
 
 #[cfg(test)]
+mod legacy_pending_shortcut_take_restore_tests {
+    use std::io::Read;
+
+    use super::*;
+    use engine::types::game_state::LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR;
+
+    /// A save written by the released v0.143.0 engine; see `v0_143_0.provenance`.
+    macro_rules! v143 {
+        ($name:literal) => {{
+            let mut json = String::new();
+            flate2::read::GzDecoder::new(
+                &include_bytes!(concat!(
+                    "../../engine/tests/fixtures/legacy_saves/v0_143_0/",
+                    $name,
+                    ".json.gz"
+                ))[..],
+            )
+            .read_to_string(&mut json)
+            .expect("the fixture inflates");
+            json
+        }};
+    }
+
+    /// CR 732.2c: the IndexedDB restore refuses a save that still owes an accepted shortcut's
+    /// repetitions and restores the same game saved after they were performed.
+    #[test]
+    fn released_save_owing_an_accepted_take_is_refused_by_the_wasm_restore() {
+        load_minimal_test_card_database();
+        let error =
+            decode_and_rehydrate_restored_game_state(&v143!("sprout_swarm_take_pending"), |_| {
+                Ok(())
+            })
+            .err()
+            .expect("the save owing the take is refused");
+        assert!(
+            error.contains(LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR),
+            "{error}"
+        );
+
+        let restored =
+            decode_and_rehydrate_restored_game_state(&v143!("sprout_swarm_after_collapse"), |_| {
+                Ok(())
+            })
+            .expect("the save after the collapse restores");
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+    }
+}
+
+#[cfg(test)]
 mod legacy_pending_cast_timing_restore_tests {
     use std::io::Read;
 
