@@ -1319,6 +1319,11 @@ for (const display of ["art_crop", "full_card"] as const) {
         if (!(element instanceof HTMLElement)) throw new Error("Not a permanent");
         return element.getBoundingClientRect().width / element.offsetWidth;
       });
+      // Badges and peeks grow with the screen only into the room the row has to spare (--deco-scale).
+      const decoScale = await land.evaluate((element, fallback) => {
+        const row = element.closest("[data-opponent-paint-row]");
+        return (row && Number.parseFloat(getComputedStyle(row).getPropertyValue("--deco-scale"))) || fallback;
+      }, screenScale);
       if (auraCount > 0) {
         // The witness must contain a real, upright Aura face offset beyond the
         // host, not an unattached support card or a hidden/collapsed duplicate.
@@ -1334,13 +1339,13 @@ for (const display of ["art_crop", "full_card"] as const) {
           // Undo only the row fit; the screen scale already enlarges the cap.
           const expectedBadgeSize = Math.max(display === "art_crop" ? 11 : 13, Math.min(
             auraBox.width / paintedScale * (display === "art_crop" ? 0.22 : 0.2),
-            (display === "art_crop" ? 22 : 26) * screenScale,
+            (display === "art_crop" ? 22 : 26) * decoScale,
           ));
           expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
             .toBeCloseTo(expectedBadgeSize, 0);
           expect(auraBox.width).toBeCloseTo(hostBox.width, 0);
           expect(auraBox.height).toBeCloseTo(hostBox.height, 0);
-          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * screenScale * paintedScale, 0);
+          expect(auraBox.x + auraBox.width - hostBox.x - hostBox.width).toBeCloseTo(22 * (index + 1) * decoScale * paintedScale, 0);
           expect(Math.abs(auraBox.y - hostBox.y)).toBeLessThan(0.6);
         }
       }
