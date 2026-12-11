@@ -184,6 +184,64 @@
   line-height: 11px;
 }
 
+/* An engine offer beside Pass turn in the compact row. The row is as wide as it
+   was; the offer takes the larger share, and Pass turn keeps a 44px target. */
+.corner-action-offer {
+  container: corner-offer / inline-size;
+}
+
+.corner-action-secondary > .corner-action-offer {
+  flex-grow: 1.5;
+  padding-inline: 3px;
+}
+
+.corner-action-secondary:has(> .corner-action-offer) > :not(.corner-action-offer) {
+  min-width: max(44px, var(--corner-target-width));
+}
+
+.corner-action-offer-label {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+/* The full label is the accessible name; where the row is compact the visible
+   text is the effect's source, which is what tells two offers apart. */
+.corner-action-offer-full {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.corner-action-offers .corner-action-offer-full {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+}
+
+.corner-action-offers .corner-action-offer-short {
+  display: none;
+}
+
+/* Too narrow for the name beside its cost: the cost goes under the name. */
+@container corner-offer (max-width: 52px) {
+  .corner-action-offer-label {
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  /* With no cost row under it, a plain label has the height for a third line. */
+  .corner-action-secondary .corner-action-offer-label.corner-action-offer-plain .corner-action-offer-text {
+    -webkit-line-clamp: 3;
+  }
+}
+
 .corner-action-hint {
   display: none;
 }
@@ -224,6 +282,24 @@
     &:has(> :only-child) {
       height: var(--corner-full-single);
     }
+  }
+  /* The full-width rail has room for the whole label and an equal split. */
+  .corner-action-secondary > .corner-action-offer {
+    flex-grow: 1;
+    padding-inline: 0.375rem;
+  }
+  .corner-action-secondary:has(> .corner-action-offer) > :not(.corner-action-offer) {
+    min-width: var(--corner-target-width);
+  }
+  .corner-action-secondary .corner-action-offer-label .corner-action-offer-full {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    white-space: normal;
+  }
+  .corner-action-secondary .corner-action-offer-label .corner-action-offer-short {
+    display: none;
   }
   .corner-action-hint {
     display: block;

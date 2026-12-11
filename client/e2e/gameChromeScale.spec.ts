@@ -326,11 +326,35 @@ function withLicids(state: ReturnType<typeof boardState>, count: 1 | 2 | 3) {
   };
 }
 
+// Gyruda, Doom of Depths: a printed companion (CR 702.139), as the engine's CardFace.
+const gyruda = {
+  name: "Gyruda, Doom of Depths", mana_cost: { type: "Cost", generic: 4, shards: ["Blue", "Black"] },
+  card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Demon"] },
+  power: "6", toughness: "6", loyalty: null, defense: null,
+  oracle_text: "Companion — Your starting deck contains only cards with even mana values. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} any time you could cast a sorcery.)\nWhen Gyruda enters, each player mills four cards. Put a creature card with an even mana value from among the milled cards onto the battlefield under your control.",
+  abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+};
+
+// A declared companion outside the game and {3} in the pool: CR 702.139a's
+// special action is offered at sorcery speed, in the same lane as the other offers.
+function withCompanion(state: ReturnType<typeof boardState>) {
+  return {
+    ...state,
+    players: state.players.map((player) => player.id === 0 ? {
+      ...player,
+      companion: { card: { card: gyruda, count: 1 }, used: false },
+      mana_pool: { mana: ["White", "White", "Black"].map((color, index) => ({
+        color, source_id: 0, pip_id: 90 + index, snow: false, restrictions: [],
+      })) },
+    } : player),
+  };
+}
+
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay,
-  logPanelLastChoice, licidCount,
+  logPanelLastChoice, licidCount, companion = false, language = "en", attackTargets = false,
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -344,17 +368,22 @@ async function loadBoard(page: Page, {
   commandZoneDisplay?: "inline" | "compact";
   logPanelLastChoice?: "open" | "closed";
   licidCount?: 1 | 2 | 3;
+  /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
+  companion?: boolean;
+  language?: "en" | "de";
+  /** The "attackers" scene offers every opponent as an attack target, so confirming opens the target picker. */
+  attackTargets?: boolean;
 } = {}) {
   await page.emulateMedia({ reducedMotion: motion === "normal" ? "no-preference" : "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
-        language: "en", cardSize, multiplayerBoardLayout: layout,
+        language, cardSize, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier: motion === "normal" ? 1 : 0,
         battlefieldCardDisplay: display, tapRotation,
         cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false,
@@ -373,12 +402,19 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay, logPanelLastChoice, language });
   await page.goto("/");
-  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("button", { name: language === "de" ? "Spielzustand laden" : "Load Game State", exact: true }).click();
   const state = boardState(seats, withBattle, scene, auraCount, attachmentZone);
-  await page.getByRole("textbox").fill(JSON.stringify(licidCount ? withLicids(state, licidCount) : state));
-  await page.getByRole("button", { name: "Load", exact: true }).click();
+  const loaded = licidCount ? withLicids(state, licidCount) : state;
+  if (attackTargets && state.waiting_for.type === "DeclareAttackers") {
+    const targets = Array.from({ length: seats - 1 }, (_, index) => ({ type: "Player", data: index + 1 }));
+    Object.assign(state.waiting_for.data, {
+      valid_attack_targets: targets, valid_attack_targets_by_attacker: { 101: targets },
+    });
+  }
+  await page.getByRole("textbox").fill(JSON.stringify(companion ? withCompanion(loaded) : loaded));
+  await page.getByRole("button", { name: language === "de" ? "Laden" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
 }
 
@@ -2666,3 +2702,181 @@ for (const seats of [2, 4] as const) {
     });
   }
 }
+
+// An engine offer ("End Calming Licid's effect", "Companion to Hand") shares the
+// compact row with Pass turn. Its label must stay readable and inside its button
+// without changing the panel, the primary button or the row's two-button width.
+// The sizes below are what the rail painted before the offer label was reworked. A portrait
+// tablet has no docked log, so its panel is the same with the log open or closed.
+const offerRowSizes = [
+  { name: "1024x768t", log: "closed", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
+  { name: "1024x768t", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
+  { name: "1180x820t", log: "closed", panel: [270, 62], primary: [105.53, 44], secondaryHeight: 44, pairWidth: 142.47 },
+  { name: "1180x820t", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
+  { name: "1280x480", log: "closed", panel: [240, 38], primary: [94, 28], secondaryHeight: 28, pairWidth: 124 },
+  { name: "1280x480", log: "open", panel: [200, 58], primary: [78.61, 48], secondaryHeight: 48, pairWidth: 99.39 },
+  { name: "1366x768", log: "closed", panel: [270, 54], primary: [105.53, 36], secondaryHeight: 36, pairWidth: 142.47 },
+  { name: "1366x768", log: "open", panel: [200, 54], primary: [78.61, 44], secondaryHeight: 44, pairWidth: 99.39 },
+  { name: "768x1024t", log: "closed", panel: [152, 54], primary: [46, 44], secondaryHeight: 44, pairWidth: 88 },
+  { name: "820x1180t", log: "closed", panel: [152, 54], primary: [46, 44], secondaryHeight: 44, pairWidth: 88 },
+  { name: "900x740t", log: "closed", panel: [270, 62], primary: [105.53, 44], secondaryHeight: 44, pairWidth: 142.47 },
+] as const;
+
+/** The label's painted text, from where each character sits against the clip the button gives it. */
+async function paintedLabel(button: Locator) {
+  return button.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const labels = Array.from(el.querySelectorAll<HTMLElement>(".corner-action-offer-text")).filter((label) => {
+      const style = getComputedStyle(label);
+      return style.display !== "none" && style.clipPath === "none" && label.getBoundingClientRect().width > 2;
+    });
+    const label = labels[0];
+    const rect = label.getBoundingClientRect();
+    const node = document.createTreeWalker(label, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const left = Math.max(rect.left, box.left), right = Math.min(rect.right, box.right);
+    const top = Math.max(rect.top, box.top), bottom = Math.min(rect.bottom, box.bottom);
+    const range = document.createRange();
+    let painted = 0;
+    for (let index = 0; index < node.length; index++) {
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      const char = range.getClientRects()[0];
+      if (!char || char.width === 0) { painted++; continue; }
+      const x = (char.left + char.right) / 2, y = (char.top + char.bottom) / 2;
+      if (x >= left && x <= right && y >= top && y <= bottom) painted++;
+    }
+    // A cut line ends in an ellipsis, which stands where the last painted character was.
+    const painted_ = painted < node.length ? Math.max(painted - 1, 0) : painted;
+    const glyphs = Array.from(el.querySelectorAll(".corner-action-offer-label svg, .corner-action-offer-label img"));
+    const inside = (r: DOMRect) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5;
+    return {
+      text: node.data, painted: painted_,
+      labelInside: inside(rect), glyphsInside: glyphs.every((glyph) => inside(glyph.getBoundingClientRect())),
+      glyphCount: glyphs.length,
+      buttonClips: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+    };
+  });
+}
+
+for (const size of offerRowSizes) {
+  const [width, height] = size.name.replace("t", "").split("x").map(Number);
+  const touch = size.name.endsWith("t");
+  test.describe(`${size.name}, log ${size.log}: a compact offer label stays readable`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch });
+    for (const kind of ["licid", "companion", "companion in German"] as const) {
+      test(`${kind}: label, row and panel sizes`, async ({ page }) => {
+        await loadBoard(page, {
+          layout: "split", scene: "tapped", logPanelLastChoice: size.log,
+          ...(kind === "licid" ? { licidCount: 1 as const } : { companion: true }),
+          language: kind === "companion in German" ? "de" : "en",
+        });
+        const panel = page.locator("[data-action-button-panel]");
+        const lane = panel.locator(".corner-action-secondary");
+        await expect(lane.getByRole("button")).toHaveCount(2);
+        if (kind !== "companion in German") {
+          const log = page.getByRole("region", { name: "Game log panel", exact: true });
+          if (size.log === "open") await expect(log).toBeVisible();
+          else await expect(log).toBeHidden();
+        }
+        const pass = lane.getByRole("button").first();
+        const offer = lane.getByRole("button").last();
+        const primary = panel.locator(".corner-action-primary");
+        const panelBox = (await panel.boundingBox())!;
+        expect([panelBox.width, panelBox.height], "panel size is the approved one").toEqual(size.panel);
+        const primaryBox = (await primary.boundingBox())!;
+        expect(primaryBox.width).toBeCloseTo(size.primary[0], 1);
+        expect(primaryBox.height).toBe(size.primary[1]);
+        const passBox = (await pass.boundingBox())!;
+        const offerBox = (await offer.boundingBox())!;
+        expect(passBox.height).toBe(size.secondaryHeight);
+        expect(offerBox.height).toBe(size.secondaryHeight);
+        expect(passBox.width + offerBox.width, "the two buttons still fill the same row").toBeCloseTo(size.pairWidth, 1);
+        expect(passBox.width, "Pass turn keeps a 44px target").toBeGreaterThanOrEqual(44);
+        expect(offerBox.width, "the offer is at least as wide as Pass turn").toBeGreaterThanOrEqual(passBox.width - 0.1);
+
+        const label = await paintedLabel(offer);
+        expect(label.labelInside, "the label stays inside the button").toBe(true);
+        expect(label.glyphsInside, "the cost glyphs stay inside the button").toBe(true);
+        expect(label.buttonClips, "nothing overflows the button").toBe(false);
+        expect(label.painted, `"${label.text}" shows at least eight characters`).toBeGreaterThanOrEqual(8);
+        if (kind === "licid") {
+          // The source name, whole, and its cost: not "End Cal…".
+          expect(label.text).toBe("Calming Licid");
+          expect(label.painted).toBe(label.text.length);
+          expect(label.glyphCount).toBeGreaterThan(0);
+          await expect(offer).toHaveAccessibleName(/^End Calming Licid's effect/);
+          await expect(offer).toHaveAttribute("title", /^End Calming Licid's effect/);
+        } else {
+          expect(label.text).toBe(kind === "companion" ? "Companion to Hand" : "Gefährte auf die Hand");
+          await expect(offer).toHaveAttribute("title", label.text);
+        }
+        if (kind !== "companion in German") {
+          const passFit = await pass.evaluate((el) => ({ clips: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight }));
+          expect(passFit.clips, "Pass turn fits its button").toBe(false);
+          expect((await pass.innerText()).replace(/\s+/g, " ")).toMatch(/^Pass turn/);
+        }
+      });
+    }
+  });
+}
+
+test.describe("1920x1080: the full rail keeps the whole offer label and an equal split", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+  for (const kind of ["licid", "companion"] as const) {
+    test(kind, async ({ page }) => {
+      await loadBoard(page, {
+        layout: "split", scene: "tapped", logPanelLastChoice: "closed",
+        ...(kind === "licid" ? { licidCount: 1 as const } : { companion: true }),
+      });
+      const panel = page.locator("[data-action-button-panel]");
+      const lane = panel.locator(".corner-action-secondary");
+      const pass = lane.getByRole("button").first();
+      const offer = lane.getByRole("button").last();
+      const panelBox = (await panel.boundingBox())!;
+      expect([panelBox.width, panelBox.height]).toEqual([270, 88.5]);
+      const [passBox, offerBox] = [(await pass.boundingBox())!, (await offer.boundingBox())!];
+      expect(offerBox.width).toBeCloseTo(passBox.width, 1);
+      expect([passBox.height, offerBox.height]).toEqual([32, 32]);
+      const label = await paintedLabel(offer);
+      expect(label.text).toBe(kind === "licid" ? "End Calming Licid's effect —" : "Companion to Hand");
+      expect(label.painted).toBe(label.text.length);
+      expect(label.buttonClips).toBe(false);
+    });
+  }
+});
+
+// The attack target picker is a full-screen dialog. It is portaled to the body: left inside the
+// rail's layout-contained box it would fill the rail, not the screen.
+test.describe("1920x1080: the attack target picker", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+  test("fills the screen, outside the corner rail", async ({ page }) => {
+    await loadBoard(page, { seats: 4, scene: "attackers", layout: "split", logPanelLastChoice: "closed", attackTargets: true });
+    const panel = page.locator("[data-action-button-panel]");
+    await panel.getByRole("button", { name: "Attack with All", exact: true }).click();
+    const confirm = panel.getByRole("button", { name: /^Confirm Attackers/ });
+    await expect(confirm).toBeVisible();
+    // A click this soon after Attack with All is read as the same tap.
+    await page.waitForTimeout(500);
+    await confirm.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText("Choose Attack Target");
+    const { backdrop, card, inRail, parentIsBody } = await dialog.evaluate((el) => {
+      const backdrop = el.parentElement!.getBoundingClientRect();
+      const card = el.getBoundingClientRect();
+      return {
+        backdrop: [backdrop.x, backdrop.y, backdrop.width, backdrop.height],
+        card: [card.x, card.y, card.width, card.height],
+        inRail: Boolean(el.closest("[data-mobile-action-right]")),
+        parentIsBody: el.parentElement!.parentElement === document.body,
+      };
+    });
+    expect(inRail, "the picker is not inside the corner rail").toBe(false);
+    expect(parentIsBody, "the picker's backdrop hangs off the body").toBe(true);
+    expect(backdrop, "the backdrop covers the viewport").toEqual([0, 0, 1920, 1080]);
+    // The dialog card is centred in the screen, not in the rail.
+    expect(card[0] + card[2] / 2).toBeCloseTo(960, 0);
+    expect(card[1] + card[3] / 2).toBeCloseTo(540, 0);
+    expect(card[2]).toBeGreaterThan(300);
+  });
+});

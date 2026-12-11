@@ -457,10 +457,12 @@ export function ActionButton() {
         key="companion"
         disabled={actionBlocked}
         onClick={() => dispatchAction({ type: "CompanionToHand" })}
-        className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
+        className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
         title={companionLabel}
       >
-        <span className="corner-action-offer-text min-w-0">{companionLabel}</span>
+        <span className="corner-action-offer-label corner-action-offer-plain inline-flex min-w-0 items-center gap-0.5">
+          <span className="corner-action-offer-text min-w-0">{companionLabel}</span>
+        </span>
       </button>,
     ] : []),
     // CR 116.2c: pay a continuous effect's printed termination cost.
@@ -472,11 +474,14 @@ export function ActionButton() {
           key={offer.data.group}
           disabled={actionBlocked}
           onClick={() => dispatchAction(offer)}
-          className={cornerButtonClass("nextTurn", "secondary", actionBlocked)}
+          className={cornerButtonClass("nextTurn", "secondary", actionBlocked, "corner-action-offer")}
           title={label}
         >
           <span className="corner-action-offer-label inline-flex min-w-0 items-center gap-0.5">
-            <span className="corner-action-offer-text min-w-0">{label}</span>
+            {/* The full label names the button for assistive tech and shows where it fits. The
+                compact Pass turn row has room for the source only, so it shows that and the cost. */}
+            <span className="corner-action-offer-text corner-action-offer-full min-w-0">{label}</span>
+            <span className="corner-action-offer-text corner-action-offer-short min-w-0" aria-hidden>{offer.data.source_name}</span>
             <ManaCostSymbols cost={offer.data.cost} size="xs" className="inline-flex shrink-0 items-center gap-0.5" />
           </span>
         </button>
