@@ -939,10 +939,18 @@ describe("hand card surface", () => {
       besideHand: <><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
     });
     const battlefieldCard = document.querySelector(`[data-permanent-card="${permanent.id}"]`)!;
-    const finishGlide = suspendRefusalGlide(card);
+    // On a mobile layout the hand cards take no flick (the scrub hook owns the hand and
+    // its glide), so the tap case holds the glide's own suppression owner directly.
+    const finishGlide = isTap
+      ? () => act(() => useUiStore.getState().releaseCardReturnPreview("mobile-glide"))
+      : suspendRefusalGlide(card);
     try {
-      drive(card, { x: 0, y: -120 });
-      await settle();
+      if (isTap) {
+        act(() => useUiStore.getState().suppressCardReturnPreview("mobile-glide"));
+      } else {
+        drive(card, { x: 0, y: -120 });
+        await settle();
+      }
       if (!isTap) {
         fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
         expect(useUiStore.getState().inspectedObjectId).toBeNull();
