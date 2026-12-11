@@ -238,6 +238,8 @@ async function expectRefusalRose(card: Element) {
     endGlide();
     await settle();
   }
+  // Back in the hand: no rose edge remains on the returned card, its fan neighbours or the fan.
+  expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
 }
 
 function seed(overrides: {
@@ -497,6 +499,7 @@ describe("hand card surface", () => {
 
       act(() => vi.advanceTimersByTime(1));
       expect(hasRose()).toBe(false);
+      expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
       fireEvent.mouseLeave(card);
       fireEvent.mouseEnter(card);
       expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
@@ -677,6 +680,7 @@ describe("hand card surface", () => {
 
       act(() => vi.advanceTimersByTime(1));
       expect(hasRose()).toBe(false);
+      expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
       fireEvent.mouseLeave(card);
       fireEvent.mouseEnter(card);
       expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);

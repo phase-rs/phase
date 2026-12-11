@@ -57,6 +57,14 @@ describe("MobileHeldHandCard", () => {
     expect(heldCard?.classList.contains("ring-cyan-400")).toBe(false);
   });
 
+  it("leaves no rose edge once the refused glide has ended and the gesture is cleared", () => {
+    const { rerender } = render(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: true }} object={object} />);
+    expect(document.querySelector("[data-mobile-held-card]")).not.toBeNull();
+    rerender(<MobileHeldHandCard gesture={null} object={object} />);
+    expect(document.querySelector("[data-mobile-held-card]")).toBeNull();
+    expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
+  });
+
   it("paints independently in the held portal and retires the proof on cancel", () => {
     const name = "Eternal Witness";
     const oracleId = "30b24e8e-3b0e-4d8e-90f3-f66eb7c1858c";
