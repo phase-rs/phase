@@ -20,7 +20,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 // The test DOM cannot drive framer-motion's pan session, so the hand card's own
 // `onDragStart` handler is captured per object id and invoked directly. The
 // handler under test is production code; only the gesture that calls it is stubbed.
-const dragStarts = vi.hoisted(() => new Map<number, () => void>());
+const dragStarts = vi.hoisted(() => new Map<number, (event: Event, info: unknown) => void>());
 // Reduced motion, and the zoom layer's own completion callback (the test DOM
 // does not run framer-motion's animation clock, so the end of the zoom's fade
 // is signalled by calling the callback production code passes to it).
@@ -38,7 +38,7 @@ vi.mock("framer-motion", async (importOriginal) => {
       previewFade.complete = props.onAnimationComplete as () => void;
     }
     if (props["data-hand-card"] !== undefined && typeof id === "number" && typeof onDragStart === "function") {
-      dragStarts.set(id, onDragStart as () => void);
+      dragStarts.set(id, onDragStart as (event: Event, info: unknown) => void);
     }
     return React.createElement(actual.motion.div as React.ElementType, { ...props, ref });
   });
@@ -196,6 +196,16 @@ describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {
     for (const id of HAND) expect(face(container, id)).not.toHaveClass("opacity-0");
   });
 });
+
+/** Motion's drag start, as the gesture hook receives it from the pan session. */
+function startDrag(id: number) {
+  const zero = { x: 0, y: 0 };
+  dragStarts.get(id)!(new MouseEvent("pointerdown"), { point: zero, delta: zero, offset: zero, velocity: zero });
+}
+/** The drag ended: its hold on the board goes with it. */
+function endDragHolds() {
+  useUiStore.setState({ isDragging: false, cardGestureHoldOwners: new Set(), draggingGestureOwners: new Set() });
+}
 
 describe("PlayerHand zoom source with the real preview", () => {
   it("stays hidden through the zoom's exit and is released after it", async () => {
@@ -542,7 +552,7 @@ describe("PlayerHand zoom source with the real preview", () => {
 
     // The zoom is up and owns the id; the hand card's drag start fires.
     expect(useUiStore.getState().handZoomSourceId).toBe(402);
-    act(() => dragStarts.get(402)!());
+    act(() => startDrag(402));
 
     expect(useUiStore.getState().isDragging).toBe(true);
     // The zoom is still on screen (exiting), the id is already released.
@@ -587,16 +597,15 @@ describe("PlayerHand zoom source with the real preview", () => {
     expect(firstOwner).not.toBeNull();
 
     act(() => {
-      useUiStore.getState().setDragging(true);
+      startDrag(402);
       useUiStore.getState().dismissPreview();
-      dragStarts.get(402)!();
     });
     expect(useUiStore.getState().handZoomSourceId).toBeNull();
 
     // Drag ends and the pointer is on the same card again before the old zoom
     // has finished leaving: the zoom comes back and must claim the card anew.
     act(() => {
-      useUiStore.getState().setDragging(false);
+      endDragHolds();
       useUiStore.setState({ inspectedObjectId: 402, previewSource: "playerHand" });
     });
     await waitFor(() => expect(useUiStore.getState().handZoomSourceId).toBe(402));
