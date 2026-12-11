@@ -555,6 +555,47 @@ describe("hand card surface", () => {
     }
   });
 
+  it.each(["speed zero", "reduced motion"])("restarts the static rose hold after a stationary press with %s", async (mode) => {
+    vi.useFakeTimers();
+    const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({
+      animationSpeedMultiplier: mode === "speed zero" ? 0 : 1,
+      cardPreviewHoverDelayMs: 0,
+    });
+    dragDouble.reducedMotion = mode === "reduced motion";
+    try {
+      const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
+      const card = setup({ offered: false, card: counterspell });
+      dragDouble.scope.current = card;
+      const hasRose = () => [...card.querySelectorAll("[class]")].some((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE));
+
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1));
+      expect(hasRose()).toBe(true);
+      dragDouble.animate.mockClear();
+
+      fireEvent.pointerDown(card, contact);
+      act(() => vi.advanceTimersByTime(1));
+      fireEvent.pointerUp(card, contact);
+      await settle();
+      expect(dragDouble.animate).toHaveBeenCalledExactlyOnceWith(card, expect.objectContaining({ x: 0 }), { duration: 0 });
+
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1));
+      expect(hasRose()).toBe(true);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(hasRose()).toBe(false);
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
+    } finally {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs }));
+    }
+  });
+
   it("shakes an unoffered card flicked past the line, then glides it home, sending nothing", async () => {
     const card = setup({ offered: false });
     const shake = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
@@ -695,7 +736,12 @@ describe("hand card surface", () => {
     }
   });
 
-  it("shows a battlefield long press after a refused glide without a second press", async () => {
+  it.each([
+    ["long press", "press"],
+    ["tap", "tap"],
+  ])("shows a battlefield %s after a refused glide without a second %s", async (gesture) => {
+    const isTap = gesture === "tap";
+    dragDouble.mobile = isTap;
     vi.useFakeTimers();
     const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0 });
@@ -710,12 +756,14 @@ describe("hand card surface", () => {
     try {
       drive(card, { x: 0, y: -120 });
       await settle();
-      fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
-      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      if (!isTap) {
+        fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      }
 
       const touch = { ...contact, pointerType: "touch", clientX: 10, clientY: 10 };
       fireEvent.pointerDown(battlefieldCard, touch);
-      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+      if (!isTap) act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
       fireEvent.pointerUp(battlefieldCard, touch);
       fireEvent.click(battlefieldCard, { detail: 1 });
       expect(document.querySelector("[data-card-preview]")).toBeNull();
