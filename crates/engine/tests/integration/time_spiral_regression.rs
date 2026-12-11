@@ -6,12 +6,7 @@
 //! 1. "You untap up to six lands." (CR 115.10a + CR 608.2d) is the controller-
 //!    subject spelling of Frantic Search's non-targeted "up to N" pick; it must
 //!    be chosen on resolution, not announced as a target on cast.
-//! 2. CR 903.9b: a commander in a hand being shuffled into the library pauses
-//!    the all-player wheel on a replacement choice while the post-scope
-//!    "untap" instruction is still queued. That tail must join the one
-//!    continuation already above the batch-awaiting marker rather than become a
-//!    second one.
-//! 3. CR 101.2 + CR 608.2d: a land that can't become untapped (Dryad Arbor
+//! 2. CR 101.2 + CR 608.2d: a land that can't become untapped (Dryad Arbor
 //!    under Blossombind) is not a legal pick.
 //!
 //! Every cast here goes through the public `CastSpell` action with manual

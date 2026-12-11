@@ -4562,21 +4562,6 @@ fn append_to_pending_continuation_with_scope(
                 pending
             })
             .expect("paired post-replacement draw must retain its continuation outside the pair");
-    } else if let Some(frame) = state
-        .resolution_stack
-        .ability_continuation_between_marker_and_top_batch_mut()
-    {
-        // CR 608.2c: a batch-awaiting ChangeZone marker already has
-        // its one resolving continuation above it (Time Spiral's per-seat legs
-        // paused on a commander replacement). A later instruction of the same
-        // chain (the post-scope "untap") resumes after that continuation, so it
-        // joins the end of its chain instead of becoming a second continuation
-        // between the marker and its batch, which the resolution-stack
-        // validator forbids.
-        if scope.is_some() {
-            frame.pending.install_player_scope_tail(scope);
-        }
-        super::ability_utils::append_to_sub_chain(frame.pending.chain.as_mut(), *tail);
     } else if active_frame_requires_ability_continuation_parent(state) {
         let mut pending = PendingContinuation::new(tail, state);
         pending.install_player_scope_tail(scope);
