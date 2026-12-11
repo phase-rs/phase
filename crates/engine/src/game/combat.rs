@@ -3591,7 +3591,9 @@ impl BlockDeclarationConstraints {
                 attackers.sort_unstable();
                 attackers.dedup();
                 let object = state.objects.get(&blocker)?;
-                let maximum = extra_block_limit(state, object).min(attackers.len() as u32) as usize;
+                let maximum =
+                    block_draft_slots(block_capacity(state, object), 0, attackers.len() as u32)
+                        as usize;
                 Some(blocker_assignment_choices(blocker, &attackers, maximum))
             })
             .collect::<Vec<_>>();
@@ -9067,9 +9069,10 @@ fn ring_bearer_unblockable_by_greater_power(
 /// `ExtraBlockers { count: Some(n) }` raises the limit by `n`; `count: None`
 /// lets it block any number, so there is no numeric ceiling. The counts of
 /// every active `ExtraBlockers` static are summed; an unlimited one wins.
-/// Single authority for the declaration validator (`extra_block_limit`,
-/// `block_draft_slots`) and `block_capacities` (the published prompt rows the
-/// block-draft rooms are asked about).
+/// Single authority for a blocker's limit: the declaration validator and the
+/// block-choice enumerator read it through `block_draft_slots`,
+/// `extra_block_limit` is its numeric form, and `block_capacities` publishes
+/// it as the prompt rows the block-draft rooms are asked about.
 fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     let mut total: u32 = 1;
     // CR 702.26b + CR 604.1: `active_static_definitions` owns the gating.
