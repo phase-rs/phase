@@ -93,6 +93,8 @@ export function createTournament(input: {
   startedAt: string;
   deckId: string;
   deckName: string;
+  /** Format of the player's deck; the rivals are built for it. */
+  format: DeckFormat;
   prizeEdition: string;
 }): Tournament {
   const seed = hashSeed(`${input.saveId}:tournament:${input.number}`);
@@ -101,7 +103,7 @@ export function createTournament(input: {
   return {
     id: `${input.tier}-${input.number}`,
     tier: input.tier,
-    format: "limited",
+    format: input.format,
     number: input.number,
     startedAt: input.startedAt,
     deckId: input.deckId,

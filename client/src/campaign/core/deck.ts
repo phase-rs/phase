@@ -10,6 +10,7 @@ import {
   SIDEBOARD_MAX_SIZE,
 } from "../config/campaignConfig";
 import { baseKey, foilKey } from "./cardKey";
+import { groupIdOf } from "./editionGroups";
 import type { Inventory } from "./inventory";
 import type { Rarity } from "./limitedPool";
 
@@ -42,9 +43,9 @@ export function emptyBasics(): Record<BasicLandName, number> {
   return { Plains: 0, Island: 0, Swamp: 0, Mountain: 0, Forest: 0 };
 }
 
-export function createDeck(id: string, rawName: string): CampaignDeck | null {
+export function createDeck(id: string, rawName: string, format: DeckFormat = DEFAULT_DECK_FORMAT): CampaignDeck | null {
   const name = rawName.trim().replace(/\s+/g, " ").slice(0, MAX_DECK_NAME_LENGTH);
-  return name ? { id, name, format: DEFAULT_DECK_FORMAT, main: {}, side: {}, basics: emptyBasics() } : null;
+  return name ? { id, name, format, main: {}, side: {}, basics: emptyBasics() } : null;
 }
 
 /** Most copies of a card (by name) a deck may hold. */
@@ -60,6 +61,15 @@ export function deckEditions(deck: CampaignDeck, catalog: CardCatalog): Set<stri
     if (card) editions.add(card.setCode);
   }
   return editions;
+}
+
+/**
+ * The editions of a deck's cards, folded to what its format compares: the edition itself for
+ * Limited, the edition's group for Limited Expanded. A legal deck has at most one entry.
+ */
+export function deckScopes(deck: CampaignDeck, catalog: CardCatalog): Set<string> {
+  const group = DECK_FORMAT_RULES[deck.format].scope === "group";
+  return new Set([...deckEditions(deck, catalog)].map((setCode) => (group ? groupIdOf(setCode) : setCode)));
 }
 
 /** Copies of a printing the player owns, foil and non-foil together. */
@@ -90,7 +100,7 @@ function copiesByName(deck: CampaignDeck, catalog: CardCatalog, name: string): n
   return total;
 }
 
-export type AddRefusal = "unknown-card" | "not-owned" | "copy-limit" | "sideboard-full" | "other-edition";
+export type AddRefusal = "unknown-card" | "not-owned" | "copy-limit" | "sideboard-full" | "other-edition" | "other-group";
 export type AddResult = { ok: true; deck: CampaignDeck } | { ok: false; reason: AddRefusal };
 
 /** Adds one copy of a printing, refusing anything the deck rules or the collection do not allow. */
@@ -106,10 +116,12 @@ export function addCard(
   const used = (deck.main[key] ?? 0) + (deck.side[key] ?? 0);
   if (used >= ownedCopies(inventory, key)) return { ok: false, reason: "not-owned" };
   if (copiesByName(deck, catalog, card.name) >= copyLimitFor(card.name)) return { ok: false, reason: "copy-limit" };
-  // Limited: every card comes from one edition (the one the deck started with).
-  const editions = deckEditions(deck, catalog);
-  if (DECK_FORMAT_RULES[deck.format].sameEdition && editions.size > 0 && !editions.has(card.setCode)) {
-    return { ok: false, reason: "other-edition" };
+  // Limited: every card comes from one edition; Limited Expanded: from one group of editions. Both
+  // are the one the deck started with.
+  const scopes = deckScopes(deck, catalog);
+  const cardScope = DECK_FORMAT_RULES[deck.format].scope === "group" ? groupIdOf(card.setCode) : card.setCode;
+  if (scopes.size > 0 && !scopes.has(cardScope)) {
+    return { ok: false, reason: DECK_FORMAT_RULES[deck.format].scope === "group" ? "other-group" : "other-edition" };
   }
   if (zone === "side" && sideSize(deck) >= SIDEBOARD_MAX_SIZE) return { ok: false, reason: "sideboard-full" };
   return { ok: true, deck: { ...deck, [zone]: { ...deck[zone], [key]: (deck[zone][key] ?? 0) + 1 } } };
@@ -163,8 +175,7 @@ export function deckIssues(deck: CampaignDeck, inventory: Inventory, catalog: Ca
   }
   for (const [name, copies] of names) if (copies > copyLimitFor(name)) issues.push({ kind: "copy-limit", name, copies });
   const rules = DECK_FORMAT_RULES[deck.format];
-  const editions = deckEditions(deck, catalog);
-  if (rules.sameEdition && editions.size > 1) issues.push({ kind: "mixed-editions", editions: [...editions].sort() });
+  if (deckScopes(deck, catalog).size > 1) issues.push({ kind: "mixed-editions", editions: [...deckEditions(deck, catalog)].sort() });
   if (sideSize(deck) > SIDEBOARD_MAX_SIZE) issues.push({ kind: "sideboard-too-big", size: sideSize(deck) });
   if (mainSize(deck) !== rules.deckSize) issues.push({ kind: "wrong-size", size: mainSize(deck), expected: rules.deckSize });
   return issues;

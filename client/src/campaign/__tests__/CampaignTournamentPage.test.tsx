@@ -8,7 +8,7 @@ import { CampaignTournamentPage } from "../../pages/CampaignTournamentPage";
 import { TOURNAMENTS } from "../config/campaignConfig";
 import type { EnemyDeck } from "../core/enemyDeck";
 import { finishQuickMatch } from "../core/quickMatch";
-import { weekStart } from "../core/tournament";
+import { weekIndex, weekStart, weeklyFormat } from "../core/tournament";
 import { enterTournament, startTournamentMatch } from "../core/tournamentPlay";
 import type { CampaignSave } from "../core/types";
 import { listCampaignSaves, resetCampaignDbHandle, writeCampaignSave } from "../persistence/campaignDb";
@@ -49,7 +49,7 @@ async function setup(transform: (save: CampaignSave) => CampaignSave) {
 }
 
 const entered = (save: CampaignSave, tier: "bronze" | "silver" | "gold" | "weekly" = "silver") => {
-  const out = enterTournament(save, { tier, deckId: "d1", deckName: "Mono", now: new Date().toISOString(), day: localDay(new Date()), weekStart: weekStart(new Date()), prizeEdition: "TST" });
+  const out = enterTournament(save, { tier, deckId: "d1", deckName: "Mono", now: new Date().toISOString(), day: localDay(new Date()), weekStart: weekStart(new Date()), deckFormat: "limited", prizeEdition: "TST" });
   if (!out.ok) throw new Error(out.reason);
   return out.save;
 };
@@ -74,7 +74,7 @@ describe("CampaignTournamentPage", () => {
     expect(within(silver).getByText(/champion 1920, finalist 960, semifinalist 480/)).toBeInTheDocument();
     expect(within(silver).getByRole("button", { name: "Enter" })).toBeDisabled();
     const weekly = screen.getByRole("region", { name: "Weekly" });
-    expect(within(weekly).getByText("Format: Limited")).toBeInTheDocument();
+    expect(within(weekly).getByText(`Format: ${weeklyFormat(weekIndex(new Date())) === "expanded" ? "Expanded Limited" : "Limited"}`)).toBeInTheDocument();
     expect(within(weekly).getByText(/The format changes in \d day\(s\)\./)).toBeInTheDocument();
   });
 

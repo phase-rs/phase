@@ -383,8 +383,9 @@ async function loadBoard(page: Page) {
 
   await page.addInitScript(() => {
     if (localStorage.getItem("phase-preferences") !== null) return;
-    localStorage.setItem("phase-preferences", JSON.stringify({ version: 41, state: {
-      language: "en", battlefieldCardDisplay: "full_card", cardPreviewMode: "side",
+    localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
+      // These specs assert the exact full-card image, so opt out of the art-crop surfaces.
+      language: "en", battlefieldCardDisplay: "full_card", fullCardArtCrop: false, cardPreviewMode: "side",
       animationSpeedMultiplier: 0, showOwnerPrintings: true, nativeEngineEnabled: false, priorityPassingMode: "FullControl",
     } }));
   });

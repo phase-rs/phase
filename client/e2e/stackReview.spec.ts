@@ -566,7 +566,7 @@ for (const dock of ["left", "right"] as const) {
     expect(await page.evaluate(() => {
       const saved = JSON.parse(localStorage.getItem("phase-preferences")!);
       return { version: saved.version, dock: saved.state.stackDockSide, offset: saved.state.flexLayout.widgets.stackPanel };
-    })).toEqual({ version: 42, dock, offset: { dx, dy: 0 } });
+    })).toEqual({ version: 43, dock, offset: { dx, dy: 0 } });
     const measureExpanded = () => panel.evaluate((element, dockSide) => {
       const widget = element.closest<HTMLElement>('[data-flex-zone="stackPanel"]');
       const board = widget?.closest<HTMLElement>(".contain-paint");

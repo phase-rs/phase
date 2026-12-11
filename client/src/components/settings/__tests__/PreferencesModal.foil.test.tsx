@@ -47,13 +47,14 @@ it("lets the viewer toggle foil in Visual and describes reduced motion accessibl
   expect(usePreferencesStore.getState().showFoilEffects).toBe(true);
 });
 
-it("persists the full-card art-crop switch without switching the battlefield", async () => {
+it("persists the single art-crop switch, which drives the battlefield display too", async () => {
   const modal = render(<PreferencesModal onClose={vi.fn()} initialTab="visual" />);
   const toggle = screen.getByRole("switch", { name: "Use art-crop" });
   expect(toggle).toBeChecked();
   fireEvent.click(toggle);
   expect(usePreferencesStore.getState().fullCardArtCrop).toBe(false);
-  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("art_crop");
+  // One switch drives every card surface (83a269a), so the battlefield follows it.
+  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("full_card");
   const saved = localStorage.getItem("phase-preferences")!;
   modal.unmount();
 
@@ -66,6 +67,7 @@ it("persists the full-card art-crop switch without switching the battlefield", a
   expect(reopened).not.toBeChecked();
   fireEvent.click(reopened);
   expect(usePreferencesStore.getState().fullCardArtCrop).toBe(true);
+  expect(usePreferencesStore.getState().battlefieldCardDisplay).toBe("art_crop");
 });
 
 it("moves the old battlefield toggle to full cards when restoring preferences", async () => {

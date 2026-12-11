@@ -185,7 +185,8 @@ function isTournament(value: unknown): boolean {
     value.id.length > 0 &&
     typeof value.tier === "string" &&
     value.tier in TOURNAMENTS &&
-    value.format === "limited" &&
+    typeof value.format === "string" &&
+    value.format in DECK_FORMAT_RULES &&
     isNonNegativeInt(value.number) &&
     typeof value.startedAt === "string" &&
     typeof value.deckId === "string" &&

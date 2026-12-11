@@ -94,6 +94,7 @@ export function GameCardPreview() {
     <CardPreview
       cardName={previewSuppressed ? null : resolvedCardName}
       objectId={inspectedObj?.id ?? null}
+      faceIndex={inspectedObj?.back_face && !inspectedPeekedFace ? inspectedFaceIndex : undefined}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
       handSourceObjectId={inspectedObj?.zone === "Hand" ? inspectedObj.id : null}

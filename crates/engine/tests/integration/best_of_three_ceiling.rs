@@ -149,6 +149,7 @@ fn r6_ceiling_comes_from_the_format_and_only_match_type_is_written() {
     state.set_match_config(MatchConfig {
         match_type: MatchType::Bo3,
         loop_detection: LoopDetectionMode::Interactive,
+        ..Default::default()
     });
     let result = start_game_with_starting_player(&mut state, PlayerId(0));
     assert!(started(&result.events));

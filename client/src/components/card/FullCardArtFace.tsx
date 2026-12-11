@@ -63,7 +63,8 @@ function ArtCropFace({
       <div className="relative aspect-[5/7] size-full">
         <CardFoilImage {...image} style={undefined} onPointerDown={undefined} alt={name} className="absolute inset-x-0 top-0 h-[76%] w-full object-cover" />
         <div aria-hidden className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(0,0,0,.8)_0%,transparent_29%,transparent_35%,rgba(0,0,0,.83)_67%,#000_100%)]" />
-        <div className="absolute inset-x-[7%] top-[7%] flex items-start justify-between gap-0.5 font-serif text-stone-50 [text-shadow:0_1px_2px_black]">
+        {/* The image alt is the accessible name; the overlay repeats it visually, so it is hidden from assistive tech. */}
+        <div aria-hidden className="absolute inset-x-[7%] top-[7%] flex items-start justify-between gap-0.5 font-serif text-stone-50 [text-shadow:0_1px_2px_black]">
           <span className={`min-w-0 text-[max(7px,6.5cqi)] leading-tight font-bold ${!showCost && mana.length ? "max-w-[66%]" : ""}`} title={name}>{name}</span>
           {showCost && mana.length > 0 && (
             <span className="flex shrink-0 items-center gap-px">
@@ -73,12 +74,12 @@ function ArtCropFace({
             </span>
           )}
         </div>
-        <div className="pointer-events-none absolute inset-x-[8%] top-[51%] bottom-[14%] flex flex-col overflow-hidden font-serif text-stone-50 [text-shadow:0_1px_2px_black]">
+        <div aria-hidden className="pointer-events-none absolute inset-x-[8%] top-[51%] bottom-[14%] flex flex-col overflow-hidden font-serif text-stone-50 [text-shadow:0_1px_2px_black]">
           {portuguese?.type_line && <div className="text-[max(6px,5.5cqi)] leading-tight font-bold">{portuguese.type_line}</div>}
           {portuguese?.oracle_text && <div className="mt-[3%] whitespace-pre-line text-[max(6px,4.6cqi)] leading-[1.08]">{portuguese.oracle_text}</div>}
         </div>
         {power != null && toughness != null && (
-          <div className={`absolute right-[7%] bottom-[3%] font-serif text-[11cqi] leading-none font-bold [text-shadow:0_1px_3px_black] ${statColor}`}>
+          <div aria-hidden className={`absolute right-[7%] bottom-[3%] font-serif text-[11cqi] leading-none font-bold [text-shadow:0_1px_3px_black] ${statColor}`}>
             {power}/{toughness}
           </div>
         )}

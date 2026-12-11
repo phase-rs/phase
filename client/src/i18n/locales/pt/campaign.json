@@ -129,7 +129,8 @@
       "not-owned": "Você não tem mais cópias livres dessa carta.",
       "copy-limit": "Essa carta já está no limite de cópias.",
       "sideboard-full": "O sideboard está cheio.",
-      "other-edition": "Decks de Limitado usam cartas de uma única edição."
+      "other-edition": "Decks de Limitado usam cartas de uma única edição.",
+      "other-group": "Decks do Limitado Expandido usam cartas de edições de um mesmo grupo (o mesmo bloco ou mundo)."
     },
     "save": "Salvar deck",
     "discard": "Descartar alterações",
@@ -145,8 +146,14 @@
       "copyLimit": "{{name}}: {{count}} cópias passa do limite.",
       "sideboardTooBig": "O sideboard tem {{count}} cartas (limite {{max}}).",
       "wrongSize": "O deck principal tem {{count}} cartas; precisa ter exatamente {{size}}.",
-      "mixedEditions": "Cartas de mais de uma edição: {{editions}}."
-    }
+      "mixedEditions": "Cartas de edições que não podem ser misturadas: {{editions}}."
+    },
+    "format": "Formato",
+    "formats": {
+      "limited": "Limitado",
+      "expanded": "Limitado Expandido"
+    },
+    "cardsCount": "{{count}} cartas"
   },
   "status": {
     "label": "Recursos da campanha",
@@ -220,7 +227,7 @@
     "title": "Partida rápida",
     "description": "Escolha um deck e uma dificuldade, enfrente um deck selado sorteado e ganhe ouro.",
     "deck": "Seu deck",
-    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma só edição na coleção.",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um na coleção: 40 cartas de uma só edição (Limitado) ou 60 cartas de um grupo de edições (Limitado Expandido).",
     "difficulty": "Dificuldade",
     "goldBonus": "{{percent}}% de ouro",
     "enemy": "Inimigo",
@@ -306,7 +313,7 @@
     "vs": "contra",
     "winner": "vence",
     "deck": "Seu deck",
-    "noDecks": "Você ainda não tem um deck jogável. Monte um deck de 40 cartas de uma edição na coleção.",
+    "noDecks": "Você ainda não tem um deck jogável. Monte um na coleção: 40 cartas de uma só edição (Limitado) ou 60 cartas de um grupo de edições (Limitado Expandido).",
     "tiers": {
       "bronze": "Bronze",
       "silver": "Prata",
@@ -319,7 +326,8 @@
     "rivals": "Os rivais jogam em {{difficulty}}",
     "format": "Formato: {{format}}",
     "formats": {
-      "limited": "Limitado"
+      "limited": "Limitado",
+      "expanded": "Limitado Expandido"
     },
     "weeklyChanges": "O formato muda em {{count}} dia(s).",
     "availableDay": "Disponível hoje",
@@ -439,5 +447,12 @@
   },
   "home": {
     "weeklyAvailable": "O campeonato semanal está aberto nesta semana."
+  },
+  "training": {
+    "open": "Treino",
+    "title": "Treino",
+    "description": "Teste um deck contra um deck selado sorteado. Não paga ouro e não vale para nada.",
+    "worthNothing": "Sem ouro, objetivos, espólios, missões nem histórico. Sair da partida não custa nada.",
+    "back": "Voltar ao treino"
   }
 }

@@ -1,6 +1,6 @@
 import type { SelectableAiDifficulty } from "../../constants/ai";
 import type { MissionId, ObjectiveId, TournamentTier } from "../config/campaignConfig";
-import type { CampaignDeck } from "./deck";
+import type { CampaignDeck, DeckFormat } from "./deck";
 import type { EnemyDeck } from "./enemyDeck";
 import type { Rarity } from "./limitedPool";
 import type { Inventory } from "./inventory";
@@ -89,7 +89,7 @@ export interface TournamentPrize {
 export interface Tournament {
   id: string;
   tier: TournamentTier;
-  format: "limited";
+  format: DeckFormat;
   /** Counts the tournaments entered; part of every seed. */
   number: number;
   startedAt: string;
@@ -192,7 +192,7 @@ export interface MatchRecord {
   abandoned: boolean;
   deckId: string;
   deckName: string;
-  format: "limited";
+  format: DeckFormat;
   enemySet: string;
   enemyColors: readonly string[];
   difficulty: SelectableAiDifficulty;

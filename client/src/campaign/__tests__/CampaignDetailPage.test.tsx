@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -48,6 +48,18 @@ describe("CampaignDetailPage", () => {
     await screen.findByText("8 cards in your collection");
     await screen.findByText("Test Set (TST) ×11");
     expect(screen.getAllByText("New!").length).toBeGreaterThan(0);
+  });
+
+  it("creates a deck in the chosen format", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ tst: testPool() }))));
+    const created = (await useCampaignStore.getState().create("Minha", "TST"))!;
+    renderAt(created.id);
+    const name = await screen.findByLabelText("New deck name");
+    fireEvent.change(name, { target: { value: "Grande" } });
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "expanded" } });
+    expect(screen.getByRole("option", { name: "Expanded Limited (60 cards)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create deck" }));
+    await waitFor(() => expect(useCampaignStore.getState().saves[0].decks[0]).toMatchObject({ name: "Grande", format: "expanded" }));
   });
 
   it("shows not-found for an unknown campaign", async () => {

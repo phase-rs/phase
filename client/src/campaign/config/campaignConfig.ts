@@ -57,12 +57,17 @@ export const COPY_LIMIT_EXCEPTIONS: Readonly<Record<string, number>> = {
 export const SIDEBOARD_MAX_SIZE = 15;
 
 /**
- * Deck rules per format. Only Limited exists so far (reference spec, section 8):
- * exactly 40 cards, basic lands included, all from one edition.
+ * Deck rules per format (reference spec, section 8). The deck size counts basic lands. `scope` is
+ * how far apart the editions of a deck's cards may be: Limited takes one edition, Limited Expanded
+ * takes one group of editions (see `config/expandedGroups.ts`).
  */
 export const DECK_FORMAT_RULES = {
-  limited: { deckSize: 40, sameEdition: true },
+  limited: { deckSize: 40, scope: "edition" },
+  expanded: { deckSize: 60, scope: "group" },
 } as const;
+
+/** Where a deck may take its cards from; the `scope` of {@link DECK_FORMAT_RULES}. */
+export type DeckEditionScope = (typeof DECK_FORMAT_RULES)[keyof typeof DECK_FORMAT_RULES]["scope"];
 
 /** Format a deck gets when none is chosen. */
 export const DEFAULT_DECK_FORMAT = "limited" as const;
@@ -131,19 +136,29 @@ export const EDITION_COMPLETE_REWARD = { gold: 600, boosters: 3 } as const;
 
 // --- Phase 5: quick match, enemy sealed deck (reference spec, section 11) ---
 
+/** What the enemy builder needs per format. `expensiveCap` is the most spells of mana value 5 or more. */
+export interface EnemyFormatRules {
+  boosters: number;
+  spells: number;
+  deckSize: number;
+  creatureTarget: number;
+  expensiveCap: number;
+  /** An enemy with fewer spells than this is not worth fielding. */
+  minSpells: number;
+}
+
 /**
- * Enemy sealed deck: opens {@link ENEMY_DECK.boosters} normal boosters (never a
- * god pack), keeps the best two-color pair and builds 23 spells + basic lands
- * up to 40 cards. The card-quality weights are our own (the repository has no
- * draft ranking data; reference spec, section 18).
+ * Enemy sealed deck: opens normal boosters (never a god pack), keeps the best two-color pair and
+ * builds spells + basic lands up to the deck size of the format (Limited: 6 boosters, 23 spells, 40
+ * cards; Expanded: 9 boosters from the group, 36 spells, 60 cards). The card-quality weights are our
+ * own (the repository has no draft ranking data; reference spec, section 18).
  */
 export const ENEMY_DECK = {
-  boosters: 6,
-  spells: 23,
-  deckSize: 40,
-  creatureTarget: 15,
-  /** At most this many spells with mana value 5 or more, so the curve stays playable. */
-  expensiveCap: 4,
+  formats: {
+    limited: { boosters: 6, spells: 23, deckSize: 40, creatureTarget: 15, expensiveCap: 4, minSpells: 15 },
+    expanded: { boosters: 9, spells: 36, deckSize: 60, creatureTarget: 23, expensiveCap: 6, minSpells: 23 },
+  } as const satisfies Record<keyof typeof DECK_FORMAT_RULES, EnemyFormatRules>,
+  /** Spells of mana value from this up count as expensive (see `expensiveCap`). */
   expensiveFrom: 5,
   rarityScore: { common: 1, uncommon: 2, rare: 4, mythic: 5 },
   /** Score per point of (power + toughness) per mana spent, capped. */
@@ -273,7 +288,7 @@ export const TOURNAMENT_ROUNDS = 3;
  * Formats the weekly tournament rotates through (only the implemented ones;
  * today Limited). Every cycle of this length shows each format once.
  */
-export const TOURNAMENT_WEEKLY_FORMATS: readonly (keyof typeof DECK_FORMAT_RULES)[] = ["limited"];
+export const TOURNAMENT_WEEKLY_FORMATS: readonly (keyof typeof DECK_FORMAT_RULES)[] = ["limited", "expanded"];
 
 /** Names of the simulated players; seven distinct ones are drawn per tournament. */
 export const TOURNAMENT_NAMES: readonly string[] = [

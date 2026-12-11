@@ -161,7 +161,7 @@ export function CampaignDeckPage() {
                     />
                   </label>
                   <p className="text-sm text-white/80">
-                    {t("deck.mainCount", { count: mainSize(deck), size: deckSize })} ·{" "}
+                    {t(`deck.formats.${deck.format}`)} · {t("deck.mainCount", { count: mainSize(deck), size: deckSize })} ·{" "}
                     {t("deck.sideCount", { count: sideSize(deck), max: SIDEBOARD_MAX_SIZE })}
                   </p>
                   <div className="flex gap-2">
