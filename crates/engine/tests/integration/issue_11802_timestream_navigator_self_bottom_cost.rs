@@ -66,6 +66,7 @@ use std::sync::OnceLock;
 use engine::ai_support::{activation_block_reasons, legal_actions};
 use engine::database::card_db::CardDatabase;
 use engine::game::casting::activated_ability_definitions;
+use engine::game::merge::MergeSide;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -77,11 +78,11 @@ use engine::types::ability::{
     AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind, Effect,
     TapStateChange, TargetRef,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    ActionResult, CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization,
-    WaitingFor,
+    ActionResult, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
+    PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -1121,4 +1122,199 @@ fn sakashima_commander_copy_of_navigator_declines_to_library_bottom() {
         "the top card is unchanged, so the move was to the bottom"
     );
     assert_one_paid_activation_and_extra_turn(&mut runner, sakashima, &[&activation, &choice]);
+}
+
+// ---------------------------------------------------------------------------
+// CR 730.3a: a merged permanent's library move splits into its components and
+// asks the owner for their order. The parked activation must resume when that
+// component delivery finishes, not stay parked behind the priority boundary.
+// ---------------------------------------------------------------------------
+
+/// CR 730.3a + CR 602.2 + CR 601.2h: mutate a Sea-Dasher Octopus under Timestream
+/// Navigator, activate the merged permanent, and answer the component-order
+/// prompt. The activation is still paid once and grants one extra turn; the
+/// chosen order decides which component is the bottom card.
+#[test]
+fn merged_navigator_resumes_after_the_component_order_prompt() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // {1}{U} mutate plus {2}{U}{U} for the activation, all blue.
+    scenario.with_mana_pool(P0, mana(&[ManaType::Blue; 7]));
+    scenario.with_library_top(P0, &["Sentinel"]);
+    let nav = scenario.add_real_card(P0, NAVIGATOR, Zone::Battlefield, db);
+    let changeling = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db);
+    let octopus = scenario.add_real_card(P0, "Sea-Dasher Octopus", Zone::Hand, db);
+    for i in 0..8 {
+        scenario.add_creature(P0, &format!("Filler {i}"), 1, 1);
+    }
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        for id in [nav, changeling] {
+            let obj = runner.state_mut().objects.get_mut(&id).unwrap();
+            obj.base_controller = Some(P0);
+            obj.controller = P0;
+            obj.tapped = false;
+            obj.summoning_sick = false;
+        }
+    }
+    // Scenario states start with an empty creature-type registry; the strip
+    // ability needs one to know which subtypes belong to the Creature set.
+    runner.state_mut().all_creature_types = ["Human", "Pirate", "Wizard", "Shapeshifter"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut events = Vec::new();
+    check_state_based_actions(runner.state_mut(), &mut events);
+    assert!(blessed(&runner), "reach: ten permanents grant the blessing");
+
+    // CR 702.140a: mutate's target must be non-Human. Amoeboid Changeling's
+    // second ability strips every creature type until end of turn.
+    let strip = activated_ability_definitions(runner.state(), changeling)
+        .into_iter()
+        .find(|(_, definition)| {
+            definition
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains("loses all creature types"))
+        })
+        .map(|(index, _)| index)
+        .expect("Amoeboid Changeling's strip ability");
+    let activation = runner
+        .act(GameAction::ActivateAbility {
+            source_id: changeling,
+            ability_index: strip,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Changeling's ability is accepted");
+    if matches!(activation.waiting_for, WaitingFor::TargetSelection { .. }) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(nav)),
+            })
+            .expect("target the Navigator");
+    }
+    for _ in 0..8 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority passes");
+    }
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert!(
+        !runner.state().objects[&nav]
+            .card_types
+            .subtypes
+            .iter()
+            .any(|subtype| subtype.eq_ignore_ascii_case("Human")),
+        "reach: the Navigator is a non-Human creature for the mutate target"
+    );
+
+    // Put the Octopus under the Navigator: the merged permanent is the Navigator
+    // on top with the Octopus's abilities underneath (CR 702.140c).
+    runner
+        .cast(octopus)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(nav)
+        .commit();
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::MutateMergeChoice { player, merging_id, target_id }
+                if player == P0 && merging_id == octopus && target_id == nav
+        ),
+        "reach: the mutate offers the merge-side choice; got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Bottom,
+        })
+        .expect("put the Octopus under the Navigator");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&nav].merged_components,
+        [nav, octopus],
+        "reach: the merged permanent is the Navigator on top, Octopus underneath"
+    );
+    assert!(blessed(&runner), "reach: the blessing survives the merge");
+
+    let nav_index = activated_ability_definitions(runner.state(), nav)
+        .into_iter()
+        .find(|(_, definition)| matches!(*definition.effect, Effect::ExtraTurn { .. }))
+        .map(|(index, _)| index)
+        .expect("the merged permanent keeps the Navigator's ability");
+    let activation = runner
+        .act(GameAction::ActivateAbility {
+            source_id: nav,
+            ability_index: nav_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the merged Navigator's activation is accepted");
+    let WaitingFor::DigRestSplitChoice {
+        player,
+        cards,
+        scope,
+        ..
+    } = &activation.waiting_for
+    else {
+        panic!(
+            "CR 730.3a: the split permanent offers the component order; got {:?}",
+            activation.waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let _ = scope;
+    let mut offered = cards.clone();
+    offered.sort_unstable();
+    let mut expected = vec![octopus, nav];
+    expected.sort_unstable();
+    assert_eq!(offered, expected, "both components are offered");
+
+    // The submitted order is the new pile order; the last card is the bottom.
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![octopus, nav],
+        })
+        .expect("submit the component order");
+
+    // The fix: the activation resumes once the delivery finishes.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the activation resumes at priority; got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().pending_cost_move_resume.is_none(),
+        "no parked cost payment remains"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "one activation on the stack");
+    assert_eq!(runner.state().stack[0].source_id, nav);
+    assert_eq!(
+        tapped_events(&activation.events, nav),
+        1,
+        "the activation tapped the merged permanent once"
+    );
+    // {1}{U} for the mutate plus {2}{U}{U} for the activation, from seven blue.
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+
+    resolve_stack(&mut runner);
+    let extra = &runner.state().extra_turns;
+    assert_eq!(extra.len(), 1, "exactly one extra turn; got {extra:?}");
+    assert_eq!(extra[0].player, P0);
+    assert_eq!(
+        library(&runner, P0).last().map(String::as_str),
+        Some(NAVIGATOR),
+        "the chosen order puts the Navigator at the bottom"
+    );
 }

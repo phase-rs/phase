@@ -41136,7 +41136,7 @@ struct LegacyOriginDroppedCost {
 
 /// CR 113.6m + CR 707.2: released activated-ability costs whose parse dropped
 /// the zone the cost moves the source out of. The released card exports
-/// (v0.139.0 and v0.141.0, verified byte for byte) wrote Daniels, Temporal
+/// (v0.139.0–v0.143.0, verified byte for byte) wrote Daniels, Temporal
 /// Agent's "Put this card from your graveyard on the bottom of your library" as
 /// the same origin-less `PutAtLibraryPosition{SelfRef}` effect cost as
 /// Timestream Navigator's battlefield cost, which `costs.rs` pays from the

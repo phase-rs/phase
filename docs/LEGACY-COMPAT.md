@@ -54,7 +54,7 @@ created card definitions.
 
 - **Covers:** the activated-ability cost of Daniels, Temporal Agent ("{2},
   Put this card from your graveyard on the bottom of your library: You gain 2
-  life.") as the v0.139.0–v0.141.0 card exports wrote it:
+  life.") as the v0.139.0–v0.143.0 card exports wrote it:
   `EffectCost{PutAtLibraryPosition{SelfRef, Fixed 1, Bottom}}` with no origin,
   the shape of Timestream Navigator's battlefield cost. `AbilityDefinition`'s
   decoder rewrites that exact description-and-cost pair to the current
