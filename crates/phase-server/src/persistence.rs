@@ -48,6 +48,8 @@ pub struct GameDb {
     #[cfg(test)]
     full_save_io_hook: Mutex<Option<FullSaveIoHook>>,
     #[cfg(test)]
+    terminal_prepare_hook: Mutex<Option<TerminalPrepareHook>>,
+    #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
 
@@ -65,6 +67,10 @@ type FullSaveHook = std::sync::Arc<dyn Fn(&FullPersistSnapshot) + Send + Sync>;
 
 #[cfg(test)]
 type FullSaveIoHook = std::sync::Arc<dyn Fn(&FullSessionKey, u64) + Send + Sync>;
+
+/// Runs as a terminal commit begins, before it takes the connection.
+#[cfg(test)]
+type TerminalPrepareHook = std::sync::Arc<dyn Fn(&FullSessionKey) + Send + Sync>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RatingDelta {
@@ -160,6 +166,8 @@ impl GameDb {
             #[cfg(test)]
             full_save_io_hook: Mutex::new(None),
             #[cfg(test)]
+            terminal_prepare_hook: Mutex::new(None),
+            #[cfg(test)]
             full_currency_entry: Mutex::new(None),
         })
     }
@@ -172,6 +180,11 @@ impl GameDb {
     #[cfg(test)]
     pub(crate) fn set_full_save_io_hook(&self, hook: FullSaveIoHook) {
         *self.full_save_io_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_terminal_prepare_hook(&self, hook: TerminalPrepareHook) {
+        *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
     }
 
     #[cfg(test)]
@@ -882,6 +895,13 @@ impl GameDb {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
         let digest = terminal_artifact_digest(artifact, &display_json);
+        #[cfg(test)]
+        {
+            let hook = self.terminal_prepare_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(&artifact.key);
+            }
+        }
         let now = now_epoch();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;

@@ -123,7 +123,7 @@ D2's substance is unchanged: the secret travels only in a point reply, and the F
 | One past grace, the other already gone by then but still inside their own grace | Wait. The second entrant either returns and wins, or lapses too. |
 | Both past grace, the second having left before the first one's ran out | No result; the pairing is re-hosted. |
 | One past grace, the other never attached | No result; re-hosted. An entrant who never came does not win, unless they turn up before the sweep closes the table. |
-| One at the table, the other never attached | Kept. The organizer settles a no-show by dropping them. |
+| One at the table, the other never attached | Kept. A drop settles a no-show: the organizer can drop them, and either entrant can drop out. |
 | Neither ever attached, table older than `UNCLAIMED_TABLE_TTL` (10 minutes) | No result and not a loss; the table is reclaimed. |
 
 The sweep waits five seconds past a grace before acting on it, because a return that arrived in time may still be waiting for the game.
@@ -138,12 +138,14 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 
 **Idle tables.** The 24-hour cleanup of saved sessions renews the rows of live hosted tables first, so an entrant still waiting for their opponent does not lose the table's identity.
 
-**Settled pairings.** A table whose pairing the tournament settled by a drop's forfeit is closed by the same sweep, and its seated entrants are shown that result. An event cannot be completed while a pairing is unresolved, so a live table meets the end of its event only through the inactivity expiry, which already releases it.
+**Settled pairings.** A table whose pairing the tournament settled by a drop's forfeit is closed by the same sweep, and its seated entrants are shown that result. An event cannot be completed while a pairing is unresolved, so a live table meets the end of its event only through the inactivity expiry. That expiry retires the table's exact Full generation in the database, with a result-less terminal sent to anyone seated, before the game leaves memory, so neither a returning entrant nor a restart brings the table back. If that commit fails and the generation is still active, the game stays in memory as an ordinary game, and a restart would restore it; nothing retries the retirement.
+
+**Result handoff.** Every game end at a table the tournament still binds goes through one commit, `commit_full_terminal`. (The two exceptions have no binding to keep in step: an expired event's table, whose binding the expiry already dropped, and a bound table whose session is gone, which has no terminal to commit.) It reads the pairing's standing, commits the terminal, and records the result (or queues, reclaims or forgets the table) in one lobby → hosting critical section, and a drop is settled under the lobby guard too. A drop that lands first makes the terminal name the bracket's winner; one that lands after leaves the recorded result in place. The terminal an entrant is sent and the bracket cannot disagree.
 
 **Engine fix.** `apply_trusted_match_forfeit` left the interrupted decision's interaction slot bound after the match ended, which failed a debug assertion on the next state update. It now reconciles the slots.
 
 **Known limits.**
-- A table stands for as long as either entrant stays connected, even if nobody plays. The organizer ends it by dropping a player.
+- A table stands for as long as either entrant stays connected, even if nobody plays, until a drop settles the pairing or the event expires. The organizer can drop either entrant, and each can drop out.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
 - A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. From the moment the table appears, only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
 - Waiting pairings have no priority. One event can take a freed slot ahead of another that has waited longer, and an entrant who claims a reclaimed pairing can lose the slot to another waiting pairing of their event. Theirs then stays queued.
