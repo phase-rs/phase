@@ -21854,9 +21854,10 @@ fn fixed_auto_tap_plan_covers_cost(
 ) -> Option<bool> {
     // Fixed source rows describe complete, concrete output when no
     // replacement can alter their production and no tapped-for-mana trigger
-    // fires on one of the planned taps (CR 106.12a + CR 605.4a: such a trigger
-    // adds its mana right after the tap). A trigger that matches no planned
-    // tap, like Wild Growth on an opponent's Forest, leaves the output fixed.
+    // fires for one of the planned activations (CR 106.12a + CR 605.4a: it
+    // resolves immediately after the producing mana ability resolves).
+    // A trigger that matches no planned tap, like Wild Growth on an
+    // opponent's Forest, leaves the output fixed.
     if plan.to_tap.is_empty()
         || plan
             .to_tap
