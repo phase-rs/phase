@@ -404,7 +404,8 @@ function CardPreviewInner({
   const inObjectsGame = useGameStore(
     (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
   );
-  const sleeve = useObjectBack(inObjectsGame ? previewObjectId : null);
+  // A face-down card's sleeve is part of what the closing zoom shows, so it stays with the card.
+  const sleeve = useRetainedWhileStale(useObjectBack(inObjectsGame ? previewObjectId : null), inObjectsGame);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
   const liveObj = useGameStore((s) =>
