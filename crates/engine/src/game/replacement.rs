@@ -13553,7 +13553,7 @@ fn entry_copy_donor_board<'a>(
     // board rebuilds from (`zone_pipeline::paused_entry_aura_board`).
     let co_entrants = if !state.active_simultaneous_announced_members.is_empty() {
         crate::types::proposed_event::CoEntrants::for_entrant(
-            &state.active_simultaneous_announced_members,
+            state.active_simultaneous_announced_members.as_slice(),
             entrant,
         )
     } else {

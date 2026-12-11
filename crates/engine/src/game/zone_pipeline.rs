@@ -2616,7 +2616,7 @@ fn standalone_batch_record(state: &mut GameState, destination: Zone) -> PendingB
 /// member's combat and copy observations before the move writes its record.
 pub(crate) struct SimultaneousEntrants {
     entrants: Vec<ObjectId>,
-    announced: Vec<ObjectIncarnationRef>,
+    announced: crate::types::game_state::LazyBoxedVec<ObjectIncarnationRef>,
     departure_combat: Vec<crate::types::game_state::DepartureCombatSnapshot>,
 }
 
@@ -2629,7 +2629,7 @@ impl SimultaneousEntrants {
                 .iter()
                 .map(|member| member.identity.object_id)
                 .collect(),
-            announced: group.announced_members().to_vec(),
+            announced: crate::types::game_state::LazyBoxedVec::from(group.announced_members().to_vec()),
             departure_combat: group.departure_combat.clone(),
         }
     }
@@ -2644,10 +2644,7 @@ impl SimultaneousEntrants {
         deliver: impl FnOnce(&mut GameState) -> R,
     ) -> R {
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
-        std::mem::swap(
-            &mut state.active_simultaneous_announced_members,
-            &mut self.announced,
-        );
+        state.active_simultaneous_announced_members.swap(&mut self.announced);
         let previous = std::mem::replace(
             &mut state.active_departure_combat,
             self.departure_combat
@@ -2658,10 +2655,7 @@ impl SimultaneousEntrants {
         );
         let result = deliver(state);
         state.active_departure_combat = previous;
-        std::mem::swap(
-            &mut state.active_simultaneous_announced_members,
-            &mut self.announced,
-        );
+        state.active_simultaneous_announced_members.swap(&mut self.announced);
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
         result
     }
@@ -9997,6 +9991,12 @@ pub(crate) fn entering_aura_hosts_paused_copy(
     };
     if entrant.is_token || entrant.layer1_copy_effect.is_none() {
         return entering_aura_hosts_paused_entry(state, object_id);
+    }
+    // CR 303.4f: only an Aura with an enchant filter has a host question.
+    // Check early to avoid building the host board and flushing layers for
+    // non-Aura copies (e.g., Echoing Deeps copying a Forest).
+    if aura_enchant_filter_of(entrant).is_none() {
+        return EnteringAuraHosts::NotApplicable;
     }
     let host_board = paused_entry_aura_board(state, entrant);
     if matches!(host_board.board, std::borrow::Cow::Borrowed(_)) {

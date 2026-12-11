@@ -6289,30 +6289,21 @@ fn surface_copy_entry_pause(
 /// CR 303.4g + CR 614.12a + CR 707.5: deny the entry of a copied Aura with
 /// no legal host on the pre-event board. The entrant's deferred entry events
 /// are discarded unpublished (no ETB observer or granted trigger fires) and
-/// the object returns to the zone it entered from — its owner's graveyard
-/// when that zone is the stack (CR 303.4g). The move-back rides this action's
-/// event stream and the paused delivery capture, so the enclosing batch
-/// counts the member terminal and drains as it would for any remained member.
+/// the object remains in its current zone (CR 303.4g). No ZoneChanged event is
+/// emitted because the object never entered the battlefield. The paused
+/// delivery capture records an empty delivery so the enclosing batch counts
+/// the member terminal with ZoneMoveCompletion::Remained.
 fn deny_unhosted_copied_aura_entry(
     state: &mut GameState,
     source_id: ObjectId,
-    events: &mut Vec<GameEvent>,
+    _events: &mut Vec<GameEvent>,
 ) {
-    let Some(pin) = state
+    let Some(_pin) = state
         .objects
         .get(&source_id)
         .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
     else {
         return;
-    };
-    let destination = match state
-        .incarnation_entry_record(pin)
-        .and_then(|record| record.from_zone)
-    {
-        // CR 303.4g: "unless that zone is the stack" — then the owner's
-        // graveyard replaces the stack as the zone it remains in.
-        Some(Zone::Stack) | None => Zone::Graveyard,
-        Some(origin) => origin,
     };
     let _ = take_parked_entries_of(state, source_id);
     if state
@@ -6322,9 +6313,9 @@ fn deny_unhosted_copied_aura_entry(
     {
         state.entering_aura_authority = None;
     }
-    let delivery_start = events.len();
-    crate::game::zones::move_to_zone(state, source_id, destination, events);
-    state.capture_paused_zone_change_delivery_for_member(source_id, &events[delivery_start..]);
+    // CR 303.4g: the Aura remains in its current zone — no ZoneChanged event.
+    // Capture an empty delivery so completion_from_delivery_events yields Remained.
+    state.capture_paused_zone_change_delivery_for_member(source_id, &[]);
 }
 
 fn finish_copy_target_choice_entry_after_counters(
