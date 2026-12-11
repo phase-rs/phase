@@ -529,6 +529,31 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
   });
 
+  it("opens the attack target picker outside the rail so it can cover the screen", () => {
+    const targets = [{ type: "Player", data: 1 }, { type: "Player", data: 2 }] as const;
+    const wf: WaitingFor = {
+      type: "DeclareAttackers",
+      data: {
+        player: 0,
+        valid_attacker_ids: [100],
+        valid_attack_targets: [...targets],
+        valid_attack_targets_by_attacker: { "100": [...targets] },
+      },
+    };
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [100], blockerAssignments: new Map() });
+    const { container } = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    const picker = screen.getByRole("dialog");
+    // The rail is a layout-contained container: a fixed picker inside it would fill the rail, not the screen.
+    expect(container.contains(picker)).toBe(false);
+    expect(document.body.contains(picker)).toBe(true);
+  });
+
   it("keeps a selected attacker with empty engine support unsubmitted", () => {
     const target = { type: "Player", data: 1 } as const;
     const wf: WaitingFor = {

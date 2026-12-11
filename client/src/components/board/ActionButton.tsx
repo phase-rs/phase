@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -608,14 +609,17 @@ export function ActionButton() {
         {!showPriorityPanel && showCancelButton && cancelAutoPassButton}
       </div>
 
-      {showTargetPicker && (
+      {/* The rail is a size container (layout containment), which would make this
+          fixed full-screen picker fill the rail instead of the screen. */}
+      {showTargetPicker && createPortal(
         <AttackTargetPicker
           validTargets={validAttackTargets}
           validTargetsByAttacker={validAttackTargetsByAttacker}
           selectedAttackers={selectedAttackers}
           onConfirm={handleTargetPickerConfirm}
           onCancel={() => setShowTargetPicker(false)}
-        />
+        />,
+        document.body,
       )}
     </>
   );
