@@ -1070,6 +1070,7 @@ impl GameSession {
         } else {
             MatchConfig {
                 loop_detection: match_config.loop_detection,
+                shuffle_mode: match_config.shuffle_mode,
                 ..MatchConfig::default()
             }
         };
@@ -2765,6 +2766,7 @@ impl SessionManager {
         } else {
             MatchConfig {
                 loop_detection: match_config.loop_detection,
+                shuffle_mode: match_config.shuffle_mode,
                 ..MatchConfig::default()
             }
         };

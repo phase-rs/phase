@@ -76,6 +76,12 @@
     "off": "Desligado",
     "interactive": "Interativo"
   },
+  "shuffleMode": {
+    "label": "Embaralhamento (regra da casa)",
+    "title": "Aleatório é o embaralhamento normal. Equilibrado: mão inicial com 5 mágicas + 2 terrenos e nunca 3 terrenos ou 3 mágicas seguidos enquanto ainda houver o outro tipo no grimório (não faz parte das regras oficiais)",
+    "random": "Aleatório",
+    "balanced": "Equilibrado"
+  },
   "gameMenu": {
     "sections": {
       "view": "Visualização",

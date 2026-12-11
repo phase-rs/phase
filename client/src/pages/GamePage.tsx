@@ -68,6 +68,7 @@ import { UnActionsHost } from "../components/unactions/UnActionsHost.tsx";
 import { ScryOutcomeOverlay } from "../components/animation/ScryOutcomeOverlay.tsx";
 import { flashStartingPlayerContest } from "../game/diceContest.ts";
 import { loopDetectionModeFromQuery } from "../game/loopDetectionMode.ts";
+import { shuffleModeFromQuery } from "../game/shuffleMode.ts";
 import { BattlefieldBackground } from "../components/board/BattlefieldBackground.tsx";
 import { BoardContextMenu } from "../components/board/BoardContextMenu.tsx";
 import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.tsx";
@@ -332,6 +333,7 @@ export function GamePage() {
   const playersParam = searchParams.get("players");
   const matchParam = searchParams.get("match");
   const loopParam = searchParams.get("loop");
+  const shuffleParam = searchParams.get("shuffle");
   const firstParam = searchParams.get("first");
   const roomNameParam = searchParams.get("roomName");
   const draftIdParam = searchParams.get("draftId") ?? undefined;
@@ -390,8 +392,11 @@ export function GamePage() {
       // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
+      // House-rule balanced shuffle, chosen on the local game-setup screen
+      // (engine default Random).
+      shuffle_mode: shuffleModeFromQuery(shuffleParam),
     }),
-    [matchParam, loopParam],
+    [matchParam, loopParam, shuffleParam],
   );
 
   // Map URL modes to GameProvider modes

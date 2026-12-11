@@ -92,6 +92,11 @@ pub fn start_mulligan(state: &mut GameState, events: &mut Vec<GameEvent>) -> Wai
     for player in players.iter_mut() {
         crate::util::im_ext::shuffle_vector(&mut player.library, rng.draw(RandomDraw::Placement));
     }
+    // House rule (`ShuffleMode::Balanced`, not a CR mechanic): re-sequence into a 5+2 hand.
+    let holders: Vec<PlayerId> = state.players.iter().map(|p| p.id).collect();
+    for holder in holders {
+        crate::game::balanced_shuffle::rebalance_library(state, holder);
+    }
 
     // Draw the opening hand for each player in seat order. The Horde seat is
     // skipped: it has no hand and plays off the top of its library, so an
@@ -1048,6 +1053,8 @@ fn shuffle_library_of(state: &mut GameState, player: PlayerId) {
         .find(|p| p.id == holder)
         .expect("player exists");
     crate::util::im_ext::shuffle_vector(&mut player_data.library, rng.draw(RandomDraw::Placement));
+    // House rule (`ShuffleMode::Balanced`, not a CR mechanic): re-sequence into a 5+2 hand.
+    crate::game::balanced_shuffle::rebalance_library(state, holder);
 }
 
 /// The living seats in `seat_order`, starting at the active player, so every

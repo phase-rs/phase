@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 
-import type { FormatConfig, FormatGroup, GameFormat, MatchType } from "../adapter/types";
+import type { FormatConfig, FormatGroup, GameFormat, MatchType, ShuffleMode } from "../adapter/types";
 import { U8_MAX } from "../adapter/types";
 import {
   formatMetadata,
@@ -14,6 +14,7 @@ import {
 } from "../data/formatRegistry";
 import { useAudioContext } from "../audio/useAudioContext";
 import { loopDetectionModeToQuery } from "../game/loopDetectionMode";
+import { shuffleModeToQuery } from "../game/shuffleMode";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
 import { AiOpponentConfig } from "../components/menu/AiOpponentConfig";
 import { HordeDeckSelector } from "../components/setup/HordeDeckSelector";
@@ -113,6 +114,7 @@ export function GameSetupPage() {
   // immutable once the game starts. Available at every player count.
   const loopDetection = usePreferencesStore((s) => s.lastLoopDetection);
   const setLoopDetection = usePreferencesStore((s) => s.setLastLoopDetection);
+  const [shuffleMode, setShuffleMode] = useState<ShuffleMode>("Random");
   const [activeDeckName, setActiveDeckName] = useState<string | null>(null);
   // We only ever read the active deck's compat (see `selectedCompat` below),
   // so MyDecks pushes up just that one entry instead of the entire map. Holding
@@ -305,6 +307,8 @@ export function GameSetupPage() {
     // GamePage projects it onto the local MatchConfig. Omitted = Off (engine default).
     const loopMode = loopDetectionModeToQuery(loopDetection);
     const loopParam = loopMode ? `&loop=${loopMode}` : "";
+    const shuffleQuery = shuffleModeToQuery(shuffleMode);
+    const shuffleParam = shuffleQuery ? `&shuffle=${shuffleQuery}` : "";
     const pileName = pileSourceParam(pile.source);
     // Horde: carry the picked challenge deck in the URL so it survives reload and
     // lands in the saved game record. GamePage applies it to the FormatConfig via
@@ -319,7 +323,7 @@ export function GameSetupPage() {
     // same channel `useBroker` uses — rather than a URL param, because the
     // native-engine route above deliberately writes no resume pointer.
     navigate(
-      `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${firstParam}${pileParam}${hordeDeckParam}`,
+      `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${formatConfig.format}&players=${playerCount}&match=${effectiveMatchType.toLowerCase()}${loopParam}${shuffleParam}${firstParam}${pileParam}${hordeDeckParam}`,
       { state: { formatConfig: submitConfig } },
     );
   };
@@ -749,6 +753,29 @@ export function GameSetupPage() {
                       >
                         {t("common:comboDetector.interactive")}
                       </button>
+                    </div>
+                  </label>
+
+                  {/* House rule (not a CR mechanic): balanced library order. */}
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-slate-400" title={t("common:shuffleMode.title")}>
+                      {t("common:shuffleMode.label")}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 rounded-[10px] border border-gray-700 bg-gray-950/70 p-1">
+                      {(["Random", "Balanced"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setShuffleMode(mode)}
+                          className={`rounded-[7px] px-3 py-1.5 text-xs font-medium transition-colors ${
+                            shuffleMode === mode
+                              ? "bg-indigo-600 text-white"
+                              : "bg-gray-800 text-gray-400 hover:bg-gray-700 hover:text-gray-200"
+                          }`}
+                        >
+                          {t(mode === "Random" ? "common:shuffleMode.random" : "common:shuffleMode.balanced")}
+                        </button>
+                      ))}
                     </div>
                   </label>
 
