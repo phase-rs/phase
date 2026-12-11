@@ -2152,16 +2152,28 @@ fn resume_parked_cost_move_root_at_action_boundary(
     waiting_for: &WaitingFor,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
+    // CR 730.3a: only the merged-permanent split enters here off its component
+    // order. Every other parked root keeps its own readiness path — notably a
+    // counter-addition unless payment, whose concession reconciliation needs the
+    // interrupted draw sequence restored first (CR 121.6b). Counter-cost roots
+    // keep the existing action-boundary readiness rule.
+    let merged_split = matches!(
+        state.pending_cost_move_resume,
+        Some(PendingCostMoveResume::Cast {
+            completion: PendingCostMoveCompletion::FinishPending,
+            ..
+        })
+    );
     if !matches!(waiting_for, WaitingFor::Priority { .. })
-        || state.pending_cost_move_resume.is_none()
+        || (state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent && !merged_split)
     {
         return Ok(None);
     }
     sync_waiting_for(state, waiting_for);
     let events_before = events.len();
     resume_pending_continuation_if_priority(state, events)?;
-    // A counter-cost root and a generic parked cost move both signal progress
-    // the same way: the root left its slot, or the answer raised a new wait.
+    // A counter-cost root and the merged-split cost move both signal progress the
+    // same way: the root left its slot, or the answer raised a new wait.
     let progressed = state.waiting_for != *waiting_for || state.pending_cost_move_resume.is_none();
     if !progressed {
         // CR 603.2 + CR 603.3: the loop advanced part of the subtree and stopped
