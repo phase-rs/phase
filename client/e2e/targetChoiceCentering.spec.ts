@@ -151,9 +151,10 @@ for (const controlled of [false, true]) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 65, { steps: 8 });
     await page.mouse.up();
-    await page.keyboard.press("Escape");
-    // The band's seam really moved, so the bar staying put is a result.
+    // The band's seam really moved, so the bar staying put is a result. Read it
+    // before leaving layout editing, which removes the splitter.
     await expect.poll(async () => Math.abs((await splitter.boundingBox())!.y - box.y)).toBeGreaterThan(40);
+    await page.keyboard.press("Escape");
     await expect.poll(async () => {
       const after = await placement(page);
       return { ...after, barDocked: after.plateTop === before.plateTop && after.plateHeight === before.plateHeight, clear: after.gap >= 7 };
