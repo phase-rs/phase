@@ -905,7 +905,8 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     attacking: boolean;
     actions: number[];
     /** Whether Glorious Anthem (id 301) is under the inspected card's controller, so its +1/+1 shows
-     *  in the footer. Object 301 resolves either way; only the attribution refs differ. */
+     *  in the footer. Object 301 resolves either way; when it does not apply it is another card
+     *  under the other player and no attribution is published. */
     anthemApplies: boolean;
   };
   // "Creatures you control get +1/+1": a power and a toughness modification, both attributed.
@@ -967,8 +968,9 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
     { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
-    // The replacement keeps object 301 resolvable and publishes no attribution for the card (the
-    // Anthem is the other player's there), so only the attribution itself can differ.
+    // The replacement keeps object 301 resolvable as a different card under the other player and
+    // publishes no attribution for the card, so a live read of either the attribution or the
+    // objects changes the footer.
     { field: "the source behind a P/T bonus", kept: /\+1\/\+1 from Glorious Anthem/, replacement: { anthemApplies: false } },
   ];
 
@@ -995,7 +997,9 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
       <CardPreview cardName="Walking Ballista" objectId={ID} objectGeneration={6} position={{ x: 20, y: 20 }} />,
     );
 
-    expect(container.textContent).not.toMatch(/Glorious Anthem/);
+    // Reach guard: the footer rendered (the card's P/T), and carries no bonus source.
+    expect(container.textContent).toMatch(/5\/6/);
+    expect(container.textContent).not.toMatch(/Glorious Anthem|Intangible Virtue/);
   });
 });
 
