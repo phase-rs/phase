@@ -1520,6 +1520,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" life to mana burn"),
         ],
 
+        // CR 702.179b: speed belongs to a player, who has none until a rule or
+        // effect sets it, so the line names it as that player's speed. The log
+        // shows an absent speed as 0, the value CR 702.179f gives it for effects
+        // that refer to speed.
         GameEvent::SpeedChanged {
             player,
             old_speed,
@@ -1529,7 +1533,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             let new_speed = i32::from(new_speed.unwrap_or(0));
             vec![
                 player_seg(state, *player),
-                text(" speed changes from "),
+                text("'s speed changes from "),
                 num(old_speed),
                 text(" to "),
                 num(new_speed),
@@ -2740,6 +2744,63 @@ mod tests {
                 LogSegment::Text(")".to_string()),
                 LogSegment::Text(": ".to_string()),
                 LogSegment::Text("Create a Treasure token.".to_string()),
+            ]
+        );
+    }
+
+    /// A player's speed change logs possessively ("Bob's speed changes from 2
+    /// to 3"), with the player kept as a structured segment.
+    #[test]
+    fn speed_changed_log_line_is_possessive() {
+        let mut state = GameState::new_two_player(42);
+        state.log_player_names = vec!["Alice".to_string(), "Bob".to_string()];
+
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(1),
+                old_speed: Some(2),
+                new_speed: Some(3),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Bob".to_string(),
+                    player_id: PlayerId(1),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(3),
+            ]
+        );
+
+        // CR 704.5aa + CR 702.179b: a first-time gain starts from no speed, shown as 0.
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(0),
+                old_speed: None,
+                new_speed: Some(1),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Alice".to_string(),
+                    player_id: PlayerId(0),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(0),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(1),
             ]
         );
     }
