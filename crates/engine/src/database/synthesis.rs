@@ -12931,7 +12931,7 @@ mod cycling_synthesis_tests {
                 .front()
                 .copied(),
             Some(nev_id),
-            "CR 702.11e: selected Nevinyrral must be placed on top of P0's library"
+            "Mwonvuli Beast Tracker: selected Nevinyrral must be placed on top of P0's library"
         );
         assert_eq!(
             runner.state().objects[&nev_id].zone,
