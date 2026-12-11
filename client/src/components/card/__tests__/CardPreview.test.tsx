@@ -844,9 +844,8 @@ describe("CardPreview card back sleeve", () => {
 });
 
 describe("CardPreview report control through a restore", () => {
-  // The report button files the card with the live turn and game mode. Once a
-  // restore has replaced the game the closing preview is not in that game, so
-  // it must not offer a report built from the replacement's state.
+  // A closing preview retains the old card, while reports read the current
+  // game's turn and mode. Hide Report once the preview's game is replaced.
   it("offers no report once the game was replaced while the preview closes", () => {
     const object = battlefieldObject({ id: 409, name: "Walking Ballista" });
     useGameStore.setState({
