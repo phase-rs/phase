@@ -895,7 +895,12 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pills: ObjectCounterDisplay["pills"];
     attacking: boolean;
     actions: number[];
+    /** Name of the static source behind the +1/+1 the card's P/T shows (attribution). */
+    anthem: string;
   };
+  const anthemOf = (name: string) => battlefieldObject({
+    id: 301, name, static_definitions: [{ modifications: [{ type: "AddPower", value: 1 }, { type: "AddToughness", value: 1 }] }],
+  });
   const old: Position = {
     objects: [
       battlefieldObject({
@@ -907,13 +912,18 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     pills: [{ counter: "+1/+1", count: 1 }],
     attacking: true,
     actions: [0],
+    anthem: "Glorious Anthem",
   };
 
-  function open(position: Position) {
+  // One atomic store update: the position and the game session it belongs to.
+  function open(position: Position, gameSessionGeneration = 5) {
     useGameStore.setState({
       gameState: buildGameState({
-        objects: buildObjectMap(...position.objects),
-        battlefield: position.objects.map((o) => o.id),
+        objects: buildObjectMap(...position.objects, anthemOf(position.anthem)),
+        battlefield: [...position.objects.map((o) => o.id), 301],
+        attribution: {
+          [String(ID)]: { by_layer: { ModifyPT: [{ type: "Static", data: { source: 301, def_index: 0, mod_index: 0 } }] } },
+        },
         combat: position.attacking ? combat : null,
         derived: {
           counter_display: { [ID]: { pills: position.pills } },
@@ -927,7 +937,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
         })),
       },
       spellCosts: {},
-      gameSessionGeneration: 5,
+      gameSessionGeneration,
     });
   }
 
@@ -937,6 +947,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
     { field: "blocking source's name", kept: /Pithing Needle/, replacement: { objects: [old.objects[0], battlefieldObject({ id: 201, name: "Torpor Orb" })] } },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
+    { field: "the source behind a P/T bonus", kept: /Glorious Anthem/, replacement: { anthem: "Intangible Virtue" } },
   ];
 
   it.each(rows)("$field", ({ kept, replacement }) => {
@@ -949,8 +960,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     const before = container.textContent;
 
     act(() => {
-      open({ ...old, ...replacement });
-      useGameStore.setState({ gameSessionGeneration: 6 });
+      open({ ...old, ...replacement }, 6);
     });
 
     expect(container.textContent).toBe(before);
