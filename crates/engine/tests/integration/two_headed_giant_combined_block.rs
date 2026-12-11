@@ -46,6 +46,7 @@ const DEEPROOT_WARRIOR: &str =
     "Whenever this creature becomes blocked, it gets +1/+1 until end of turn.";
 const BATTLE_STRAIN: &str =
     "Whenever a creature blocks, this enchantment deals 1 damage to that creature's controller.";
+const OCHRAN_ASSASSIN: &str = "Deathtouch\nAll creatures able to block this creature do so.";
 
 fn team_board() -> GameScenario {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -1399,5 +1400,78 @@ fn split_block_preserves_per_blocker_trigger_cardinality() {
         2,
         "one trigger per blocking creature, got {:?}",
         runner.state().stack
+    );
+}
+
+/// CR 509.1c + CR 805.10d: score deferral requires the completion to
+/// cover the shortfall. Ochran Assassin ("All creatures able to block
+/// this creature do so") attacks P2; P2's decline leaves P2's own
+/// must-block requirement unsatisfiable by anyone else, so it is
+/// rejected even though P3 holds a legal block of their own. Bearer-bound
+/// requirements cannot be passed to a teammate.
+#[test]
+fn bearer_bound_requirement_cannot_defer_to_a_teammate() {
+    let mut sc = team_board();
+    let ochran = sc
+        .add_creature_from_oracle(P0, "Ochran Assassin", 1, 1, OCHRAN_ASSASSIN)
+        .id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    // P3's bear is never declared with: its presence proves the deferral
+    // is denied for lack of cover, not for lack of a legal P3 declaration.
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(ochran, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    let error = declare_blockers_as(&mut runner, P2, &[])
+        .expect_err("P2's own must-block is uncoverable by P3");
+    assert!(
+        format!("{error:?}").contains("block requirement"),
+        "the rejection names the block requirement: {error:?}"
+    );
+}
+
+/// CR 702.22h + CR 805.10d: a propagated menace floor still binds the
+/// last defender. P2's wall on the ground bandmate defers (P3 can
+/// complete through the band), but P3's own decline is then rejected —
+/// the combined block must finish legal as a whole, not merely start
+/// completable.
+#[test]
+fn last_defender_cannot_decline_a_propagated_menace_shortfall() {
+    let mut sc = team_board();
+    let ground_bandmate = sc
+        .add_creature_from_oracle(P0, "Benalish Hero", 1, 1, BENALISH_HERO)
+        .id();
+    let flying_menace = sc
+        .add_creature_from_oracle(P0, "Dimir Spybug", 1, 1, DIMIR_SPYBUG)
+        .id();
+    let p2_wall = sc.add_creature(P2, "P2 Wall", 0, 4).id();
+    let _p3_wall = sc.add_creature(P3, "P3 Wall", 0, 4).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    game_engine::apply(
+        runner.state_mut(),
+        P0,
+        GameAction::DeclareAttackers {
+            attacks: vec![
+                (ground_bandmate, AttackTarget::Player(P2)),
+                (flying_menace, AttackTarget::Player(P2)),
+            ],
+            bands: vec![vec![ground_bandmate, flying_menace]],
+        },
+    )
+    .expect("the band declaration must be accepted");
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_wall, ground_bandmate)])
+        .expect("the propagated shortfall defers while completable");
+    let error = declare_blockers_as(&mut runner, P3, &[])
+        .expect_err("the last defender must finish the propagated floor");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the rejection names the menace floor: {error:?}"
     );
 }

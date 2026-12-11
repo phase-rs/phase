@@ -4203,17 +4203,25 @@ fn joint_block_supply_feasible(
 
 /// CR 805.10d: does `defender` (yet to declare) have any legal declaration
 /// in the future combined state with `player`'s `assignments` landed?
-/// Shared by the menace-floor deferral and the can't-block-alone deferral:
-/// both defer only when a remaining defender can still complete the
-/// combined block through a declaration the production validator accepts —
-/// floors, maxima, caps, requirements, bands and capacities included.
-/// Singletons are probed exactly (linear); anything more goes through the
-/// shared budgeted search, whose exhaustion conservatively rejects.
+/// Shared by every deferral (menace floor, can't-block-alone, unless-all
+/// scope, requirement shortfall): each defers only when a remaining
+/// defender can still complete the combined block through a declaration
+/// the production validator accepts — floors, maxima, caps,
+/// requirements, bands and capacities included. Singletons are probed
+/// exactly (linear); anything more goes through the shared budgeted
+/// search, whose exhaustion conservatively rejects.
+///
+/// `cover`, when given, additionally requires the completion to cover the
+/// declaring player's own requirement shortfall: bearer-bound
+/// requirements (`Generic`/`Exact`/`Every`) can only be satisfied by the
+/// bearer's own declaration, so a completion that is legal for the
+/// teammate but leaves them uncovered must not grant the deferral.
 fn defender_has_legal_completion(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
     defender: PlayerId,
+    cover: Option<(&BlockDeclarationConstraints, u32)>,
 ) -> bool {
     // Mirror the production landing (declare_blockers_for_player) so the
     // hypothetical reads what the real future state will carry — declared
@@ -4246,9 +4254,23 @@ fn defender_has_legal_completion(
     let constraints = BlockDeclarationConstraints::build(&future, defender);
     let required = constraints.max_free_score(&future);
     let accepts = |candidate: &[(ObjectId, ObjectId)]| {
-        !candidate.is_empty()
-            && validate_blockers_core(&future, defender, candidate).is_ok()
-            && constraints.score_with_state(&future, candidate) >= required
+        if candidate.is_empty()
+            || validate_blockers_core(&future, defender, candidate).is_err()
+            || constraints.score_with_state(&future, candidate) < required
+        {
+            return false;
+        }
+        match &cover {
+            None => true,
+            // Score the declaring player's own requirement set over the
+            // union: passable requirements (attacker lures) are covered by
+            // anyone's block, bearer-bound ones only by their own.
+            Some((declare_constraints, declare_required)) => {
+                let mut union: Vec<(ObjectId, ObjectId)> = assignments.to_vec();
+                union.extend_from_slice(candidate);
+                declare_constraints.score_with_state(&future, &union) >= *declare_required
+            }
+        }
     };
     let mut pairs: Vec<(ObjectId, ObjectId)> =
         get_valid_block_targets_for_player(&future, defender)
@@ -4309,11 +4331,23 @@ pub fn validate_blockers_for_player(
         // CR 805.10d: a requirement shortfall defers like a floor
         // shortfall — attacker-carried requirements are scored over legal
         // team completions, so a teammate yet to declare may still satisfy
-        // what this declaration leaves open. The last declaration is
-        // judged strictly on the final combined block.
+        // what this declaration leaves open. The completion must cover
+        // this declaration's own shortfall (scored over the union):
+        // bearer-bound requirements can only be satisfied here, so a
+        // teammate-legal completion that leaves them open must not grant
+        // the deferral. The last declaration is judged strictly on the
+        // final combined block.
         let completable = remaining_defenders_after(state, player)
             .iter()
-            .any(|defender| defender_has_legal_completion(state, player, assignments, *defender));
+            .any(|defender| {
+                defender_has_legal_completion(
+                    state,
+                    player,
+                    assignments,
+                    *defender,
+                    Some((&constraints, required)),
+                )
+            });
         if !completable {
             return Err(format!(
                 "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
@@ -4892,10 +4926,13 @@ fn validate_blockers_core(
         }
         // Defer only when a remaining defender has a declaration the
         // production validator actually accepts in the future combined
-        // state — the shared completion check both deferrals use.
-        let completable = remaining_defenders
-            .iter()
-            .any(|defender| defender_has_legal_completion(state, player, assignments, *defender));
+        // state — the shared completion check every deferral uses.
+        // Requirement coverage is enforced separately by the score check
+        // in validate_blockers_for_player, so no cover condition is
+        // needed here.
+        let completable = remaining_defenders.iter().any(|defender| {
+            defender_has_legal_completion(state, player, assignments, *defender, None)
+        });
         if !completable {
             let (attacker_id, required, _) = shortfalls[0];
             return Err(floor_error(attacker_id, required));
@@ -4924,9 +4961,9 @@ fn validate_blockers_core(
         if needs_companion {
             // Defer only when a remaining defender has a companion addition
             // that is itself a legal declaration in the future combined
-            // state — the shared completion check both deferrals use.
+            // state — the shared completion check every deferral uses.
             let can_still_add = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender)
+                defender_has_legal_completion(state, player, assignments, *defender, None)
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));
@@ -5043,7 +5080,7 @@ fn validate_blockers_core(
         // declaration is judged strictly on the final combined block.
         if scope_unmet {
             let completable = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender)
+                defender_has_legal_completion(state, player, assignments, *defender, None)
             });
             if !completable {
                 return Err(format!(
