@@ -2069,7 +2069,9 @@ mod tests {
             describe_decision(&state)
         );
 
-        // Fumarole: "pay 3 life".
+        // The engine pays a required additional cost without prompting, so no
+        // printed card reaches this prompt today; Fumarole's "pay 3 life" is
+        // the nearest printed cost. The label still covers the shape.
         optional_cost_prompt(
             &mut state,
             "Fumarole",
