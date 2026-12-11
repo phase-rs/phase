@@ -6,46 +6,292 @@ on:
 permissions:
   contents: read
 
+# Duas publicações ao mesmo tempo disputariam o mesmo site. Uma nova espera a
+# que está rodando terminar (nunca cancela no meio de um deploy).
+concurrency:
+  group: deploy-netlify
+  cancel-in-progress: false
+
+# O deploy antigo rodava tudo em fila dentro de um único job (~80 min). Agora as
+# três partes pesadas rodam ao mesmo tempo e o job final só junta o resultado:
+#
+#   wasm ─────────┐
+#   dados-cartas ─┼─► publicar
+#   dados-scryfall┘
+#
+# O tempo total passa a ser o da etapa mais lenta, não a soma delas.
 jobs:
-  deploy:
+  # ── Motor do jogo compilado para o navegador ──────────────────────────────
+  wasm:
+    name: Compilar o motor WASM
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          targets: wasm32-unknown-unknown
+          cache-shared-key: rust-wasm-netlify
+          # Sem isto o cache guarda só as bibliotecas de terceiros e descarta o
+          # motor e o parser (crates do próprio projeto), que são a parte lenta.
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+          # Um RUSTFLAGS no ambiente (o padrão desta action é "-D warnings")
+          # apagaria o link-arg de 16 MiB de pilha de .cargo/config.toml, que o
+          # build-wasm.sh exige. Mantém o config.toml como autoridade.
+          rustflags: ""
+
+      # Binário já compilado em vez de `cargo install`, que compilava o
+      # wasm-bindgen inteiro do zero a cada deploy.
+      - uses: taiki-e/install-action@e67fa11c4b9316fa714ddf0abed07a0c3143b95b # v2.87.4
+        with:
+          tool: wasm-bindgen-cli@0.2.121
+
+      # O build-wasm.sh confere a pilha do WASM gerado usando node.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
 
-      - name: Preparar a toolchain Rust
-        run: rustup target add wasm32-unknown-unknown
+      # Mesmo perfil (wasm-dev) que o setup.sh usava, só que sem o limite de
+      # CARGO_BUILD_JOBS=1: o Rust agora usa todos os núcleos da máquina.
+      - name: Compilar o WASM
+        run: ./scripts/build-wasm.sh
 
-      - name: Restaurar cache do Cargo
-        uses: Swatinem/rust-cache@v2
+      - name: Guardar o WASM
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          key: netlify
+          name: wasm
+          path: client/src/wasm/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # ── Dados das cartas + coleções do draft ──────────────────────────────────
+  dados-cartas:
+    name: Gerar dados das cartas e do draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          cache-shared-key: rust-tool-netlify
           cache-workspace-crates: "true"
           cache-on-failure: "true"
 
-      - name: Preparar o motor WASM e os dados das cartas
-        env:
-          CARGO_BUILD_JOBS: "1"
-        run: |
-          corepack enable
-          cargo install wasm-bindgen-cli --version 0.2.121 --locked
-          bash scripts/setup.sh --no-tilt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
 
-      - name: Gerar os dados das coleções do draft
-        env:
-          CARGO_BUILD_JOBS: "1"
+      # A chave do cache muda só quando o MTGJSON publica dados novos.
+      - name: Descobrir a chave de cache do MTGJSON
+        id: mtgjson-key
+        uses: ./.github/actions/mtgjson-cache-key
+
+      # Restore e save separados (e não o `actions/cache` combinado): o combinado
+      # só salva se o job terminar com sucesso. Salvando assim que os dados estão
+      # completos, uma falha mais adiante não custa os downloads de novo.
+      - name: Restaurar os dados do MTGJSON
+        id: mtgjson-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/mtgjson
+          key: mtgjson-full-${{ steps.mtgjson-key.outputs.suffix }}
+
+      - name: Baixar o MTGJSON (se faltar)
+        # Confere o arquivo, não o `cache-hit`: um cache incompleto também
+        # reporta "hit". Assim um cache quebrado se conserta sozinho.
         run: |
-          ./scripts/fetch-draft-sets.sh
-          cargo run --profile tool --bin draft-pool-gen
+          if [ ! -f data/mtgjson/AtomicCards.json ]; then
+            mkdir -p data/mtgjson
+            source scripts/lib/mtgjson-fetch.sh
+            mtgjson_download AtomicCards.json data/mtgjson/AtomicCards.json
+          fi
+
+      - name: Gerar os dados das cartas
+        run: |
+          mkdir -p data
+          ./scripts/gen-card-data.sh
+
+      - name: Baixar as coleções do draft
+        id: draft-sets
+        # Com cache quente isso pula os ~244 downloads em poucos segundos. A
+        # contagem de falhas decide mais abaixo se o resultado pode ir pro cache.
+        run: |
+          set -o pipefail
+          ./scripts/fetch-draft-sets.sh | tee draft-sets.log
+          failed=$(sed -n 's/^Summary: .*failed \([0-9][0-9]*\)$/\1/p' draft-sets.log | tail -1)
+          echo "failed=${failed:-0}" >> "$GITHUB_OUTPUT"
+          echo "downloads com falha: ${failed:-0}"
+
+      - name: Guardar os dados do MTGJSON
+        # Só agora a pasta está completa (o fetch-draft-sets é o último a escrever
+        # nela). Não é `always()` de propósito: se um passo anterior falhou, a
+        # pasta está incompleta e não pode ser congelada sob uma chave imutável.
+        if: ${{ steps.mtgjson-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/mtgjson
+          key: mtgjson-full-${{ steps.mtgjson-key.outputs.suffix }}
+
+      - name: Restaurar as coleções do draft já geradas
+        id: draft-pools-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: client/public/draft-pools.json
+          key: mtgjson-draft-pools-${{ steps.mtgjson-key.outputs.draft_pools_suffix }}
+
+      - name: Gerar as coleções do draft
+        # Com o arquivo restaurado do cache, pula a compilação (~5 min) que existe
+        # só pra gerar um JSON. Confere o arquivo, não o `cache-hit`.
+        run: |
+          if [ -f client/public/draft-pools.json ]; then
+            echo "draft-pools.json veio do cache, pulando o draft-pool-gen"
+          else
+            cargo run --profile tool --bin draft-pool-gen
+          fi
+
+      - name: Guardar as coleções do draft
+        # Não salva se algum download falhou: o resultado ficaria incompleto e
+        # congelado no cache até os dados do MTGJSON mudarem.
+        if: ${{ steps.draft-pools-cache.outputs.cache-hit != 'true' && steps.draft-sets.outputs.failed == '0' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: client/public/draft-pools.json
+          key: mtgjson-draft-pools-${{ steps.mtgjson-key.outputs.draft_pools_suffix }}
+
+      - name: Empacotar os arquivos gerados
+        # Os arquivos gerados em client/public são os que o git ignora (ou ainda
+        # não conhece). Pegar "tudo que não é do git" evita manter aqui uma lista
+        # que ficaria velha quando um novo arquivo gerado aparecer.
+        run: |
+          {
+            git ls-files --others --ignored --exclude-standard -- client/public
+            git ls-files --others --exclude-standard -- client/public
+          } | sort -u > cartas.lista
+          test -s cartas.lista
+          tar -cf cartas.tar -T cartas.lista
+          echo "$(wc -l < cartas.lista) arquivos empacotados"
+          test -f client/public/card-data.json
+          test -s client/public/draft-pools.json
+
+      - name: Guardar os dados das cartas
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dados-cartas
+          path: cartas.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # ── Imagens e metadados do Scryfall (só download, sem compilar nada) ──────
+  dados-scryfall:
+    name: Baixar dados do Scryfall
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Definir o dia (chave do cache)
+        id: dia
+        run: echo "dia=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Restaurar os dados em lote do Scryfall
+        # Só a chave exata: os geradores pulam arquivos que já existem, então um
+        # cache antigo travaria o deploy em dados velhos.
+        id: scryfall-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/scryfall
+          key: scryfall-${{ steps.dia.outputs.dia }}
+
+      - name: Baixar os dados do Scryfall
+        # Quatro geradores rodam juntos. O de locale roda depois, sozinho: ele
+        # baixa o `all-cards.json` em data/scryfall quando falta, e dois scripts
+        # escrevendo o mesmo arquivo ao mesmo tempo o corromperiam (o deploy.yml
+        # também roda esse por último).
+        run: |
+          ./scripts/gen-scryfall-images.sh       & PID_IMAGES=$!
+          ./scripts/gen-scryfall-token-images.sh & PID_TOKENS=$!
+          ./scripts/gen-scryfall-printings.sh    & PID_PRINTINGS=$!
+          ./scripts/gen-scryfall-sets.sh         & PID_SETS=$!
+          fail=0
+          for pid in "$PID_IMAGES" "$PID_TOKENS" "$PID_PRINTINGS" "$PID_SETS"; do
+            wait "$pid" || fail=1
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          ./scripts/gen-scryfall-locale-images.sh
+
+      - name: Guardar os dados em lote do Scryfall
+        if: ${{ steps.scryfall-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: data/scryfall
+          key: scryfall-${{ steps.dia.outputs.dia }}
+
+      - name: Empacotar os arquivos gerados
+        run: |
+          {
+            git ls-files --others --ignored --exclude-standard -- client/public
+            git ls-files --others --exclude-standard -- client/public
+          } | sort -u > scryfall.lista
+          test -s scryfall.lista
+          tar -cf scryfall.tar -T scryfall.lista
+          echo "$(wc -l < scryfall.lista) arquivos empacotados"
+
+      - name: Guardar os dados do Scryfall
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dados-scryfall
+          path: scryfall.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # ── Junta tudo, compila o site e publica ──────────────────────────────────
+  publicar:
+    name: Compilar o cliente e publicar
+    needs: [wasm, dados-cartas, dados-scryfall]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Baixar o WASM
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: wasm
+          path: client/src/wasm
+
+      - name: Baixar os dados gerados
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: dados-*
+          path: gerados
+          merge-multiple: true
+
+      - name: Colocar os dados no lugar
+        run: |
+          tar -xf gerados/cartas.tar
+          tar -xf gerados/scryfall.tar
+          test -f client/public/card-data.json
+          test -s client/public/draft-pools.json
+
+      # A versão do pnpm vem do `packageManager` do client/package.json (9.15.9).
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 9
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: client/pnpm-lock.yaml
 
       - name: Compilar o cliente
         working-directory: client
-        run: pnpm build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
 
       - name: Publicar no Netlify
         env:
