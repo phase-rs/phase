@@ -10,8 +10,8 @@ use crate::game::keywords;
 use crate::game::mana_sources;
 use crate::game::mulligan;
 use crate::types::ability::{
-    ChoiceType, CounterCostSelection, ObjectSelectionCardinality, TapCreaturesSelectionMode,
-    TargetRef,
+    ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
+    TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
@@ -1458,16 +1458,24 @@ pub fn candidate_actions_broad_with_probe(
             keep_count,
             up_to,
             selectable_cards,
+            constraint,
             ..
         } => {
             // Use pre-filtered selectable_cards for combination generation
             let max_keep = (*keep_count).min(selectable_cards.len());
-            if *up_to {
+            let sizes = if *up_to {
                 // Generate combinations for all valid sizes 0..=max_keep
-                bounded_select_card_candidates(*player, selectable_cards, 0..=max_keep)
+                (0..=max_keep).collect::<Vec<_>>()
             } else {
-                bounded_select_card_candidates(*player, selectable_cards, [max_keep])
-            }
+                vec![max_keep]
+            };
+            constrained_select_card_candidates(
+                state,
+                *player,
+                selectable_cards,
+                sizes,
+                constraint.as_ref(),
+            )
         }
         // CR 401.2 + CR 401.4 + CR 608.2c: the submission is a full
         // arrangement of the fixed remainder pile — leading `top_count`
@@ -1715,28 +1723,7 @@ pub fn candidate_actions_broad_with_probe(
             } else {
                 vec![*count]
             };
-            bounded_combinations_for_sizes(
-                cards,
-                sizes,
-                SELECTION_POOL_CAP,
-                SELECTION_CANDIDATE_CAP,
-            )
-            .into_iter()
-            .filter(|combo| {
-                crate::game::effects::choose_from_zone::selection_satisfies_constraint(
-                    state,
-                    combo,
-                    constraint.as_ref(),
-                )
-            })
-            .map(|combo| {
-                candidate(
-                    GameAction::SelectCards { cards: combo },
-                    TacticalClass::Selection,
-                    Some(*player),
-                )
-            })
-            .collect()
+            constrained_select_card_candidates(state, *player, cards, sizes, constraint.as_ref())
         }
         // CR 701.4a: behold picks exactly one beholdable object. Each candidate is
         // a single-object `SelectCards`. The choice is rational-neutral for the
@@ -5935,6 +5922,33 @@ fn bounded_select_card_candidates(
         .collect()
 }
 
+/// CR 608.2d: bounded selections of a resolution-time chosen set, keeping only
+/// those that satisfy its whole-set constraint (the same authority the handler
+/// applies).
+fn constrained_select_card_candidates(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+    sizes: impl IntoIterator<Item = usize>,
+    constraint: Option<&ChooseFromZoneConstraint>,
+) -> Vec<CandidateAction> {
+    bounded_combinations_for_sizes(cards, sizes, SELECTION_POOL_CAP, SELECTION_CANDIDATE_CAP)
+        .into_iter()
+        .filter(|combo| {
+            crate::game::effects::choose_from_zone::selection_satisfies_constraint(
+                state, combo, constraint,
+            )
+        })
+        .map(|combo| {
+            candidate(
+                GameAction::SelectCards { cards: combo },
+                TacticalClass::Selection,
+                Some(player),
+            )
+        })
+        .collect()
+}
+
 /// CR 401.4 + CR 608.2d + CR 702.60a: The bottom-order response is a full
 /// permutation of the revealed pile. The owner of those cards may arrange them
 /// in any order (CR 401.4). `bounded_select_card_permutations` yields bounded
@@ -7406,6 +7420,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, resolve_dig, BudgetPile, P0,
+    };
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, BasicLandType,
@@ -9428,6 +9445,78 @@ mod tests {
 
         let actions = candidate_actions_broad(&state);
         assert_eq!(actions.len(), SELECTION_CANDIDATE_CAP);
+    }
+
+    /// CR 608.2d + CR 202.3: a dig keep under a total mana value budget offers
+    /// the AI only sets within the budget; without a budget the offered list
+    /// is the unfiltered bounded enumeration it always was.
+    #[test]
+    fn budgeted_dig_choice_candidates_are_within_the_budget() {
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions_broad(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { mut cards } => {
+                        cards.sort();
+                        Some(cards)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let set = |mut cards: Vec<ObjectId>| {
+            cards.sort();
+            cards
+        };
+
+        let BudgetPile {
+            mut state,
+            source,
+            mv1,
+            mv3,
+            mv2,
+            mv5,
+            ..
+        } = BudgetPile::new();
+        resolve_dig(&mut state, source, budget_dig(Some(budget_le_4())));
+        let budgeted = selections(&state);
+        assert!(budgeted.iter().all(|cards| {
+            cards
+                .iter()
+                .map(|id| state.objects[id].effective_mana_value())
+                .sum::<u32>()
+                <= 4
+        }));
+        assert!(budgeted.contains(&vec![]));
+        assert!(budgeted.contains(&set(vec![mv1, mv3])));
+        assert!(!budgeted.contains(&vec![mv5]));
+        assert!(!budgeted.contains(&set(vec![mv3, mv2])));
+
+        let BudgetPile {
+            mut state,
+            source,
+            mv5,
+            ..
+        } = BudgetPile::new();
+        resolve_dig(&mut state, source, budget_dig(None));
+        assert!(selections(&state).contains(&vec![mv5]));
+        let WaitingFor::DigChoice {
+            selectable_cards, ..
+        } = &state.waiting_for
+        else {
+            panic!("expected the unbudgeted DigChoice");
+        };
+        let actions = |candidates: Vec<CandidateAction>| {
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            actions(candidate_actions_broad(&state)),
+            actions(bounded_select_card_candidates(P0, selectable_cards, 0..=5)),
+            "an unbudgeted keep offers the unfiltered bounded enumeration"
+        );
     }
 
     #[test]

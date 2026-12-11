@@ -7039,6 +7039,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
 
@@ -7066,6 +7067,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters,
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
                         // Gate on sacrifice having been performed.
@@ -15601,6 +15603,7 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         }
     }
 
@@ -20624,6 +20627,7 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         }
     }
 

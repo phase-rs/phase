@@ -7939,6 +7939,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         // from the base branch it replaces.
         enter_with_counters: prev_enter_with_counters.clone(),
         second_keep: prev_second_keep.clone(),
+        constraint: None,
     };
 
     Some(AbilityIr {

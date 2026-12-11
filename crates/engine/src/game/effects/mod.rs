@@ -44778,6 +44778,7 @@ mod tests {
             source,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         };
         let reveal_top = |player: TargetFilter| Effect::RevealTop { player, count: 1 };
         let player = |id: u8| TargetRef::Player(PlayerId(id));
@@ -66481,6 +66482,7 @@ mod tests {
                     source: DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 }),
             ),
             (
@@ -67824,6 +67826,7 @@ mod tests {
                     source: crate::types::ability::DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 })),
             ),
             (
@@ -76451,6 +76454,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(sub)
@@ -77901,6 +77905,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(cast_sub);
@@ -83608,6 +83613,7 @@ mod parser_oracle_effect_tests {
                 source: crate::types::ability::DigSource::default(),
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
             Effect::ExileHaunting {
                 target: TargetFilter::Any,

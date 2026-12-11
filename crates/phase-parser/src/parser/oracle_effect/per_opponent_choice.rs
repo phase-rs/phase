@@ -603,6 +603,7 @@ fn is_controller_library_reveal(effect: &Effect) -> bool {
             source: DigSource::Library,
             enter_with_counters,
             second_keep: None,
+            constraint: _,
         } => *value >= 0 && enter_with_counters.is_empty(),
         _ => false,
     }

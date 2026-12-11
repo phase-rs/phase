@@ -692,6 +692,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner
