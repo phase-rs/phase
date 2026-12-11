@@ -935,7 +935,7 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
     }).build();
   const old: Position = {
     counters: 1,
-    pills: [{ counter: "+1/+1", count: 1 }],
+    pills: [{ counter: "P1P1", count: 1 }],
     blockerName: "Pithing Needle",
     attacking: true,
     actions: [0],
@@ -978,10 +978,10 @@ describe("CardPreview keeps its battlefield footer fields through a restore", ()
 
   const rows: { field: string; kept: RegExp; replacement: Partial<Position> }[] = [
     // One more counter: the Ballista is 3/3 (counters 2 + Anthem) in the replacement.
-    { field: "power and toughness", kept: /2\/2/, replacement: { counters: 2 } },
-    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { pills: [{ counter: "+1/+1", count: 2 }] } },
+    { field: "power and toughness", kept: /2\/2/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
+    { field: "counters", kept: /\+1\/\+1: 1/, replacement: { counters: 2, pills: [{ counter: "P1P1", count: 2 }] } },
     { field: "attack declaration", kept: /Attacking/, replacement: { attacking: false } },
-    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { blockerName: "Torpor Orb" } },
+    { field: "blocking source's name", kept: /Pithing Needle/, replacement: { blockerName: "Damping Matrix" } },
     { field: "activate labels", kept: /Activate/, replacement: { actions: [] } },
     // The replacement keeps object 301 resolvable as a different card under the other player and
     // publishes no attribution for the Ballista (1/1 there), so a live read of either the
