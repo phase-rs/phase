@@ -1575,8 +1575,8 @@ fn has_activate_as_instant_permission(
     let transient_scan = || {
         super::static_abilities::player_scoped_transient_grant_definitions(state, Some(player)).any(
             |(static_source_id, controller, definition)| {
-                // CR 611.3a: the granted definition's own gate stays live and can
-                // flip long after the affected set was fixed (CR 611.2c).
+                // CR 611.2c: This resolution-generated rules effect applies dynamically.
+                // Evaluate the granted definition's condition against the current state.
                 if let Some(ref condition) = definition.condition {
                     if !super::layers::evaluate_condition(
                         state,
