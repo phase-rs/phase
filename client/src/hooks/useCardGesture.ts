@@ -26,6 +26,7 @@ import {
   playUnplayableShake,
   UNPLAYABLE_GLIDE_EASE,
   UNPLAYABLE_GLIDE_MS,
+  UNPLAYABLE_ROSE_MS,
 } from "../animation/unplayableCard.ts";
 import { markPlaySurface } from "../animation/playSurface.ts";
 import type { DispatchOutcome } from "../game/dispatch.ts";
@@ -123,7 +124,7 @@ interface CardGesture {
   /** The primary pointer that started the gesture; a second one cancels it. */
   readonly pointerId: number | null;
   submitting: boolean;
-  /** The return or shake animation, while it is still running. */
+  /** The return animation or static refusal hold, while it is still running. */
   returnAnimation: { stop?: () => void } | null;
 }
 
@@ -304,12 +305,19 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         duration: still ? 0 : UNPLAYABLE_GLIDE_MS / 1000,
         ease: UNPLAYABLE_GLIDE_EASE,
       });
-      gesture.returnAnimation = glide as unknown as { stop?: () => void };
-      const settle = () => {
-        if (gestureRef.current !== gesture || gesture.returnAnimation !== glide) return;
+      const settle = (returnAnimation: CardGesture["returnAnimation"]) => {
+        if (gestureRef.current !== gesture || gesture.returnAnimation !== returnAnimation) return;
         finish(gesture);
       };
-      settleWhenDone(glide, settle, UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
+      if (still) {
+        // The pose snaps home, but the static cue lasts as long as the click cue.
+        const hold = { stop: () => { clearTimeout(timer); glide.stop?.(); } };
+        const timer = setTimeout(() => settle(hold), UNPLAYABLE_ROSE_MS);
+        gesture.returnAnimation = hold;
+      } else {
+        gesture.returnAnimation = glide;
+        settleWhenDone(glide, () => settle(glide), UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
+      }
     });
   }, [animate, apply, endHold, finish, motionOff, returnToRest, scope]);
 
@@ -480,15 +488,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
           returnToRest(gesture);
           break;
         case "refuse":
-          if (motionOff()) returnToRest(gesture);
-          else refuseToRest(gesture);
+          refuseToRest(gesture);
           break;
         case "play":
           void settlePlay(gesture);
           break;
       }
     },
-    [cancelGesture, motionOff, refuseToRest, returnToRest, settlePlay],
+    [cancelGesture, refuseToRest, returnToRest, settlePlay],
   );
 
   const onClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
@@ -523,7 +530,10 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gestureRef.current = null;
       if (lifted || pressed) dragControls.cancel();
       if (lifted) optionsRef.current.onCancel?.();
-      if (gesture) useUiStore.getState().releaseCardReturnPreview(gesture.owner);
+      if (gesture) {
+        stopReturn(gesture);
+        useUiStore.getState().releaseCardReturnPreview(gesture.owner);
+      }
       // Only the owners this hook claimed: every fan card mounts its own hook.
       for (const owner of heldOwners) {
         useUiStore.getState().releaseCardGestureHold(owner);

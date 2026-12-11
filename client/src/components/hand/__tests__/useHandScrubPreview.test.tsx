@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UNPLAYABLE_GLIDE_MS } from "../../../animation/unplayableCard.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore, isCardGestureHeld } from "../../../stores/uiStore.ts";
 import { useHandScrubPreview } from "../useHandScrubPreview.ts";
 
@@ -53,7 +54,12 @@ function ScrubHarness({
     >
       <div data-testid="card-11" data-hand-card data-object-id="11" />
       <div data-testid="card-12" data-hand-card data-object-id="12" />
-      <div data-testid="zone-wing" data-zone-fan-card />
+      <div
+        data-testid="zone-wing"
+        data-zone-fan-card="Graveyard"
+        onMouseEnter={() => useUiStore.getState().inspectObject(13, undefined, "hover", "cursor", "playerHand")}
+        onMouseLeave={() => useUiStore.getState().inspectObject(null)}
+      />
     </div>
   );
 }
@@ -655,34 +661,48 @@ describe("useHandScrubPreview", () => {
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
   });
 
-  it.each(["unoffered", "ineligible", "refused"] as const)(
-    "keeps a %s release above the play line through the refusal glide",
+  it.each(["unoffered", "ineligible", "refused", "rejected"] as const)(
+    "keeps a %s release through the refusal glide and blocks wing hover until it ends",
     async (reason) => {
       vi.useFakeTimers();
-      const onReleaseToCast = vi.fn(async (): Promise<DispatchOutcome> => ({
-        status: "refused",
-        error: new Error("Action rejected"),
-      }));
+      const onReleaseToCast = vi.fn(async (): Promise<DispatchOutcome> => {
+        const error = new Error("Action rejected");
+        if (reason === "rejected") throw error;
+        return { status: "refused", error };
+      });
+      const submitted = reason === "refused" || reason === "rejected";
       render(
         <ScrubHarness
           onOpen={vi.fn()}
           isPlayable={() => reason !== "unoffered"}
-          canReleaseToCast={() => reason === "refused"}
+          canReleaseToCast={() => submitted}
           onReleaseToCast={onReleaseToCast}
         />,
       );
 
       const release = liftHeldCard();
       await act(async () => { release(); });
-      expect(onReleaseToCast).toHaveBeenCalledTimes(reason === "refused" ? 1 : 0);
+      expect(onReleaseToCast).toHaveBeenCalledTimes(submitted ? 1 : 0);
       expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
       expect(useUiStore.getState().mobileHandGesture).toMatchObject({
         objectId: 11, phase: "drag", castReady: false, refused: true,
       });
       act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 1));
       expect(useUiStore.getState().mobileHandGesture?.refused).toBe(true);
-      act(() => vi.advanceTimersByTime(1));
-      expect(useUiStore.getState().mobileHandGesture).toBeNull();
+      const wing = screen.getByTestId("zone-wing");
+      const { cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 0 });
+      try {
+        fireEvent.mouseEnter(wing);
+        expect(useUiStore.getState().inspectedObjectId).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+        expect(useUiStore.getState().mobileHandGesture).toBeNull();
+        fireEvent.mouseLeave(wing);
+        fireEvent.mouseEnter(wing);
+        expect(useUiStore.getState().inspectedObjectId).toBe(13);
+      } finally {
+        usePreferencesStore.setState({ cardPreviewHoverDelayMs });
+      }
     },
   );
 
@@ -698,6 +718,42 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, phase: "drag" });
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
     release();
+  });
+
+  it("releases the previous glide when a new scrub starts without clearing the new glide on the old timeout", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={vi.fn()} />);
+    liftHeldCard()();
+    const [firstOwner] = useUiStore.getState().cardReturnPreviewOwners;
+    expect(firstOwner).toBeDefined();
+
+    const release = liftHeldCard(120, 9);
+    expect(useUiStore.getState().inspectedObjectId).toBe(12);
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    release();
+    const [secondOwner] = useUiStore.getState().cardReturnPreviewOwners;
+    expect(secondOwner).toBeDefined();
+    expect(secondOwner).not.toBe(firstOwner);
+
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS - 400));
+    expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set([secondOwner]));
+    expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 12, refused: true });
+    act(() => vi.advanceTimersByTime(400));
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+  });
+
+  it("releases only the scrub's glide suppression when the hand unmounts", () => {
+    vi.useFakeTimers();
+    const { unmount } = render(<ScrubHarness onOpen={vi.fn()} />);
+    liftHeldCard()();
+    const [scrubOwner] = useUiStore.getState().cardReturnPreviewOwners;
+    expect(scrubOwner).toBeDefined();
+
+    act(() => useUiStore.getState().suppressCardReturnPreview("another-return"));
+    unmount();
+    expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set(["another-return"]));
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
+    expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set(["another-return"]));
   });
 
   it("cancels a held scrub when a second contact lands outside the hand", () => {

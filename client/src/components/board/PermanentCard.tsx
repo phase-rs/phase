@@ -544,11 +544,11 @@ export const PermanentCard = memo(function PermanentCard({
   const isUndoableTap = undoableTapObjectIds.has(objectId);
 
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback(() => {
-      inspectObject(objectId);
-      setPreviewSticky(true);
-    }, [inspectObject, setPreviewSticky, objectId]),
+      inspectObjectSticky(objectId);
+    }, [inspectObjectSticky, objectId]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media

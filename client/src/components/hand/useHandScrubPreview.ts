@@ -87,6 +87,8 @@ export function useHandScrubPreview(
   const gestureGenerationRef = useRef(0);
   /** The owner id of the gesture currently on the hand, if any. */
   const holdOwnerRef = useRef<string | null>(null);
+  /** The owner of preview suppression during the current refusal glide, if any. */
+  const returnPreviewOwnerRef = useRef<string | null>(null);
   /** Every owner id this hook acquired and has not released yet. */
   const heldOwnersRef = useRef<Set<string>>(new Set());
 
@@ -98,6 +100,12 @@ export function useHandScrubPreview(
   const releaseHold = useCallback((owner: string | null) => {
     if (owner === null || !heldOwnersRef.current.delete(owner)) return;
     useUiStore.getState().releaseCardGestureHold(owner);
+  }, []);
+
+  const releaseReturnPreview = useCallback((owner: string | null) => {
+    if (owner === null) return;
+    if (returnPreviewOwnerRef.current === owner) returnPreviewOwnerRef.current = null;
+    useUiStore.getState().releaseCardReturnPreview(owner);
   }, []);
 
   const clearClickSuppression = useCallback(() => {
@@ -219,13 +227,16 @@ export function useHandScrubPreview(
     const settle = (refused: boolean) => {
       releaseHold(owner);
       if (gestureGenerationRef.current !== generation) return;
-      if (!refused || heldGesture?.phase !== "drag") {
+      if (!refused || heldGesture?.phase !== "drag" || owner === null) {
         setMobileHandGesture(null);
         return;
       }
+      returnPreviewOwnerRef.current = owner;
+      useUiStore.getState().suppressCardReturnPreview(owner);
       setMobileHandGesture({ ...heldGesture, castReady: false, refused: true });
       setTimeout(() => {
         if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
+        releaseReturnPreview(owner);
       }, UNPLAYABLE_GLIDE_MS);
     };
     if (castObjectId == null) {
@@ -246,7 +257,7 @@ export function useHandScrubPreview(
       (outcome) => settle(!!outcome && outcome.status === "refused"),
       () => settle(true),
     );
-  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview, onReleaseToCast, releaseHold, setMobileHandGesture]);
+  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview, onReleaseToCast, releaseHold, releaseReturnPreview, setMobileHandGesture]);
 
   /** Cancel without a cast: a hidden tab, undo, session or prompt change must
    *  not send an action, and must not swallow the player's next real tap. */
@@ -264,10 +275,11 @@ export function useHandScrubPreview(
         useUiStore.getState().releaseCardGestureHold(owner);
       }
       heldOwnersRef.current.clear();
+      releaseReturnPreview(returnPreviewOwnerRef.current);
       setMobileHandGesture(null);
       if (scrubbingRef.current) dismissPreview();
     };
-  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, setMobileHandGesture]);
+  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, releaseReturnPreview, setMobileHandGesture]);
 
   // A second finger that lands anywhere else never reaches the hand's React
   // pointer stream. Observe contacts at the window while a gesture is live so
@@ -366,6 +378,7 @@ export function useHandScrubPreview(
       // A new gesture owns a new generation: an older in-flight submission
       // settling later must not clear this gesture's pose or hold.
       gestureGenerationRef.current += 1;
+      releaseReturnPreview(returnPreviewOwnerRef.current);
       const owner = newCardGestureHoldOwner();
       holdOwnerRef.current = owner;
       pointerIdRef.current = event.pointerId;
@@ -387,7 +400,7 @@ export function useHandScrubPreview(
         }
       }, HOLD_DELAY_MS);
     },
-    [acquireHold, clearClickSuppression, clearHoldTimer, enabled, inspectAtPoint, setMobileHandGesture, updateGesture],
+    [acquireHold, clearClickSuppression, clearHoldTimer, enabled, inspectAtPoint, releaseReturnPreview, setMobileHandGesture, updateGesture],
   );
 
   const onPointerMove = useCallback(

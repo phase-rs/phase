@@ -22,6 +22,7 @@ const dragDouble = vi.hoisted(() => {
       onDragEnd?: Handler;
     }>(),
     mobile: false,
+    reducedMotion: false,
     animate: vi.fn(async () => undefined),
     scope: { current: null as Element | null },
   };
@@ -104,6 +105,7 @@ vi.mock("framer-motion", async (importOriginal) => {
     ...actual,
     motion,
     useAnimate: () => [dragDouble.scope, dragDouble.animate],
+    useReducedMotion: () => dragDouble.reducedMotion,
   };
 });
 
@@ -120,8 +122,9 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 }));
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
-import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
+import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore, nextGameSessionGeneration } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -129,6 +132,7 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildCommanderGameObject, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { ZONE_THEME } from "../../../viewmodel/zoneAffordance.ts";
+import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { GameLogPanel } from "../../log/GameLogPanel.tsx";
 import { CommanderCardZone } from "../../zone/CommanderCardZone.tsx";
@@ -281,6 +285,7 @@ beforeEach(() => {
   dragDouble.animate.mockClear();
   dragDouble.scope.current = null;
   dragDouble.mobile = false;
+  dragDouble.reducedMotion = false;
   useUiStore.setState({
     isDragging: false,
     mobileHandGesture: null,
@@ -293,6 +298,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   dragDouble.handlers.clear();
+  vi.useRealTimers();
 });
 
 describe("hand card surface", () => {
@@ -459,6 +465,96 @@ describe("hand card surface", () => {
     await expectRefusalRose(setup());
   });
 
+  it.each(["speed zero", "reduced motion"])("holds an unoffered flick's static rose edge with %s", async (mode) => {
+    vi.useFakeTimers();
+    const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({
+      animationSpeedMultiplier: mode === "speed zero" ? 0 : 1,
+      cardPreviewHoverDelayMs: 0,
+    });
+    dragDouble.reducedMotion = mode === "reduced motion";
+    try {
+      const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
+      const card = setup({ offered: false, card: counterspell });
+      const shake = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
+      Object.defineProperty(card, "animate", { configurable: true, value: shake });
+      dragDouble.scope.current = card;
+      const hasRose = () => [...card.querySelectorAll("[class]")].some((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE));
+
+      drive(card, { x: 0, y: -120 });
+      expect(hasRose()).toBe(true);
+      await settle();
+      expect(shake).not.toHaveBeenCalled();
+      expect(dragDouble.animate).toHaveBeenCalledExactlyOnceWith(
+        card, expect.objectContaining({ x: 0 }), expect.objectContaining({ duration: 0 }),
+      );
+      expect(adapter.submitAction).not.toHaveBeenCalled();
+
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1));
+      expect(hasRose()).toBe(true);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(hasRose()).toBe(false);
+      fireEvent.mouseLeave(card);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
+    } finally {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs }));
+    }
+  });
+
+  it("returns a sideways drag quietly and leaves hover enabled at motion speed zero", async () => {
+    const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0 });
+    try {
+      const card = setup({ offered: false });
+      dragDouble.scope.current = card;
+
+      drive(card, { x: 120, y: -10 });
+      expect([...card.querySelectorAll("[class]")].some((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE))).toBe(false);
+      fireEvent.mouseEnter(card);
+      expect(useUiStore.getState().inspectedObjectId).toBe(HAND_CARD);
+      await settle();
+      expect(adapter.submitAction).not.toHaveBeenCalled();
+    } finally {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs }));
+    }
+  });
+
+  it("cancels a paused static refusal timer and releases suppression on a new lift or unmount", async () => {
+    vi.useFakeTimers();
+    const { animationSpeedMultiplier } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    try {
+      const card = setup({ offered: false });
+      dragDouble.scope.current = card;
+      const flick = { x: 0, y: -120 };
+      drive(card, flick);
+      await settle();
+      const [firstOwner] = useUiStore.getState().cardReturnPreviewOwners;
+      expect(firstOwner).toBeDefined();
+
+      fireEvent.pointerDown(card, contact);
+      act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
+      expect(useUiStore.getState().cardReturnPreviewOwners).toEqual(new Set([firstOwner]));
+
+      const handlers = handlersFor(card);
+      act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
+      expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+      fireEvent.pointerUp(card, contact);
+      act(() => handlers.onDragEnd(pointer("pointerup"), pan(flick)));
+      await settle();
+      expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(1);
+
+      cleanup();
+      expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    } finally {
+      act(() => usePreferencesStore.setState({ animationSpeedMultiplier }));
+    }
+  });
+
   it("shakes an unoffered card flicked past the line, then glides it home, sending nothing", async () => {
     const card = setup({ offered: false });
     const shake = vi.fn(() => ({ finished: Promise.resolve(), cancel: vi.fn() }));
@@ -595,6 +691,46 @@ describe("hand card surface", () => {
         useUiStore.getState().dismissPreview();
         useUiStore.setState({ logPanelOpen });
         usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice });
+      });
+    }
+  });
+
+  it("shows a battlefield long press after a refused glide without a second press", async () => {
+    vi.useFakeTimers();
+    const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0 });
+    const permanent = gameObjectFactory.creature().withId(401).named("Flying Men").build();
+    const card = setup({
+      offered: false,
+      battlefield: [permanent],
+      besideHand: <><PermanentCard objectId={permanent.id} /><GameCardPreview /></>,
+    });
+    const battlefieldCard = document.querySelector(`[data-permanent-card="${permanent.id}"]`)!;
+    const finishGlide = suspendRefusalGlide(card);
+    try {
+      drive(card, { x: 0, y: -120 });
+      await settle();
+      fireEvent.pointerEnter(battlefieldCard, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+      const touch = { ...contact, pointerType: "touch", clientX: 10, clientY: 10 };
+      fireEvent.pointerDown(battlefieldCard, touch);
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+      fireEvent.pointerUp(battlefieldCard, touch);
+      fireEvent.click(battlefieldCard, { detail: 1 });
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+
+      finishGlide();
+      await settle();
+      expect(screen.queryAllByRole("img", { name: "Flying Men" }).some((image) =>
+        image.closest("[data-card-preview]") !== null,
+      )).toBe(true);
+    } finally {
+      finishGlide();
+      await settle();
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs });
       });
     }
   });
