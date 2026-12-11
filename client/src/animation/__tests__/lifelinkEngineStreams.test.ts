@@ -256,6 +256,28 @@ describe("two lifelinkers on different seats, blocked in separate exchanges (CR 
     expect(readingsInOrder(steps).map(({ total }) => total)).toEqual([21, 22]);
   });
 
+  it.each([
+    ["two seats sharing one pool", [0, 1], [[0, 1]]],
+    ["four seats, Two-Headed Giant with seats 0 and 1 on one side", [0, 1, 2, 3], [[0, 1], [2, 3]]],
+  ])("%s: a held gain goes ahead of a later-reported change in the step it moves to", (_name, seats, sides) => {
+    // Seat 1 then pays 1 life (an unnamed `LifeChanged`, reported after both gains, 22 -> 21 on
+    // the shared total). It merges into the open later exchange, so that step already holds a
+    // reading reported after Child's gain when the gain is moved there.
+    const later: GameEvent = { type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 21 } } };
+    const steps = normalizeEvents([...events(), later], { preEventState: withSides(seats, sides) });
+
+    // Reach-guard: the later change is in the step the gain moves to, after the Chaplain's gain.
+    expect(steps).toHaveLength(2);
+    expect(steps[1].effects.map(({ sourceEventOrder }) => sourceEventOrder).filter((order) => order !== undefined)).toContain(6);
+    // Report order 4 (Chaplain's gain), 5 (Child's gain), 6 (the later change). Appending the
+    // gain instead of placing it ahead of the later change would show 4, 6, 5.
+    expect(readingsInOrder(steps)).toEqual([
+      { seat: 1, order: 4, total: 21 },
+      { seat: 0, order: 5, total: 22 },
+      { seat: 1, order: 6, total: 21 },
+    ]);
+  });
+
   it("with no snapshot the pools are unknown, so another seat's gain is still held in report order", () => {
     const steps = normalizeEvents(events());
 
