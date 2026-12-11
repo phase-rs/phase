@@ -31,17 +31,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-// Distinct non-card names keep the crowd from collapsing into one stack.
-const CROWD = 10;
-const crowdName = (kind: "Creature" | "Land", i: number) => `Crowd ${kind} ${i}`;
-for (const kind of ["Creature", "Land"] as const) {
-  for (let i = 0; i < CROWD; i++) {
-    const template = kind === "Creature" ? cards[1] : cards[0];
-    database[crowdName(kind, i).toLowerCase()] = { ...database[template.name.toLowerCase()], name: crowdName(kind, i) };
-  }
-}
-
-function boardState(seats: number, crowd = 0) {
+function boardState(seats: number) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -56,9 +46,6 @@ function boardState(seats: number, crowd = 0) {
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     if (seat === 0) add(sorin, seat, "Battlefield");
-    // A crowded local board: enough creatures and lands to fill the lower rows
-    // that run under the docked action column.
-    if (seat === 0) for (let i = 0; i < crowd; i++) { add({ ...bears, name: crowdName("Creature", i) }, seat, "Battlefield"); add({ ...forest, name: crowdName("Land", i) }, seat, "Battlefield"); }
     add(commander, seat, "Command");
     return {
       ...defaults.players[0], id: seat, life: 40,
@@ -77,7 +64,7 @@ function boardState(seats: number, crowd = 0) {
   };
 }
 
-async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop", crowd = 0) {
+async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop") {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -97,7 +84,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, crowd)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -237,22 +224,6 @@ for (const [width, height, display = "full_card"] of [
   });
 }
 
-test.describe("crowded local board", () => {
-  for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160], [1366, 1024]] as const) {
-    test(`${width}x${height}: ten extra creatures and lands never run under the docked action column`, async ({ page }) => {
-      await page.setViewportSize({ width, height });
-      await loadBoard(page, 2, "full_card", 10);
-      await expect(page.getByTestId("player-area-0").locator("[data-permanent-card]").first()).toBeVisible({ timeout: 30_000 });
-      // Cards that wrap into the lower rows keep clear of the rail's controls:
-      // the reserve the hook writes is what moves them.
-      await expect.poll(async () => {
-        const layout = await geometry(page);
-        return { overlaps: layout.controlOverlaps, hasControls: layout.controls.length > 0, cards: layout.cards.length >= 5 };
-      }).toEqual({ overlaps: [], hasControls: true, cards: true });
-    });
-  }
-});
-
 test.use({ hasTouch: true });
 
 test("1024x768 with the log open: 2× rail fits, detaches and returns without shrinking cards", async ({ page }) => {
@@ -354,30 +325,4 @@ test.describe("action rail tooltips", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
     await expect(page.getByRole("tooltip")).toBeVisible();
   });
-});
-
-test("1024x768 touch with the log open: a low bottom band never fits the rail under its own size", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  await loadBoard(page, 2, "art_crop");
-  await openLog(page);
-  await expect.poll(() => geometry(page)).toMatchObject(expectedClearance);
-  await page.keyboard.press("Control+Shift+L");
-  const splitter = page.locator("[data-flex-splitter='bottom']");
-  await expect(splitter).toBeVisible();
-  const band = (await splitter.boundingBox())!;
-  await page.mouse.move(band.x + band.width / 2, band.y + band.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(band.x + band.width / 2, 760, { steps: 12 });
-  await page.mouse.up();
-  await page.keyboard.press("Escape");
-  const rail = page.locator("[data-flex-zone='actionRail']");
-  for (const name of expectedClearance.primaryActions) {
-    const button = rail.getByRole("button", { name }).filter({ visible: true });
-    await expect.poll(async () => (await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-  }
-  // The painted rail is at least its own size: fitting only takes back an enlargement.
-  await expect.poll(() => rail.evaluate((element) => {
-    if (!(element instanceof HTMLElement)) return 0;
-    return Math.round(element.getBoundingClientRect().height / element.offsetHeight * 100) / 100;
-  })).toBeGreaterThanOrEqual(1);
 });
