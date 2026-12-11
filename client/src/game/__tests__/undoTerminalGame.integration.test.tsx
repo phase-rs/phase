@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import init, {
   clear_game_state,
@@ -16,21 +16,24 @@ import init, {
 } from "@wasm/engine";
 
 import { WasmAdapter } from "../../adapter/wasm-adapter";
-import type { GameAction, GameState } from "../../adapter/types";
+import type { GameAction, GameState, LocalMutationResult, TrustedGameStateEnvelope } from "../../adapter/types";
 import { persistedGameStateView } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { formatMetadata } from "../../data/formatRegistry";
-import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../stores/gameStore";
+import { loadGameStrict } from "../../services/gamePersistence";
+import { bindLocalGame, claimLocalInstallation, getLocalGameBinding, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import i18n from "../../i18n";
 import {
   abandonPendingDispatches,
   dispatchAction,
+  dispatchActionWithOutcome,
   dispatchAiActionProposal,
   isDispatchIdle,
   restoreGameState,
 } from "../dispatch";
+import { attemptStateRehydrate } from "../engineRecovery";
 
 /**
  * Ordinary Undo against the real engine, through the store, the dispatch
@@ -269,4 +272,78 @@ it("restores the checkpoint of a game in progress", async () => {
   expect(store.waitingFor).toEqual({ type: "Priority", data: { player: 0 } });
   expect(store.stateHistory).toEqual([]);
   expect(has_replay_recording()).toBe(false);
+}, 60_000);
+
+function defer<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+/**
+ * The production recovery path, against the real engine: the engine is lost under
+ * a one-shot Auto-pass pick, a recovery installs the trusted save, and the pick is
+ * not sent again on the restored board. The player may have picked another mode
+ * while the recovery ran, and an older Auto-pass the engine then held would
+ * outrank the newer pick.
+ *
+ * The fault being guarded is the recovery path sending the lost pick again, which
+ * the unit test of the `replaysAfterRecovery` predicate alone cannot show: it
+ * stays green if the path stops calling the predicate.
+ */
+it("does not send a lost Auto-pass pick again once recovery restored the engine", async () => {
+  startAtFirstMain();
+  const checkpoint = JSON.parse(export_game_state_json()) as TrustedGameStateEnvelope;
+  usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+  useGameStore.setState({ gameMode: "local" });
+  await expect(useGameStore.getState().resumeGame("autopass-recovery-pick", adapter, checkpoint)).resolves.toBe("installed");
+  const scope = useGameStore.getState().localPosition?.scope;
+  if (!scope) throw new Error("Expected a playable local checkpoint scope");
+  useGameStore.setState({
+    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    turnCheckpoints: [{ state: checkpoint, scope }],
+  });
+  await waitFor(async () => {
+    expect(await loadGameStrict("autopass-recovery-pick")).toMatchObject({
+      state: { waiting_for: checkpoint.state.waiting_for },
+    });
+  });
+
+  const binding = getLocalGameBinding()!;
+  const original = adapter.mutateLocal.bind(adapter);
+  const heldLoss = defer<LocalMutationResult>();
+  const releaseLoss = defer<void>();
+  const entered = defer<void>();
+  const releaseInstall = defer<void>();
+  const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const result = await original(request, admission);
+    heldLoss.resolve(result);
+    await releaseLoss.promise;
+    return result;
+  });
+  const resume = adapter.resumeLocalGame.bind(adapter);
+  vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await releaseInstall.promise;
+    return resume(...args);
+  });
+  clear_game_state();
+  const first = dispatchActionWithOutcome({ type: "SetPriorityPassingMode", data: { mode: "AutoPass" } }, 0);
+  try {
+    expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
+    const installing = attemptStateRehydrate(binding);
+    await entered.promise;
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    expect((await installing).kind).toBe("installed");
+    await first;
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+    // The pick went to the engine once, and not again on the restored board.
+    expect(mutate).toHaveBeenCalledOnce();
+    expect(engine().priority_passing_modes?.[0]).not.toBe("AutoPass");
+  } finally {
+    releaseLoss.resolve();
+    releaseInstall.resolve();
+    await first;
+  }
 }, 60_000);

@@ -23,6 +23,24 @@ export function effectivePriorityPassingMode(): PriorityPassingMode {
   return usePreferencesStore.getState().priorityPassingMode;
 }
 
+/**
+ * Whether an Auto-pass pick has outlived the turn it was made on. The pick lasts
+ * until its owner's next turn begins, so when the board has moved to another turn
+ * that is the owner's own (the last pass before it was in flight) the boundary it
+ * was made for has already been crossed, and it must not be installed after that
+ * turn's expiry. A move to an opponent's turn crosses no boundary: the pick is
+ * installed and lasts through that turn. A pick whose turn is unknown, or that is
+ * not Auto-pass, never has.
+ */
+export function autoPassPickOutlivedItsTurn(): boolean {
+  const { priorityModeRequest, gameState } = useGameStore.getState();
+  return priorityModeRequest?.mode === "AutoPass"
+    && priorityModeRequest.turn !== undefined
+    && gameState !== null
+    && gameState.turn_number !== priorityModeRequest.turn
+    && gameState.active_player === getPlayerId();
+}
+
 /** React form of {@link effectivePriorityPassingMode}. */
 export function useEffectivePriorityPassingMode(): PriorityPassingMode {
   const playerId = usePlayerId();
@@ -61,7 +79,15 @@ export function selectPriorityMode(mode: PriorityPassingMode): void {
   if (mode !== "AutoPass") usePreferencesStore.getState().setPriorityPassingMode(mode);
   if (request) {
     useGameStore.setState({
-      priorityModeRequest: { mode, generation: gameSessionGeneration, sent: false },
+      priorityModeRequest: {
+        mode,
+        generation: gameSessionGeneration,
+        sent: false,
+        turn: gameState?.turn_number,
+        // The base mode the pick is made on top of, so a base pick made just
+        // before it (still unsent) is what the engine returns to.
+        ...(mode === "AutoPass" ? { base: usePreferencesStore.getState().priorityPassingMode } : {}),
+      },
     });
   }
 }

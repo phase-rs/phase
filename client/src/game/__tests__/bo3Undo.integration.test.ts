@@ -1770,52 +1770,6 @@ it("settles the caller of a recovered typed loss as recovery while the real repl
   }
 }, 30_000);
 
-it("does not replay a lost one-shot priority-mode pick against the restored engine", async () => {
-  startMatch();
-  await seed("bo3-outcome-loss-mode-pick", trusted());
-  const binding = getLocalGameBinding()!;
-  const original = adapter.mutateLocal.bind(adapter);
-  const heldLoss = defer<LocalMutationResult>();
-  const releaseLoss = defer<void>();
-  const entered = defer<void>();
-  const releaseInstall = defer<void>();
-  const mutate = vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
-    const result = await original(request, admission);
-    heldLoss.resolve(result);
-    await releaseLoss.promise;
-    return result;
-  });
-  const resume = adapter.resumeLocalGame.bind(adapter);
-  vi.spyOn(adapter, "resumeLocalGame").mockImplementationOnce(async (...args) => {
-    entered.resolve();
-    await releaseInstall.promise;
-    return resume(...args);
-  });
-  clear_game_state();
-  const first = dispatchActionWithOutcome(
-    { type: "SetPriorityPassingMode", data: { mode: "AutoPass" } },
-    0,
-  );
-  try {
-    expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
-    const installing = attemptStateRehydrate(binding);
-    await entered.promise;
-    releaseLoss.resolve();
-    releaseInstall.resolve();
-    expect((await installing).kind).toBe("installed");
-    await first;
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
-    // A pick the player may have replaced while the recovery ran is not sent
-    // again: an older Auto-pass the engine held would outrank the newer pick.
-    expect(mutate).toHaveBeenCalledOnce();
-    expect(trusted().state.priority_passing_modes?.[0]).not.toBe("AutoPass");
-  } finally {
-    releaseLoss.resolve();
-    releaseInstall.resolve();
-    await first;
-  }
-}, 30_000);
-
 it.each(["standing-preference", "contest"] as const)(
   "admits an already-sent %s panic into a dispatch-led loss flight",
   async (origin) => {

@@ -6,6 +6,7 @@ import type {
   StandingPriorityMode,
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
+import { autoPassPickOutlivedItsTurn } from "../stores/effectivePriorityPassingMode";
 import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
@@ -87,17 +88,49 @@ function dropStalePriorityModeRequest(): void {
 /**
  * Send the player's one-shot priority pick, once. It is marked sent before the
  * hand-off and dropped whatever the dispatch returns or throws: the engine may
- * have applied it and already ended it, so it is never restored. A newer pick is
- * another object, which survives for the next pass.
+ * have applied it and already ended it, so it is never restored. Two picks are
+ * kept:
+ *
+ * - A base-mode pick that an Undo took off the queue before the engine saw it is
+ *   put back, since the Undo carried the Auto-pass it was ending into the restored
+ *   game. It is sent again once the restore settles, unless a newer pick replaced
+ *   it meanwhile. An Auto-pass pick is never put back: the player did not choose
+ *   it again after the Undo.
+ * - An Auto-pass pick is sent after its base mode when the sync has not yet put
+ *   that mode on the engine (it holds its write while an Auto-pass is live), so a
+ *   base mode picked just before it is the one the engine returns to.
+ *
+ * A newer pick is another object, which survives for the next pass. An Auto-pass
+ * pick made on a turn that has since ended is dropped unsent: the owner's next
+ * turn began, so it would be installed after that turn's expiry.
  */
 async function sendPriorityModeRequest(adapter: EngineAdapter, generation: number): Promise<void> {
   const request = useGameStore.getState().priorityModeRequest;
   if (!request || request.sent || request.generation !== generation) return;
+  if (autoPassPickOutlivedItsTurn()) {
+    useGameStore.setState({ priorityModeRequest: null });
+    return;
+  }
   const handedOff = { ...request, sent: true };
   const claim = currentEngineClaim();
   const rewind = useGameStore.getState().rewindCount;
   useGameStore.setState({ priorityModeRequest: handedOff });
+  let putBack = false;
   try {
+    if (handedOff.mode === "AutoPass" && handedOff.base !== undefined
+      && successfulSendFor(adapter, generation, claim, rewind).mode !== handedOff.base) {
+      const baseApplied = await dispatchActionForGameSession(
+        { type: "SetPriorityPassingMode", data: { mode: handedOff.base } },
+        adapter,
+        generation,
+      );
+      // The base write waited its turn behind a pass that may have crossed the
+      // boundary this pick was made for: look again before installing Auto-pass.
+      if (!baseApplied || autoPassPickOutlivedItsTurn()) return;
+      if (isCurrentSession(adapter, generation, claim, rewind)) {
+        lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode: handedOff.base };
+      }
+    }
     const applied = await dispatchActionForGameSession(
       { type: "SetPriorityPassingMode", data: { mode: handedOff.mode } },
       adapter,
@@ -109,10 +142,18 @@ async function sendPriorityModeRequest(adapter: EngineAdapter, generation: numbe
     if (applied && handedOff.mode !== "AutoPass" && isCurrentSession(adapter, generation, claim, rewind)) {
       lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode: handedOff.mode };
     }
+    // Not applied while an Undo ran: the Undo took this pick off the queue and
+    // carried the engine's live Auto-pass into the restored game.
+    const undone = useGameStore.getState().pendingUndoId !== null
+      || useGameStore.getState().rewindCount !== rewind;
+    putBack = !applied && undone && handedOff.mode !== "AutoPass" && !handedOff.putBack
+      && useGameStore.getState().priorityModeRequest === handedOff;
   } catch {
     // dispatchAction reports engine failures.
   } finally {
-    if (useGameStore.getState().priorityModeRequest === handedOff) {
+    if (putBack) {
+      useGameStore.setState({ priorityModeRequest: { ...handedOff, sent: false, putBack: true } });
+    } else if (useGameStore.getState().priorityModeRequest === handedOff) {
       useGameStore.setState({ priorityModeRequest: null });
     }
   }

@@ -1016,8 +1016,9 @@ pub(crate) fn pregame_in_progress(state: &GameState) -> bool {
 /// All players have kept. Start the game properly.
 fn finish_mulligans(state: &mut GameState, events: &mut Vec<GameEvent>) -> WaitingFor {
     // Product rule for the AutoPass preference (CR 103.6 opening-hand actions
-    // and CR 103.8 the first turn follow the mulligans): a mode held through the
-    // mulligans ends here, ahead of any beginning-of-game prompt. A pick made
+    // and CR 103.8 the first turn follow the mulligans): the starting side's mode
+    // ends here (another seat's ends at its own first turn), ahead of any
+    // beginning-of-game prompt. A pick made
     // during such a prompt ends when `resume_begin_game_abilities` finishes the
     // drain (an answer that opens a follow-up prompt leaves the drain paused
     // until that prompt is answered), so this call and that one are two points

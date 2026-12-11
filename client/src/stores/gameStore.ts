@@ -24,6 +24,7 @@ import type {
   PlayerId,
   PersistedGameState,
   PriorityPassingMode,
+  StandingPriorityMode,
   RewindOption,
   RestoredStackAutomationPresentation,
   StuckDecisionDiagnostic,
@@ -233,6 +234,22 @@ export interface PriorityModeRequest {
   generation: number;
   /** Set when the send is handed off. A handed-off request is never sent again. */
   sent: boolean;
+  /**
+   * The `turn_number` of the board the pick was made on. An Auto-pass pick lasts
+   * until its owner's next turn begins, so one that is still unsent when the
+   * board's turn is another (the last pass of the turn it was picked in was in
+   * flight) has outlived the boundary it was made for and is dropped, never
+   * installed after that turn's expiry.
+   */
+  turn?: number;
+  /**
+   * An Auto-pass pick: the base mode that was saved when it was picked. The
+   * engine is given it first, so a base mode chosen just before the pick is the
+   * one it returns to even when the preference sync was still holding that write.
+   */
+  base?: StandingPriorityMode;
+  /** Set on a base pick an Undo took off the queue and the sync put back: it is put back once. */
+  putBack?: true;
 }
 
 interface GameStoreState {

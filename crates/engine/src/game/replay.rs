@@ -1356,6 +1356,184 @@ mod tests {
         log(REPLAY_FORMAT_VERSION, AutoPass).expect("a current recording loads");
     }
 
+    /// A format 10 recording of a real Auto-pass window: P0 picks Full control and
+    /// then Auto-pass, the table passes through P1's turn, and P0's next turn
+    /// begins. Each action is applied to a live game and recorded with its actor,
+    /// so the log is what a writer produces; every replayed index must equal the
+    /// live state at that index, and the playback must show the Auto-pass window
+    /// as it was lived and the restored mode at the action that began P0's turn.
+    #[test]
+    fn a_format_10_recording_replays_the_auto_pass_window_and_its_expiry() {
+        use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
+            apply(live, actor, action.clone()).expect("the live action applies");
+            log.push_action(actor, action);
+        }
+
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in [p0, p1] {
+            for _ in 0..12 {
+                scenario.add_card_to_library_top(seat, "Forest");
+            }
+        }
+        let initial = scenario.build().state().clone();
+
+        let mut log = ReplayLog::new(two_player_header(42));
+        assert_eq!(
+            log.format_version,
+            Some(REPLAY_FORMAT_VERSION),
+            "reach guard: the recording is written at the current format"
+        );
+        let mut live = initial.clone();
+        record(
+            &mut live,
+            &mut log,
+            p0,
+            GameAction::SetPriorityPassingMode { mode: FullControl },
+        );
+        record(
+            &mut live,
+            &mut log,
+            p0,
+            GameAction::SetPriorityPassingMode { mode: AutoPass },
+        );
+        let selected_at = log.actions.len() as u32;
+        let selected = live.clone();
+        assert_eq!(
+            selected.priority_passing_mode(p0),
+            AutoPass,
+            "reach guard: the live pick is Auto-pass"
+        );
+
+        // P0's own held window is passed by its client; after that the standing
+        // pass takes every window P0 would hold, through P1's whole turn.
+        assert_eq!(
+            priority_window_holder(&live),
+            Some(p0),
+            "reach guard: P0 holds the window it picked Auto-pass in"
+        );
+        record(&mut live, &mut log, p0, GameAction::PassPriority);
+        let mut opposing_turn = None;
+        for _ in 0..200 {
+            if live.turn_number >= 4 {
+                break;
+            }
+            let actor = priority_window_holder(&live).expect("a priority window is open");
+            assert_ne!(
+                actor, p0,
+                "the live Auto-pass takes P0's windows until its next turn begins"
+            );
+            record(&mut live, &mut log, actor, GameAction::PassPriority);
+            if opposing_turn.is_none() && live.turn_number == 3 {
+                opposing_turn = Some((log.actions.len() as u32, live.clone()));
+            }
+        }
+        let (opposing_at, opposing) =
+            opposing_turn.expect("reach guard: P1's turn began within the action budget");
+        let expired_at = log.actions.len() as u32;
+        assert_eq!(
+            (live.turn_number, live.active_player),
+            (4, p0),
+            "reach guard: the recording ends as P0's next turn begins"
+        );
+        assert_eq!(
+            live.priority_passing_mode(p0),
+            FullControl,
+            "reach guard: the live game restored P0's mode"
+        );
+
+        ReplayPlayer::load(log.clone(), None, &ComboTable::default())
+            .expect("a format 10 recording that selects Auto-pass loads");
+        let mut player = player_from(&initial, log);
+
+        // The live Auto-pass window, as selected.
+        let replayed = player.seek(selected_at).expect("the recorded picks replay");
+        assert_eq!(
+            replayed.priority_passing_mode(p0),
+            AutoPass,
+            "the replayed pick must be Auto-pass"
+        );
+        assert_eq!(
+            replayed.priority_passing_returns.get(&p0),
+            Some(&FullControl),
+            "the replayed pick must remember the mode it replaced"
+        );
+        assert_eq!(
+            replayed, &selected,
+            "the replay must equal the live state at the pick"
+        );
+
+        // Inside P1's turn the window is still live and P0 holds no window.
+        let replayed = player
+            .seek(opposing_at)
+            .expect("the recording replays through P0's own turn into P1's");
+        assert_eq!(
+            replayed.priority_passing_mode(p0),
+            AutoPass,
+            "Auto-pass must still be live in the opposing turn"
+        );
+        assert_eq!(
+            replayed.priority_passing_returns.get(&p0),
+            Some(&FullControl),
+            "the return memory must survive the opposing turn"
+        );
+        assert_eq!(
+            priority_window_holder(replayed),
+            Some(p1),
+            "P1 holds the window in its own turn"
+        );
+        assert_eq!(
+            replayed, &opposing,
+            "the replay must equal the live state in P1's turn"
+        );
+
+        // One action short of the expiry the window is still live ...
+        let replayed = player
+            .seek(expired_at - 1)
+            .expect("the recording replays up to the last action");
+        assert_eq!(
+            replayed.priority_passing_mode(p0),
+            AutoPass,
+            "Auto-pass must last until the action that begins P0's next turn"
+        );
+
+        // ... and that action ends it, handing P0 its base mode and the window.
+        let replayed = player
+            .seek(expired_at)
+            .expect("the recording replays across the expiry");
+        assert_eq!(
+            replayed.priority_passing_mode(p0),
+            FullControl,
+            "the replay must restore P0's base mode when its next turn begins"
+        );
+        assert!(
+            replayed.priority_passing_returns.is_empty(),
+            "the replayed expiry must clear the return memory"
+        );
+        assert_eq!(
+            priority_window_holder(replayed),
+            Some(p0),
+            "P0 holds the first window of its next turn"
+        );
+        assert_eq!(
+            replayed, &live,
+            "the replay must equal the live state after the expiry"
+        );
+
+        // Scrubbing back across the expiry brings the live window back.
+        let replayed = player
+            .seek(opposing_at)
+            .expect("scrubbing back replays from an earlier checkpoint");
+        assert_eq!(
+            replayed.priority_passing_mode(p0),
+            AutoPass,
+            "scrubbing back before the expiry must show the Auto-pass window again"
+        );
+    }
+
     #[test]
     fn version_two_rejects_resolve_all_boundaries() {
         let mut legacy = ReplayLog::new(two_player_header(2));

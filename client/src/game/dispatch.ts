@@ -54,7 +54,7 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
-import { effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
+import { autoPassPickOutlivedItsTurn, effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
@@ -569,6 +569,12 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (next.action.type === "PassTurnInteraction") return !selectedPositionRefused(next)
     && passTurnStillApplies(next.action.submission);
   if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
+  // An Auto-pass pick queued behind the last pass of the turn it was made on
+  // (the board still showed that turn) reaches the engine after the owner's next
+  // turn began and expired nothing: it would pass through that whole turn. The
+  // pick lasted until that boundary, so it is dropped.
+  if (next.action.type === "SetPriorityPassingMode" && next.action.data.mode === "AutoPass"
+    && autoPassPickOutlivedItsTurn()) return false;
   if (isStandingLocalAction(next.action)) return true;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.

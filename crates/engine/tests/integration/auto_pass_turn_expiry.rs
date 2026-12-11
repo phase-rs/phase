@@ -546,18 +546,53 @@ fn a_mulligan_time_auto_pass_ends_for_the_starting_player_at_turn_one() {
 
 /// The accepted Gemstone Caverns goes on to an exile choice; its answer returns
 /// to the beginning-of-game drain, which ends the mode before the first turn.
+/// Two picks make the two pregame expiry points observable apart: the
+/// mulligan-time pick ends when the mulligans finish, at the opt-in prompt, and
+/// a pick made at the exile prompt ends only when the drain does.
 #[test]
 fn an_accepted_begin_game_ability_does_not_keep_auto_pass() {
     let Some(db) = shared_card_db() else { return };
     let mut state = mulligan_game(db, true);
+    select(&mut state, P0, FullControl);
     select(&mut state, P0, AutoPass);
     keep_both_hands(&mut state);
+
+    // The mulligans are done and the opt-in prompt is open: the mulligan-time
+    // pick has already ended, ahead of any beginning-of-game prompt.
+    assert!(
+        matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { player, .. } if player == P1),
+        "reach guard: P1's Gemstone Caverns prompt, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        state.priority_passing_mode(P0),
+        FullControl,
+        "the mulligan-time Auto-pass must already have ended at the opt-in prompt"
+    );
+    assert!(
+        state.priority_passing_returns.is_empty(),
+        "the mulligan-time Auto-pass's return memory must be cleared at the opt-in prompt"
+    );
 
     decide_caverns(&mut state, true);
     let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
         panic!("expected the exile choice, got {:?}", state.waiting_for);
     };
     let exiled = cards[0];
+
+    // A pick made at the exile prompt is a new standing mode: nothing but the
+    // end of the drain can end it before the first turn.
+    select(&mut state, P0, AutoPass);
+    assert_eq!(
+        state.priority_passing_mode(P0),
+        AutoPass,
+        "reach guard: the pick made at the exile prompt is live"
+    );
+    assert_eq!(
+        state.priority_passing_returns.get(&P0),
+        Some(&FullControl),
+        "reach guard: the pick made at the exile prompt remembers the mode it replaced"
+    );
     apply(
         &mut state,
         P1,
@@ -567,7 +602,21 @@ fn an_accepted_begin_game_ability_does_not_keep_auto_pass() {
     )
     .expect("exile");
 
-    assert_eq!(state.priority_passing_mode(P0), Standard);
+    assert_eq!(
+        state.priority_passing_mode(P0),
+        FullControl,
+        "the Auto-pass picked at the exile prompt must end when the begin-game drain finishes"
+    );
+    assert!(
+        state.priority_passing_returns.is_empty(),
+        "the drain's expiry must clear the return memory"
+    );
+    assert_eq!(state.turn_number, 1, "reach guard: the first turn began");
+    assert_eq!(
+        holder(&state),
+        P0,
+        "the starting player holds the first priority window"
+    );
 }
 
 #[test]
