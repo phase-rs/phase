@@ -26,8 +26,9 @@ vi.mock("../../../game/dispatch.ts", () => ({
 
 // Blocker offers are bound by `seedBlockRooms`; a prompt nobody seeded waits for
 // a worker answer that never comes, so no draft opens and no real engine loads.
+const queryMock = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})));
 vi.mock("../../../adapter/wasm-adapter", () => ({
-  getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
+  getSharedAdapter: () => ({ query: queryMock }),
 }));
 
 function blockerPrompt(): WaitingFor {
@@ -657,6 +658,25 @@ describe("ActionButton", () => {
     click(201);
     expect(staged()).toEqual([[100, [201]], [101, [200, 202]]]);
     expect(screen.getByRole("button", { name: "Confirm Blockers (3)" })).toBeInTheDocument();
+  });
+
+  it("holds a click made before the engine answers and applies it when the rooms arrive", async () => {
+    let answer: (rows: Record<string, Uint32Array>) => void = () => {};
+    queryMock.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const wf = blockerPrompt();
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+
+    // t = 0: the first Grizzly Bears (100), then the attacker (200), before any answer.
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
+
+    await act(async () => answer({ 100: Uint32Array.of(1) }));
+
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeInTheDocument();
+    expect([...(useUiStore.getState().blockerAssignments.get(100) ?? [])]).toEqual([200]);
   });
 
   it("opens no draft for a prompt the engine has not answered yet", () => {

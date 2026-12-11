@@ -5,9 +5,9 @@ import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts"
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
-  canPickBlocker,
+  applyBlockClick,
   isLiveBlockOffer,
-  toggleBlock,
+  queueBlockClick,
   useBlockDraft,
   usePrepareBlockOffer,
 } from "../../game/choiceDraft.ts";
@@ -169,17 +169,15 @@ export function ActionButton() {
       // Selecting a blocker never clears its other assignments: one blocker can
       // be assigned to multiple attackers. A second click on an attacker toggles
       // only that pair, and only where the engine's rooms for the blocker allow
-      // it (a removal never needs room). Nothing is editable without a live offer.
-      if (!isLiveBlockOffer(offer)) return;
-      const pending = useUiStore.getState().pendingBlocker;
-      if (canPickBlocker(offer, useUiStore.getState().blockerAssignments, objectId)) {
-        setPendingBlocker(pending === objectId ? null : objectId);
+      // it (a removal never needs room). A click before the engine's rooms have
+      // arrived is held and applied when they do, never dropped.
+      if (offer === null) {
+        queueBlockClick(objectId);
         return;
       }
-
-      if (pending !== null) toggleBlock(offer, pending, objectId);
+      applyBlockClick(offer, objectId);
     },
-    [offer, setPendingBlocker],
+    [offer],
   );
 
   useEffect(() => {

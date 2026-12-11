@@ -126,11 +126,9 @@ export function usePrepareBlockOffer(prompt: BlockPrompt | null) {
           // The prompt, session or acting seat may have moved on while the worker ran.
           if (cancelled || liveKey() !== key) return;
           if (useUiStore.getState().blockOffer?.key === key) return;
-          useUiStore.setState({
-            blockOffer: { key, prompt, rooms },
-            blockerAssignments: new Map(),
-            pendingBlocker: null,
-          });
+          const offer: BlockOffer = { key, prompt, rooms };
+          useUiStore.setState({ blockOffer: offer, blockerAssignments: new Map(), pendingBlocker: null });
+          drainQueuedBlockClicks(offer);
         })
         .catch((error: unknown) => {
           if (cancelled) return;
@@ -241,6 +239,46 @@ export function replaceBlockGroup(
   else assignments.delete(blocker);
   useUiStore.setState({ blockerAssignments: assignments });
   return true;
+}
+
+/**
+ * One click on a blocker or an attacker while the declare-blockers prompt is
+ * up: pick (or unpick) a blocker that still has room, else toggle the edge for
+ * the pending blocker. Applied only against a live offer.
+ */
+export function applyBlockClick(offer: BlockOffer | null, objectId: ObjectId): void {
+  if (!isLiveBlockOffer(offer)) return;
+  const ui = useUiStore.getState();
+  if (canPickBlocker(offer, ui.blockerAssignments, objectId)) {
+    ui.setPendingBlocker(ui.pendingBlocker === objectId ? null : objectId);
+    return;
+  }
+  if (ui.pendingBlocker !== null) toggleBlock(offer, ui.pendingBlocker, objectId);
+}
+
+const MAX_QUEUED_CLICKS = 16;
+let queuedClicks: { key: string; objectId: ObjectId }[] = [];
+
+/**
+ * A click that lands before the worker has answered for the live prompt is not
+ * lost: it is held for that exact prompt and applied, in order, the moment the
+ * offer binds. Clicks for a prompt that has since changed are dropped.
+ */
+export function queueBlockClick(objectId: ObjectId): void {
+  const key = liveKey();
+  const ui = useUiStore.getState();
+  // Only while the answer is genuinely outstanding: not once it is bound (an
+  // undo or another seat's turn suppresses edits on purpose).
+  if (key === null || ui.blockOffer?.key === key || ui.combatMode !== "blockers") return;
+  if (useGameStore.getState().pendingUndoId !== null || !getCanActForWaitingState()) return;
+  queuedClicks = queuedClicks.filter((click) => click.key === key).slice(-(MAX_QUEUED_CLICKS - 1));
+  queuedClicks.push({ key, objectId });
+}
+
+function drainQueuedBlockClicks(offer: BlockOffer): void {
+  const due = queuedClicks.filter((click) => click.key === offer.key);
+  queuedClicks = [];
+  for (const click of due) applyBlockClick(offer, click.objectId);
 }
 
 /** Toggle one blocker -> attacker edge through {@link replaceBlockGroup}. */

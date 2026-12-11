@@ -12,6 +12,7 @@ import {
   canPickBlocker,
   canToggleBlock,
   isLiveBlockOffer,
+  queueBlockClick,
   replaceBlockGroup,
   toggleBlock,
   useBlockDraft,
@@ -341,5 +342,76 @@ describe("usePrepareBlockOffer", () => {
     });
 
     expect(useUiStore.getState().blockOffer).toBeNull();
+  });
+});
+
+describe("a click before the engine has answered", () => {
+  const answer = {
+    100: Uint32Array.of(1),
+    101: Uint32Array.of(2, 1),
+    102: Uint32Array.of(3, 2, 1),
+  };
+
+  function deferred<T>() {
+    let resolve: (value: T) => void = () => {};
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it("is held and applied in order when the offer binds, not dropped", async () => {
+    const reply = deferred<typeof answer>();
+    queryMock.mockReturnValueOnce(reply.promise);
+    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    await act(async () => {});
+    expect(useUiStore.getState().blockOffer).toBeNull();
+
+    // t = 0: Foriysian Brigade, then two attackers, before the worker answers.
+    act(() => {
+      queueBlockClick(101);
+      queueBlockClick(200);
+      queueBlockClick(202);
+      queueBlockClick(201);
+    });
+    expect(held(101)).toEqual([]);
+
+    await act(async () => reply.resolve(answer));
+
+    expect(useUiStore.getState().pendingBlocker).toBe(101);
+    // Two rooms: the third attacker's click is refused exactly as it would be live.
+    expect(held(101)).toEqual([200, 202]);
+  });
+
+  it("is dropped when the prompt it was made for has changed before the answer", async () => {
+    const first = deferred<typeof answer>();
+    queryMock.mockReturnValueOnce(first.promise);
+    queryMock.mockResolvedValueOnce({ 101: Uint32Array.of(1) });
+    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    await act(async () => {});
+
+    act(() => {
+      queueBlockClick(101);
+      queueBlockClick(200);
+    });
+    setPrompt(prompt({ block_capacities: { "100": 1, "101": 1, "102": null } }));
+    await act(async () => {});
+    await act(async () => first.resolve(answer));
+
+    expect(useUiStore.getState().blockOffer?.rooms).toEqual({ 101: Uint32Array.of(1) });
+    expect(held(101)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("is not held once the offer is bound (an undo or another seat's turn suppresses edits on purpose)", async () => {
+    const offer = seedBlockRooms(ROOMS);
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+
+    act(() => {
+      queueBlockClick(100);
+    });
+    act(() => useGameStore.setState({ pendingUndoId: null }));
+
+    expect(isLiveBlockOffer(offer)).toBe(true);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(held(100)).toEqual([]);
   });
 });
