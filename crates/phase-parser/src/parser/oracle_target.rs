@@ -12839,7 +12839,7 @@ fn parse_that_is_token_or_subtype_suffix(text: &str) -> Option<(Vec<RelativeToke
     Some((legs, leading_ws + intro_len + list_len))
 }
 
-/// CR 205.2a + CR 205.3m (#2905, #11992): a positive "that's / that is / that are"
+/// CR 205.2a + CR 205.3 (#2905, #11992): a positive "that's / that is / that are"
 /// relative clause whose legs name at least one subtype; the other legs may be
 /// core card types ("that's a creature or Vehicle", "that's an artifact or Human",
 /// "that are Otters and/or enchantments"). Any leg satisfies the clause, so the
