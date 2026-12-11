@@ -266,6 +266,18 @@ fn pass_recommended(runner: &GameRunner, viewer: PlayerId) -> bool {
     ai_support::auto_pass_recommended_for_viewer(runner.state(), viewer, &actions)
 }
 
+/// True when `owner`'s stored yield matches the top entry, read as the owner
+/// itself (turn control cleared on a clone), so a reach guard proves the yield
+/// exists and matches before the verdict under control is asserted. Under
+/// control `is_priority_yielded(seat, ..)` answers for the seat's window, not
+/// for storage by `seat`, so it cannot serve as this guard.
+fn stored_yield_matches_top(state: &GameState, owner: PlayerId) -> bool {
+    let mut probe = state.clone();
+    probe.turn_decision_controller = None;
+    let top = probe.stack.back().expect("a trigger is on the stack");
+    probe.is_priority_yielded(owner, top)
+}
+
 /// CR 723.5 + CR 117.3d: a priority yield is a standing preference, so on a
 /// controlled turn it belongs to the player who makes the decision, as Full
 /// Control, the passing mode and phase stops already do. P1's yield to Howling
@@ -285,6 +297,22 @@ fn a_priority_yield_on_a_mindslaver_turn_belongs_to_the_controller() {
                 },
             )
             .expect("a seat may always set its own yield");
+            // Reach: the yield was stored under the submitting seat (an
+            // `AllCopies` add silently no-ops without a latched card id) and it
+            // matches Howling Mine's trigger as its owner, so the verdict below
+            // is decided by ownership alone.
+            assert!(
+                runner
+                    .state()
+                    .priority_yields
+                    .iter()
+                    .any(|y| y.player == seat),
+                "{seats} seats: reach: the yield is stored under {seat:?}"
+            );
+            assert!(
+                stored_yield_matches_top(runner.state(), seat),
+                "{seats} seats: reach: {seat:?}'s stored yield matches the top trigger"
+            );
         };
 
         // Reach: with no yield the controller keeps the window, because P1 can
@@ -297,6 +325,11 @@ fn a_priority_yield_on_a_mindslaver_turn_belongs_to_the_controller() {
 
         // The controlled player's own yield is not the decision maker's.
         yield_to(&mut runner, P1, mine);
+        let top = runner.state().stack.back().expect("a trigger is up");
+        assert!(
+            !runner.state().is_priority_yielded(P1, top),
+            "{seats} seats: P1's window reads the controller's yields, and P0 has none"
+        );
         assert!(
             !pass_recommended(&runner, P0),
             "{seats} seats: P1's yield must not pass the window P0 answers"
@@ -305,6 +338,11 @@ fn a_priority_yield_on_a_mindslaver_turn_belongs_to_the_controller() {
         // The controller's yield is.
         let (mut runner, mine) = mindslaver_turn_at_an_opposing_draw_trigger(seats);
         yield_to(&mut runner, P0, mine);
+        let top = runner.state().stack.back().expect("a trigger is up");
+        assert!(
+            runner.state().is_priority_yielded(P1, top),
+            "{seats} seats: P1's window reads P0's yield"
+        );
         assert!(
             pass_recommended(&runner, P0),
             "{seats} seats: P0's yield passes the window P0 answers"

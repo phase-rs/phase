@@ -47162,14 +47162,32 @@ impl GameState {
         });
     }
 
-    /// CR 117.3d: True when `player` has a standing yield matching the top stack
-    /// entry, meaning they have pre-committed to pass priority while it resolves.
+    /// CR 117.3d + CR 723.5: True when the player who answers for `player`'s
+    /// priority window has a standing yield matching the top stack entry,
+    /// meaning they have pre-committed to pass priority while it resolves.
+    ///
+    /// `player` is the seat whose window is being read, not a storage key. A
+    /// yield is a standing preference stored under the seat that submitted it
+    /// (`SetPriorityYield` is actor-keyed), so this reads the yields of
+    /// `player`'s authorized submitter, as `phase_stop_hit` reads phase stops.
+    /// A caller that wants the raw storage by owner reads `priority_yields`
+    /// directly.
+    ///
     /// Only triggered abilities can be yielded — spells, activated abilities, and
     /// keyword actions never match (a player never pre-declines those). A
     /// `ThisObject` yield matches only while the source keeps the same
     /// incarnation (CR 400.7); an `AllCopies` yield matches any trigger sharing
     /// the latched card identity, even after the original source ceases to exist.
     pub fn is_priority_yielded(&self, player: PlayerId, entry: &StackEntry) -> bool {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's yields and the controlled seat's
+        // own are inert while it is controlled. CR 723.8: the controller's yield
+        // keeps governing their own seat's windows. Translation is idempotent:
+        // `authorized_submitter_for_player` maps the controller's own seat to
+        // itself (including CR 723.9 self-control and a Two-Headed Giant
+        // teammate controller, CR 805.8), so even a pre-translated seat would
+        // read the same yields.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
         match &entry.kind {
             StackEntryKind::TriggeredAbility {
                 source_id,
@@ -47177,7 +47195,7 @@ impl GameState {
                 description,
                 ..
             } => self.priority_yields.iter().any(|y| {
-                y.player == player
+                y.player == owner
                     && match &y.target {
                         YieldTarget::ThisObject {
                             source_id: yielded_id,
