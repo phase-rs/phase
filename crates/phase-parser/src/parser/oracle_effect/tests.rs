@@ -33231,11 +33231,15 @@ fn parsed_delayed_triggers(
         .iter()
         .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
         .flat_map(chain_defs)
-        .filter_map(|def| match def.effect.as_ref() {
-            Effect::CreateDelayedTrigger {
+        .filter_map(|def| {
+            if let Effect::CreateDelayedTrigger {
                 condition, effect, ..
-            } => Some((condition, effect.as_ref())),
-            _ => None,
+            } = def.effect.as_ref()
+            {
+                Some((condition, effect.as_ref()))
+            } else {
+                None
+            }
         })
         .collect()
 }

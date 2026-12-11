@@ -41,7 +41,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -120,14 +120,16 @@ fn moved_to(events: &[GameEvent], object: ObjectId, zone: Zone) -> bool {
     })
 }
 
-/// Pass through the real turn driver — the opponent's whole turn included — to
-/// the precombat main phase of P0's next turn. Every cleanup step in between
-/// runs (CR 514).
-fn pass_to_p0_next_turn(runner: &mut GameRunner) {
+/// Pass through the real turn driver to the precombat main phase of `player`'s
+/// next turn. Every cleanup step in between runs (CR 514).
+fn pass_to_next_precombat_main(runner: &mut GameRunner, player: PlayerId) {
     let start = runner.state().turn_number;
     for _ in 0..400 {
-        if runner.state().turn_number >= start + 2 && runner.state().phase == Phase::PreCombatMain {
-            assert_eq!(runner.state().active_player, P0);
+        let state = runner.state();
+        if state.turn_number > start
+            && state.active_player == player
+            && state.phase == Phase::PreCombatMain
+        {
             return;
         }
         match runner.state().waiting_for.clone() {
@@ -141,9 +143,24 @@ fn pass_to_p0_next_turn(runner: &mut GameRunner) {
         }
     }
     panic!(
-        "never reached P0's next precombat main phase (turn {}, phase {:?})",
+        "never reached {player:?}'s next precombat main phase (turn {}, phase {:?})",
         runner.state().turn_number,
         runner.state().phase
+    );
+}
+
+/// CR 603.7b + CR 514.2: pass P0's cleanup — where a "this turn" watcher P0
+/// created ends — and stop in P1's first precombat main phase, before P1's own
+/// cleanup, so a watcher that outlived its turn would still be live here. P1
+/// passes (CR 117.3d) so P0 holds priority and can cast an instant on P1's
+/// turn.
+fn pass_into_opponents_turn(runner: &mut GameRunner) {
+    pass_to_next_precombat_main(runner, P1);
+    runner.pass_holding_team().expect("P1 passes priority");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority in P1's main phase, got {:?}",
+        runner.state().waiting_for
     );
 }
 
@@ -175,7 +192,7 @@ fn virulent_wound_same_turn_death_gives_its_controller_a_poison_counter() {
     assert_eq!(runner.state().players[1].poison_counters, 1);
 }
 
-/// R2: a death on a later turn gives nothing — the unfired "this turn" trigger
+/// R2: a death on the opponent's turn gives nothing — the unfired "this turn" trigger
 /// ended at the creating turn's cleanup.
 #[test]
 fn virulent_wound_later_turn_death_gives_nothing() {
@@ -187,7 +204,7 @@ fn virulent_wound_later_turn_death_gives_nothing() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_into_opponents_turn(&mut runner);
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -196,7 +213,7 @@ fn virulent_wound_later_turn_death_gives_nothing() {
     let events = cast_at(&mut runner, murder, victim);
     assert!(
         moved_to(&events, victim, Zone::Graveyard),
-        "reach-guard: Murder must kill the creature on the later turn"
+        "reach-guard: Murder must kill the creature on P1's turn"
     );
     assert_eq!(runner.state().players[1].poison_counters, 0);
 }
@@ -232,7 +249,7 @@ fn war_barge_leaving_the_same_turn_destroys_that_creature() {
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
 }
 
-/// R4: the Barge leaving on a later turn destroys nothing. The condition watches
+/// R4: the Barge leaving on the opponent's turn destroys nothing. The condition watches
 /// the source while the payload hits the target.
 #[test]
 fn war_barge_leaving_on_a_later_turn_destroys_nothing() {
@@ -243,7 +260,7 @@ fn war_barge_leaving_on_a_later_turn_destroys_nothing() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_into_opponents_turn(&mut runner);
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -252,7 +269,7 @@ fn war_barge_leaving_on_a_later_turn_destroys_nothing() {
     let events = cast_at(&mut runner, shatter, barge);
     assert!(
         moved_to(&events, barge, Zone::Graveyard),
-        "reach-guard: Shatter must destroy the Barge on the later turn"
+        "reach-guard: Shatter must destroy the Barge on P1's turn"
     );
     assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
 }
@@ -294,7 +311,7 @@ fn scintillating_encore_same_turn_death_returns_it_tapped() {
     assert_eq!(returned.controller, P0);
 }
 
-/// R6: a death on a later turn returns nothing.
+/// R6: a death on the opponent's turn returns nothing.
 #[test]
 fn scintillating_encore_later_turn_death_returns_nothing() {
     let (mut runner, bears, murder) = scintillating_encore_board();
@@ -304,7 +321,7 @@ fn scintillating_encore_later_turn_death_returns_nothing() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_into_opponents_turn(&mut runner);
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -313,7 +330,7 @@ fn scintillating_encore_later_turn_death_returns_nothing() {
     let events = cast_at(&mut runner, murder, bears);
     assert!(
         moved_to(&events, bears, Zone::Graveyard),
-        "reach-guard: Murder must kill the creature on the later turn"
+        "reach-guard: Murder must kill the creature on P1's turn"
     );
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
 }
@@ -354,7 +371,7 @@ fn ugin_token_watcher_without_stated_duration_fires_on_a_later_turn() {
         .expect("reach-guard: +1 must create the Spirit token");
     assert_eq!(state.delayed_triggers.len(), 1);
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_to_next_precombat_main(&mut runner, P0);
     assert_eq!(
         runner.state().delayed_triggers.len(),
         1,
@@ -383,6 +400,40 @@ fn assert_settled(runner: &GameRunner) {
         "completion: expected a priority window, got {:?}",
         runner.state().waiting_for
     );
+}
+
+/// Pass priority until the top stack entry has resolved, and stop at the next
+/// priority window — after its state-based actions and any abilities they
+/// trigger are put on the stack (CR 117.5) — returning the events emitted on
+/// the way. Unlike draining the stack, this leaves a trigger the resolution
+/// caused on the stack for the caller to inspect.
+fn resolve_top_entry(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let top = runner.state().stack.last().expect("an entry to resolve").id;
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        if runner.state().stack.iter().all(|entry| entry.id != top) {
+            return events;
+        }
+        events.extend(runner.pass_holding_team().expect("pass priority"));
+    }
+    panic!("stack entry {top:?} never resolved");
+}
+
+/// Cast `spell` at `target` through the real cast pipeline and stop at the
+/// first priority window after it resolves (see [`resolve_top_entry`]).
+fn cast_and_resolve_only_it(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    target: ObjectId,
+) -> Vec<GameEvent> {
+    let mut events = runner
+        .cast(spell)
+        .target_object(target)
+        .commit()
+        .events()
+        .to_vec();
+    events.extend(resolve_top_entry(runner));
+    events
 }
 
 fn face_down_on_battlefield(runner: &GameRunner) -> usize {
@@ -488,18 +539,40 @@ fn golden_guardian_board(
     }
 }
 
-/// Activate Golden Guardian's fight ability at its partner and drain the stack,
-/// returning the events emitted while it resolved.
+/// Activate Golden Guardian's fight ability at its partner and stop at the first
+/// priority window after it resolves (see [`resolve_top_entry`]), returning the
+/// events emitted on the way.
 fn activate_guardian(board: &mut GoldenGuardianBoard) -> Vec<GameEvent> {
-    let events = board
+    let mut events = board
         .runner
-        .activate(board.guardian, 0)
-        .target_object(board.partner)
-        .resolve()
-        .events()
-        .to_vec();
-    board.runner.advance_until_stack_empty();
+        .act(GameAction::ActivateAbility {
+            source_id: board.guardian,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the fight ability")
+        .events;
+    // The partner is the only other creature P0 controls, so it is the fight's
+    // single legal target and the ability goes straight onto the stack.
+    let state = board.runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.len() == 1,
+        "the fight ability must wait on the stack, got {:?}",
+        state.waiting_for
+    );
+    events.extend(resolve_top_entry(&mut board.runner));
     events
+}
+
+/// A triggered ability whose source is Golden Guardian waits on the stack — its
+/// delayed "return it" trigger, the only trigger these boards give it.
+fn guardian_return_on_stack(runner: &GameRunner, guardian: ObjectId) -> bool {
+    runner.state().stack.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            StackEntryKind::TriggeredAbility { source_id, .. } if source_id == guardian
+        )
+    })
 }
 
 fn assert_returned_transformed(runner: &GameRunner, guardian: ObjectId, controller: PlayerId) {
@@ -528,6 +601,23 @@ fn golden_guardian_dying_in_its_fight_returns_it_transformed() {
         moved_to(&events, board.guardian, Zone::Graveyard),
         "reach-guard: the Stag's 6 damage must kill Golden Guardian"
     );
+    // CR 603.3 + CR 117.5: the trigger goes on the stack and players get
+    // priority before it resolves; the death alone returns nothing.
+    assert_eq!(
+        board.runner.state().objects[&board.guardian].zone,
+        Zone::Graveyard
+    );
+    assert!(
+        guardian_return_on_stack(&board.runner, board.guardian),
+        "the return trigger must wait on the stack, got {:?}",
+        board.runner.state().stack
+    );
+    assert!(matches!(
+        board.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+
+    resolve_top_entry(&mut board.runner);
     assert_returned_transformed(&board.runner, board.guardian, P0);
     assert!(
         board.runner.state().delayed_triggers.is_empty(),
@@ -555,17 +645,26 @@ fn golden_guardian_dying_to_another_cause_the_same_turn_returns_it() {
     );
     assert_eq!(board.runner.state().delayed_triggers.len(), 1);
 
-    let events = cast_at(&mut board.runner, board.murder, board.guardian);
+    let events = cast_and_resolve_only_it(&mut board.runner, board.murder, board.guardian);
     assert!(
         moved_to(&events, board.guardian, Zone::Graveyard),
         "reach-guard: Murder must kill Golden Guardian"
     );
+    // CR 603.3: the Guardian's death puts its return trigger on the stack; it
+    // returns only when that trigger resolves.
+    assert!(
+        guardian_return_on_stack(&board.runner, board.guardian),
+        "the return trigger must wait on the stack, got {:?}",
+        board.runner.state().stack
+    );
+
+    resolve_top_entry(&mut board.runner);
     assert_returned_transformed(&board.runner, board.guardian, P0);
     assert!(board.runner.state().delayed_triggers.is_empty());
     assert_settled(&board.runner);
 }
 
-/// R-GG3 — CR 603.7b + CR 514.2: a death on a later turn returns nothing.
+/// R-GG3 — CR 603.7b + CR 514.2: a death on the opponent's turn returns nothing.
 #[test]
 fn golden_guardian_dying_on_a_later_turn_stays_dead() {
     let mut board = golden_guardian_board(P0, ("Fortress Crab", 1, 6), None);
@@ -576,7 +675,7 @@ fn golden_guardian_dying_on_a_later_turn_stays_dead() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut board.runner);
+    pass_into_opponents_turn(&mut board.runner);
     assert!(
         board.runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -585,7 +684,7 @@ fn golden_guardian_dying_on_a_later_turn_stays_dead() {
     let events = cast_at(&mut board.runner, board.murder, board.guardian);
     assert!(
         moved_to(&events, board.guardian, Zone::Graveyard),
-        "reach-guard: Murder must kill Golden Guardian on the later turn"
+        "reach-guard: Murder must kill Golden Guardian on P1's turn"
     );
     assert_stays_dead(&board.runner, board.guardian);
     assert_settled(&board.runner);
@@ -642,6 +741,7 @@ fn golden_guardian_blinked_before_its_ability_resolves_is_not_returned() {
         "reach-guard: the resolved ability still installs its delayed trigger"
     );
 
+    // A stray (no-op) return trigger still reaches the stack after the blink: #12034.
     let events = cast_at(&mut board.runner, board.murder, board.guardian);
     assert!(
         moved_to(&events, board.guardian, Zone::Graveyard),
@@ -669,6 +769,7 @@ fn stolen_golden_guardian_returns_under_its_activator() {
         moved_to(&events, board.guardian, Zone::Graveyard),
         "reach-guard: the Stag's 6 damage must kill Golden Guardian"
     );
+    board.runner.advance_until_stack_empty();
     assert_returned_transformed(&board.runner, board.guardian, P0);
     assert_eq!(board.runner.state().objects[&board.guardian].owner, P1);
     assert_settled(&board.runner);
@@ -748,7 +849,7 @@ fn turn_inside_out_manifests_dread_when_its_target_dies() {
     assert_settled(&runner);
 }
 
-/// R-TIO2 — CR 603.7b + CR 514.2: the target dying on a later turn does nothing.
+/// R-TIO2 — CR 603.7b + CR 514.2: the target dying on the opponent's turn does nothing.
 #[test]
 fn turn_inside_out_target_dying_on_a_later_turn_does_nothing() {
     let (mut runner, bears, _, spell, murder_bears, _) = turn_inside_out_board();
@@ -759,7 +860,7 @@ fn turn_inside_out_target_dying_on_a_later_turn_does_nothing() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_into_opponents_turn(&mut runner);
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -768,7 +869,7 @@ fn turn_inside_out_target_dying_on_a_later_turn_does_nothing() {
     let events = cast_at(&mut runner, murder_bears, bears);
     assert!(
         moved_to(&events, bears, Zone::Graveyard),
-        "reach-guard: Murder must kill the Bears on the later turn"
+        "reach-guard: Murder must kill the Bears on P1's turn"
     );
     assert_eq!(face_down_on_battlefield(&runner), 0);
     assert_settled(&runner);
@@ -873,7 +974,7 @@ fn desperate_measures_reads_control_at_the_moment_of_death() {
     }
 }
 
-/// R-DM4 — CR 603.7b + CR 514.2: your target dying on a later turn draws nothing.
+/// R-DM4 — CR 603.7b + CR 514.2: your target dying on the opponent's turn draws nothing.
 #[test]
 fn desperate_measures_target_dying_on_a_later_turn_draws_nothing() {
     let mut scenario = new_scenario();
@@ -892,7 +993,7 @@ fn desperate_measures_target_dying_on_a_later_turn_draws_nothing() {
         "reach-guard: the delayed trigger must be installed"
     );
 
-    pass_to_p0_next_turn(&mut runner);
+    pass_into_opponents_turn(&mut runner);
     assert!(
         runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -902,7 +1003,7 @@ fn desperate_measures_target_dying_on_a_later_turn_draws_nothing() {
     let events = cast_at(&mut runner, murder, bears);
     assert!(
         moved_to(&events, bears, Zone::Graveyard),
-        "reach-guard: Murder must kill the Bears on the later turn"
+        "reach-guard: Murder must kill the Bears on P1's turn"
     );
     assert_eq!(library_size(&runner, P0), library_before);
     assert_settled(&runner);
@@ -1040,14 +1141,14 @@ fn melira_returns_an_artifact_target_put_into_a_graveyard() {
     assert_settled(&board.runner);
 }
 
-/// R-MEL4 — CR 603.7b + CR 514.2: the target dying on a later turn stays dead.
+/// R-MEL4 — CR 603.7b + CR 514.2: the target dying on the opponent's turn stays dead.
 #[test]
 fn melira_target_dying_on_a_later_turn_stays_dead() {
     let mut board = melira_board(P0);
     let bears = board.bears;
     activate_melira(&mut board, bears);
 
-    pass_to_p0_next_turn(&mut board.runner);
+    pass_into_opponents_turn(&mut board.runner);
     assert!(
         board.runner.state().delayed_triggers.is_empty(),
         "CR 514.2: the 'this turn' trigger must end at its turn's cleanup"
@@ -1056,7 +1157,7 @@ fn melira_target_dying_on_a_later_turn_stays_dead() {
     let events = cast_at(&mut board.runner, board.murder, board.bears);
     assert!(
         moved_to(&events, board.bears, Zone::Graveyard),
-        "reach-guard: Murder must kill the Bears on the later turn"
+        "reach-guard: Murder must kill the Bears on P1's turn"
     );
     assert_eq!(
         board.runner.state().objects[&board.bears].zone,
