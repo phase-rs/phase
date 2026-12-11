@@ -205,7 +205,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
     // Alt pins the shown preview: the pointer or focus merely leaving the card must not dismiss
     // it, so the reader can cross into the preview and scroll its rulings (the store's own
     // guard for hover leaves). Explicit closes (menu opening, the entry leaving) still close it.
-    if (passive && ui.altHeld && ui.previewOwner === previewOwner && ui.inspectedObjectId !== null) return true;
+    // Only a preview on screen is pinned: one a refusal holds back is still closed by owner.
+    if (passive && ui.altHeld && ui.cardReturnPreviewOwners.size === 0 && ui.previewOwner === previewOwner && ui.inspectedObjectId !== null) return true;
     // A request (long press, click while a release is pending) closes at once and by
     // owner; a hover goes through the leave's short grace period.
     if (ui.previewSticky || ui.deliberateInspection?.owner === previewOwner || ui.cardReturnPreviewOwners.size > 0) {

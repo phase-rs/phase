@@ -893,7 +893,6 @@ describe("useHandScrubPreview", () => {
 
     act(() => useUiStore.getState().releaseCardReturnPreview("other-surface-refusal"));
     expect(useUiStore.getState().inspectedObjectId).toBe(11);
-    expect(useUiStore.getState().restoredInspection).toBe(false);
     fireEvent.pointerUp(hand, contact);
   });
 

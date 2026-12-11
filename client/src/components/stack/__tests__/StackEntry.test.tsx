@@ -210,6 +210,21 @@ describe("StackEntry", () => {
       expect(useUiStore.getState().inspectedObjectId).toBeNull();
     });
 
+    it("still closes by owner a request a refusal holds back, even with Alt held", () => {
+      vi.useFakeTimers();
+      const entry = buildStackEntry({ id: 77, source_id: 42 });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+      const card = document.querySelector('[data-stack-entry="77"]')!;
+      fireEvent.mouseOver(card);
+      act(() => useUiStore.getState().suppressCardReturnPreview("refusal"));
+      fireEvent.click(card);
+      act(() => useUiStore.getState().setAltHeld(true));
+      fireEvent.mouseLeave(card);
+      act(() => useUiStore.getState().releaseCardReturnPreview("refusal"));
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
+
     it("closes an Alt-pinned preview when the entry itself leaves the stack", () => {
       vi.useFakeTimers();
       const { view } = longPressedEntry();
