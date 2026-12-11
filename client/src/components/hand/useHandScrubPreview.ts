@@ -337,10 +337,10 @@ export function useHandScrubPreview(
     // So does the pose of a release still waiting on its dispatch. Its auto-pass
     // hold stays tied to the outcome (`settle` releases it); a newer generation
     // keeps the late settlement from starting a glide from stale geometry.
-    if (useUiStore.getState().mobileHandGesture) {
-      gestureGenerationRef.current += 1;
-      setMobileHandGesture(null);
-    }
+    // The generation is invalidated even when the pose is already gone: a settlement
+    // that arrives after the hand is enabled again must not revive it.
+    gestureGenerationRef.current += 1;
+    if (useUiStore.getState().mobileHandGesture) setMobileHandGesture(null);
   }, [cancelScrub, enabled, endGlide, setMobileHandGesture]);
 
   // The cancellations the hand's pointer stream cannot see. The same sources

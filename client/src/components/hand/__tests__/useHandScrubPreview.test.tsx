@@ -749,6 +749,22 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(13);
   });
 
+  it("does not revive a pose cleared before a breakpoint crossing when the old cast refuses", async () => {
+    vi.useFakeTimers();
+    const { props, refuse } = deferredRefusal();
+    const { rerender } = render(<ScrubHarness {...props} />);
+
+    liftHeldCard()();
+    act(() => useUiStore.getState().setMobileHandGesture(null));
+    rerender(<ScrubHarness {...props} enabled={false} />);
+    rerender(<ScrubHarness {...props} />);
+    await refuse();
+
+    expect(useUiStore.getState().mobileHandGesture).toBeNull();
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(0);
+    expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
+  });
+
   it("immediately releases an active refusal glide's preview suppression when the hand is disabled", () => {
     vi.useFakeTimers();
     const onOpen = vi.fn();

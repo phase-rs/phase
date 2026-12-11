@@ -1,5 +1,5 @@
 import { act } from "react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore } from "../preferencesStore";
 import { blockerAssignmentPairs, useUiStore } from "../uiStore";
@@ -130,6 +130,32 @@ describe("uiStore", () => {
       useUiStore.getState().releaseCardReturnPreview("refusal");
     });
     expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: null, deliberateInspection: null });
+  });
+
+  describe("the leave of a card whose enter a refusal swallowed", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("keeps a request made during the refusal; an unswallowed leave clears it", () => {
+      act(() => {
+        useUiStore.getState().suppressCardReturnPreview("refusal");
+        useUiStore.getState().inspectObject(9, undefined, "immediate");
+        useUiStore.getState().inspectObjectSticky(42);
+        useUiStore.getState().releaseCardReturnPreview("refusal");
+      });
+      act(() => {
+        useUiStore.getState().inspectObject(null);
+        vi.advanceTimersByTime(80);
+      });
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 42, previewSticky: true });
+
+      // No enter was swallowed this time: the leave closes the preview as before.
+      act(() => {
+        useUiStore.getState().inspectObject(null);
+        vi.advanceTimersByTime(80);
+      });
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    });
   });
 
   it("restores only requests made after the release, and none after a dismissal", () => {
