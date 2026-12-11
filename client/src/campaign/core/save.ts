@@ -1,8 +1,10 @@
 import {
   BASIC_LAND_NAMES,
   DECK_FORMAT_RULES,
+  DIFFICULTY_GOLD_MULTIPLIER,
   MAX_DECKS_PER_SAVE,
   MAX_SAVE_NAME_LENGTH,
+  QUICK_MATCH,
   WILDCARD_RARITIES,
   SAVE_SCHEMA_VERSION,
   STARTER_KIT,
@@ -47,6 +49,9 @@ export function createCampaignSave({ id, name, startEdition, now, seed }: NewCam
     counters: { boostersCreated: 0, boostersOpened: 0, recycles: 0 },
     godPackPity: 0,
     claimedEditions: [],
+    quick: { lastDifficulty: QUICK_MATCH.defaultDifficulty, enemiesDrawn: 0, lastFirstWinDay: "" },
+    activeMatch: null,
+    history: [],
   };
   // Starter kit: normal boosters of the chosen edition (never a god pack) and some Wildcards.
   return grantBoosters(empty, Array<string>(STARTER_KIT.boosters).fill(startEdition.toUpperCase()), { kit: true });
@@ -100,6 +105,44 @@ function isValidDeck(value: unknown): value is CampaignDeck {
   );
 }
 
+function isMatchEnd(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.deckId === "string" &&
+    typeof value.deckName === "string" &&
+    typeof value.difficulty === "string" &&
+    value.difficulty in DIFFICULTY_GOLD_MULTIPLIER
+  );
+}
+
+function isActiveMatch(value: unknown): boolean {
+  return (
+    isMatchEnd(value) &&
+    isRecord(value) &&
+    typeof value.startedAt === "string" &&
+    !Number.isNaN(Date.parse(value.startedAt)) &&
+    isRecord(value.enemy) &&
+    typeof value.enemy.setCode === "string" &&
+    Array.isArray(value.enemy.cards) &&
+    Array.isArray(value.enemy.colors) &&
+    isRecord(value.enemy.basics)
+  );
+}
+
+function isMatchRecord(value: unknown): boolean {
+  return (
+    isMatchEnd(value) &&
+    isRecord(value) &&
+    typeof value.endedAt === "string" &&
+    (value.result === "win" || value.result === "loss") &&
+    typeof value.abandoned === "boolean" &&
+    isRecord(value.gold) &&
+    isNonNegativeInt(value.gold.total)
+  );
+}
+
 /**
  * Validates a save already at the current schema. Anything that is not a
  * well-formed current save throws, so corrupt files never reach the store.
@@ -128,6 +171,16 @@ export function assertValidSave(value: unknown): asserts value is CampaignSave {
   if (!isRecord(counters) || !["boostersCreated", "boostersOpened", "recycles"].every((k) => isNonNegativeInt(counters[k]))) return fail("counters");
   if (!isNonNegativeInt(value.godPackPity)) return fail("godPackPity");
   if (!Array.isArray(value.claimedEditions) || !value.claimedEditions.every((e) => typeof e === "string")) return fail("claimedEditions");
+  const quick = value.quick;
+  if (
+    !isRecord(quick) ||
+    typeof quick.lastDifficulty !== "string" ||
+    !(quick.lastDifficulty in DIFFICULTY_GOLD_MULTIPLIER) ||
+    !isNonNegativeInt(quick.enemiesDrawn) ||
+    typeof quick.lastFirstWinDay !== "string"
+  ) return fail("quick");
+  if (value.activeMatch !== null && !isActiveMatch(value.activeMatch)) return fail("activeMatch");
+  if (!Array.isArray(value.history) || value.history.length > QUICK_MATCH.historyLimit || !value.history.every(isMatchRecord)) return fail("history");
   if (!Array.isArray(value.decks) || value.decks.length > MAX_DECKS_PER_SAVE) return fail("decks");
   const deckIds = new Set<string>();
   for (const deck of value.decks) {

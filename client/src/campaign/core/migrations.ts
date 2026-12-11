@@ -29,6 +29,13 @@ export const MIGRATIONS: Readonly<Record<number, SaveMigration>> = {
     godPackPity: 0,
     claimedEditions: [],
   }),
+  // v5 -> v6: quick match state, match in progress and history (Phase 5).
+  5: (save) => ({
+    ...save,
+    quick: { lastDifficulty: "Medium", enemiesDrawn: 0, lastFirstWinDay: "" },
+    activeMatch: null,
+    history: [],
+  }),
 };
 
 /**

@@ -1,4 +1,6 @@
+import type { SelectableAiDifficulty } from "../../constants/ai";
 import type { CampaignDeck } from "./deck";
+import type { EnemyDeck } from "./enemyDeck";
 import type { Rarity } from "./limitedPool";
 import type { Inventory } from "./inventory";
 import type { RngState } from "./rng";
@@ -34,6 +36,72 @@ export interface CampaignSave {
   godPackPity: number;
   /** Editions already paid for completion. */
   claimedEditions: string[];
+  /** Quick match bookkeeping (Phase 5). */
+  quick: QuickState;
+  /** The match started and not yet settled; `null` when none. Written before the game begins. */
+  activeMatch: ActiveMatch | null;
+  /** Settled matches, newest first, at most `QUICK_MATCH.historyLimit`. */
+  history: MatchRecord[];
+}
+
+export interface QuickState {
+  /** Last difficulty the player picked. */
+  lastDifficulty: SelectableAiDifficulty;
+  /** Enemies drawn so far; part of the enemy seed, so "draw another" gives a new one. */
+  enemiesDrawn: number;
+  /** Local day (`YYYY-MM-DD`) of the last first-win-of-the-day bonus; empty before the first. */
+  lastFirstWinDay: string;
+}
+
+export type MatchResult = "win" | "loss";
+
+export interface ActiveMatch {
+  /** Game id; the key that stops one match from being settled twice. */
+  id: string;
+  startedAt: string;
+  difficulty: SelectableAiDifficulty;
+  deckId: string;
+  /** Snapshot, so the history still reads right if the deck is renamed or deleted. */
+  deckName: string;
+  enemy: EnemyDeck;
+}
+
+/** Numbers read from the game's events (used by objectives in Phase 6). */
+export interface MatchStats {
+  turns: number;
+  spellsCast: number;
+  /** Spells cast with mana value 5 or more. */
+  bigSpellsCast: number;
+  lifeLost: number;
+  finalLife: number;
+}
+
+export interface GoldBreakdown {
+  /** Win or loss gold before any bonus. */
+  base: number;
+  /** First win of the local day bonus; 0 when not earned. */
+  firstWin: number;
+  multiplier: number;
+  /** `round((base + firstWin) * multiplier)`. */
+  total: number;
+}
+
+export interface MatchRecord {
+  id: string;
+  endedAt: string;
+  result: MatchResult;
+  /** Left, closed the app or timed out instead of playing to the end. */
+  abandoned: boolean;
+  deckId: string;
+  deckName: string;
+  format: "limited";
+  enemySet: string;
+  enemyColors: readonly string[];
+  difficulty: SelectableAiDifficulty;
+  /** Reserved for tournament matches (Phase 7). */
+  tournament: boolean;
+  gold: GoldBreakdown;
+  stats: MatchStats | null;
 }
 
 export type WildcardRarity = "common" | "uncommon" | "rare" | "mythic";

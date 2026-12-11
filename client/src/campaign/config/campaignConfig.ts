@@ -6,7 +6,7 @@ import type { SelectableAiDifficulty } from "../../constants/ai";
  */
 
 /** Current save-file schema. Bump together with a new entry in `core/migrations.ts`. */
-export const SAVE_SCHEMA_VERSION = 5;
+export const SAVE_SCHEMA_VERSION = 6;
 
 /** Marker written into exported files so imports can reject unrelated JSON. */
 export const EXPORT_FORMAT = "phase-campaign-save";
@@ -165,4 +165,23 @@ export const ENEMY_DECK = {
   ],
   /** Score lost per mana value above {@link ENEMY_DECK.expensiveFrom} minus one. */
   expensivePenalty: 0.15,
+} as const;
+
+/**
+ * Quick match economy and bookkeeping (reference spec, sections 5, 11, 15, 16).
+ * Gold already carries the -40% earnings cut. The difficulty multiplier
+ * ({@link DIFFICULTY_GOLD_MULTIPLIER}) scales win, loss and first-win-of-the-day gold.
+ */
+export const QUICK_MATCH = {
+  winGold: 270,
+  lossGold: 60,
+  firstWinOfDayGold: 1200,
+  /** Never pay below this share of the base, whatever the difficulty table says. */
+  minMultiplier: 0.1,
+  /** Matches kept in the history. */
+  historyLimit: 200,
+  /** A match left unfinished this long counts as a loss when the app reopens. */
+  resumeWaitHours: 3,
+  /** Difficulty preselected before the player ever chose one. */
+  defaultDifficulty: "Medium",
 } as const;
