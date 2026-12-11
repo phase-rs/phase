@@ -32,6 +32,53 @@ permissions:
   contents: read
 
 jobs:
+  # Decides which of the heavy, area-specific jobs below are worth running.
+  # On pull requests and merge-queue runs it diffs the changed files; on pushes
+  # to main it turns everything on, so main is always fully verified.
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      wasm: ${{ steps.detect.outputs.wasm }}
+      lobby: ${{ steps.detect.outputs.lobby }}
+      cardbot: ${{ steps.detect.outputs.cardbot }}
+      tooling: ${{ steps.detect.outputs.tooling }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect changed areas
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          base=""
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            merge_group) base="$MQ_BASE" ;;
+          esac
+          if [ -z "$base" ]; then
+            echo "No base to diff against ($EVENT): running everything."
+            printf '%s=true\n' wasm lobby cardbot tooling >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(git diff --name-only "$base" HEAD)"
+          echo "Changed files:"; echo "$files"
+          check() {  # check <output-name> <extended-regex>
+            if echo "$files" | grep -Eq "$2"; then v=true; else v=false; fi
+            echo "$1=$v" | tee -a "$GITHUB_OUTPUT"
+          }
+          # Real-WASM tests: engine code, client code, or how WASM is built.
+          check wasm '^(crates/|client/|protocol/|Cargo\.|rust-toolchain\.toml|\.cargo/|scripts/build-wasm|\.github/workflows/ci\.yml)'
+          check lobby '^(lobby-worker/|protocol/|\.github/workflows/ci\.yml)'
+          check cardbot '^(scripts/|deploy/card-bot|\.github/workflows/ci\.yml)'
+          check tooling '^(scripts/|\.github/workflows/ci\.yml)'
+
   rust-lint:
     name: Rust lint (fmt, clippy, parser gate)
     runs-on: ubuntu-latest
@@ -1000,6 +1047,8 @@ jobs:
         run: cargo test --locked --manifest-path client/src-tauri/Cargo.toml
 
   android-debug-apk:
+    # Disabled: the Android APK is not used in this fork. Remove this line to re-enable.
+    if: ${{ false }}
     name: Android debug APK (ARM64)
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1148,6 +1197,8 @@ jobs:
           done
 
   lobby-worker-test:
+    needs: changes
+    if: needs.changes.outputs.lobby == 'true'
     name: Lobby worker (pnpm test)
     runs-on: ubuntu-latest
     # Cache-hit npm ci runs have exceeded five minutes; leave room for the measured slow tail.
@@ -1172,6 +1223,8 @@ jobs:
           pnpm test
 
   card-bot-test:
+    needs: changes
+    if: needs.changes.outputs.cardbot == 'true'
     name: Card bot (bun test)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1199,7 +1252,8 @@ jobs:
     # Advisory leaf: not in rust-check's needs, so no required context covers it.
     # Skipped on push: deploy.yml and nightly-release.yml act on this workflow's
     # push-run conclusion, which a non-required job must not decide.
-    if: github.event_name != 'push'
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.tooling == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1284,6 +1338,8 @@ jobs:
         run: cd client && pnpm test -- --run --coverage
 
   draft-match-wasm-proof:
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
     name: Draft match proof (real WASM)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -1330,6 +1386,8 @@ jobs:
         working-directory: client
 
   browser-tests:
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
     # Every spec under client/e2e/ against the built client on the real WASM
     # engines, served by `vite preview`. Set up like draft-match-wasm-proof and
     # sharing its rust-wasm cache: both build the same wasm-dev engines.
