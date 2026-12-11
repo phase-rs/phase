@@ -16,14 +16,14 @@ const forest = {
   power: null, toughness: null, loyalty: null, defense: null, oracle_text: "({T}: Add {G}.)",
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
-// Sol Ring has no abilities here: the engine is not asked to play it, only to
-// restore it, so that an artifact sits in the support column beside the lands.
-const solRing = {
-  name: "Sol Ring", mana_cost: { type: "Cost", shards: [], generic: 1 }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
-  power: null, toughness: null, loyalty: null, defense: null, oracle_text: "{T}: Add {C}{C}.",
+// Not a printed card: it has no abilities, and the engine is only asked to restore it so
+// that a noncreature, nonland permanent sits in the support column beside the lands.
+const relic = {
+  name: "Seam Test Relic", mana_cost: { type: "NoCost" }, card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
+  power: null, toughness: null, loyalty: null, defense: null, oracle_text: null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 };
-const database = { forest, "sol ring": solRing };
+const database = { forest, "seam test relic": relic };
 
 function object(id: number, card: typeof forest, owner: number, zone: string) {
   return {
@@ -51,7 +51,7 @@ function boardState(seats: number) {
   };
   const players = Array.from({ length: seats }, (_, id) => {
     add(forest, id, "Battlefield");
-    add(solRing, id, "Battlefield");
+    add(relic, id, "Battlefield");
     return {
       ...template, id, graveyard: [],
       library: Array.from({ length: 5 }, () => add(forest, id, "Library")),
@@ -174,7 +174,7 @@ for (const [width, height, touch] of sizes) {
         await page.mouse.down();
         await page.mouse.move(targetX, pressY, { steps: 8 });
         // The seam sits at the pointer, give or take the lands cell's 8px left padding (flex-grow splits only the room beyond it).
-        await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX), "the seam follows the pointer").toBeLessThanOrEqual(10);
+        await expect.poll(async () => Math.abs((await seamReading(page)).x - targetX), { message: "the seam follows the pointer" }).toBeLessThanOrEqual(10);
         const during = await seamReading(page);
         if (framed) await frame("during");
         await page.mouse.up();

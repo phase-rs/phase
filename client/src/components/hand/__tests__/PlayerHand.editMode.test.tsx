@@ -63,7 +63,9 @@ describe("PlayerHand strip in Customize Layout", () => {
     expect(ownsPresses(strip)).toBe(slimBar && !tapThrough && !disabled);
     expect(strip.classList.contains("pointer-events-none")).toBe(disabled);
     // Cards sit directly under the tap-through lift wrapper and carry no pointer-events of their own.
-    for (const card of container.querySelectorAll<HTMLElement>("[data-hand-card]")) {
+    const cards = container.querySelectorAll<HTMLElement>("[data-hand-card]");
+    expect(cards).toHaveLength(HAND.length);
+    for (const card of cards) {
       expect(card.parentElement).toBe(lift);
       expect(card.className).not.toMatch(/pointer-events/);
     }
