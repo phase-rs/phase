@@ -1722,12 +1722,12 @@ fn mana_engine_take_pool_walk_is_flat_per_cycle() {
 #[test]
 fn mana_engine_take_history_work_is_flat_per_cycle() {
     use crate::loop_shortcut::{
-        assert_take_history_work_is_flat, TakeHistoryMap, TakeHistoryVector,
+        assert_take_history_work_is_within_chunk_ceiling, TakeHistoryMap, TakeHistoryVector,
     };
 
     let db = crate::support::shared_card_db().expect("the integration card fixture loads");
-    assert_take_history_work_is_flat(
-        32,
+    assert_take_history_work_is_within_chunk_ceiling(
+        512,
         &[
             TakeHistoryVector::JournalEntries,
             TakeHistoryVector::ProducedMana,
@@ -1748,7 +1748,7 @@ fn mana_engine_take_history_work_is_flat_per_cycle() {
     let [large] = &records[..] else {
         panic!("one take since the last reset: {records:?}")
     };
-    assert_eq!(large.count, 32);
+    assert_eq!(large.count, 512);
     assert!(
         large.applied > 0,
         "the large take applies a certified stretch: {large:?}"

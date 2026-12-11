@@ -3880,7 +3880,7 @@ impl<'de> Deserialize<'de> for FaceState {
 #[cfg(feature = "test-support")]
 impl Clone for BattlefieldEntryRecord {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             object_id,
             name,
@@ -4561,7 +4561,7 @@ pub struct CounterAddedRecord {
 #[cfg(feature = "test-support")]
 impl Clone for CounterAddedRecord {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             actor,
             object_id,

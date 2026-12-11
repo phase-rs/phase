@@ -24,7 +24,7 @@ use engine::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::resolved_commands::JournalRetention;
+use engine::types::resolved_commands::{JournalRetention, ResolvedRulesJournal};
 use engine::types::zones::Zone;
 
 use crate::committed_dump_walk::restore_committed;
@@ -323,6 +323,36 @@ fn a_magda_take_holds_no_more_unkept_journal_at_50_repetitions_than_at_25() {
     assert!(
         at_50 <= at_25,
         "held beyond kept: {at_25} at 25, {at_50} at 50"
+    );
+}
+
+/// CR 732.1b: each repetition a Magda take applies keeps at most one settlement node, and the
+/// journal the take leaves loads.
+#[test]
+fn a_magda_take_keeps_at_most_one_journal_node_a_repetition() {
+    let mut offer = magda();
+    assert!(
+        drive_to_offer(&mut offer, magda_beat),
+        "no offer at {:?}",
+        offer.waiting_for
+    );
+    let before = treasures(&offer, P0);
+    let nodes = |count: u32| {
+        let (taken, _, record) = recorded_take(&offer, count);
+        assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(treasures(&taken, P0), before + 4 * count as usize);
+        assert!(record.applied > 0, "{count}: the take applies a stretch");
+        let journal = &taken.resolved_rules_journal;
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serde_json::to_value(journal).expect("serializes"))
+                .expect("the taken journal loads");
+        assert_eq!(&reloaded, journal);
+        journal.nodes().len()
+    };
+    let (at_25, at_50) = (nodes(25), nodes(50));
+    assert!(
+        at_50 <= at_25 + 25,
+        "nodes kept: {at_25} at 25, {at_50} at 50"
     );
 }
 

@@ -488,6 +488,9 @@ pub struct AttackDeclarationSolverCounters {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TakeCostCounters {
     pub history_entries_copied: u64,
+    /// Runs of history entries copied at consecutive addresses; an `im` vector copies a chunk as
+    /// one run.
+    pub history_copy_runs: u64,
     pub history_map_entries_unshared: u64,
     pub state_copies: u64,
     pub journal_keyed_reads: u64,
@@ -502,6 +505,7 @@ impl TakeCostCounters {
     pub fn since(self, earlier: Self) -> Self {
         Self {
             history_entries_copied: self.history_entries_copied - earlier.history_entries_copied,
+            history_copy_runs: self.history_copy_runs - earlier.history_copy_runs,
             history_map_entries_unshared: self.history_map_entries_unshared
                 - earlier.history_map_entries_unshared,
             state_copies: self.state_copies - earlier.state_copies,
@@ -863,6 +867,7 @@ thread_local! {
     static TAKE_COST_COUNTERS: Cell<TakeCostCounters> = const {
         Cell::new(TakeCostCounters {
             history_entries_copied: 0,
+            history_copy_runs: 0,
             history_map_entries_unshared: 0,
             state_copies: 0,
             journal_keyed_reads: 0,
@@ -873,6 +878,8 @@ thread_local! {
     };
     #[cfg(feature = "test-support")]
     static TAKE_COST_RECORDS: RefCell<Vec<TakeCostRecord>> = const { RefCell::new(Vec::new()) };
+    #[cfg(feature = "test-support")]
+    static HISTORY_COPY_END: Cell<usize> = const { Cell::new(0) };
     #[cfg(feature = "test-support")]
     static ACTIVE_TAKES: RefCell<Vec<TakeCostRecorder>> = const { RefCell::new(Vec::new()) };
     #[cfg(feature = "test-support")]
@@ -1698,9 +1705,17 @@ fn with_take_cost(f: impl FnOnce(&mut TakeCostCounters)) {
     });
 }
 
+/// Counts `entry` deep-copied, starting a copy run unless it sits right after the last entry
+/// copied.
 #[cfg(feature = "test-support")]
-pub fn record_history_entry_copied() {
-    with_take_cost(|c| c.history_entries_copied += 1);
+pub fn record_history_entry_copied<T>(entry: &T) {
+    let start = std::ptr::from_ref(entry).addr();
+    let contiguous =
+        HISTORY_COPY_END.with(|end| end.replace(start + std::mem::size_of::<T>()) == start);
+    with_take_cost(|c| {
+        c.history_entries_copied += 1;
+        c.history_copy_runs += u64::from(!contiguous);
+    });
 }
 
 #[cfg(feature = "test-support")]

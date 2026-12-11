@@ -1647,9 +1647,12 @@ impl ResolvedLedgerEdit {
     /// The retention of this edit, decided by every reader of its kind.
     pub fn retention(&self) -> JournalRetention {
         match self {
-            // Read only by replay inside its action and by a take's measurement.
+            // Read only by replay inside its action and by a take's measurement; the tallies
+            // themselves live on the state.
             Self::TrackedSet { .. }
             | Self::DecisionTemplateKey { .. }
+            | Self::LoopDecisionTallied { .. }
+            | Self::TurnTally { .. }
             | Self::CoinFlip {
                 edit: ResolvedCoinFlipLedgerEdit::Result { .. },
             } => JournalRetention::Action,
@@ -1662,8 +1665,6 @@ impl ResolvedLedgerEdit {
             | Self::TriggerFired { .. }
             | Self::OncePerTurnPermission { .. }
             | Self::CardsDrawn { .. }
-            | Self::LoopDecisionTallied { .. }
-            | Self::TurnTally { .. }
             | Self::PlayerActionRecorded { .. }
             | Self::DamageDealt { .. }
             | Self::CreatureFought { .. }
@@ -3289,7 +3290,7 @@ pub struct SettlementNode {
 #[cfg(feature = "test-support")]
 impl Clone for SettlementNode {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             ordinal,
             identity,
@@ -3330,7 +3331,7 @@ pub struct ResolvedCommandJournalEntry {
 #[cfg(feature = "test-support")]
 impl Clone for ResolvedCommandJournalEntry {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             ordinal,
             node,
@@ -3373,7 +3374,7 @@ pub struct ProducedManaUnit {
 #[cfg(feature = "test-support")]
 impl Clone for ProducedManaUnit {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self { unit, producer } = self;
         Self {
             unit: unit.clone(),
@@ -3405,7 +3406,7 @@ pub struct SpentManaUnit {
 #[cfg(feature = "test-support")]
 impl Clone for SpentManaUnit {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             unit,
             producer,
@@ -4348,46 +4349,109 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`.
+    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`, and each
+    /// proposal node opened there that they leave holding only its opening slot.
     ///
     /// The shortcut rules settle how many times a loop's actions repeat without the players
     /// performing each one, so each committed repetition of a taken shortcut keeps only the
     /// entries read after its action; the board it leaves is its result. Kept entries keep their
-    /// ordinals and nodes, so the ordinals from `start` on may skip, and each retired ordinal
-    /// leaves its node's metadata with it.
+    /// ordinals and nodes, so command and node ordinals from `start` on may skip, and each retired
+    /// ordinal leaves its node's metadata with it. A proposal node goes with its opening slot
+    /// unless it records mana or a later node names it.
     pub fn retire_action_scoped_since(&mut self, start: usize) {
         if start >= self.entries.len() {
             return;
         }
+        let start_ordinal = self.entries[start].ordinal;
         let tail = self.entries.split_off(start);
         self.index.forget_delayed_installs_from(start, &tail);
+        let mut turn_entries = Vec::new();
         let mut retired: HashMap<RulesExecutionNodeRef, Vec<ResolvedCommandOrdinal>> =
             HashMap::new();
         for entry in tail {
             match entry.retention() {
-                JournalRetention::Turn => {
-                    self.index.record_entry(self.entries.len(), &entry);
-                    self.entries.push_back(entry);
-                }
+                JournalRetention::Turn => turn_entries.push(entry),
                 JournalRetention::Action => {
                     retired.entry(entry.node).or_default().push(entry.ordinal);
                 }
             }
         }
+        let mut emptied = Vec::new();
         for (node, ordinals) in retired {
             let node_index = self
                 .node_index(node)
                 .expect("a recorded entry's node is recorded");
+            let settlement = &mut self.nodes[node_index];
             // Ordinals ascend in both lists, so only the node's tail from the first retired
             // ordinal can hold one.
-            let journal_ordinals = &mut self.nodes[node_index].journal_ordinals;
+            let journal_ordinals = &mut settlement.journal_ordinals;
             let first = journal_ordinals.partition_point(|ordinal| *ordinal < ordinals[0]);
             let kept: Vec<_> = journal_ordinals
                 .drain(first..)
                 .filter(|ordinal| ordinals.binary_search(ordinal).is_err())
                 .collect();
             journal_ordinals.extend(kept);
+            if matches!(settlement.kind, RulesExecutionNodeKind::Proposal)
+                && settlement.produced_pips.is_empty()
+                && settlement.spent_pips.is_empty()
+                && matches!(
+                    settlement.journal_ordinals.as_slice(),
+                    [opening] if *opening >= start_ordinal
+                )
+            {
+                emptied.push(node_index);
+            }
         }
+        let removed = self.remove_unnamed_nodes(emptied);
+        for entry in turn_entries {
+            if entry.command.is_none() && removed.contains(&entry.node) {
+                continue;
+            }
+            self.index.record_entry(self.entries.len(), &entry);
+            self.entries.push_back(entry);
+        }
+    }
+
+    /// Removes the nodes at `positions` that no later node names and returns their identities;
+    /// only the nodes after the first removed one are re-pushed.
+    fn remove_unnamed_nodes(
+        &mut self,
+        mut positions: Vec<usize>,
+    ) -> HashSet<RulesExecutionNodeRef> {
+        positions.sort_unstable();
+        let Some(&first) = positions.first() else {
+            return HashSet::new();
+        };
+        // A node names only nodes before it.
+        let named: HashSet<RulesExecutionNodeRef> = self
+            .nodes
+            .iter()
+            .skip(first + 1)
+            .flat_map(|node| {
+                node.caused_by
+                    .iter()
+                    .chain(&node.depends_on)
+                    .chain(&node.bundle_parent)
+            })
+            .copied()
+            .collect();
+        positions.retain(|&position| !named.contains(&self.nodes[position].identity));
+        let Some(&lowest) = positions.first() else {
+            return HashSet::new();
+        };
+        let removed: HashSet<_> = positions
+            .iter()
+            .map(|&position| self.nodes[position].identity)
+            .collect();
+        for node in self.nodes.split_off(lowest) {
+            if removed.contains(&node.identity) {
+                self.index.nodes.remove(&node.identity);
+            } else {
+                self.index.nodes.insert(node.identity, self.nodes.len());
+                self.nodes.push_back(node);
+            }
+        }
+        removed
     }
 
     fn begin_settlement(
@@ -4535,12 +4599,16 @@ impl ResolvedRulesJournal {
     }
 
     fn validate_serialized_authority(&self) -> Result<(), ResolvedRulesJournalError> {
-        // CR 732.1b: command ordinals ascend below their allocator but may skip, where a taken
-        // shortcut's repetition retired an action-scoped entry (`retire_action_scoped_since`).
-        // Nodes are never retired, so their ordinals stay contiguous with their allocator.
-        if self.next_settlement_node_ordinal != self.nodes.len() as u64 {
+        // CR 732.1b: command and node ordinals ascend below their allocators but may skip, where
+        // a taken shortcut's repetition retired an action-scoped entry or a proposal node it left
+        // holding only its opening slot (`retire_action_scoped_since`).
+        if self
+            .nodes
+            .back()
+            .is_some_and(|node| node.ordinal.0 >= self.next_settlement_node_ordinal)
+        {
             return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                "node allocator is not contiguous with its nodes".to_string(),
+                "node allocator is behind its nodes".to_string(),
             ));
         }
         if self
@@ -4577,7 +4645,9 @@ impl ResolvedRulesJournal {
             ));
         }
         for (expected, node) in self.nodes.iter().enumerate() {
-            if node.ordinal != SettlementNodeOrdinal(expected as u64)
+            if expected
+                .checked_sub(1)
+                .is_some_and(|previous| self.nodes[previous].ordinal >= node.ordinal)
                 || !identity_matches_kind(node.identity, &node.kind)
             {
                 return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
@@ -6904,9 +6974,10 @@ mod tests {
     }
 
     /// CR 732.1b: retiring the action-scoped entries from a position keeps every entry read after
-    /// its action — node slots, mana, a delayed install, a player leave's sweep — and the
-    /// earlier entries untouched, prunes each retired ordinal from its node, keeps the index the
-    /// one a reload derives, and reloads through the load validator with its ordinal gaps.
+    /// its action — mana, a delayed install, a player leave's sweep — and the earlier entries
+    /// untouched, drops each proposal node opened there that it leaves holding only its opening
+    /// slot, with that slot, prunes each retired ordinal from its node, keeps the index the one a
+    /// reload derives, and reloads through the load validator with its ordinal gaps.
     #[test]
     fn retiring_action_scoped_entries_keeps_the_turn_record() {
         use crate::game::scenario::{GameScenario, P0};
@@ -6957,6 +7028,52 @@ mod tests {
 
         journal.retire_action_scoped_since(START);
 
+        let opened_before = before
+            .nodes()
+            .iter()
+            .take_while(|node| node.journal_ordinals[0] < tail[0].ordinal)
+            .count();
+        let holds_turn_command = |node: &SettlementNode| {
+            tail.iter().any(|entry| {
+                entry.node == node.identity
+                    && entry.command.is_some()
+                    && entry.retention() == JournalRetention::Turn
+            })
+        };
+        let (kept_nodes, dropped_nodes): (Vec<_>, Vec<_>) =
+            before.nodes().iter().skip(opened_before).partition(|node| {
+                !matches!(node.kind, RulesExecutionNodeKind::Proposal) || holds_turn_command(node)
+            });
+        let kept_nodes: Vec<_> = kept_nodes.iter().map(|node| node.identity).collect();
+        let dropped_nodes: HashSet<_> = dropped_nodes.iter().map(|node| node.identity).collect();
+        let kinds_kept = |kind: fn(&RulesExecutionNodeKind) -> bool| {
+            before
+                .nodes()
+                .iter()
+                .any(|node| kept_nodes.contains(&node.identity) && kind(&node.kind))
+        };
+        assert!(
+            opened_before > 0
+                && kept_nodes.contains(&leave)
+                && dropped_nodes.contains(&proposal)
+                && kinds_kept(|kind| {
+                    matches!(kind, RulesExecutionNodeKind::ActivatedMana { .. })
+                })
+                && kinds_kept(|kind| matches!(kind, RulesExecutionNodeKind::Payment { .. }))
+                && kinds_kept(|kind| matches!(kind, RulesExecutionNodeKind::Proposal)),
+            "reach: a node opened before the start, tail nodes of each kept kind, and one to drop"
+        );
+        assert_eq!(
+            journal
+                .nodes()
+                .iter()
+                .skip(opened_before)
+                .map(|node| node.identity)
+                .collect::<Vec<_>>(),
+            kept_nodes,
+            "the tail keeps its non-proposal nodes and the proposal nodes holding a kept command"
+        );
+        assert!(!journal.contains_node(proposal));
         assert_eq!(
             journal.entries().take(START),
             before.entries().take(START),
@@ -6965,17 +7082,25 @@ mod tests {
         assert_eq!(
             journal.entries().skip(START),
             tail.iter()
-                .filter(|entry| entry.retention() == JournalRetention::Turn)
+                .filter(|entry| entry.retention() == JournalRetention::Turn
+                    && !(entry.command.is_none() && dropped_nodes.contains(&entry.node)))
                 .cloned()
                 .collect::<im::Vector<_>>(),
-            "the tail keeps exactly its turn-retained entries, in order"
+            "the tail keeps its turn-retained entries less the dropped nodes' opening slots, in \
+             order"
         );
-        assert_eq!(journal.entries().len(), before.entries().len() - retired);
+        assert_eq!(
+            journal.entries().len(),
+            before.entries().len() - retired - dropped_nodes.len()
+        );
         assert_eq!(
             journal.next_command_ordinal(),
             before.next_command_ordinal()
         );
-        assert_eq!(journal.nodes().len(), before.nodes().len());
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            before.next_settlement_node_ordinal()
+        );
         assert_eq!(journal.produced_mana(), before.produced_mana());
         assert_eq!(journal.spent_mana(), before.spent_mana());
         assert_nodes_name_their_entries("retired", &journal);
@@ -7130,6 +7255,319 @@ mod tests {
         );
         journal.retire_action_scoped_since(0);
         assert_eq!(kinds(&journal), ["spell cast"]);
+    }
+
+    fn spell_cast_edit() -> ResolvedLedgerEdit {
+        use crate::types::zones::Zone;
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        ResolvedLedgerEdit::SpellCast {
+            player: PlayerId(0),
+            record: crate::game::restrictions::spell_cast_record_for(
+                &object,
+                Zone::Hand,
+                crate::types::game_state::CastingVariant::Normal,
+                false,
+            ),
+            expected_turn_count: 0,
+            expected_game_count: 0,
+            expected_turn_history_len: 0,
+            expected_game_history_len: 0,
+        }
+    }
+
+    fn record_edit(
+        journal: &mut ResolvedRulesJournal,
+        cause: RulesExecutionNodeRef,
+        edit: ResolvedLedgerEdit,
+    ) {
+        journal
+            .record_ledger_edit(ResolvedLedgerEditCommand { edit, cause })
+            .unwrap();
+    }
+
+    /// CR 732.1b: a turn tally and a loop-decision tally live on the state, so retiring drops
+    /// their edits, while a spell-cast edit is kept.
+    #[test]
+    fn retiring_drops_the_tallies_and_keeps_a_spell_cast_edit() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        for edit in [
+            ResolvedLedgerEdit::TurnTally {
+                tally: ResolvedTurnTally::ObjectTapped {
+                    object: ObjectId(3),
+                },
+                expected_old: 0,
+                by: 1,
+            },
+            ResolvedLedgerEdit::LoopDecisionTallied {
+                counter: ResolvedLoopDecisionCounter::Optional,
+                expected_old: 0,
+            },
+            spell_cast_edit(),
+        ] {
+            record_edit(&mut journal, cause, edit);
+        }
+        let edits = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => Some(match command.edit {
+                        ResolvedLedgerEdit::TurnTally { .. } => "turn tally",
+                        ResolvedLedgerEdit::LoopDecisionTallied { .. } => "loop decision",
+                        ResolvedLedgerEdit::SpellCast { .. } => "spell cast",
+                        _ => "other",
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            edits(&journal),
+            ["turn tally", "loop decision", "spell cast"],
+            "reach: the three edits are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(edits(&journal), ["spell cast"]);
+    }
+
+    /// Proposal nodes opened from `start`: `a` and `g` hold one action-scoped command each, `b`
+    /// one and a spell-cast edit, `c` one and a later activation's cause, `e` one and a produced
+    /// pip, `f` none; `earlier`, opened before `start`, holds one there.
+    struct RetirementBoard {
+        journal: ResolvedRulesJournal,
+        start: usize,
+        earlier: RulesExecutionNodeRef,
+        a: RulesExecutionNodeRef,
+        b: RulesExecutionNodeRef,
+        c: RulesExecutionNodeRef,
+        e: RulesExecutionNodeRef,
+        f: RulesExecutionNodeRef,
+        g: RulesExecutionNodeRef,
+        payment: RulesExecutionNodeRef,
+    }
+
+    fn retirement_board() -> RetirementBoard {
+        let mut journal = ResolvedRulesJournal::default();
+        let earlier = journal.begin_proposal().unwrap();
+        let start = journal.entries().len();
+        let proposal = |journal: &mut ResolvedRulesJournal| {
+            let node = journal.begin_proposal().unwrap();
+            journal
+                .record_prompt_transition(prompt_transition(node))
+                .unwrap();
+            node
+        };
+        let a = proposal(&mut journal);
+        journal
+            .record_prompt_transition(prompt_transition(earlier))
+            .unwrap();
+        let b = proposal(&mut journal);
+        record_edit(&mut journal, b, spell_cast_edit());
+        let g = proposal(&mut journal);
+        let c = proposal(&mut journal);
+        let activation = journal
+            .begin_activated_mana(ObjectIncarnationRef::of(ObjectId(1), 2), Some(c))
+            .unwrap();
+        journal.record_produced_mana(activation, unit(2)).unwrap();
+        let e = proposal(&mut journal);
+        journal.record_produced_mana(e, unit(1)).unwrap();
+        let payment = journal
+            .record_spent_mana(
+                PlayerId(0),
+                ManaPaymentRecipient::Object(ObjectIncarnationRef::of(ObjectId(4), 5)),
+                &[unit(2)],
+            )
+            .unwrap()
+            .unwrap();
+        let f = journal.begin_proposal().unwrap();
+        RetirementBoard {
+            journal,
+            start,
+            earlier,
+            a,
+            b,
+            c,
+            e,
+            f,
+            g,
+            payment,
+        }
+    }
+
+    /// CR 732.1b: retiring drops, with its opening slot, each proposal node opened at or after the
+    /// start that it leaves holding only that slot, and keeps one holding a kept command, one a
+    /// later node names, one that produced mana, one that never held a command and one opened
+    /// before the start; the index stays the one a reload derives.
+    #[test]
+    fn retiring_drops_the_proposal_nodes_it_empties_unless_named() {
+        let RetirementBoard {
+            mut journal,
+            start,
+            earlier,
+            a,
+            b,
+            c,
+            e,
+            f,
+            g,
+            ..
+        } = retirement_board();
+        let before = journal.clone();
+        assert!(
+            [earlier, a, b, c, e, f, g]
+                .iter()
+                .all(|node| journal.contains_node(*node)),
+            "reach: every node is recorded before the retirement"
+        );
+
+        journal.retire_action_scoped_since(start);
+
+        for (node, kept) in [
+            (earlier, true),
+            (a, false),
+            (b, true),
+            (c, true),
+            (e, true),
+            (f, true),
+            (g, false),
+        ] {
+            assert_eq!(journal.contains_node(node), kept, "{node:?}");
+        }
+        assert!(
+            !journal.entries().iter().any(|entry| entry.node == a
+                || entry.node == g
+                || ((entry.node == earlier || entry.node == c) && entry.command.is_some())),
+            "the dropped nodes' opening slots go with them, and `earlier` and `c` keep only theirs"
+        );
+        assert_eq!(journal.nodes().len(), before.nodes().len() - 2);
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            before.next_settlement_node_ordinal()
+        );
+        assert_nodes_name_their_entries("retired", &journal);
+        assert_index_answers_as_the_scan("retired", &journal);
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serde_json::to_value(&journal).unwrap())
+                .expect("the load validator admits the skipped node ordinals");
+        assert_eq!(reloaded, journal);
+    }
+
+    /// CR 732.1b: a journal whose node ordinals skip where a retirement dropped nodes loads, and
+    /// the load validator still refuses each reference to a missing node and each misordered or
+    /// overrun node ordinal.
+    #[test]
+    fn a_journal_with_skipped_node_ordinals_loads_and_its_references_are_checked() {
+        let RetirementBoard {
+            mut journal,
+            start,
+            earlier,
+            a,
+            e,
+            f,
+            payment,
+            ..
+        } = retirement_board();
+        let before = serde_json::to_value(&journal).unwrap();
+        let a_slot = serde_json::to_value(
+            journal
+                .entries()
+                .iter()
+                .find(|entry| entry.node == a && entry.command.is_none())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        journal.retire_action_scoped_since(start);
+        assert!(!journal.contains_node(a), "reach: `a` is dropped");
+        let retired = serde_json::to_value(&journal).unwrap();
+        let load = |value: serde_json::Value| {
+            serde_json::from_value::<ResolvedRulesJournal>(value).map_err(|error| error.to_string())
+        };
+        let refused = |value: serde_json::Value, message: &str| {
+            assert_eq!(
+                load(value).map(|_| ()),
+                Err(format!("invalid resolved-rules journal: {message}"))
+            );
+        };
+        let position_of = |value: &serde_json::Value, node: RulesExecutionNodeRef| {
+            let node = serde_json::to_value(node).unwrap();
+            value["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|candidate| candidate["identity"] == node)
+                .unwrap()
+        };
+        let without = |node: RulesExecutionNodeRef| {
+            let mut value = retired.clone();
+            let identity = serde_json::to_value(node).unwrap();
+            let position = position_of(&value, node);
+            value["nodes"].as_array_mut().unwrap().remove(position);
+            value["entries"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["node"] != identity);
+            value
+        };
+
+        assert_eq!(load(retired.clone()).unwrap(), journal, "control");
+
+        let mut slot_kept = retired.clone();
+        let after_earlier = 1 + slot_kept["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["node"] == serde_json::to_value(earlier).unwrap())
+            .unwrap();
+        slot_kept["entries"]
+            .as_array_mut()
+            .unwrap()
+            .insert(after_earlier, a_slot);
+        refused(slot_kept, "command entry references an unknown node");
+
+        for field in ["caused_by", "depends_on"] {
+            let name = |mut value: serde_json::Value| {
+                let named = match field {
+                    "caused_by" => serde_json::to_value(a).unwrap(),
+                    _ => serde_json::to_value([a]).unwrap(),
+                };
+                let last = position_of(&value, f);
+                value["nodes"][last][field] = named;
+                value
+            };
+            assert!(load(name(before.clone())).is_ok(), "{field}: control");
+            refused(
+                name(retired.clone()),
+                "node references an unknown dependency",
+            );
+        }
+
+        refused(without(payment), "spent mana references unknown payment");
+        refused(without(e), "produced mana references unknown node");
+
+        let mut swapped = retired.clone();
+        swapped["nodes"].as_array_mut().unwrap().swap(0, 1);
+        refused(
+            swapped,
+            "settlement node identity is duplicate, nonmonotonic, or mismatched",
+        );
+        let mut repeated = retired.clone();
+        repeated["nodes"][1]["ordinal"] = repeated["nodes"][0]["ordinal"].clone();
+        refused(
+            repeated,
+            "settlement node identity is duplicate, nonmonotonic, or mismatched",
+        );
+
+        let mut behind = retired.clone();
+        behind["next_settlement_node_ordinal"] = journal.nodes().back().unwrap().ordinal.0.into();
+        refused(behind, "node allocator is behind its nodes");
     }
 
     /// A journaled prompt transition reloads as it was saved, and one whose cause is not its

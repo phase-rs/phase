@@ -86772,6 +86772,34 @@ mod prompt_transition_recorder_tests {
         assert_eq!(state.action_prompt_node, None);
     }
 
+    /// CR 732.1b: a prompt node a retirement removed is read as absent, so the action's next
+    /// prompt command opens a fresh node, and the journal still loads.
+    #[test]
+    fn a_retired_prompt_node_is_read_as_absent() {
+        let mut state = board();
+        let start = state.resolved_rules_journal.entries().len();
+        state.set_waiting_for(WaitingFor::Priority { player: P1 });
+        let first = prompt_commands(&state)[0].1;
+        assert_eq!(state.action_prompt_node, Some(first));
+        state
+            .resolved_rules_journal
+            .retire_action_scoped_since(start);
+        assert!(
+            !state.resolved_rules_journal.contains_node(first),
+            "reach: the retirement removes the prompt node"
+        );
+
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
+        let commands = prompt_commands(&state);
+        assert_eq!(commands.len(), 1);
+        assert_ne!(commands[0].1, first);
+        assert_eq!(state.action_prompt_node, Some(commands[0].1));
+        let journal = &state.resolved_rules_journal;
+        let reloaded: crate::types::resolved_commands::ResolvedRulesJournal =
+            serde_json::from_value(serde_json::to_value(journal).unwrap()).unwrap();
+        assert_eq!(&reloaded, journal);
+    }
+
     /// CR 608.2c: "that much" and its excess twin are one rewrite; an unchanged amount or
     /// "this way" set records nothing.
     #[test]

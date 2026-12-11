@@ -6983,12 +6983,51 @@ fn history_copies(cycle: &TakeCostCounters) -> u64 {
     cycle.history_entries_copied + cycle.history_map_entries_unshared
 }
 
-/// Drives `take` on a fresh board at a small count and at `large`, and checks that the history
-/// entries copied per cycle stay within twice the small take's maximum, that every keyed journal
-/// read examines at most the record it finds, that each take snapshots the state once, and that a
-/// state copy after the large take shares every history structure it grew (`grown`, `maps`).
-/// `take` builds its board, calls `perf_counters::reset`, performs the take and returns the state.
+/// `im::Vector`'s chunk capacity: `VectorChunkSize = U64` in im 15's `config.rs`.
+const CHUNK_SIZE: u64 = 64;
+
+/// The `GameState` vectors whose chunk copies clone a counted history entry; the journal's
+/// `entries` hold `Arc`s, so their chunk copies count nothing.
+const HISTORY_VECTORS: u64 = 5;
+
+/// The most history entries one cycle of the large take may copy.
+enum HistoryCopyBound {
+    /// Twice the small take's most.
+    TwiceSmall,
+    /// One `im` chunk per copy run of the small take's worst cycle, plus two per history vector: a
+    /// write after a state copy copies at most the chunk it writes, and a vector's tail spills into
+    /// its tree at most once a cycle, copying at most two chunks.
+    ChunkCeiling,
+}
+
+/// `assert_take_history_work_is_bounded` under `HistoryCopyBound::TwiceSmall`.
 pub(crate) fn assert_take_history_work_is_flat(
+    large: u32,
+    grown: &[TakeHistoryVector],
+    maps: &[TakeHistoryMap],
+    take: impl FnMut(u32) -> GameState,
+) {
+    assert_take_history_work_is_bounded(HistoryCopyBound::TwiceSmall, large, grown, maps, take);
+}
+
+/// `assert_take_history_work_is_bounded` under `HistoryCopyBound::ChunkCeiling`.
+pub(crate) fn assert_take_history_work_is_within_chunk_ceiling(
+    large: u32,
+    grown: &[TakeHistoryVector],
+    maps: &[TakeHistoryMap],
+    take: impl FnMut(u32) -> GameState,
+) {
+    assert_take_history_work_is_bounded(HistoryCopyBound::ChunkCeiling, large, grown, maps, take);
+}
+
+/// Drives `take` on a fresh board at a small count and at `large`, and checks that the history
+/// entries copied per cycle stay within `bound` (twice the small take's maximum, or `im`'s chunk
+/// ceiling), that every keyed journal read examines at most the record it finds, that each take
+/// snapshots the state once, and that a state copy after the large take shares every history
+/// structure it grew (`grown`, `maps`). `take` builds its board, calls `perf_counters::reset`,
+/// performs the take and returns the state.
+fn assert_take_history_work_is_bounded(
+    bound: HistoryCopyBound,
     large: u32,
     grown: &[TakeHistoryVector],
     maps: &[TakeHistoryMap],
@@ -7033,15 +7072,37 @@ pub(crate) fn assert_take_history_work_is_flat(
     );
     let most = |record: &TakeCostRecord| record.cycles.iter().map(history_copies).max();
     let (small_most, large_most) = (most(&small).unwrap_or(0), most(&large_take).unwrap_or(0));
-    assert!(
-        small_most > 0,
-        "reach: the small take copies history entries"
-    );
-    assert!(
-        large_most <= 2 * small_most,
-        "history entries copied per cycle grow with the count: {large_most} at {large} against \
-         {small_most} at {SMALL}"
-    );
+    match bound {
+        HistoryCopyBound::TwiceSmall => {
+            assert!(
+                small_most > 0,
+                "reach: the small take copies history entries"
+            );
+            assert!(
+                large_most <= 2 * small_most,
+                "history entries copied per cycle grow with the count: {large_most} at {large} \
+                 against {small_most} at {SMALL}"
+            );
+        }
+        HistoryCopyBound::ChunkCeiling => {
+            let small_runs = small
+                .cycles
+                .iter()
+                .map(|cycle| cycle.history_copy_runs)
+                .max()
+                .unwrap_or(0);
+            assert!(
+                small_runs > 0,
+                "reach: the small take copies history entries"
+            );
+            let ceiling = (small_runs + 2 * HISTORY_VECTORS) * CHUNK_SIZE;
+            assert!(
+                large_most <= ceiling,
+                "history entries copied per cycle grow with the count: {large_most} at {large} \
+                 against a ceiling of {ceiling} from {small_runs} chunk copies a cycle at {SMALL}"
+            );
+        }
+    }
 
     let before = take_cost_snapshot();
     let copy = state.clone();
