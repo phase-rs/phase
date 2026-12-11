@@ -18870,7 +18870,9 @@ pub(crate) struct PrecastShortcutOfferRuntime {
     pub(crate) responders: Vec<PlayerId>,
     pub(crate) transcript: Vec<PrecastShortcutReplayStep>,
     pub(crate) breakpoints: Vec<PrecastShortcutBreakpoint>,
-    pub(crate) shortened: Option<PrecastShortcutBreakpoint>,
+    /// Boxed: a breakpoint carries its admission memo, and this offer sits inline in `GameState`,
+    /// whose stack budget (`game_state_size.rs`) has no room for a larger inline breakpoint.
+    pub(crate) shortened: Option<Box<PrecastShortcutBreakpoint>>,
 }
 
 /// One exact normal-reducer action in the private route prefix. A shortener
@@ -18893,6 +18895,12 @@ pub(crate) struct PrecastShortcutBreakpoint {
     pub(crate) expected_active_player: PlayerId,
     pub(crate) expected_priority_passes: BTreeSet<PlayerId>,
     pub(crate) fingerprint: u64,
+    /// The Shorten admission verdict last computed at this boundary, kept on the heap-allocated
+    /// breakpoint (not inline in `GameState`, whose stack budget has no room). A synchronous
+    /// optimization only: never serialized, a copy starts empty, and it holds one verdict, never
+    /// state.
+    #[serde(skip, default)]
+    pub(crate) admission: crate::game::precast_copy_shortcut::ShortenAdmissionMemo,
 }
 
 /// Trusted-persistence-only envelope for runtime data that must never cross a

@@ -21,6 +21,7 @@ use crate::types::player::PlayerId;
 use crate::types::triggers::TriggerMode;
 
 use super::engine::EngineError;
+use std::sync::Mutex;
 
 /// Bounded proof length for the finite clone route, keeping shortcut replay
 /// nonlethal and below the engine's per-action work limit.
@@ -138,7 +139,7 @@ pub(super) fn handle(
             if let Some((&next, rest)) = remaining_players.split_first() {
                 Ok(responder_wait(next, offer.epoch, rest, &offer.breakpoints))
             } else {
-                materialize(state, &offer, offer.shortened.clone(), events)
+                materialize(state, &offer, offer.shortened.as_deref().cloned(), events)
             }
         }
         (
@@ -159,7 +160,7 @@ pub(super) fn handle(
             // choice. Refusing keeps their answer open, because CR 732.2c would otherwise strand
             // them at a priority they may not pass (`blocks_pass`); `engine::respond_step` does the
             // same for a loop. No state is written before this gate.
-            if !names_a_different_choice(state, &offer, &breakpoint)? {
+            if !admits_shorten(state, &breakpoint)? {
                 return Err(EngineError::InvalidAction(format!(
                     "Pre-cast shortcut breakpoint {}: {}",
                     breakpoint.id,
@@ -176,7 +177,7 @@ pub(super) fn handle(
                 .as_ref()
                 .is_none_or(|current| breakpoint.prefix_length < current.prefix_length)
             {
-                updated.shortened = Some(breakpoint);
+                updated.shortened = Some(Box::new(breakpoint));
             }
             state.precast_shortcut_runtime.offer = Some(updated.clone());
             if let Some((&next, rest)) = remaining_players.split_first() {
@@ -187,7 +188,12 @@ pub(super) fn handle(
                     &updated.breakpoints,
                 ))
             } else {
-                materialize(state, &updated, updated.shortened.clone(), events)
+                materialize(
+                    state,
+                    &updated,
+                    updated.shortened.as_deref().cloned(),
+                    events,
+                )
             }
         }
         _ => Err(EngineError::InvalidAction(
@@ -319,6 +325,7 @@ fn issued_breakpoints(
             expected_active_player: state.active_player,
             expected_priority_passes: state.priority_passes.clone(),
             fingerprint: state.state_revision,
+            admission: ShortenAdmissionMemo::default(),
         });
         pass_owner = responder;
     }
@@ -642,8 +649,89 @@ fn issued_breakpoint(
         .find(|breakpoint| breakpoint.id == breakpoint_id && breakpoint.owner == player)
 }
 
+/// The Shorten admission verdict of [`admits_shorten`] last computed at one breakpoint, kept on the
+/// breakpoint so the reducer's Shorten arm, the typed projection and the submit-time
+/// materialization share one computation per rules-state revision. It sits on the breakpoint (a
+/// heap-allocated element of the offer's list), not inline in `GameState`, whose stack budget has no
+/// room for it.
+///
+/// A synchronous optimization only, in the style of `PreEntryBoardCache`: it is never serialized
+/// (`serde(skip)` on the field), it holds one `bool` and never state, and a copy starts empty, so a
+/// clone whose state is then changed without a revision bump (a determinized sample, a test's edited
+/// copy) can never inherit a verdict it did not compute. The verdict is keyed by the state's
+/// `state_revision` (bumped at every applied action boundary) and replaced when it changes. An `Err`
+/// is never stored; a poisoned lock is a miss.
+#[derive(Default)]
+pub(crate) struct ShortenAdmissionMemo(Mutex<Option<(u64, bool)>>);
+
+impl ShortenAdmissionMemo {
+    /// The remembered verdict if it was computed at `revision`. The lock is held only for this
+    /// lookup.
+    fn recall(&self, revision: u64) -> Option<bool> {
+        let slot = self.0.lock().ok()?;
+        slot.filter(|(remembered, _)| *remembered == revision)
+            .map(|(_, verdict)| verdict)
+    }
+
+    /// Remember `verdict` at `revision`, replacing any earlier one. The lock is held only for this
+    /// write, never across a computation.
+    fn remember(&self, revision: u64, verdict: bool) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = Some((revision, verdict));
+        }
+    }
+}
+
+impl Clone for ShortenAdmissionMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for ShortenAdmissionMemo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_tuple("ShortenAdmissionMemo").finish()
+    }
+}
+
+/// Whether a Shorten at `breakpoint` is admitted on `state`: the one entry the reducer's Shorten arm,
+/// [`admitted_shorten_breakpoints`] (the typed projection and the submit-time materialization) and
+/// nothing else ask. It reads the memo of the LIVE offer's breakpoint on `state` (not of the copy
+/// passed in, which starts empty), so every reader of one state at one revision shares one
+/// computation.
+///
+/// The verdict is a pure function of `state` and the immutable offer data, and every applied action
+/// boundary bumps `state_revision`, so a verdict remembered at the current revision is current. Accept
+/// never asks admission. An `Err` (a breakpoint that no longer matches its transcript, a replay
+/// failure) is recomputed on every ask and never remembered.
+pub(crate) fn admits_shorten(
+    state: &GameState,
+    breakpoint: &PrecastShortcutBreakpoint,
+) -> Result<bool, EngineError> {
+    let Some(offer) = state.precast_shortcut_runtime.offer.as_ref() else {
+        return Err(EngineError::InvalidAction(
+            "No live pre-cast shortcut offer".to_string(),
+        ));
+    };
+    let revision = state.state_revision;
+    let live = offer
+        .breakpoints
+        .iter()
+        .find(|candidate| candidate.id == breakpoint.id);
+    if let Some(verdict) = live.and_then(|live| live.admission.recall(revision)) {
+        return Ok(verdict);
+    }
+    #[cfg(feature = "test-support")]
+    super::perf_counters::record_precast_admission_computation();
+    let verdict = names_a_different_choice(state, offer, breakpoint)?;
+    if let Some(live) = live {
+        live.admission.remember(revision, verdict);
+    }
+    Ok(verdict)
+}
+
 /// The subset of `issued` breakpoint ids the reducer would accept a Shorten at for `player`, for the
-/// responder's exact-choice projection to offer. It asks `names_a_different_choice`, the same gate
+/// responder's exact-choice projection to offer. It asks `admits_shorten`, the same gate
 /// the reducer's Shorten arm asks, so the projection offers exactly what the reducer accepts. An id
 /// whose boundary cannot be rebuilt (stale breakpoint, replay failure) is not offered, as the
 /// reducer would refuse it.
@@ -670,9 +758,8 @@ pub(crate) fn admitted_shorten_breakpoints(
         .iter()
         .copied()
         .filter(|&breakpoint_id| {
-            issued_breakpoint(offer, player, breakpoint_id).is_some_and(|breakpoint| {
-                names_a_different_choice(state, offer, breakpoint).unwrap_or(false)
-            })
+            issued_breakpoint(offer, player, breakpoint_id)
+                .is_some_and(|breakpoint| admits_shorten(state, breakpoint).unwrap_or(false))
         })
         .collect()
 }
@@ -691,9 +778,11 @@ pub(crate) fn admitted_shorten_breakpoints(
 /// CR 732.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
 /// CR 605.3a let a player activate a mana ability whenever they have priority, so a mana tap is a
 /// different game choice than the proposed pass. The gate reads `has_different_game_choice`, which
-/// counts it; the responder may then take it, and `note_meaningful_action` discharges CR 732.2c's
-/// requirement. The loop family keeps the narrower `has_different_priority_choice` reading.
-/// This is the one predicate the reducer's Shorten arm and `admitted_shorten_breakpoints` share.
+/// counts it, and counts a hand- or graveyard-zone mana ability (Elvish Spirit Guide) too; the
+/// responder may then take it, and `note_meaningful_action` discharges CR 732.2c's requirement. The
+/// loop family keeps the narrower `has_different_priority_choice` reading.
+/// This is the one computation behind `admits_shorten`, which the reducer's Shorten arm and
+/// `admitted_shorten_breakpoints` share and which remembers its verdict per revision.
 fn names_a_different_choice(
     state: &GameState,
     offer: &PrecastShortcutOfferRuntime,

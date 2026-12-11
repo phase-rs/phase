@@ -781,6 +781,16 @@ fn setup_shortcut_holding(
     player_count: u8,
     hands: impl Fn(PlayerId) -> Hand,
 ) -> (GameRunner, ObjectId) {
+    setup_shortcut_holding_with(player_count, hands, |_, _| {})
+}
+
+/// [`setup_shortcut_holding`], with `extra` adding cards to the scenario (from the integration
+/// fixture database) before it is built.
+fn setup_shortcut_holding_with(
+    player_count: u8,
+    hands: impl Fn(PlayerId) -> Hand,
+    extra: impl FnOnce(&mut GameScenario, &'static CardDatabase),
+) -> (GameRunner, ObjectId) {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new_n_player(player_count, 4_242);
     scenario.at_phase(Phase::PreCombatMain);
@@ -807,6 +817,7 @@ fn setup_shortcut_holding(
             }
         }
     }
+    extra(&mut scenario, db);
     let mut runner = scenario.build();
     for mountain in tapped_mountains {
         runner
@@ -1145,7 +1156,9 @@ fn precast_shorten_is_refused_with_no_usable_mana_source_and_no_other_action() {
                 before.state_revision,
                 "{context}: no state is written before the gate"
             );
-            // Positive control: the same board with the Mountain untapped is admitted.
+            // Positive control: the same board with the Mountain untapped is admitted. The clone
+            // starts with a cold admission memo (a copy never inherits a verdict), so editing it
+            // without a revision bump cannot be answered from the refusal computed above.
             if hand.mountain && hand.tapped {
                 let mut control = runner.state().clone();
                 control
@@ -1306,12 +1319,13 @@ fn precast_exact_choices_offer_shorten_exactly_when_the_reducer_accepts_it() {
 /// whether a Shorten is admitted; every other seat's view of the response window, its typed
 /// projection, and its legal actions are identical across the two boards. The boards differ in a
 /// public flag, not in a hidden card, so this proves the window and the non-responders'
-/// projections carry no admission signal; a hidden-card-only difference is not covered.
+/// projections carry no admission signal. A difference in a hidden card is covered by
+/// `precast_a_hidden_off_battlefield_mana_ability_is_not_visible_to_any_other_seat`.
 /// Dropping un-admitted breakpoints from the public `WaitingFor`, or handing a non-submitter the
 /// responder's opportunity, flips an assertion here.
 #[test]
 fn precast_responders_result_is_not_visible_to_any_other_seat() {
-    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+    use engine::game::interaction::bind_interaction_authority;
     use engine::types::interaction::InteractionSessionId;
 
     for seats in [2u8, 3, 4] {
@@ -1356,54 +1370,68 @@ fn precast_responders_result_is_not_visible_to_any_other_seat() {
         assert!(offers_shorten(&admitted), "{seats} seats");
         assert!(!offers_shorten(&refused), "{seats} seats");
 
-        for viewer in (0..seats).map(PlayerId).filter(|seat| *seat != responder) {
-            let (a, r) = (admitted.state(), refused.state());
-            let (fa, fr) = (
-                filter_state_for_viewer(a, viewer),
-                filter_state_for_viewer(r, viewer),
-            );
-            assert_eq!(
-                serde_json::to_value(&fa.waiting_for).unwrap(),
-                serde_json::to_value(&fr.waiting_for).unwrap(),
-                "{seats} seats, {viewer:?}: the public window is the same whatever the responder holds"
-            );
-            let WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } = &fr.waiting_for
-            else {
-                panic!("{seats} seats, {viewer:?}: expected the response window");
-            };
-            assert_eq!(
-                breakpoint_ids.len(),
-                1,
-                "{seats} seats, {viewer:?}: the refused responder's boundary is still issued publicly"
-            );
-            let (view_a, view_r) = (
-                derive_viewer_interaction(a, &fa, viewer),
-                derive_viewer_interaction(r, &fr, viewer),
-            );
-            for view in [&view_a, &view_r] {
-                assert!(
-                    !view.can_submit && view.opportunities.is_empty(),
-                    "{seats} seats, {viewer:?}: a non-submitter gets no opportunity"
-                );
-            }
-            assert_eq!(view_a.availability, view_r.availability, "{seats} seats");
-            assert_eq!(
-                view_a.authorized_submitters, view_r.authorized_submitters,
-                "{seats} seats"
-            );
+        assert_other_seats_see_the_same_window(&admitted, &refused, seats, responder);
+    }
+}
+
+/// What every seat other than `responder` can observe of the response window, on two boards that
+/// differ in whether `responder` is admitted a Shorten: identical, and no opportunity for a
+/// non-submitter.
+fn assert_other_seats_see_the_same_window(
+    admitted: &GameRunner,
+    refused: &GameRunner,
+    seats: u8,
+    responder: PlayerId,
+) {
+    use engine::game::interaction::derive_viewer_interaction;
+
+    for viewer in (0..seats).map(PlayerId).filter(|seat| *seat != responder) {
+        let (a, r) = (admitted.state(), refused.state());
+        let (fa, fr) = (
+            filter_state_for_viewer(a, viewer),
+            filter_state_for_viewer(r, viewer),
+        );
+        assert_eq!(
+            serde_json::to_value(&fa.waiting_for).unwrap(),
+            serde_json::to_value(&fr.waiting_for).unwrap(),
+            "{seats} seats, {viewer:?}: the public window is the same whatever the responder holds"
+        );
+        let WaitingFor::RespondToPrecastCopyShortcut { breakpoint_ids, .. } = &fr.waiting_for
+        else {
+            panic!("{seats} seats, {viewer:?}: expected the response window");
+        };
+        assert_eq!(
+            breakpoint_ids.len(),
+            1,
+            "{seats} seats, {viewer:?}: the refused responder's boundary is still issued publicly"
+        );
+        let (view_a, view_r) = (
+            derive_viewer_interaction(a, &fa, viewer),
+            derive_viewer_interaction(r, &fr, viewer),
+        );
+        for view in [&view_a, &view_r] {
             assert!(
-                engine::ai_support::legal_actions_for_viewer(a, viewer)
-                    .0
-                    .is_empty(),
-                "{seats} seats, {viewer:?}"
-            );
-            assert!(
-                engine::ai_support::legal_actions_for_viewer(r, viewer)
-                    .0
-                    .is_empty(),
-                "{seats} seats, {viewer:?}"
+                !view.can_submit && view.opportunities.is_empty(),
+                "{seats} seats, {viewer:?}: a non-submitter gets no opportunity"
             );
         }
+        assert_eq!(view_a.availability, view_r.availability, "{seats} seats");
+        assert_eq!(
+            view_a.authorized_submitters, view_r.authorized_submitters,
+            "{seats} seats"
+        );
+        assert!(
+            engine::ai_support::legal_actions_for_viewer(a, viewer)
+                .0
+                .is_empty(),
+            "{seats} seats, {viewer:?}"
+        );
+        assert!(
+            engine::ai_support::legal_actions_for_viewer(r, viewer)
+                .0
+                .is_empty(),
+            "{seats} seats, {viewer:?}"
+        );
     }
 }
 
@@ -2628,5 +2656,925 @@ fn a_shortened_route_on_a_controlled_turn_refuses_only_the_player_who_shortened(
             },
         )
         .is_err());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Off-battlefield mana abilities, an X-cost turn-face-up, and the shared admission verdict.
+// ---------------------------------------------------------------------------------------------
+
+/// Bind the interaction authority the typed projection needs, before the cast.
+fn bind_authority(runner: &mut GameRunner, session: &str) {
+    engine::game::interaction::bind_interaction_authority(
+        runner.state_mut(),
+        engine::types::interaction::InteractionSessionId(session.to_string()),
+    )
+    .expect("valid interaction authority binding");
+}
+
+/// Whether `seat`'s typed projection at its response window offers a Shorten.
+fn projection_offers_shorten(state: &GameState, seat: PlayerId) -> bool {
+    precast_exact_choices(state, seat)
+        .1
+        .iter()
+        .any(|(_, response)| {
+            *response == engine::types::interaction::InteractionShortcutResponseCode::Shorten
+        })
+}
+
+/// The mana `seat` has floating in its pool.
+fn pool_total_of(state: &GameState, seat: PlayerId) -> usize {
+    state
+        .players
+        .iter()
+        .find(|player| player.id == seat)
+        .map(|player| player.mana_pool.total())
+        .expect("the seat exists")
+}
+
+/// Every responder after the shortener holds nothing in these boards: each one's own Shorten is
+/// refused and it accepts, ending at the shortener's boundary.
+fn settle_later_responders(
+    runner: &mut GameRunner,
+    epoch: u64,
+    shortener: PlayerId,
+    context: &str,
+) {
+    while let WaitingFor::RespondToPrecastCopyShortcut {
+        player,
+        breakpoint_ids,
+        ..
+    } = runner.state().waiting_for.clone()
+    {
+        assert_ne!(player, shortener, "{context}");
+        assert_refused_for_no_different_choice(
+            runner.act(shorten_action(epoch, breakpoint_ids[0])),
+            &format!("{context}: {player:?} holds nothing"),
+        );
+        runner
+            .act(accept_action(epoch))
+            .expect("a later responder accepts");
+    }
+}
+
+/// Tap the first untapped land the board map offers for the seat holding priority, through the
+/// action the board offers for it, and return it.
+fn tap_an_untapped_land(runner: &mut GameRunner) -> ObjectId {
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let (land, selection) = grouped
+        .iter()
+        .find_map(|(id, actions)| {
+            actions.iter().find_map(|action| match action {
+                GameAction::TapLandForMana { selection } => Some((*id, selection.clone())),
+                _ => None,
+            })
+        })
+        .expect("the grouped board map offers an untapped land's mana ability");
+    runner
+        .act(GameAction::TapLandForMana { selection })
+        .expect("the land's mana ability is accepted at the shortened boundary");
+    land
+}
+
+/// How many untapped Swamps `seat` controls.
+fn untapped_swamps_of(state: &GameState, seat: PlayerId) -> usize {
+    state
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let object = &state.objects[*id];
+            object.name == "Swamp" && object.controller == seat && !object.tapped
+        })
+        .count()
+}
+
+/// The battlefield object named `name` that `seat` controls.
+fn battlefield_object_named(runner: &GameRunner, seat: PlayerId, name: &str) -> ObjectId {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            let object = &state.objects[id];
+            object.name == name && object.controller == seat
+        })
+        .unwrap_or_else(|| panic!("{seat:?} controls {name}"))
+}
+
+/// Turn a battlefield permanent face down the way the Fathom Seer test does: save the face the
+/// engine restores when it turns face up (CR 708.8), then mark it face down.
+fn turn_face_down(runner: &mut GameRunner, object_id: ObjectId) {
+    let object = runner
+        .state_mut()
+        .objects
+        .get_mut(&object_id)
+        .expect("the permanent exists");
+    object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+    object.face_down = true;
+}
+
+/// Float {B}{B}{B} in `seat`'s pool by resolving a real Dark Ritual ("Add {B}{B}{B}.") that it holds,
+/// in the same main phase as the Chain cast that follows, through public actions only: P0, the active
+/// player, passes the empty stack and priority goes round to `seat`, which casts the ritual (tapping
+/// its Swamp); everyone passes until it resolves, and priority returns to the active player
+/// (CR 117.3b), who then casts Chain of Smog at sorcery speed. When `flip_guard` names a face-down
+/// permanent, a copy of the state at that point passes P0's priority to `seat` and turns it face up
+/// with X = 0, proving the flip is a legal special action on this board.
+fn float_black_with_dark_ritual(
+    runner: &mut GameRunner,
+    seat: PlayerId,
+    flip_guard: Option<ObjectId>,
+) {
+    let ritual = {
+        let state = runner.state();
+        state
+            .players
+            .iter()
+            .find(|player| player.id == seat)
+            .and_then(|player| {
+                player
+                    .hand
+                    .iter()
+                    .copied()
+                    .find(|id| state.objects[id].name == "Dark Ritual")
+            })
+            .expect("the seat holds Dark Ritual")
+    };
+    for _ in 0..8 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player: seat }) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority passes round to the seat");
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: seat },
+        "reach guard: the seat holds priority on the empty stack"
+    );
+    let card_id = runner.state().objects[&ritual].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ritual,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the seat casts Dark Ritual");
+    for _ in 0..16 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass while Dark Ritual resolves");
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Dark Ritual resolved"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "reach guard: the active player holds priority after the resolution (CR 117.3b)"
+    );
+    assert_eq!(
+        pool_total_of(runner.state(), seat),
+        3,
+        "reach guard: the ritual's {{B}}{{B}}{{B}} is floating"
+    );
+    if let Some(face_down) = flip_guard {
+        let mut probe = runner.state().clone();
+        for _ in 0..8 {
+            if probe.waiting_for == (WaitingFor::Priority { player: seat }) {
+                break;
+            }
+            apply_as_current(&mut probe, GameAction::PassPriority)
+                .expect("priority passes round to the seat");
+        }
+        apply(
+            &mut probe,
+            seat,
+            GameAction::TurnFaceUp {
+                object_id: face_down,
+                x: 0,
+            },
+        )
+        .expect("reach guard: with {B}{B}{B} floating, the face-down permanent can turn face up for X = 0");
+        assert!(
+            !probe.objects[&face_down].face_down,
+            "reach guard: the flip completed"
+        );
+    }
+}
+
+/// What a responder holds outside the Mountain-and-Bolt table.
+#[derive(Clone, Copy)]
+struct Stash {
+    /// A card it owns in a zone other than the battlefield: printed name and zone.
+    card: Option<(&'static str, Zone)>,
+    /// A tapped Mountain on the battlefield.
+    tapped_mountain: bool,
+    /// {B}{B}{B} floating from a resolved Dark Ritual, with its Swamp tapped and no other land.
+    ritual: bool,
+}
+
+const NO_STASH: Stash = Stash {
+    card: None,
+    tapped_mountain: false,
+    ritual: false,
+};
+
+/// The board for `stash` held by `seat`, every other seat holding nothing, at P0's pre-cast window:
+/// authority bound and, for a ritual board, the mana already floating.
+fn setup_stash(seats: u8, seat: PlayerId, stash: Stash, session: &str) -> (GameRunner, ObjectId) {
+    let (mut runner, chain) = setup_shortcut_holding_with(
+        seats,
+        |holder| {
+            if holder == seat && stash.tapped_mountain {
+                TAPPED_MOUNTAIN_ONLY
+            } else {
+                NOTHING
+            }
+        },
+        |scenario, db| {
+            if let Some((name, zone)) = stash.card {
+                scenario.add_real_card(seat, name, zone, db);
+            }
+            if stash.ritual {
+                scenario.add_real_card(seat, "Dark Ritual", Zone::Hand, db);
+                scenario.add_real_card(seat, "Swamp", Zone::Battlefield, db);
+            }
+        },
+    );
+    bind_authority(&mut runner, session);
+    if stash.ritual {
+        float_black_with_dark_ritual(&mut runner, seat, None);
+    }
+    (runner, chain)
+}
+
+/// P1's board for the Bane of the Living rows: a face-down Bane of the Living (printed "Morph
+/// {X}{B}{B}"), an empty hand, {B}{B}{B} floating from a resolved Dark Ritual, and every land
+/// tapped, plus one untapped Swamp when `spare_swamp`. Authority bound.
+fn setup_bane_board(seats: u8, spare_swamp: bool, session: &str) -> (GameRunner, ObjectId) {
+    let (mut runner, chain) = setup_shortcut_holding_with(
+        seats,
+        |_| NOTHING,
+        |scenario, db| {
+            scenario.add_real_card(P1, "Bane of the Living", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Dark Ritual", Zone::Hand, db);
+            scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+            if spare_swamp {
+                scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+            }
+        },
+    );
+    bind_authority(&mut runner, session);
+    let bane = battlefield_object_named(&runner, P1, "Bane of the Living");
+    turn_face_down(&mut runner, bane);
+    float_black_with_dark_ritual(&mut runner, P1, Some(bane));
+    (runner, chain)
+}
+
+/// CR 732.1 + CR 605.3a + CR 605.1a: a responder whose only different choice is a mana ability
+/// activated from a zone other than the battlefield. Chain of Smog ("Target player discards two
+/// cards. That player may copy this spell and may choose a new target for that copy.") with
+/// Witherbloom Apprentice ("Magecraft — Whenever you cast or copy an instant or sorcery spell, each
+/// opponent loses 1 life and you gain 1 life.") is proposed, and the responder holds only Elvish
+/// Spirit Guide ("Exile this card from your hand: Add {G}.") or Simian Spirit Guide ("Exile this
+/// card from your hand: Add {R}."). The pre-cast generator offers the activation (CR 113.6b: it
+/// functions from the hand), so naming its place is a different game choice (CR 732.2b). Through the
+/// public actions: Shorten is offered and accepted, the Guide's mana ability is executed (it uses
+/// no stack, CR 605.3b), and then the responder passes. Reverting the flat-list reading refuses
+/// the Shorten, so the first step fails.
+#[test]
+fn precast_shorten_by_a_spirit_guide_only_responder_then_exile_then_pass_runs_in_order() {
+    for seats in [2u8, 3, 4] {
+        for guide_name in ["Elvish Spirit Guide", "Simian Spirit Guide"] {
+            let responder = P1;
+            let context = format!("{seats} seats, {guide_name}");
+            let (mut runner, chain) = setup_stash(
+                seats,
+                responder,
+                Stash {
+                    card: Some((guide_name, Zone::Hand)),
+                    ..NO_STASH
+                },
+                "precast-guide",
+            );
+            let guide = runner.state().players[responder.0 as usize]
+                .hand
+                .iter()
+                .copied()
+                .find(|id| runner.state().objects[id].name == guide_name)
+                .expect("the responder holds the Guide");
+            let epoch = cast_to_offer(&mut runner, chain);
+            let breakpoint = respond_up_to(&mut runner, epoch, responder);
+
+            // 1. Shorten is offered by the typed projection and accepted by the reducer.
+            assert!(
+                projection_offers_shorten(runner.state(), responder),
+                "{context}: the projection offers the Shorten"
+            );
+            runner
+                .act(shorten_action(epoch, breakpoint))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "{context}: a mana ability from the hand is a different choice: {error:?}"
+                    )
+                });
+            settle_later_responders(&mut runner, epoch, responder, &context);
+
+            // Reach guards: the route stopped at the Guide's holder, who may not pass yet, and the
+            // flat list holds the Guide's activation but not the pass.
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: responder },
+                "{context}"
+            );
+            assert!(
+                runner.act(GameAction::PassPriority).is_err(),
+                "{context}: CR 732.2c withholds the pass before a different choice"
+            );
+            let (flat, _, _) = engine::ai_support::legal_actions_full(runner.state());
+            assert!(
+                !flat.contains(&GameAction::PassPriority),
+                "{context}: the latch withholds the pass from the flat list"
+            );
+            let activation = flat
+                .iter()
+                .find(|action| {
+                    matches!(
+                        action,
+                        GameAction::ActivateAbility { source_id, .. } if *source_id == guide
+                    )
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("{context}: the flat list offers the Guide's activation")
+                });
+            assert_eq!(runner.state().stack.len(), 2, "{context}");
+
+            // 2. Execute the Guide's mana ability: it exiles the Guide, adds one mana and leaves
+            // the stack alone (CR 605.3b).
+            runner
+                .act(activation)
+                .unwrap_or_else(|error| panic!("{context}: the Guide's ability: {error:?}"));
+            assert_eq!(
+                runner.state().objects[&guide].zone,
+                Zone::Exile,
+                "{context}: the Guide was exiled as the cost"
+            );
+            assert_eq!(pool_total_of(runner.state(), responder), 1, "{context}");
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: responder },
+                "{context}"
+            );
+            assert_eq!(runner.state().stack.len(), 2, "{context}: no stack use");
+
+            // 3. Pass: accepted now that the activation discharged the requirement.
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the activation discharged the requirement, so the pass is accepted");
+            // The activation is an action the responder took after the earlier passes, so the
+            // round starts over: the responder's pass is on record and nothing has resolved yet
+            // (the stack is as it was), at every seat count.
+            assert!(
+                runner.state().priority_passes.contains(&responder),
+                "{context}: the responder's pass was taken"
+            );
+            assert_eq!(runner.state().stack.len(), 2, "{context}");
+        }
+    }
+}
+
+/// CR 732.2b + CR 113.6b + CR 605.1a: which off-battlefield holdings are a different choice for the
+/// responder of the Chain of Smog / Witherbloom Apprentice proposal, at 2, 3 and 4 seats, for the
+/// first and the last responder. Admitted: Elvish Spirit Guide ("Exile this card from your hand:
+/// Add {G}.") or Simian Spirit Guide ("Exile this card from your hand: Add {R}.") in the hand
+/// alone, or with a tapped Mountain ("({T}: Add {R}.)"); Jack-o'-Lantern ("{1}, {T}, Sacrifice this
+/// artifact: Exile up to one target card from a graveyard. Draw a card.\n{1}, Exile this card from
+/// your graveyard: Add one mana of any color.") in the graveyard with {B}{B}{B} floating from a
+/// resolved Dark Ritual ("Add {B}{B}{B}.") and every land tapped, so only the graveyard-zone flat
+/// entry can admit it. Refused: the Guide in the graveyard (its ability functions only from the
+/// hand), Jack-o'-Lantern in the graveyard with nothing to pay {1}, and nothing at all. The
+/// reducer's verdict is asserted against the table, and the typed projection and the flat legal
+/// list agree with it, so none is checked only against its own source. Each refusal pairs with an
+/// admitted row on the same card in the other zone or with the cost payable.
+#[test]
+fn precast_shorten_is_admitted_exactly_where_an_off_battlefield_mana_ability_is_usable() {
+    const GUIDE: &str = "Elvish Spirit Guide";
+    const JACK: &str = "Jack-o'-Lantern";
+    for seats in [2u8, 3, 4] {
+        for responder in [P1, PlayerId(seats - 1)] {
+            for (label, stash, admitted) in [
+                ("nothing", NO_STASH, false),
+                (
+                    "Elvish Spirit Guide in the hand",
+                    Stash {
+                        card: Some((GUIDE, Zone::Hand)),
+                        ..NO_STASH
+                    },
+                    true,
+                ),
+                (
+                    "Simian Spirit Guide in the hand",
+                    Stash {
+                        card: Some(("Simian Spirit Guide", Zone::Hand)),
+                        ..NO_STASH
+                    },
+                    true,
+                ),
+                (
+                    "Elvish Spirit Guide in the hand and a tapped Mountain",
+                    Stash {
+                        card: Some((GUIDE, Zone::Hand)),
+                        tapped_mountain: true,
+                        ..NO_STASH
+                    },
+                    true,
+                ),
+                (
+                    "Elvish Spirit Guide in the graveyard",
+                    Stash {
+                        card: Some((GUIDE, Zone::Graveyard)),
+                        ..NO_STASH
+                    },
+                    false,
+                ),
+                (
+                    "Jack-o'-Lantern in the graveyard, nothing to pay {1}",
+                    Stash {
+                        card: Some((JACK, Zone::Graveyard)),
+                        tapped_mountain: true,
+                        ..NO_STASH
+                    },
+                    false,
+                ),
+                (
+                    "Jack-o'-Lantern in the graveyard, {B}{B}{B} floating, no untapped land",
+                    Stash {
+                        card: Some((JACK, Zone::Graveyard)),
+                        ritual: true,
+                        ..NO_STASH
+                    },
+                    true,
+                ),
+            ] {
+                let context = format!("{seats} seats, {responder:?}, {label}");
+                let (mut runner, chain) = setup_stash(seats, responder, stash, "precast-offboard");
+                let epoch = cast_to_offer(&mut runner, chain);
+                let breakpoint = respond_up_to(&mut runner, epoch, responder);
+                let state = runner.state();
+                let shorten = shorten_action(epoch, breakpoint);
+
+                let reducer_accepts = apply(&mut state.clone(), responder, shorten.clone()).is_ok();
+                assert_eq!(
+                    reducer_accepts, admitted,
+                    "{context}: the board decides, not the window"
+                );
+                assert_eq!(
+                    projection_offers_shorten(state, responder),
+                    reducer_accepts,
+                    "{context}: the projection offers Shorten iff the reducer accepts it"
+                );
+                let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(state, responder);
+                assert_eq!(flat.contains(&shorten), reducer_accepts, "{context}");
+
+                let before = runner.state().waiting_for.clone();
+                let result = runner.act(shorten);
+                if admitted {
+                    result.unwrap_or_else(|error| panic!("{context}: should shorten: {error:?}"));
+                } else {
+                    assert_refused_for_no_different_choice(result, &context);
+                    assert_eq!(
+                        runner.state().waiting_for,
+                        before,
+                        "{context}: the answer stays open"
+                    );
+                    runner
+                        .act(accept_action(epoch))
+                        .expect("accepting stays available");
+                }
+            }
+        }
+    }
+}
+
+/// CR 107.3d + CR 702.37e + CR 732.2b: a responder whose only other action is turning a face-down
+/// Bane of the Living ("Morph {X}{B}{B} (You may cast this card face down as a 2/2 creature for
+/// {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, all
+/// creatures get -X/-X until end of turn.") face up. The X of that cost is the player's to choose
+/// immediately before paying, and no public action or prompt carries it, so the flip is not a
+/// choice the responder can make through the public API: a Shorten that rests on it alone would
+/// strand a human at a priority they may not pass (CR 732.2c). The board is a real one: the
+/// responder resolved Dark Ritual ("Add {B}{B}{B}.") in the same main phase, holds nothing, and
+/// every land is tapped, and a reach guard shows the flip is a legal special action there for
+/// X = 0. REFUSED row: the Shorten is refused with the no-different-choice reason, the answer
+/// stays open, Accept is available, and the typed projection and the flat list offer no Shorten.
+/// ADMITTED row: the same board with one untapped Swamp ("({T}: Add {B}.)"): Shorten is accepted,
+/// the human taps the Swamp, and then the pass is accepted. Admitting the flip alone (counting
+/// the X-morph in the reading) flips the REFUSED row; dropping the land half flips the ADMITTED one.
+#[test]
+fn precast_shorten_does_not_count_an_x_morph_flip_alone_and_counts_a_land_beside_it() {
+    for seats in [2u8, 3, 4] {
+        // REFUSED: floating mana and a face-down Bane, nothing else.
+        let context = format!("{seats} seats, Bane of the Living with only floating mana");
+        let (mut runner, chain) = setup_bane_board(seats, false, "precast-bane-refused");
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, P1);
+        let bane = battlefield_object_named(&runner, P1, "Bane of the Living");
+        assert!(runner.state().objects[&bane].face_down, "{context}");
+        assert_eq!(pool_total_of(runner.state(), P1), 3, "{context}");
+        let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
+        assert_eq!(
+            untapped_swamps_of(runner.state(), P1),
+            0,
+            "{context}: reach guard: no untapped land"
+        );
+        let shorten = shorten_action(epoch, breakpoint);
+        assert!(!flat.contains(&shorten), "{context}: the flat list");
+        assert!(
+            !projection_offers_shorten(runner.state(), P1),
+            "{context}: the projection offers no Shorten"
+        );
+        let before = runner.state().waiting_for.clone();
+        assert_refused_for_no_different_choice(runner.act(shorten), &context);
+        assert_eq!(
+            runner.state().waiting_for,
+            before,
+            "{context}: the answer stays open"
+        );
+        assert!(
+            precast_exact_choices(runner.state(), P1)
+                .1
+                .iter()
+                .any(|(_, response)| *response
+                    == engine::types::interaction::InteractionShortcutResponseCode::Accept),
+            "{context}: Accept stays offered"
+        );
+        runner
+            .act(accept_action(epoch))
+            .expect("accepting stays available");
+
+        // ADMITTED: the same board plus one untapped Swamp.
+        let context = format!("{seats} seats, Bane of the Living with floating mana and a Swamp");
+        let (mut runner, chain) = setup_bane_board(seats, true, "precast-bane-admitted");
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, P1);
+        assert_eq!(
+            untapped_swamps_of(runner.state(), P1),
+            1,
+            "{context}: reach guard: one untapped land"
+        );
+        assert!(
+            projection_offers_shorten(runner.state(), P1),
+            "{context}: the projection offers the Shorten"
+        );
+        runner
+            .act(shorten_action(epoch, breakpoint))
+            .unwrap_or_else(|error| panic!("{context}: a land's mana ability: {error:?}"));
+        settle_later_responders(&mut runner, epoch, P1, &context);
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 },
+            "{context}"
+        );
+        assert!(
+            runner.act(GameAction::PassPriority).is_err(),
+            "{context}: CR 732.2c withholds the pass before a different choice"
+        );
+        let land = tap_an_untapped_land(&mut runner);
+        assert!(runner.state().objects[&land].tapped, "{context}");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the tap discharged the requirement, so the pass is accepted");
+    }
+}
+
+/// CR 732.2b + hidden information: boards that differ only in a card the responder holds face down
+/// in its hand, or in whether its Bane of the Living ("Morph {X}{B}{B} ...") has an untapped Swamp
+/// ("({T}: Add {B}.)") beside it, decide whether a Shorten is admitted; every other seat's view of
+/// the response window, its typed projection and its legal actions are identical across the boards.
+/// The first pair differs in a hidden card (Elvish Spirit Guide, "Exile this card from your hand:
+/// Add {G}.", against an empty hand).
+#[test]
+fn precast_a_hidden_off_battlefield_mana_ability_is_not_visible_to_any_other_seat() {
+    for seats in [2u8, 3, 4] {
+        let responder = P1;
+        let window = |runner: &mut GameRunner, chain: ObjectId| {
+            let epoch = cast_to_offer(runner, chain);
+            respond_up_to(runner, epoch, responder);
+        };
+
+        let (mut guide, chain) = setup_stash(
+            seats,
+            responder,
+            Stash {
+                card: Some(("Elvish Spirit Guide", Zone::Hand)),
+                ..NO_STASH
+            },
+            "precast-privacy-guide",
+        );
+        window(&mut guide, chain);
+        let (mut empty, chain) = setup_stash(seats, responder, NO_STASH, "precast-privacy-guide");
+        window(&mut empty, chain);
+        assert!(
+            projection_offers_shorten(guide.state(), responder),
+            "{seats} seats"
+        );
+        assert!(
+            !projection_offers_shorten(empty.state(), responder),
+            "{seats} seats"
+        );
+        assert_other_seats_see_the_same_window(&guide, &empty, seats, responder);
+
+        let (mut land, chain) = setup_bane_board(seats, true, "precast-privacy-bane");
+        window(&mut land, chain);
+        let (mut no_land, chain) = setup_bane_board(seats, false, "precast-privacy-bane");
+        window(&mut no_land, chain);
+        assert!(
+            projection_offers_shorten(land.state(), responder),
+            "{seats} seats"
+        );
+        assert!(
+            !projection_offers_shorten(no_land.state(), responder),
+            "{seats} seats"
+        );
+        assert_other_seats_see_the_same_window(&land, &no_land, seats, responder);
+    }
+}
+
+/// The two-seat response window of the Chain of Smog / Witherbloom Apprentice proposal at which P1
+/// holds `hand`, authority bound, with the work counter reset before the cast.
+fn counted_window(hand: Hand, session: &str) -> (GameRunner, u64, u64) {
+    let (mut runner, chain) =
+        setup_shortcut_holding(2, |seat| if seat == P1 { hand } else { NOTHING });
+    bind_authority(&mut runner, session);
+    engine::game::perf_counters::reset_precast_admission_computations();
+    let epoch = cast_to_offer(&mut runner, chain);
+    let breakpoint = respond_up_to(&mut runner, epoch, P1);
+    (runner, epoch, breakpoint)
+}
+
+/// CR 732.2b: the responder's admission verdict is computed once per rules-state revision and
+/// shared by every reader of the live state. P1's only land is a tapped Mountain ("({T}: Add
+/// {R}.)"), so the Shorten is refused. Asking the typed projection again at the unchanged revision
+/// computes nothing, and the reducer's refusal of the same Shorten answers from the same verdict, so
+/// it computes nothing either. Disabling the reuse makes the later asks compute again.
+#[test]
+fn precast_admission_is_computed_once_per_revision_for_every_live_reader() {
+    use engine::game::perf_counters::precast_admission_computations as computed;
+
+    let (mut runner, epoch, breakpoint) = counted_window(TAPPED_MOUNTAIN_ONLY, "precast-reuse");
+    assert!(!projection_offers_shorten(runner.state(), P1));
+    let first = computed();
+    assert!(
+        first >= 1,
+        "reach guard: the instrument counts the computation that decided the verdict"
+    );
+    for ask in 0..3 {
+        assert!(!projection_offers_shorten(runner.state(), P1));
+        assert_eq!(
+            computed(),
+            first,
+            "projection ask {ask} at the same revision"
+        );
+    }
+    assert_refused_for_no_different_choice(
+        runner.act(shorten_action(epoch, breakpoint)),
+        "the reducer's arm",
+    );
+    assert_eq!(
+        computed(),
+        first,
+        "the reducer's Shorten arm read the verdict the projection computed"
+    );
+}
+
+/// A verdict is never served across a change that changes the answer. The responder's only land is
+/// a tapped Mountain, so the Shorten is refused and that verdict is remembered. The Mountain then
+/// untaps and the state's revision is bumped, as every applied action boundary does: the next ask
+/// computes afresh and admits, and the asks after it reuse that verdict. Removing `state_revision`
+/// from the key serves the stale refusal.
+#[test]
+fn precast_admission_is_recomputed_after_the_revision_changes_the_answer() {
+    use engine::game::perf_counters::precast_admission_computations as computed;
+
+    let (mut runner, _, _) = counted_window(TAPPED_MOUNTAIN_ONLY, "precast-invalidate");
+    assert!(!projection_offers_shorten(runner.state(), P1));
+    let refused_at = computed();
+    assert!(!projection_offers_shorten(runner.state(), P1));
+    assert_eq!(computed(), refused_at, "reach guard: the refusal is reused");
+
+    let mountain = mountain_of(&runner, P1);
+    {
+        let state = runner.state_mut();
+        state
+            .objects
+            .get_mut(&mountain)
+            .expect("the Mountain exists")
+            .tapped = false;
+        engine::game::public_state::bump_state_revision(state);
+    }
+    assert!(
+        projection_offers_shorten(runner.state(), P1),
+        "the untapped Mountain admits the Shorten: the refusal is not served stale"
+    );
+    assert_eq!(computed(), refused_at + 1, "one fresh computation");
+    assert!(projection_offers_shorten(runner.state(), P1));
+    assert_eq!(computed(), refused_at + 1, "the new verdict is reused");
+}
+
+/// A copy of a state never inherits a verdict. The live state's refusal (a tapped Mountain) is
+/// remembered, then a clone has the Mountain untapped WITHOUT a revision bump, the case a
+/// determinized sample or an edited test copy is in: the clone computes its own verdict and admits,
+/// and the live state still answers its remembered refusal. A memo that a clone shares or deep-copies
+/// answers the clone with the live refusal.
+#[test]
+fn precast_a_clone_starts_without_the_live_verdict_and_leaves_it_alone() {
+    use engine::game::perf_counters::precast_admission_computations as computed;
+
+    let (runner, _, _) = counted_window(TAPPED_MOUNTAIN_ONLY, "precast-clone-cold");
+    assert!(!projection_offers_shorten(runner.state(), P1));
+    let live_computed = computed();
+
+    let mut copy = runner.state().clone();
+    copy.objects
+        .get_mut(&mountain_of(&runner, P1))
+        .expect("the Mountain exists")
+        .tapped = false;
+    assert_eq!(copy.state_revision, runner.state().state_revision);
+    assert!(
+        projection_offers_shorten(&copy, P1),
+        "the clone answers for its own board, not with the live refusal"
+    );
+    assert_eq!(
+        computed(),
+        live_computed + 1,
+        "the clone computed its own verdict"
+    );
+
+    assert!(!projection_offers_shorten(runner.state(), P1));
+    assert_eq!(
+        computed(),
+        live_computed + 1,
+        "the live state still answers from its own remembered refusal"
+    );
+}
+
+/// CR 732.2b: Accept never asks admission. The responder is the last seat to answer, so its Accept
+/// takes the route and opens no later window. With the state's revision set below the breakpoint's
+/// (a stale breakpoint, which makes admission fail with an error rather than a refusal), a Shorten
+/// is refused as a mismatch, not as no-different-choice, and an Accept still succeeds having
+/// computed nothing. An error is not remembered: each ask of it computes again, through the typed
+/// projection and through the reducer. Routing Accept through admission fails the last assertion;
+/// remembering an error fails the counts.
+#[test]
+fn precast_accept_asks_no_admission_and_an_admission_error_is_never_remembered() {
+    use engine::game::perf_counters::precast_admission_computations as computed;
+
+    for seats in [2u8, 3, 4] {
+        let responder = PlayerId(seats - 1);
+        let (mut runner, chain) = setup_shortcut_holding(seats, |seat| {
+            if seat == responder {
+                MOUNTAIN_ONLY
+            } else {
+                NOTHING
+            }
+        });
+        bind_authority(&mut runner, "precast-accept");
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, responder);
+        runner.state_mut().state_revision = 0;
+
+        let start = computed();
+        assert!(
+            !projection_offers_shorten(runner.state(), responder),
+            "{seats} seats: a stale breakpoint is not offered"
+        );
+        assert_eq!(computed(), start + 1, "{seats} seats");
+        assert!(!projection_offers_shorten(runner.state(), responder));
+        assert_eq!(
+            computed(),
+            start + 2,
+            "{seats} seats: an error is recomputed, never remembered"
+        );
+        match runner.act(shorten_action(epoch, breakpoint)) {
+            Err(EngineError::InvalidAction(message)) => assert!(
+                !message.contains(ShortenRefusal::NoDifferentChoice.reason()),
+                "{seats} seats: refused as a stale breakpoint, not as no-different-choice: {message}"
+            ),
+            Err(other) => panic!("{seats} seats: wrong error: {other:?}"),
+            Ok(_) => panic!("{seats} seats: a stale breakpoint was accepted"),
+        }
+        assert_eq!(
+            computed(),
+            start + 3,
+            "{seats} seats: the reducer asked again"
+        );
+
+        let before = computed();
+        runner
+            .act(accept_action(epoch))
+            .expect("Accept needs no admission verdict");
+        assert_eq!(computed(), before, "{seats} seats: Accept computed nothing");
+    }
+}
+
+/// The remembered verdict is not part of any serialized state: the trusted envelope's bytes carry no
+/// trace of it and are identical for a state holding a warm verdict and for a copy of it with none.
+/// The warm state is moved out of the runner so its own memo (not a copy) is the one handed to the
+/// capture, and a projection that computes nothing shows it is warm; the cold copy is a clone that
+/// has not been asked.
+#[test]
+fn precast_the_trusted_envelope_is_identical_with_a_warm_or_a_cold_verdict() {
+    use engine::game::perf_counters::precast_admission_computations as computed;
+
+    let (mut runner, _, _) = counted_window(MOUNTAIN_ONLY, "precast-envelope");
+    assert!(projection_offers_shorten(runner.state(), P1));
+    let cold = runner.state().clone();
+    let warm = std::mem::replace(runner.state_mut(), GameState::new_two_player(0));
+    let before = computed();
+    assert!(projection_offers_shorten(&warm, P1));
+    assert_eq!(computed(), before, "reach guard: the moved state is warm");
+    assert!(projection_offers_shorten(&cold.clone(), P1));
+    assert_eq!(computed(), before + 1, "reach guard: the copy is cold");
+
+    let warm_bytes = serde_json::to_string(&TrustedGameStateEnvelope::capture(warm))
+        .expect("the warm envelope serializes");
+    let cold_bytes = serde_json::to_string(&TrustedGameStateEnvelope::capture(cold))
+        .expect("the cold envelope serializes");
+    assert_eq!(warm_bytes, cold_bytes);
+    assert!(
+        !warm_bytes.contains("admission"),
+        "the verdict memo is not serialized"
+    );
+}
+
+/// One scripted play from the response window: the outcome of every action and the final state.
+/// `warm` first asks the typed projection (which remembers the verdict) twice.
+fn scripted_precast_responder(
+    hand: Hand,
+    warm: bool,
+) -> (Vec<Result<serde_json::Value, String>>, GameState) {
+    let (mut runner, chain) =
+        setup_shortcut_holding(2, |seat| if seat == P1 { hand } else { NOTHING });
+    bind_authority(&mut runner, "precast-determinism");
+    let epoch = cast_to_offer(&mut runner, chain);
+    let breakpoint = respond_up_to(&mut runner, epoch, P1);
+    if warm {
+        for _ in 0..2 {
+            projection_offers_shorten(runner.state(), P1);
+        }
+    }
+    let mut outcomes = Vec::new();
+    macro_rules! step {
+        ($action:expr) => {
+            outcomes.push(
+                $action
+                    .map(|result| serde_json::to_value(&result.events).expect("events serialize"))
+                    .map_err(|error| format!("{error:?}")),
+            )
+        };
+    }
+    step!(runner.act(shorten_action(epoch, breakpoint)));
+    if hand.tapped {
+        step!(runner.act(accept_action(epoch)));
+    } else {
+        step!(runner.act(GameAction::PassPriority));
+        outcomes.push(
+            tap_mountain(&mut runner, P1)
+                .map(|()| serde_json::Value::Null)
+                .map_err(|error| format!("{error:?}")),
+        );
+        step!(runner.act(GameAction::PassPriority));
+    }
+    (outcomes, runner.state().clone())
+}
+
+/// The remembered verdict never changes an outcome: the same public sequence from the same seed gives
+/// identical results (events, and error text for a refusal) and an identical final state whether the
+/// verdict was warmed first or computed on demand, for an admitted board (an untapped Mountain,
+/// "({T}: Add {R}.)": shorten, refused pass, tap, pass) and a refused one (a tapped Mountain: refused
+/// Shorten, accept).
+#[test]
+fn precast_a_warm_verdict_and_a_cold_one_play_identically() {
+    for (label, hand) in [
+        ("admitted", MOUNTAIN_ONLY),
+        ("refused", TAPPED_MOUNTAIN_ONLY),
+    ] {
+        let (cold_outcomes, cold_state) = scripted_precast_responder(hand, false);
+        let (warm_outcomes, warm_state) = scripted_precast_responder(hand, true);
+        assert_eq!(cold_outcomes, warm_outcomes, "{label}: results");
+        assert!(cold_state == warm_state, "{label}: final state");
+        assert!(
+            cold_outcomes.iter().any(Result::is_ok) && cold_outcomes.len() >= 2,
+            "{label}: reach guard: the script ran"
+        );
     }
 }

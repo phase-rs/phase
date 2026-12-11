@@ -25589,6 +25589,130 @@ one on the bottom of your library.";
             }
         }
 
+        /// R5c. A pre-cast responder whose only extra choice is Elvish Spirit Guide in hand
+        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 732.1:
+        /// the Guide's mana ability is an action it may take at its priority). The AI either
+        /// accepts, or shortens and then has a non-pass answer at the committed boundary, where the
+        /// latch withholds the pass (CR 732.2c): it is never stranded behind its own Shorten, and
+        /// the reducer takes the answer it gives there.
+        #[test]
+        fn a_spirit_guide_only_precast_responder_accepts_or_is_never_stranded_behind_its_shorten() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Elvish Spirit Guide", Zone::Hand, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the answer below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let choice = answer(state, AiDifficulty::Medium, seed).expect("an answer");
+                if choice == accept {
+                    continue;
+                }
+                assert_eq!(choice, shorten, "seed {seed}");
+                let mut committed = state.clone();
+                apply(&mut committed, P1, shorten.clone()).expect("the Shorten is admitted");
+                apply(&mut committed, PlayerId(2), accept.clone()).expect("P2 accepts");
+                assert_eq!(
+                    committed.waiting_for,
+                    WaitingFor::Priority { player: P1 },
+                    "seed {seed}: reach guard: P1 holds the shortened boundary"
+                );
+                let follow_up = answer(&committed, AiDifficulty::Medium, seed)
+                    .expect("an answer at the shortened boundary");
+                assert_ne!(
+                    follow_up,
+                    GameAction::PassPriority,
+                    "seed {seed}: a Shorten the AI commits to must leave it a non-pass answer"
+                );
+                apply(&mut committed, P1, follow_up).expect("the reducer takes the answer");
+            }
+        }
+
+        /// R5d. A pre-cast responder whose only other action is turning a face-down Bane of the
+        /// Living ("Morph {X}{B}{B} ...") face up with {B}{B}{B} floating is issued no Shorten and
+        /// accepts: the flip needs an X that no public action carries, so it is not a choice the
+        /// responder can make (CR 107.3d), and the engine refuses the Shorten (the public
+        /// breakpoint stays issued).
+        #[test]
+        fn an_x_morph_only_precast_responder_is_issued_no_shorten_and_accepts() {
+            use engine::types::identifiers::ObjectId;
+            use engine::types::mana::{ManaType, ManaUnit};
+
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            let bane = scenario.add_real_card(P1, "Bane of the Living", Zone::Battlefield, db);
+            let mut runner = precast_responder_window(scenario);
+            {
+                let state = runner.state_mut();
+                let object = state.objects.get_mut(&bane).expect("Bane exists");
+                object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+                object.face_down = true;
+                for _ in 0..3 {
+                    state.players[1].mana_pool.add(ManaUnit::new(
+                        ManaType::Black,
+                        ObjectId(0),
+                        false,
+                        vec![],
+                    ));
+                }
+            }
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guards: the board is the one described, and the reducer refuses the Shorten.
+            assert!(state.objects[&bane].face_down);
+            assert_eq!(state.players[1].mana_pool.total(), 3);
+            assert!(apply(&mut state.clone(), P1, shorten).is_err());
+            assert_eq!(contract_actions(state, P1), vec![accept.clone()]);
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(state, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
         /// R6. The conservative paths take the Accept although the Shorten is issued.
         #[test]
         fn the_conservative_paths_accept() {

@@ -162,6 +162,29 @@ pub(crate) fn record_copy_entrant_membership_probe() {
     });
 }
 
+// Test-only count of pre-cast Shorten admission computations (each one a boundary rebuild by prefix
+// replay plus a probe), as opposed to a verdict served from a breakpoint's memo. Kept out of
+// `PerfCounterSnapshot` for the same reason as `CopyEntryWorkCounters`.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PRECAST_ADMISSION_COMPUTATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub fn precast_admission_computations() -> u64 {
+    PRECAST_ADMISSION_COMPUTATIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_precast_admission_computations() {
+    PRECAST_ADMISSION_COMPUTATIONS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_precast_admission_computation() {
+    PRECAST_ADMISSION_COMPUTATIONS.with(|count| count.set(count.get() + 1));
+}
+
 /// Test-only cache-use counters for the homogeneous target-selection walk.
 ///
 /// Kept separate from [`PerfCounterSnapshot`], whose serialized field set powers
