@@ -228,7 +228,7 @@ fn cast_to_untap_prompt() -> UntapPrompt {
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("commander replacement choice is accepted");
 
-    // CR 608.2d: the untap prompt follows the completed wheel, never interrupts it.
+    // CR 608.2c: instructions run in written order; the untap prompt follows the completed wheel.
     for p in [P0, P1, P2] {
         assert_eq!(
             runner.state().players[p.0 as usize].cards_drawn_this_turn,
