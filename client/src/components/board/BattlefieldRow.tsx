@@ -209,28 +209,45 @@ export function BattlefieldRow({
     const gaps = Math.max(0, slots - 1 - pileGaps) * rowGap + pileGaps * pileGap;
     // The line each piece (a card, or an open pile, which wraps as one piece) lands on, with the room of every tilt or only of the
     // tapped cards'. A piece wider than the row wraps inside itself, which this packing cannot place: no answer then.
-    const linesOf = (tilts: "none" | "tapped" | "all", gap: number) => {
-      let line = 0;
+    const widths = (tilts: "none" | "tapped" | "all") =>
+      items.map(({ cards, tapped }) => cards * faceWidth + { none: 0, tapped, all: cards }[tilts] * 2 * perSide + (cards - 1) * pileGap);
+    const room = available - 0.5;
+    const linesOf = (wide: number[], gap: number) => {
+      const lines: number[][] = [];
       let used = 0;
-      const lines: number[] = [];
-      for (const { cards, tapped } of items) {
-        const wide = cards * faceWidth + { none: 0, tapped, all: cards }[tilts] * 2 * perSide + (cards - 1) * pileGap;
-        if (wide > available - 0.5) return null;
-        if (used > 0 && used + gap + wide > available - 0.5) {
-          line++;
-          used = wide;
-        } else used += (used > 0 ? gap : 0) + wide;
-        lines.push(line);
+      for (const width of wide) {
+        if (width > room) return null;
+        const line = lines.at(-1);
+        if (line && used + gap + width <= room) {
+          line.push(width);
+          used += gap + width;
+        } else {
+          lines.push([width]);
+          used = width;
+        }
       }
-      return lines.join();
+      return lines;
     };
-    const upright = fixedSize === true && uniform && fanPx === 0 ? linesOf("none", rowGap) : null;
+    const breaks = (lines: number[][] | null) => lines?.map((line) => line.length).join();
+    const upright = fixedSize === true && uniform && fanPx === 0 ? linesOf(widths("none"), rowGap) : null;
     // A grid of equal faces that wraps anyway has room if keeping every tilt's room leaves every piece on the line it was on.
-    const wrappedRoom = upright !== null && upright.includes("1") && linesOf("all", rowGap) === upright;
-    // Without it, the gaps close by the least that keeps every piece on its line, and all the way if none does.
-    let gap = rowGap;
-    while (upright !== null && gap > TIGHT_GAP_PX && linesOf("tapped", gap) !== upright) gap = Math.max(TIGHT_GAP_PX, Math.ceil(gap) - 1);
-    setTapGapPx(upright === null ? TIGHT_GAP_PX : gap === rowGap ? null : gap);
+    const wrappedRoom = upright !== null && upright.length > 1 && breaks(linesOf(widths("all"), rowGap)) === breaks(upright);
+    // Without it, the gaps close by the least that keeps every piece on its line (the widest gap at which each of those lines still
+    // holds its pieces), and all the way if none does.
+    let gap: number | null = TIGHT_GAP_PX;
+    if (upright !== null) {
+      const tapped = widths("tapped");
+      let widest = rowGap;
+      let at = 0;
+      for (const { length } of upright) {
+        const line = tapped.slice(at, at += length);
+        if (length > 1) widest = Math.min(widest, (room - line.reduce((sum, width) => sum + width, 0)) / (length - 1));
+      }
+      // Rounded down, so the sum never passes the room by a rounding.
+      if (widest < rowGap) widest = Math.floor(widest * 100) / 100;
+      if (widest >= TIGHT_GAP_PX && breaks(linesOf(tapped, widest)) === breaks(upright)) gap = widest === rowGap ? null : widest;
+    }
+    setTapGapPx(gap);
     setLineHasRoom(wrappedRoom || slots * slot + gaps + extraPx + fanPx <= available);
   });
 

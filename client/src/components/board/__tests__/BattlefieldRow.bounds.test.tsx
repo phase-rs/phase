@@ -160,9 +160,9 @@ describe("BattlefieldRow tap gaps", () => {
 });
 
 describe("BattlefieldRow fixed grid that wraps", () => {
-  // Ten faces 100px wide wrap five to a line, 111.46px with a tilt's room. Five tapped are 557.3px and four gaps: 8px fit 600px, 6px fit
+  // Ten faces 100px wide wrap five to a line, 111.46px with a tilt's room. Five tapped are 557.3px and four gaps: 8px fit 600px, 6.79px fit
   // 585px, and at 560px not even 2px do. With one tapped the line has room for its 8px gaps.
-  it.each([[600, "all", ""], [585, "all", "6px"], [560, "all", "2px"], [560, "one", ""]])("closes its gaps for a tap only by what keeps every card on its line, at %ipx with %s tapped", (width, tapped, gap) => {
+  it.each([[600, "all", ""], [585, "all", "6.79px"], [560, "all", "2px"], [560, "one", ""]])("closes its gaps for a tap only by what keeps every card on its line, at %ipx with %s tapped", (width, tapped, gap) => {
     size(1920, 1080);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
@@ -183,7 +183,7 @@ describe("BattlefieldRow fixed grid that wraps beside an open pile", () => {
   // Eight pieces: six cards, an open tapped pile of three (it wraps as one piece) and a tapped card, 100px faces. At 600px the first line
   // holds five cards and the second the rest whether or not each keeps its tilt's room; at 560px only with the gaps closed, and at 260px
   // the pile wraps inside itself.
-  it.each([[600, ""], [560, "2px"], [260, "2px"]])("closes its gaps for a tap only when keeping the room would move a piece, at %ipx", (width, gap) => {
+  it.each([[600, ""], [560, "2.82px"], [260, "2px"]])("closes its gaps for a tap only when keeping the room would move a piece, at %ipx", (width, gap) => {
     size(1920, 1080);
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(75);
@@ -219,6 +219,29 @@ describe("BattlefieldRow fixed grid with an open pile that just fits its line", 
     const reserved = Array.from(container.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.style.marginInline !== "" || card.style.marginLeft !== "");
     // Only the tapped card takes its tilt's room.
     expect(reserved.map((card) => card.dataset.permanentCard)).toEqual(["120"]);
+  });
+
+  it("finds a gap between whole pixels when only that keeps every piece on its line", () => {
+    // A pile of four and a tapped card take the first line (at most 7.53px apart), then four cards to a line: at 7px or less a fifth
+    // card would move up. The second pile keeps its line.
+    size(1920, 1080);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(89.59);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(67.2);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(478.46);
+    const pile = (name: string, from: number) => [0, 1, 2, 3].map((i) => creature(name, from + i).build());
+    const singles = ["Savannah Lions", "Grizzly Bears", "Serra Angel", "Hill Giant", "Runeclaw Bear", "Isamaru, Hound of Konda", "Gray Ogre", "Birds of Paradise", "Goblin Guide", "Mother of Runes"];
+    const built = [...pile("Llanowar Elves", 201), creature("Elvish Mystic", 300).tapped().build(), ...singles.map((name, i) => creature(name, 301 + i).build()), ...pile("Noble Hierarch", 401)];
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga" });
+    const first = (group: { ids: number[] }) => Math.min(...group.ids);
+    const groups = [...buildPlayerBattlefieldView(state, 0, false).creatures].sort((a, b) => first(a) - first(b));
+    const { container, getByRole } = render(<div><BattlefieldRow groups={groups} rowType="creatures" fixedSize /></div>);
+    fireEvent.click(getByRole("button", { name: /^Expand Llanowar Elves/ }));
+    fireEvent.click(getByRole("button", { name: /^Expand Noble Hierarch/ }));
+    const gap = parseFloat(container.querySelector<HTMLElement>("[data-battlefield-row]")!.style.columnGap);
+    expect(gap).toBeGreaterThan(7);
+    expect(gap).toBeLessThan(8);
   });
 
   it("counts the gaps at the size the page's text makes them", () => {
