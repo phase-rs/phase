@@ -1034,11 +1034,9 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
   expect(await paintReachesEdge()).toBe(true);
 });
 
-// The replay board never publishes `--wash-below`, so its lit bottom-side wash
-// takes the stylesheet's fallbacks: amber and rose spill 8% of the board's
-// height below it, emerald none. Read through the browser's own cascade, on
-// the wash's own classes and attributes, so a later rule in any spelling that
-// removes the spill fails here.
+// Measure the stylesheet fallbacks on isolated desktop bottom-side washes
+// without a published `--wash-below`. Amber and rose spill 8% of the board's
+// height, and emerald ends at the board's edge.
 for (const [tone, spill] of [["amber", 0.08], ["rose", 0.08], ["emerald", 0]] as const) {
   test(`a lit bottom-side ${tone} wash with no published room ${spill ? "keeps its 8% spill" : "ends at the board's edge"}`, async ({ page }) => {
     await load(page, 1920, 1080, "closed");
@@ -1064,12 +1062,9 @@ for (const [tone, spill] of [["amber", 0.08], ["rose", 0.08], ["emerald", 0]] as
   });
 }
 
-// The same fallback on the real replay route: the stand-alone viewer renders the
-// inline GameBoard, which never publishes `--wash-below`, in spectate mode, where
-// the seat at the bottom acting lights a bottom-side rose wash (data-state-act
-// "me"). The wash is measured against the board it sits in, so a rule scoped by
-// anything the real component emits (the actor, the tone, a spaced selector)
-// cannot hide from it.
+// The desktop replay renders an inline GameBoard without `--wash-below`.
+// This fixture lights the bottom acting seat’s rose wash and measures its
+// spill against the rendered board.
 test("the replay board's lit bottom-side wash spills 8% of its board below it", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.emulateMedia({ reducedMotion: "reduce" });

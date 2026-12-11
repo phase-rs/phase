@@ -124,8 +124,8 @@ describe("StateLight", () => {
     const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
     everyRuleSets(emeraldSelector, "bottom", "calc(0px - var(--wash-below, 0px))");
     everyRuleSets(emeraldSelector, "height", "calc(58% + var(--wash-below, 0px))");
-    // And no rule of any other shape, such as one more specific for a single
-    // tone, may set a bottom-side position or height with a different fallback.
+    // Check .state-light rules with an explicit bottom-side equality
+    // selector after removing quotes and spaces.
     const sheet = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
     const bottomRules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => {
       // The browser matches `[a=b]`, `[a="b"]` and `[a = b]` alike, so compare
@@ -133,9 +133,8 @@ describe("StateLight", () => {
       const selector = unquoted(rule[1].trim());
       return selector.includes(".state-light") && selector.includes("[data-state-side=bottom]");
     });
-    // Only the selectors this test knows may style the bottom side: a new one
-    // (a :not() form, a nested one, a per-tone override) must be added here on
-    // purpose, with its replay fallback checked, not slip in unseen.
+    // A new matching selector must be added to the allowlist and its
+    // fallback checked here.
     const known = new Set([unquoted(bottomSelector), unquoted(emeraldSelector)]);
     const unknown = bottomRules.map((rule) => unquoted(rule[1].trim())).filter((selector) => !known.has(selector));
     expect(unknown).toEqual([]);
