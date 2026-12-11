@@ -188,8 +188,12 @@ export function BattlefieldRow({
     const face = row?.querySelector<HTMLElement>("[data-permanent-card]");
     if ((rowType === "creatures" && !fixedSize) || !row || !parent || !face || face.offsetWidth === 0) return;
     const { slots, extraPx, pileGaps, items, angle, artCrop, uniform } = lineRef.current;
-    const aspect = face.offsetWidth / face.offsetHeight;
-    const perSide = tapRestOverhang(aspect, angle).inline * face.offsetHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
+    // The computed size keeps its fraction; offsetWidth and offsetHeight round, and a long line adds the roundings up.
+    const faceCss = getComputedStyle(face);
+    const faceWidth = parseFloat(faceCss.width) || face.offsetWidth;
+    const faceHeight = parseFloat(faceCss.height) || face.offsetHeight;
+    const aspect = faceWidth / faceHeight;
+    const perSide = tapRestOverhang(aspect, angle).inline * faceHeight + tapRestOverhangFixedPx(artCrop, aspect, angle);
     const css = getComputedStyle(parent);
     // Only siblings on the same line take width from the row; in a column parent the others sit above or below it.
     const beside = (child: Element): child is HTMLElement => child !== row && child instanceof HTMLElement && getComputedStyle(child).position !== "absolute"
@@ -198,8 +202,6 @@ export function BattlefieldRow({
       (width, child) => width - child.offsetWidth,
       parent.clientWidth - parseFloat(css.paddingLeft || "0") - parseFloat(css.paddingRight || "0"),
     );
-    // The computed width keeps its fraction; offsetWidth rounds, and a long line adds the roundings up.
-    const faceWidth = parseFloat(getComputedStyle(face).width) || face.offsetWidth;
     const slot = faceWidth + 2 * perSide;
     // An open pile spaces its own cards more closely than the row spaces the rest.
     // Both gaps are in rem.
