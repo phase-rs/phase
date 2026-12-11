@@ -2328,11 +2328,8 @@ fn handle_replacement_choice_inner(
     let parked_damage_owner = parked_damage.and_then(|(_, _, owner)| owner);
     // CR 400.6: capture child admissions only for the exact owner selected
     // above, before continuation consumes its parked boundary.
-    let outer_destructions = staged_consult_owner.map(|_| {
-        state
-            .replacement_destructions
-            .replace(crate::types::game_state::ReplacementDestructionConsult::default())
-    });
+    let outer_destructions =
+        staged_consult_owner.map(|_| state.replacement_destructions.replace(Box::default()));
     // CR 616.1 + CR 615.5: an answer a parked damage batch awaits is one of its original
     // choices, so the chosen replacement's action or rider waits with the batch's held work.
     let (result, viewed_choice) = if impossible_parked_draw {
@@ -8727,7 +8724,7 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
-    if let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() {
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.iter_mut().next_back() {
         if capture.rider_frame == Some(dispatch.frame()) && capture.rider_dispatch.is_none() {
             capture.rider_dispatch = Some(dispatch);
             capture.rider_applied.clone_from(&replacement_applied);
@@ -8793,7 +8790,7 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
             ),
         })
     };
-    if let Some(Some(capture)) = state.staged_library_shuffle_captures.last_mut() {
+    if let Some(Some(capture)) = state.staged_library_shuffle_captures.iter_mut().next_back() {
         if capture.rider_dispatch == Some(dispatch) {
             capture.rider_dispatch = None;
         }

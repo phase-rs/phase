@@ -26,12 +26,11 @@ use crate::types::game_state::{
     MassLibraryOrderMember, MergedCardComponentRoute, PendingBatchDeliveries,
     PendingBatchZoneChangeCause, PendingBatchZoneMoveRequest, PendingComponentDeliveryParent,
     PendingCounterPostAction, PendingLiminalEntryResume, PendingReplacement,
-    PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementDestructionConsult,
-    ReplacementSubtreeBoundary, StagedArrangementPlacement, StagedArrangementStatus,
-    StagedBatchDelivery, StagedBatchMember, StagedBatchMemberState, StagedDestroyOperation,
-    StagedDestroyOuterApproval, StagedLibraryArrangement, StagedMemberOperation,
-    StagedMemberOutcome, WaitingFor, ZoneChangeAnnouncement, ZoneDeliveryExileTracking,
-    ZoneMoveCompletion,
+    PendingZoneChangeDelivery, PostReplacementDrainOwner, ReplacementSubtreeBoundary,
+    StagedArrangementPlacement, StagedArrangementStatus, StagedBatchDelivery, StagedBatchMember,
+    StagedBatchMemberState, StagedDestroyOperation, StagedDestroyOuterApproval,
+    StagedLibraryArrangement, StagedMemberOperation, StagedMemberOutcome, WaitingFor,
+    ZoneChangeAnnouncement, ZoneDeliveryExileTracking, ZoneMoveCompletion,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -3452,9 +3451,7 @@ fn consult_staged_replacements(
     events: &mut Vec<GameEvent>,
     consult: impl FnOnce(&mut GameState, &mut Vec<GameEvent>) -> ReplacementResult,
 ) -> ReplacementResult {
-    let outer = state
-        .replacement_destructions
-        .replace(ReplacementDestructionConsult::default());
+    let outer = state.replacement_destructions.replace(Box::default());
     let result = consult(state, events);
     let output =
         std::mem::replace(&mut state.replacement_destructions, outer).expect("lexical output");
@@ -9899,7 +9896,8 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         if let Some(drain) = retained_drain {
             let capture = state
                 .staged_library_shuffle_captures
-                .last_mut()
+                .iter_mut()
+                .next_back()
                 .and_then(Option::as_mut)
                 .filter(|capture| capture.source.member == member);
             if let Some(capture) = capture {

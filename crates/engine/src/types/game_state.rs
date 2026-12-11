@@ -330,6 +330,15 @@ impl<T> LazyBoxedVec<T> {
         self.0.get_or_insert_with(Box::default).push(value);
     }
 
+    pub fn pop(&mut self) -> Option<T> {
+        let list = self.0.as_mut()?;
+        let item = list.pop();
+        if list.is_empty() {
+            self.0 = None;
+        }
+        item
+    }
+
     pub fn remove(&mut self, index: usize) -> T {
         let list = self.0.as_mut().expect("remove from an empty LazyBoxedVec");
         let removed = list.remove(index);
@@ -34278,11 +34287,11 @@ declare_game_state! {
     /// CR 400.6 + CR 702.89a: lexical simultaneous-destruction reconciliation.
     /// Consumed before publishing a pause; neither serialized nor compared.
     #[serde(skip)]
-    pub(crate) replacement_destructions: Option<ReplacementDestructionConsult>,
+    pub(crate) replacement_destructions: Option<Box<ReplacementDestructionConsult>>,
     /// CR 608.2f + CR 614.6: Active staged deliveries hold their own shuffles
     /// until all simultaneously approved moves have delivered.
     #[serde(skip)]
-    pub(crate) staged_library_shuffle_captures: Vec<Option<StagedLibraryShuffleCapture>>,
+    pub(crate) staged_library_shuffle_captures: LazyBoxedVec<Option<StagedLibraryShuffleCapture>>,
     /// CR 614.12a + CR 707.9 + CR 603.2: the park. Entry occurrences whose
     /// collection is deferred, written by every producer that pauses an entry:
     /// an as-enters continuation's bracket, a mid-entry choice's capture
@@ -46722,7 +46731,7 @@ impl GameState {
             replacement_may_cost_paused: false,
             staged_population_parent: None,
             replacement_destructions: None,
-            staged_library_shuffle_captures: Vec::new(),
+            staged_library_shuffle_captures: LazyBoxedVec::default(),
             deferred_entry_events: Vec::new(),
             unsettled_entry_batch_events: Vec::new(),
             pending_token_battlefield_entry: None,

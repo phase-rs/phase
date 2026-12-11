@@ -31,7 +31,7 @@ pub(super) fn capture_delivery_shuffle(
     from: crate::types::zones::Zone,
     player: PlayerId,
 ) -> bool {
-    let Some(Some(capture)) = state.staged_library_shuffle_captures.last() else {
+    let Some(Some(capture)) = state.staged_library_shuffle_captures.as_slice().last() else {
         return false;
     };
     let member = capture.source.member;
@@ -67,7 +67,7 @@ pub(super) fn capture_rider_shuffle(
         return false;
     }
 
-    match state.staged_library_shuffle_captures.last() {
+    match state.staged_library_shuffle_captures.as_slice().last() {
         Some(Some(capture)) => {
             capture.source.player == player
                 && (!matches!(target, TargetFilter::Owner)
