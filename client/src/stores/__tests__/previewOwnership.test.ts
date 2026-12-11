@@ -231,6 +231,8 @@ describe("the preview ordering matrix", () => {
       [["suppress", "r"], ["sticky", "P", `hover:${ID.P}`], ["leaveOf", "P"], ["enter", "H"], ["release", "r"], ["flush"]], nothing],
     ["closing a viewer mid-refusal dismisses its sticky request at once",
       [["suppress", "r"], ["sticky", "P", `hover:${ID.P}`], ["dismiss"], ["release", "r"], ["flush"]], nothing],
+    ["hovering the restored request's own card makes its leave an ordinary one",
+      [["mark"], ["sticky", "P", `hover:${ID.P}`], ["suppress", "r", true], ["release", "r"], ["enter", "P"], ["leave"], ["flush"]], nothing],
     ["a click with nothing held back is an ordinary hover",
       [["request", "H"]], { id: ID.H, sticky: false }],
     ["after the refusal an ordinary hover and leave close as usual",
