@@ -5004,25 +5004,6 @@ pub fn resolve_next_with_limit(
     resolve_top(state, events)
 }
 
-/// CR 732.2c: the longest run any key `resolve_next_with_limit` dispatches on admits at the top
-/// of the stack, 0 when none does. It reads admission only; the dispatch chooses the key.
-// A run length answers no game rule's greatest or least.
-#[allow(clippy::disallowed_methods)]
-pub fn admitted_run_len(state: &mut GameState) -> u32 {
-    [
-        inert_noop_run_len(state),
-        self_counter_run_len(state),
-        fixed_controller_gain_life_run_len(state),
-        fixed_opponent_effect_run_len(state),
-        batch_run_len(state),
-        delayed_referent_run_len(state),
-    ]
-    .into_iter()
-    .flatten()
-    .max()
-    .unwrap_or(0)
-}
-
 fn created_token_ids(events: &[GameEvent]) -> Vec<ObjectId> {
     events
         .iter()

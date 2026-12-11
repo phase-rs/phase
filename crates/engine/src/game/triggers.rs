@@ -16144,22 +16144,6 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         },
     };
     stack::push_triggered_to_stack(state, entry, firing, events);
-    // CR 603.7a: a delayed trigger an accepted take installed joins that take's run.
-    if let (
-        TriggerFiring::ReceiptEligible(origin),
-        Some(crate::types::game_state::TakenTriggerRun::Recorded {
-            created, placed, ..
-        }),
-    ) = (firing, state.taken_trigger_run.as_deref_mut())
-    {
-        if let Some(at) = created
-            .iter()
-            .position(|instance| *instance == origin.instance)
-        {
-            created.remove(at);
-            placed.push(entry_id);
-        }
-    }
     // CR 603.2: the ability triggered and reached the stack.
     emit_ability_triggered(
         state,

@@ -1343,7 +1343,6 @@ fn client_state_wire_value(state: &GameState) -> serde_json::Result<serde_json::
 
     root.remove("next_delayed_trigger_token");
     root.remove("next_delayed_trigger_instance");
-    root.remove("taken_trigger_run");
     root.remove("loop_decision_tally");
     root.remove("next_resolution_cast_offer_id");
     root.remove("next_damage_delivery_owner_id");
@@ -7605,40 +7604,6 @@ mod tests {
         assert_eq!(state.next_resolution_cast_offer_id, 74);
         assert_eq!(cleanup.offer_id, Some(offer_id));
         assert_eq!(cleanup.delayed_trigger_receipts.len(), 1);
-    }
-
-    /// A take's run record names private delayed-trigger instances, so neither
-    /// the direct WASM wire nor the server transport's viewer projection carries it.
-    #[test]
-    fn taken_trigger_run_never_reaches_direct_or_viewer_wires() {
-        use crate::types::game_state::TakenTriggerRun;
-
-        let mut state = GameState::new_two_player(42);
-        state.taken_trigger_run = Some(Box::new(TakenTriggerRun::Recorded {
-            created: vec![DelayedTriggerInstanceId(41)],
-            placed: vec![ObjectId(77)],
-            seats: [PlayerId(0), PlayerId(1)].into_iter().collect(),
-        }));
-
-        let trusted = serde_json::to_value(&state).expect("trusted state serializes");
-        assert!(
-            trusted.get("taken_trigger_run").is_some(),
-            "reach: the trusted state carries the record"
-        );
-        let direct = client_state_wire_value(&state).expect("direct client wire serializes");
-        assert!(
-            direct.get("taken_trigger_run").is_none(),
-            "the direct client wire must not carry the record"
-        );
-        let server = serde_json::to_value(crate::game::visibility::filter_state_for_viewer(
-            &state,
-            PlayerId(1),
-        ))
-        .expect("the viewer projection serializes");
-        assert!(
-            server.get("taken_trigger_run").is_none(),
-            "the server transport's projection must not carry the record"
-        );
     }
 
     /// The loop-decision tally is engine loop-detection authority, so neither

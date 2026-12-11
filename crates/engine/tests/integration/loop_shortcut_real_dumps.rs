@@ -18,9 +18,9 @@ use engine::analysis::resource::ResourceAxis;
 use engine::game::engine::apply;
 use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -2282,6 +2282,7 @@ fn referent(state: &GameState, entry: ObjectId) -> Option<ObjectId> {
 
 /// A take's run at P0's end step: the board at the order prompt, the copies the take made, and
 /// the copy the observed span made before the offer.
+#[derive(Clone)]
 struct TakenRunBoard {
     state: GameState,
     take_copies: std::collections::BTreeSet<ObjectId>,
@@ -2425,156 +2426,6 @@ fn assert_parity(row: &str, a: &(GameState, Vec<GameEvent>), b: &(GameState, Vec
     );
 }
 
-/// CR 732.2c + CR 117.3b + CR 603.7c: a take of 60 Kiki-Jiki repetitions leaves 60 delayed
-/// sacrifices ("Sacrifice it at the beginning of the next end step."), each naming its own copy.
-/// Every seat gets a window over the run's first 10 and last 10 and none over the 40 between,
-/// and the run ends where the same run played with P3 in Full Control, every window real, ends.
-#[test]
-fn a_takes_run_of_delayed_sacrifices_passes_its_middle_in_one_boundary() {
-    let board = kiki_run_at_end_step(&[], 60);
-
-    let mut bulk = TakenRunBoard {
-        state: board.state.clone(),
-        take_copies: board.take_copies.clone(),
-        pre_take_copy: board.pre_take_copy,
-    };
-    let (members, pre_take) = bulk.order(0);
-    assert_eq!(
-        bulk.state.stack.front().map(|entry| entry.id),
-        Some(pre_take)
-    );
-    let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
-        bulk.state.taken_trigger_run.as_deref()
-    else {
-        panic!(
-            "the take recorded its run: {:?}",
-            bulk.state.taken_trigger_run
-        );
-    };
-    assert_eq!(
-        placed.iter().rev().copied().collect::<Vec<_>>(),
-        members,
-        "the record holds the take's entries in resolution order"
-    );
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
-    let (waits, events) = drain_counting(&mut bulk.state, &tops, |_| None);
-    assert_eq!(waits, per_seat([20, 20, 20, 20]));
-    assert!(bulk.state.taken_trigger_run.is_none());
-
-    let mut reference = TakenRunBoard {
-        state: board.state.clone(),
-        take_copies: board.take_copies.clone(),
-        pre_take_copy: board.pre_take_copy,
-    };
-    apply(
-        &mut reference.state,
-        P3,
-        GameAction::SetPriorityPassingMode {
-            mode: engine::types::game_state::PriorityPassingMode::FullControl,
-        },
-    )
-    .expect("P3 takes Full Control");
-    reference.order(0);
-    let (reference_waits, reference_events) = drain_counting(&mut reference.state, &tops, |_| None);
-    assert_eq!(
-        reference_waits[&P3], 60,
-        "reach: every window of P3's is real"
-    );
-    // Both legs end on the same action, as each apply clears the resolution-scoped carriers.
-    for state in [&mut bulk.state, &mut reference.state] {
-        apply(
-            state,
-            P3,
-            GameAction::SetPriorityPassingMode {
-                mode: engine::types::game_state::PriorityPassingMode::Standard,
-            },
-        )
-        .expect("P3 passes in Standard");
-    }
-    assert_parity(
-        "B1",
-        &(bulk.state, events),
-        &(reference.state, reference_events),
-    );
-}
-
-/// CR 603.2 + CR 405.5 + CR 704.5a: with Cauldron of Essence ("Whenever a creature you control
-/// dies, each opponent loses 1 life and you gain 1 life.") on P0's battlefield, each sacrifice's
-/// Cauldron trigger resolves before the next member. The session installed at the 11th member
-/// meets that member's Cauldron trigger at its checkpoint, so the bulk ends at its first member,
-/// and the 40th death takes the three opponents from 40 to 0: P0 wins with 21 of the 61 copies.
-#[test]
-fn a_takes_run_whose_member_triggers_ends_the_bulk_at_its_first_member() {
-    let mut board = kiki_run_at_end_step(&["Cauldron of Essence"], 60);
-    let (members, _) = board.order(0);
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
-    let twelfth = members[11];
-    let mut lives_at_twelfth = None;
-    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
-        if lives_at_twelfth.is_none() && state.stack.back().is_some_and(|top| top.id == twelfth) {
-            lives_at_twelfth = Some(state.players.iter().map(|p| p.life).collect::<Vec<_>>());
-        }
-        None
-    });
-    assert_eq!(
-        lives_at_twelfth,
-        Some(vec![51, 29, 29, 29]),
-        "each of the first 11 members' Cauldron triggers resolved before the next member"
-    );
-    assert_eq!(waits, per_seat([39, 39, 39, 39]));
-    assert_eq!(
-        board.state.waiting_for,
-        WaitingFor::GameOver { winner: Some(P0) }
-    );
-    assert_eq!(
-        board
-            .state
-            .players
-            .iter()
-            .map(|p| p.life)
-            .collect::<Vec<_>>(),
-        vec![80, 0, 0, 0]
-    );
-    assert_eq!(exarch_copy_ids(&board.state).len(), 21);
-}
-
-/// CR 104.3a + CR 800.4a: P1 concedes in the run's third window, so at the 11th member the
-/// proposal's seats are no longer the table's: nothing installs and every remaining member gets
-/// a window per living seat. The same board without the concession installs at the 11th member
-/// and gives every seat the first 10 and last 10 windows.
-#[test]
-fn a_departure_before_the_eleventh_member_keeps_every_window() {
-    let board = kiki_run_at_end_step(&[], 60);
-
-    let mut paired = TakenRunBoard {
-        state: board.state.clone(),
-        take_copies: board.take_copies.clone(),
-        pre_take_copy: board.pre_take_copy,
-    };
-    let (members, _) = paired.order(0);
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
-    let (paired_waits, _) = drain_counting(&mut paired.state, &tops, |_| None);
-    assert_eq!(paired_waits, per_seat([20, 20, 20, 20]));
-
-    let mut departed = board;
-    departed.order(0);
-    let (third, eleventh) = (members[2], members[10]);
-    let mut eleventh_window = None;
-    let (waits, _) = drain_counting(&mut departed.state, &tops, |state| {
-        let top = state.stack.back().map(|entry| entry.id);
-        if top == Some(eleventh) && eleventh_window.is_none() {
-            eleventh_window = Some((
-                state.taken_trigger_run.clone(),
-                state.stack_resolution_session.is_some(),
-            ));
-        }
-        (top == Some(third) && state.waiting_for == WaitingFor::Priority { player: P1 })
-            .then_some((P1, GameAction::Concede { player_id: P1 }))
-    });
-    assert_eq!(eleventh_window, Some((None, false)));
-    assert_eq!(waits, per_seat([60, 3, 60, 60]));
-}
-
 /// CR 603.7c: a member whose targets are not its own referent is a different key, so the run's
 /// key admits only the members above it. No printed card's trigger left after a take carries
 /// this shape (Kiki-Jiki's delayed sacrifice has no target); the nearest printed card is Altar
@@ -2596,18 +2447,221 @@ fn add_player_target(state: &mut GameState, entry: ObjectId) {
     ability.targets.push(TargetRef::Player(P1));
 }
 
-/// CR 603.7c: the delayed-referent key admits the 61 delayed sacrifices, each naming its own
-/// copy, and ends at a member whose targets add a player.
+/// CR 117.3d: P0 presses Resolve All (the client's `BeginResolveAll` with scope `Own`), committing
+/// to pass its own windows until the entries on the stack resolve.
+fn resolve_all(state: &mut GameState) -> Vec<GameEvent> {
+    apply(
+        state,
+        P0,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        },
+    )
+    .expect("P0 presses Resolve All")
+    .events
+}
+
+/// The sacrifices ordered at P0's end step, with Boomerang ("Return target permanent to its
+/// owner's hand.") in P1's hand and `islands` Islands on P1's battlefield. Returns the board,
+/// Boomerang, P0's Deceiver Exarch and the take's entries, top first.
+fn boomerang_board(islands: usize) -> (TakenRunBoard, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut board = kiki_run_at_end_step(&[], 60);
+    let boomerang = plant(&mut board.state, P1, "Boomerang", Zone::Hand);
+    for _ in 0..islands {
+        plant(&mut board.state, P1, "Island", Zone::Battlefield);
+    }
+    let exarch = board
+        .state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            !board.state.objects[id].is_token && name_of(&board.state, *id) == "Deceiver Exarch"
+        })
+        .expect("P0's Deceiver Exarch");
+    let (members, _) = board.order(0);
+    (board, boomerang, exarch, members)
+}
+
+/// Drains the stack as `drain_counting` does, P1 casting Boomerang at P0's Deceiver Exarch at its
+/// window over the 30th member. Returns which of P1's windows the cast came at, whether Deceiver
+/// Exarch ended in its owner's hand, and the waits.
+fn drain_casting_boomerang_at_the_30th(
+    state: &mut GameState,
+    members: &[ObjectId],
+    boomerang: ObjectId,
+    exarch: ObjectId,
+) -> (
+    Option<usize>,
+    bool,
+    std::collections::BTreeMap<PlayerId, usize>,
+) {
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    let thirtieth = members[29];
+    let mut p1_windows = 0;
+    let mut cast_at = None;
+    let (waits, _) = drain_counting(state, &tops, |state| {
+        let top = state.stack.back().map(|entry| entry.id);
+        if state.waiting_for != (WaitingFor::Priority { player: P1 })
+            || !top.is_some_and(|id| tops.contains(&id))
+        {
+            return None;
+        }
+        p1_windows += 1;
+        if cast_at.is_some() || top != Some(thirtieth) {
+            return None;
+        }
+        cast_at = Some(p1_windows);
+        let mut runner = GameRunner::from_state(state.clone());
+        runner.cast(boomerang).target_object(exarch).commit();
+        *state = runner.state().clone();
+        Some((P1, GameAction::PassPriority))
+    });
+    let returned = state.objects.values().any(|object| {
+        object.zone == Zone::Hand && object.owner == P0 && object.name == "Deceiver Exarch"
+    });
+    (cast_at, returned, waits)
+}
+
+/// CR 732.2c + CR 117.4 + CR 117.1a: P0's take of 60 Kiki-Jiki, Mirror Breaker repetitions ("{T}:
+/// Create a token that's a copy of target nonlegendary creature you control, except it has haste.
+/// Sacrifice it at the beginning of the next end step.") ends at the priority the last Deceiver
+/// Exarch untap leaves, so each end-step sacrifice resolves only after all four seats pass. P1
+/// holds a window over every member and casts Boomerang at its window over the 30th, before P2's
+/// and P3's, returning P0's Deceiver Exarch; once Boomerang resolves, all four seats pass over the
+/// 30th (CR 117.3b).
+#[test]
+fn a_seat_that_accepted_only_the_copy_loop_casts_boomerang_at_a_middle_sacrifice() {
+    let (mut board, boomerang, exarch, members) = boomerang_board(2);
+    assert_eq!(
+        drain_casting_boomerang_at_the_30th(&mut board.state, &members, boomerang, exarch),
+        (Some(30), true, per_seat([61, 61, 60, 60])),
+        "P1 casts at its window over the 30th sacrifice and Boomerang resolves"
+    );
+    assert_eq!(board.state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+/// CR 117.3d + CR 117.4: P0 presses Resolve All at its window over the first of the 61 end-step
+/// sacrifices, and no other seat has anything to do. With Cauldron of Essence ("Whenever a creature
+/// you control dies, each opponent loses 1 life and you gain 1 life.") on P0's battlefield, the
+/// first sacrifice's Cauldron trigger goes on the stack (CR 603.3) outside the entries P0 committed
+/// to, so the run stops there; every seat then holds a window over each of members 2 to 40, and the
+/// 40th death takes the three opponents from 40 to 0 (CR 704.5a). Without it, the run resolves all
+/// 61 in one boundary and reaches the state the same run reaches with P3 in Full Control passing
+/// each window.
+#[test]
+fn resolve_all_batches_the_sacrifices_and_stops_at_the_first_cauldron_trigger() {
+    let mut cauldron = kiki_run_at_end_step(&["Cauldron of Essence"], 60);
+    let (members, _) = cauldron.order(0);
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    resolve_all(&mut cauldron.state);
+    let top = cauldron.state.stack.back().expect("the Cauldron trigger");
+    assert_eq!(
+        (
+            name_of(&cauldron.state, top.source_id),
+            cauldron.state.stack_resolution_session.is_some(),
+            tops.iter()
+                .filter(|member| cauldron
+                    .state
+                    .stack
+                    .iter()
+                    .any(|entry| entry.id == **member))
+                .count()
+        ),
+        ("Cauldron of Essence", false, 59),
+        "the run stopped after the first take member, under its Cauldron trigger"
+    );
+    let (waits, _) = drain_counting(&mut cauldron.state, &tops, |_| None);
+    assert_eq!(waits, per_seat([39, 39, 39, 39]));
+    assert_eq!(
+        cauldron.state.waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        cauldron
+            .state
+            .players
+            .iter()
+            .map(|p| p.life)
+            .collect::<Vec<_>>(),
+        vec![80, 0, 0, 0]
+    );
+
+    let board = kiki_run_at_end_step(&[], 60);
+    let mut pressed = board.clone();
+    let (members, _) = pressed.order(0);
+    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
+    engine::game::perf_counters::reset();
+    let events = resolve_all(&mut pressed.state);
+    let counters = engine::game::perf_counters::snapshot();
+    assert_eq!(
+        (
+            counters.stack_batch_plans,
+            counters.stack_batched_entries,
+            pressed.state.stack.len()
+        ),
+        (1, 61, 0),
+        "the press resolves every sacrifice in one boundary"
+    );
+    assert_eq!(
+        pressed.state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(exarch_copy_ids(&pressed.state).is_empty());
+
+    let mut reference = board;
+    apply(
+        &mut reference.state,
+        P3,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::FullControl,
+        },
+    )
+    .expect("P3 takes Full Control");
+    reference.order(0);
+    let mut reference_events = resolve_all(&mut reference.state);
+    let (reference_waits, more) = drain_counting(&mut reference.state, &tops, |_| None);
+    reference_events.extend(more);
+    assert_eq!(
+        reference_waits,
+        std::collections::BTreeMap::from([(P3, 60)]),
+        "reach: P3 passes each window itself"
+    );
+    // Both legs end on the same action, as each apply clears the resolution-scoped carriers.
+    for state in [&mut pressed.state, &mut reference.state] {
+        apply(
+            state,
+            P3,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::Standard,
+            },
+        )
+        .expect("P3 passes in Standard");
+    }
+    assert_parity(
+        "Resolve All",
+        &(pressed.state, events),
+        &(reference.state, reference_events),
+    );
+}
+
+/// CR 603.7c: with member 50 of the 61 delayed sacrifices given a player target, the delayed-
+/// referent key admits only the 49 own-referent members above it, so P0's Resolve All resolves
+/// those 49 in one boundary, member 50 alone, then the 11 below in another.
 #[test]
 fn the_delayed_referent_key_admits_each_members_own_referent() {
     let mut board = kiki_run_at_end_step(&[], 60);
     let (members, _) = board.order(0);
-    assert_eq!(
-        engine::game::stack::admitted_run_len(&mut board.state.clone()),
-        61
-    );
     add_player_target(&mut board.state, members[49]);
-    assert_eq!(engine::game::stack::admitted_run_len(&mut board.state), 49);
+    engine::game::perf_counters::reset();
+    resolve_all(&mut board.state);
+    let counters = engine::game::perf_counters::snapshot();
+    assert!(board.state.stack.is_empty(), "reach: every member resolved");
+    assert_eq!(
+        (counters.stack_batch_plans, counters.stack_batched_entries),
+        (2, 60)
+    );
 }
 
 /// CR 400.7 + CR 603.7c: on the take's stack each delayed sacrifice pins its copy's incarnation.
@@ -2667,82 +2721,6 @@ fn the_in_place_fence_check_agrees_with_a_recapture_on_a_takes_stack() {
         61 * edits.len(),
         "reach: the 61 delayed sacrifices"
     );
-}
-
-/// CR 732.2c: a run whose middle no key admits whole is not the identical-trigger run the
-/// proposal left: with member 50 given a player target, the key admits 39 members at the 11th,
-/// fewer than the 40 the bulk would pass, so nothing installs and every member keeps its windows.
-#[test]
-fn a_take_run_its_key_does_not_admit_whole_keeps_every_window() {
-    let mut board = kiki_run_at_end_step(&[], 60);
-    let (members, _) = board.order(0);
-    add_player_target(&mut board.state, members[49]);
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
-    let eleventh = members[10];
-    let mut at_eleventh = None;
-    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
-        if at_eleventh.is_none() && state.stack.back().is_some_and(|top| top.id == eleventh) {
-            at_eleventh = Some((
-                engine::game::stack::admitted_run_len(&mut state.clone()),
-                state.taken_trigger_run.clone(),
-                state.stack_resolution_session.is_some(),
-            ));
-        }
-        None
-    });
-    assert_eq!(at_eleventh, Some((39, None, false)));
-    assert_eq!(waits, per_seat([60, 60, 60, 60]));
-}
-
-/// CR 603.3b + CR 732.2c: P0 orders the pre-take sacrifice between the take's 30th and 31st
-/// members. The key admits it with them, but the accepted passes cover the take's entries only,
-/// so nothing installs and every member, the pre-take one included, keeps its windows.
-#[test]
-fn an_entry_ordered_inside_a_takes_run_keeps_every_window() {
-    let mut board = kiki_run_at_end_step(&[], 60);
-    let (members, pre_take) = board.order(30);
-    let position = board
-        .state
-        .stack
-        .iter()
-        .rev()
-        .position(|entry| entry.id == pre_take);
-    assert_eq!(
-        position,
-        Some(30),
-        "reach: the pre-take entry resolves 31st"
-    );
-    let Some(engine::types::game_state::TakenTriggerRun::Recorded { placed, .. }) =
-        board.state.taken_trigger_run.as_deref()
-    else {
-        panic!("the take recorded its run");
-    };
-    assert_eq!(placed.len(), 60);
-    assert!(!placed.contains(&pre_take));
-    let tops: std::collections::BTreeSet<_> = members.iter().copied().collect();
-    let eleventh = members[10];
-    let mut at_eleventh = None;
-    let mut pre_take_waits = 0;
-    let (waits, _) = drain_counting(&mut board.state, &tops, |state| {
-        let top = state.stack.back().map(|entry| entry.id);
-        pre_take_waits += usize::from(top == Some(pre_take));
-        if at_eleventh.is_none() && top == Some(eleventh) {
-            at_eleventh = Some((
-                engine::game::stack::admitted_run_len(&mut state.clone()),
-                state.taken_trigger_run.clone(),
-                state.stack_resolution_session.is_some(),
-            ));
-        }
-        None
-    });
-    let (admitted, record, session) = at_eleventh.expect("member 11 gets a window");
-    assert!(
-        admitted >= 41,
-        "reach: the key spans the pre-take entry ({admitted})"
-    );
-    assert_eq!((record, session), (None, false));
-    assert_eq!(waits, per_seat([60, 60, 60, 60]));
-    assert_eq!(pre_take_waits, 4);
 }
 
 /// CR 603.10a + CR 704.5g: the mill dump after a take of `count` (`count` + 3 Saprolings), with

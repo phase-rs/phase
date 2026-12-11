@@ -28,12 +28,10 @@ use crate::types::game_state::{
     PersistedRestoreError, ResolveAllConsentParticipant, ResolveAllConsentRun,
     ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, SettleWitness, StackEntry,
     StackEntryKind, StackResolutionAutoPassOverlay, StackResolutionBudget,
-    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TakenTriggerRun,
-    TurnBoundary, UntapStepProgress, WaitingFor,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TurnBoundary,
+    UntapStepProgress, WaitingFor,
 };
-use crate::types::identifiers::{
-    CardId, DelayedTriggerInstanceId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef,
-};
+use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
@@ -6965,12 +6963,6 @@ fn materialize_fixed_shortcut(
         && !proposal.unbounded.is_empty())
     .then(|| state.clone());
     let derivation = shortcut_consumption_bound(state, proposal, n);
-    let seats = super::topology::canonical_priority_representatives(
-        state,
-        super::topology::priority_pass_participants(state),
-    );
-    let instances_before: BTreeSet<_> = delayed_trigger_instances(state).collect();
-    let stack_before: BTreeSet<_> = state.stack.iter().map(|entry| entry.id).collect();
     let shortened_run = proposal.shortened_by.and_then(|seat| {
         proposal
             .period
@@ -7009,164 +7001,8 @@ fn materialize_fixed_shortcut(
     if let Some(before) = before.filter(|_| delivered == n && n > 0) {
         write_unbounded_display(state, &before, proposal);
     }
-    record_taken_trigger_run(state, seats, &instances_before, &stack_before);
     end_shortcut_at_priority(state, result, proposal, delivered == n);
     Ok(())
-}
-
-/// CR 117.3b: the windows a take's run keeps real at each end.
-const TAKEN_RUN_REAL_WINDOWS: usize = 10;
-
-fn delayed_trigger_instances(
-    state: &GameState,
-) -> impl Iterator<Item = DelayedTriggerInstanceId> + '_ {
-    state
-        .delayed_triggers
-        .iter()
-        .filter_map(|trigger| trigger.provenance.origin())
-        .map(|origin| origin.instance)
-}
-
-/// CR 732.2c + CR 603.7a: records the delayed triggers the take installed and the stack entries it
-/// left, with the proposal's seats, when together they outnumber both real ends.
-fn record_taken_trigger_run(
-    state: &mut GameState,
-    seats: BTreeSet<PlayerId>,
-    instances_before: &BTreeSet<DelayedTriggerInstanceId>,
-    stack_before: &BTreeSet<ObjectId>,
-) {
-    let created: Vec<_> = delayed_trigger_instances(state)
-        .filter(|instance| !instances_before.contains(instance))
-        .collect();
-    let placed: Vec<_> = state
-        .stack
-        .iter()
-        .map(|entry| entry.id)
-        .filter(|id| !stack_before.contains(id))
-        .collect();
-    state.taken_trigger_run =
-        (created.len() + placed.len() > 2 * TAKEN_RUN_REAL_WINDOWS).then(|| {
-            Box::new(TakenTriggerRun::Recorded {
-                created,
-                placed,
-                seats,
-            })
-        });
-}
-
-/// CR 732.2a + CR 732.2c + CR 117.3b: at the window whose top is a take's 11th run member, installs
-/// the session that passes for the proposal's seats over the run's middle, keeping the first and
-/// last 10 windows real. Runs at every Priority beat of the auto-pass runner.
-fn check_taken_trigger_run(state: &mut GameState) {
-    enum Verdict {
-        Keep,
-        Clear,
-        Install {
-            seats: BTreeSet<PlayerId>,
-            budget: u32,
-        },
-    }
-    let verdict = match state.taken_trigger_run.as_deref() {
-        None => return,
-        // The install's window stays live until the session consumes an entry; at any later
-        // window a session the bulk left short (a refusal, a Full Control seat) is torn down.
-        Some(TakenTriggerRun::Installed) => {
-            if state
-                .stack_resolution_session
-                .as_ref()
-                .is_some_and(|session| session.cursor == 0)
-            {
-                return;
-            }
-            take_and_restore_stack_resolution_session(state);
-            Verdict::Clear
-        }
-        Some(TakenTriggerRun::Recorded {
-            created,
-            placed,
-            seats,
-        }) => {
-            let n = placed.len();
-            if n <= 2 * TAKEN_RUN_REAL_WINDOWS {
-                let live: BTreeSet<_> = delayed_trigger_instances(state).collect();
-                let pending = created
-                    .iter()
-                    .filter(|instance| live.contains(instance))
-                    .count();
-                if n + pending <= 2 * TAKEN_RUN_REAL_WINDOWS {
-                    Verdict::Clear
-                } else {
-                    Verdict::Keep
-                }
-            } else {
-                // `placed` is in push order, so the run resolves from its end.
-                let eleventh = placed[n - TAKEN_RUN_REAL_WINDOWS - 1];
-                if !state.stack.iter().any(|entry| entry.id == eleventh) {
-                    Verdict::Clear
-                } else if state.stack.back().map(|entry| entry.id) != Some(eleventh) {
-                    // CR 405.5: an entry above the run resolves first; the record stands.
-                    Verdict::Keep
-                } else {
-                    // CR 732.2c + CR 603.3b: the accepted passes cover the take's entries only,
-                    // so an entry ordered among them keeps its window.
-                    let contiguous = state
-                        .stack
-                        .iter()
-                        .rev()
-                        .take(n - TAKEN_RUN_REAL_WINDOWS)
-                        .map(|entry| entry.id)
-                        .eq(placed.iter().rev().skip(TAKEN_RUN_REAL_WINDOWS).copied());
-                    // CR 800.4a: a table that changed since the accept installs nothing.
-                    let participants: BTreeSet<_> =
-                        super::topology::priority_pass_participants(state)
-                            .into_iter()
-                            .collect();
-                    let same_seats = super::topology::canonical_priority_representatives(
-                        state,
-                        seats.iter().copied(),
-                    ) == *seats
-                        && participants == *seats;
-                    let unclaimed = state.stack_resolution_session.is_none()
-                        && state.resolve_all_consent_run.is_none();
-                    if contiguous && same_seats && unclaimed {
-                        Verdict::Install {
-                            seats: seats.clone(),
-                            budget: u32::try_from(n - 2 * TAKEN_RUN_REAL_WINDOWS)
-                                .unwrap_or(u32::MAX),
-                        }
-                    } else {
-                        Verdict::Clear
-                    }
-                }
-            }
-        }
-    };
-    match verdict {
-        Verdict::Keep => {}
-        Verdict::Clear => state.taken_trigger_run = None,
-        Verdict::Install { seats, budget } => {
-            state.taken_trigger_run = None;
-            // CR 732.2c: the accepted passes cover only the run the proposal's identical
-            // repetitions left, so a run key must admit the whole middle.
-            if super::stack::admitted_run_len(state) >= budget {
-                let baseline = state
-                    .auto_pass
-                    .iter()
-                    .map(|(seat, mode)| (*seat, *mode))
-                    .collect();
-                install_stack_resolution_session(
-                    state,
-                    seats,
-                    StackResolutionBudget::Limited(
-                        std::num::NonZeroU32::new(budget).expect("the run outnumbers both ends"),
-                    ),
-                    StackResolutionPolicy::Committed,
-                    baseline,
-                );
-                state.taken_trigger_run = Some(Box::new(TakenTriggerRun::Installed));
-            }
-        }
-    }
 }
 
 /// CR 732.2a: the `∞` display of a delivered take, read from the take's own before/after pair —
@@ -12386,7 +12222,6 @@ fn run_auto_pass_loop_with_event_limit(
         match &result.waiting_for {
             WaitingFor::Priority { player } => {
                 let player = *player;
-                check_taken_trigger_run(state);
                 if super::precast_copy_shortcut::blocks_pass(state, player) {
                     break;
                 }
@@ -13076,8 +12911,7 @@ fn restore_resolve_all_priority_snapshot(state: &mut GameState) -> Result<Waitin
 }
 
 /// Installs the single fenced stack-resolution session used by committed human
-/// Resolve All, direct UntilStackEmpty, a verified AI pass, and the middle of an
-/// accepted take's trigger run. The caller owns
+/// Resolve All, direct UntilStackEmpty and a verified AI pass. The caller owns
 /// authorization and supplies the exact sparse preference map to restore when
 /// the bounded cohort ends.
 pub(crate) fn install_stack_resolution_session(
