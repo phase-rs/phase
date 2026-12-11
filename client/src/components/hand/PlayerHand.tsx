@@ -5,6 +5,7 @@ import type { MotionValue, PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
+import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge.tsx";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
@@ -239,7 +240,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       if (!plan) return;
       inspectObject(null);
       if (plan.kind === "dispatch") dispatchAction(plan.action);
-      else setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
+      else {
+        // The chooser rings this card; a zoom still open over it would hide the
+        // ring, so close the zoom synchronously.
+        useUiStore.getState().dismissPreview();
+        setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
+      }
     },
     [planPlay, inspectObject, setPendingAbilityChoice],
   );
@@ -255,11 +261,13 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       if (!plan) return { status: "refused", error: new Error("No playable action") };
       inspectObject(null);
       if (plan.kind === "choose") {
+        useUiStore.getState().dismissPreview();
         setPendingAbilityChoice({ objectId: plan.objectId, actions: plan.actions });
         return null;
       }
       if (source === "hand" && !isPlayOrCastAction(plan.action)) {
         // A hand release must not auto-activate a lone non-cast offer.
+        useUiStore.getState().dismissPreview();
         setPendingAbilityChoice({ objectId: objectId as ObjectId, actions: [plan.action] });
         return null;
       }
@@ -1013,6 +1021,19 @@ const HandCard = memo(function HandCard({
   onMouseLeave,
 }: HandCardProps) {
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
+  // The hand zoom grew out of this card and now stands in for it, so the fan
+  // hides just this card's face and cost pips (opacity, not visibility: the
+  // card keeps its box and hover so the zoom still measures it and the pointer
+  // stays on it). The glow, selection ring, ability-choice ring and storm count
+  // are not hidden: the zoom does not draw them. While the zoom is open they
+  // sit under it, which is fine for a plain hover; opening the chooser closes
+  // the zoom (playCard) so its ring shows. Drag start releases the id
+  // (onDragStart), so a dragged card is never hidden for the zoom's exit.
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const isZoomSource = useUiStore(
+    (s) => s.handZoomSourceId === objectId && s.handZoomGeneration === sessionGeneration,
+  );
   const isMobileDragged = useUiStore(
     (s) =>
       s.mobileHandGesture?.phase === "drag"
@@ -1114,6 +1135,8 @@ const HandCard = memo(function HandCard({
     commitReorder: (point) => commitReorder(objectId, point),
     onLift: () => {
       inspectObject(null);
+      // A lifted card is never hidden for the hand zoom's exit.
+      setHandZoomSourceId(null);
       onDragStartProp(objectId);
     },
     onRelease: () => {
@@ -1238,6 +1261,7 @@ const HandCard = memo(function HandCard({
         style={{ x: displaceX }}
       >
         <AbilityChoiceRing objectId={objectId} />
+        <div data-hand-card-face className={isZoomSource ? "opacity-0" : undefined}>
         <CardImage
           cardName={cardName}
           size="normal"
@@ -1247,9 +1271,20 @@ const HandCard = memo(function HandCard({
           foilObjectId={objectId}
           foilHidden={flightHidden || isMobileDragged}
           foilTilt={isDragging && !shouldReduceMotion ? { x: foilDragX, y: foilDragY } : undefined}
-          unimplementedMechanics={unimplementedMechanics}
           className="!w-[var(--hand-card-w)] !h-[var(--hand-card-h)]"
         />
+        {/* The cost pips are part of the face: the zoom redraws the cost, so a
+            pip left behind would ghost through it. @container overlay sized to
+            the card (absolute inset-0 takes width from the card wrapper, so
+            container-type can't collapse it); lets the pips scale in cqi with
+            --hand-card-w instead of a fixed px size. */}
+        <div className="pointer-events-none absolute inset-0 @container">
+          <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
+        </div>
+        </div>
+        {/* Outside the face: the warning stays when the face is handed to the zoom. */}
+        <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />
+        {/* The storm count stays visible: the zoom does not draw it. */}
         {stormCopyCount !== undefined && (
           <StormCopyBadge count={stormCopyCount} variant="fan" />
         )}
@@ -1267,12 +1302,6 @@ const HandCard = memo(function HandCard({
           className="pointer-events-none absolute inset-y-0 right-0 w-[3px] rounded-full bg-ember-bright shadow-[0_0_10px_3px_rgba(251,146,60,0.85)]"
           style={{ opacity: rightEdgeOpacity }}
         />
-        {/* @container overlay sized to the card (absolute inset-0 takes width
-            from the card wrapper, so container-type can't collapse it); lets the
-            pips scale in cqi with --hand-card-w instead of a fixed px size. */}
-        <div className="pointer-events-none absolute inset-0 @container">
-          <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
-        </div>
       </motion.div>
     </motion.div>
   );

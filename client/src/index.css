@@ -1260,21 +1260,18 @@ select.select-dark option {
   );
 }
 
-/* The glow carries on a little way past the box's bottom, under the hand,
-   instead of stopping at it. */
-.state-light[data-state-tone="emerald"][data-state-side="bottom"]::before {
-  content: "";
-  position: absolute;
-  top: 100%;
-  right: 0;
-  left: 0;
-  height: 120px;
-  background: radial-gradient(
-    75% 100% at 50% 0%,
-    color-mix(in srgb, var(--state-who) 30%, transparent),
-    rgb(2 20 14 / 0.3) 45%,
-    transparent 92%
-  );
+/* The wash that lights the local seat starts at the true bottom of the screen,
+   not at the board's edge: `--wash-below` is the room between the board row
+   and the screen's bottom, published by the page. Every bottom-side tone puts
+   its gradient origin on that edge and reaches as far up as it did, plus that
+   room: 50% of the board row for amber and rose, 58% for emerald. */
+.state-light[data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 0px));
+  height: calc(50% + var(--wash-below, 0px));
+}
+
+.state-light[data-state-tone="emerald"][data-state-side="bottom"] {
+  height: calc(58% + var(--wash-below, 0px));
 }
 
 .state-light[data-state-tone="emerald"][data-state-lit="true"] {

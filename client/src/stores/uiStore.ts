@@ -311,6 +311,18 @@ interface UiStoreState {
   blockerAssignments: BlockerAssignments;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** Object id of the hand card the on-screen hand zoom grew out of, or null.
+   *  Published by the preview while it renders; the hand fan reads it to hide
+   *  that card's face (its zoom replaces it) while neighbours stay visible.
+   *  The zoom instance that claimed it is `handZoomOwner`: only that instance
+   *  may release it (`releaseHandZoomSource`), so an old exiting zoom can never
+   *  clear a newer zoom's claim. `setHandZoomSourceId(null)` is the unconditional
+   *  release (hand card drag start; a game boundary with no zoom mounted). */
+  handZoomSourceId: ObjectId | null;
+  handZoomOwner: number | null;
+  /** The `gameSessionGeneration` the claim was made in. A replacement game reuses
+   *  object ids, so the fan honours the claim only for that session. */
+  handZoomGeneration: number | null;
   /** Desktop drags hide the hover preview; a mobile held card must keep its
    *  own preview visible, so this stays a desktop-only derived flag. */
   isDragging: boolean;
@@ -491,6 +503,9 @@ interface UiStoreActions {
   suppressCardReturnPreview: (owner: string) => void;
   releaseCardReturnPreview: (owner: string) => void;
   setBoardChoiceLayerActive: (active: boolean) => void;
+  setHandZoomSourceId: (id: ObjectId | null) => void;
+  claimHandZoomSource: (id: ObjectId, owner: number, generation: number) => void;
+  releaseHandZoomSource: (owner: number) => void;
   flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
   /** Cancel visible and deferred banners at a game-session boundary. */
   resetTurnBanner: () => void;
@@ -597,6 +612,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   blockerAssignments: new Map(),
   combatClickHandler: null,
   previewSticky: false,
+  handZoomSourceId: null,
+  handZoomOwner: null,
+  handZoomGeneration: null,
   isDragging: false,
   cardGestureHoldOwners: new Set(),
   draggingGestureOwners: new Set(),
@@ -946,6 +964,13 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setBoardChoiceLayerActive: (active) => {
     if (get().boardChoiceLayerActive !== active) set({ boardChoiceLayerActive: active });
   },
+  setHandZoomSourceId: (id) => set({ handZoomSourceId: id, handZoomOwner: null, handZoomGeneration: null }),
+  claimHandZoomSource: (id, owner, generation) =>
+    set({ handZoomSourceId: id, handZoomOwner: owner, handZoomGeneration: generation }),
+  releaseHandZoomSource: (owner) =>
+    set((s) => (s.handZoomOwner === owner
+      ? { handZoomSourceId: null, handZoomOwner: null, handZoomGeneration: null }
+      : {})),
   flashTurnBanner: (text, turnNumber, isYourTurn, isCurrent) => {
     // Only the latest turn matters when a background tab catches up. Replace
     // both the previous hide timer and any deferred visibility listener.

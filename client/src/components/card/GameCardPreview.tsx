@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import { usePreviewDismiss } from "../../hooks/usePreviewDismiss.ts";
@@ -35,6 +36,31 @@ export function GameCardPreview() {
   const isReturningRefusal = useUiStore((s) => s.cardReturnPreviewOwners.size > 0);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
+  // A replaced game reuses object ids, so an open inspection would carry over to
+  // whatever now has the id. Close it; looking again is a new inspection. A live
+  // touch gesture is left alone: its release is decided by the hand, and closing
+  // here would hide the lifted card while the finger can still play it.
+  const sessionGeneration = useGameStore((s) => s.gameSessionGeneration);
+  const touchGestureLive = useUiStore((s) => s.mobileHandGesture != null);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
+  // The game an inspection began in. Taken while rendering, not in an effect, so
+  // the first render of a replaced game already knows the open inspection is
+  // from the old one; otherwise it would draw the new game's card for as long as
+  // the closing zoom stays on screen.
+  const inspectionRef = useRef({ objectId: inspectedObjectId, generation: sessionGeneration });
+  if (inspectionRef.current.objectId !== inspectedObjectId) {
+    inspectionRef.current = { objectId: inspectedObjectId, generation: sessionGeneration };
+  }
+  const inspectionReplaced = inspectionRef.current.generation !== sessionGeneration && !touchGestureLive;
+  // Every replacement also clears the store, which cancels a hover still waiting
+  // out its delay, whether or not anything was open.
+  const lastGenerationRef = useRef(sessionGeneration);
+  useEffect(() => {
+    if (lastGenerationRef.current === sessionGeneration) return;
+    lastGenerationRef.current = sessionGeneration;
+    if (useUiStore.getState().mobileHandGesture == null) dismissPreview();
+  }, [sessionGeneration, dismissPreview]);
+  const previewSource = useUiStore((s) => s.previewSource);
   // Card-preview behavior preference. In "shift" mode the preview only renders
   // while Shift is held; in "side" mode it docks to the screen edge.
   const cardPreviewMode = usePreferencesStore((s) => s.cardPreviewMode);
@@ -44,7 +70,7 @@ export function GameCardPreview() {
 
   // Suppress the preview while a card is being dragged — the drag ghost is the
   // visual feedback, and the inspected object would otherwise flash behind it.
-  const inspectedObj = !isDragging ? obj : null;
+  const inspectedObj = !isDragging && !inspectionReplaced ? obj : null;
 
   // Scryfall lookups must use the front-face name (scryfall-data.json indexes
   // only front faces). When a permanent has transformed, the engine swaps
@@ -90,15 +116,16 @@ export function GameCardPreview() {
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
   const previewSuppressed =
-    isReturningRefusal || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
+    inspectionReplaced || isReturningRefusal || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview
       cardName={previewSuppressed ? null : resolvedCardName}
       objectId={inspectedObj?.id ?? null}
+      objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
-      handSourceObjectId={inspectedObj?.zone === "Hand" ? inspectedObj.id : null}
+      handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
     />
   );
 }
