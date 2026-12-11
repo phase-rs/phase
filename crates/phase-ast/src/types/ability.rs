@@ -22388,7 +22388,7 @@ impl AbilityCost {
         }
     }
 
-    /// CR 118.1 + CR 400.3 + CR 401.7: the activation-only effect cost that
+    /// CR 118.1 + CR 400.3: the activation-only effect cost that
     /// moves the cost's own source to a statically known position in its
     /// owner's library (Timestream Navigator). The single shape authority for
     /// the activation payment arm in `pay_ability_cost_inner` and for
@@ -53528,7 +53528,7 @@ mod tests {
         assert_eq!(peeled, &expr);
     }
 
-    /// CR 118.1 + CR 400.3 + CR 401.7: `is_self_library_position_cost` admits
+    /// CR 118.1 + CR 400.3: `is_self_library_position_cost` admits
     /// exactly the source-to-a-fixed-library-position effect cost (Timestream
     /// Navigator's "Put this creature on the bottom of its owner's library"),
     /// and the read-out verdict follows it through a `Composite`.
