@@ -1734,12 +1734,9 @@ pub fn candidate_actions_broad_with_probe(
                 ..
             }) = constraint
             {
-                // The bounded pool can contain only one name. Recover a
-                // multi-card choice from the full pool when the sample missed
-                // every such choice and there is room to keep it.
-                if selections.len() < SELECTION_CANDIDATE_CAP
-                    && selections.iter().all(|selection| selection.len() < 2)
-                {
+                // Use spare capacity for a full-pool choice that can include
+                // cards beyond the bounded sample, even when legal pairs survived.
+                if selections.len() < SELECTION_CANDIDATE_CAP {
                     let mut maximal = Vec::new();
                     for &card in cards.iter() {
                         if maximal.len() == *count {
@@ -1750,7 +1747,10 @@ pub fn candidate_actions_broad_with_probe(
                             maximal.pop();
                         }
                     }
-                    if maximal.len() >= 2 && (*up_to || maximal.len() == *count) {
+                    if maximal.len() >= 2
+                        && (*up_to || maximal.len() == *count)
+                        && !selections.contains(&maximal)
+                    {
                         selections.insert(0, maximal);
                     }
                 }

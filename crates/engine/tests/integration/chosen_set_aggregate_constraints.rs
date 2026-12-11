@@ -758,6 +758,59 @@ fn eerie_ai_preserves_the_last_bounded_pair() {
 }
 
 #[test]
+fn eerie_ai_offers_a_winning_full_pool_choice_when_the_sample_has_pairs() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    setup.with_life(P1, 1);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let mut lands = vec![grave(&mut setup, "Island")];
+    lands.extend((0..11).map(|_| grave(&mut setup, "Forest")));
+    let lagac = grave(&mut setup, "Spitfire Lagac");
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert!(cards
+        .iter()
+        .copied()
+        .eq(lands.iter().copied().chain([lagac])));
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    // CR 201.2b: Island and Forest have different names, so the bounded sample
+    // already contains legal pairs even though it excludes Lagac.
+    assert!(candidates.iter().any(|candidate| matches!(
+        &candidate.action, GameAction::SelectCards { cards }
+            if cards.len() == 2 && cards.contains(&lands[0]) && cards.contains(&lands[1])
+    )));
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(
+                &candidate.action, GameAction::SelectCards { cards }
+                    if cards.contains(&lagac) && cards.iter().any(|id| lands.contains(id))
+            )
+        })
+        .expect("the full-pool choice includes Lagac and a land");
+    runner.act(winning.action).unwrap();
+    // CR 603.6a: the co-entering Lagac sees the lands enter.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
 fn eerie_offers_an_owned_creature_that_died_under_opponent_control() {
     let mut setup = GameScenario::new();
     setup.at_phase(Phase::PostCombatMain);
