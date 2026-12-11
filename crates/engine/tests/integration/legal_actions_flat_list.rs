@@ -269,7 +269,7 @@ fn legal_actions_match_the_full_flat_list_at_every_prompt() {
             .any(|&mountain| full.2.get(&mountain).is_some_and(|bucket| {
                 bucket.iter().any(|action| matches!(
                 action,
-                GameAction::TapLandForMana { selection } if selection.source.object_id == mountain
+                GameAction::TapLandForMana { selection, .. } if selection.source.object_id == mountain
             ))
             })),
         "mana payment: the board map offers a Mountain's mana ability"
