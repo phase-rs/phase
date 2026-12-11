@@ -736,6 +736,50 @@ describe("hand card surface", () => {
     }
   });
 
+  it("keeps a log card clicked while a refused cast is pending, and shows it after the return", async () => {
+    const { cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice } = usePreferencesStore.getState();
+    const { logPanelOpen } = useUiStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "side", cardPreviewHoverDelayMs: 0, logPanelLastChoice: "open" });
+    const card = setup({ besideHand: <><GameLogPanel /><GameCardPreview /></> });
+    act(() => useGameStore.setState({
+      logHistory: [{
+        seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack",
+        segments: [
+          { type: "Text", value: "Cast " },
+          { type: "CardName", value: { object_id: 42, name: "Lightning Bolt" } },
+        ],
+        presentation: { importance: "Essential", tone: "Informational", boundary: "None", visibility: "Public" },
+      }],
+    }));
+    let reject!: (error: unknown) => void;
+    adapter.submitAction.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    const finishGlide = suspendRefusalGlide(card);
+    try {
+      drive(card, { x: 0, y: -120 });
+      await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledOnce());
+
+      fireEvent.click(screen.getByRole("button", { name: "Lightning Bolt" }));
+      await act(async () => {
+        reject(new AdapterError(AdapterErrorCode.ACTION_REJECTED, "Action rejected", true));
+        await Promise.resolve();
+      });
+      await settle();
+      expect(document.querySelector("[data-card-preview]")).toBe(null);
+
+      finishGlide();
+      await settle();
+      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+    } finally {
+      finishGlide();
+      await settle();
+      act(() => {
+        useUiStore.getState().dismissPreview();
+        useUiStore.setState({ logPanelOpen });
+        usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs, logPanelLastChoice });
+      });
+    }
+  });
+
   it.each([
     ["long press", "press"],
     ["tap", "tap"],

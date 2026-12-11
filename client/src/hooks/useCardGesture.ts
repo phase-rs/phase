@@ -128,6 +128,8 @@ interface CardGesture {
   returnAnimation: { stop?: () => void } | null;
   /** Set when a refusal ran without motion: a resumed return keeps its static cue. */
   staticRefusal: boolean;
+  /** The preview request count at the release: a later request is deliberate. */
+  releaseMark: number;
 }
 
 interface CardPress {
@@ -318,7 +320,11 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       return;
     }
     // Transfer preview suppression before lifting the auto-pass hold.
-    useUiStore.getState().suppressCardReturnPreview(gesture.owner);
+    // An inspection requested after the release (a log link, say) is deliberate:
+    // it waits out the return instead of being cleared with the hover.
+    useUiStore.getState().suppressCardReturnPreview(gesture.owner, {
+      keepStickyInspection: useUiStore.getState().previewRequestMark() !== gesture.releaseMark,
+    });
     endHold(gesture.owner);
     setRefusing(true);
     const still = motionOff();
@@ -420,6 +426,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         submitting: false,
         returnAnimation: null,
         staticRefusal: false,
+        releaseMark: 0,
       };
       gestureRef.current = gesture;
       liveRef.current = true;
@@ -494,6 +501,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       // The pointer crossed cards while dragging; a drag leaves nothing to
       // inspect. (A click keeps whatever it is inspecting.)
       if (moved) useUiStore.getState().inspectObject(null);
+      gesture.releaseMark = useUiStore.getState().previewRequestMark();
 
       if (!moved) {
         clickGuardRef.current = null;
