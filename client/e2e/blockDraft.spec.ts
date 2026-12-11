@@ -1,0 +1,214 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+// CR 509.1a + CR 101.1: a blocker cannot be declared blocking more creatures than it may block. The declare-blockers
+// draft asks the engine for each blocker's rooms (WASM `blockDraftRooms`) and refuses a click that would exceed them,
+// instead of letting the engine reject the whole declaration at Confirm.
+//
+// State: the shipped Load Game State UI and the real WASM adapter, driven with real mouse clicks. Seat 0 defends with
+// Foriysian Brigade ("This creature can block an additional creature each combat."), Grizzly Bears and Palace Guard
+// ("This creature can block any number of creatures."); seat 1 attacks with Savannah Lions, Goblin Guide and Dark
+// Confidant. Names, costs, types, stats and Oracle text are the printed ones.
+function readContract(name: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${name}`, import.meta.url), "utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${name} is not an object`);
+  return Object.fromEntries(Object.entries(value));
+}
+const envelope = readContract("state_update.json");
+const nativeDefaults = (() => {
+  const data = envelope.data;
+  if (!data || typeof data !== "object" || !("state" in data) || !data.state || typeof data.state !== "object") {
+    throw new Error("StateUpdate contract fixture has no state");
+  }
+  return Object.fromEntries(Object.entries(data.state));
+})();
+const nativeObjectDefaults = readContract("game_object.json");
+const nativePlayerDefaults = (() => {
+  const players = nativeDefaults.players;
+  const first: unknown = Array.isArray(players) ? players[0] : undefined;
+  if (!first || typeof first !== "object") throw new Error("StateUpdate contract fixture has no players");
+  return Object.fromEntries(Object.entries(first));
+})();
+
+const extraBlockers = (count: number | null, description: string) => ({
+  mode: { ExtraBlockers: { count } }, affected: { type: "SelfRef" }, modifications: [], condition: null,
+  affected_zone: null, effect_zone: null, active_zones: [], characteristic_defining: false, description,
+});
+const brigadeStatic = extraBlockers(1, "~ can block an additional creature each combat.");
+const guardStatic = extraBlockers(null, "~ can block any number of creatures.");
+
+const noAbilities = { abilities: [], triggers: [], static_abilities: [] as unknown[], replacements: [], keywords: [] };
+const creature = (name: string, generic: number, shards: string[], subtypes: string[], power: number, toughness: number, oracle_text: string | null, static_abilities: unknown[] = []) => ({
+  name, mana_cost: { type: "Cost", generic, shards }, card_type: { supertypes: [], core_types: ["Creature"], subtypes },
+  power: { type: "Fixed", value: power }, toughness: { type: "Fixed", value: toughness }, loyalty: null, defense: null, oracle_text,
+  ...noAbilities, static_abilities,
+});
+const database = {
+  "foriysian brigade": creature("Foriysian Brigade", 3, ["White"], ["Human", "Soldier"], 2, 4, "This creature can block an additional creature each combat.", [brigadeStatic]),
+  "grizzly bears": creature("Grizzly Bears", 1, ["Green"], ["Bear"], 2, 2, null),
+  "palace guard": creature("Palace Guard", 2, ["White"], ["Human", "Soldier"], 1, 4, "This creature can block any number of creatures.", [guardStatic]),
+  "savannah lions": creature("Savannah Lions", 0, ["White"], ["Cat"], 2, 1, null),
+  "goblin guide": creature("Goblin Guide", 0, ["Red"], ["Goblin", "Scout"], 2, 2,
+    "Haste\nWhenever this creature attacks, defending player reveals the top card of their library. If it's a land card, that player puts it into their hand."),
+  "dark confidant": creature("Dark Confidant", 1, ["Black"], ["Human", "Wizard"], 2, 1,
+    "At the beginning of your upkeep, reveal the top card of your library and put that card into your hand. You lose life equal to its mana value."),
+  "llanowar elves": creature("Llanowar Elves", 0, ["Green"], ["Elf", "Druid"], 1, 1, "{T}: Add {G}."),
+};
+type Key = keyof typeof database;
+
+const BRIGADE = 100;
+const BEARS = 101;
+const GUARD = 102;
+const LIONS = 200;
+const GUIDE = 201;
+const CONFIDANT = 202;
+
+function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
+  const card = database[key];
+  const power = card.power.value;
+  const toughness = card.toughness.value;
+  return {
+    ...nativeObjectDefaults, id, card_id: id, owner, controller: owner, zone: "Battlefield",
+    name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power, base_power: power, toughness, base_toughness: toughness,
+    loyalty: null, base_loyalty: null, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [], base_abilities: [],
+    trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
+    replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
+  };
+}
+
+function blockState(seats: number) {
+  const withStatic = (statics: unknown[]) => ({ static_definitions: statics, base_static_definitions: statics });
+  const objects = [
+    boardObject("foriysian brigade", BRIGADE, 0, withStatic([brigadeStatic])),
+    boardObject("grizzly bears", BEARS, 0),
+    boardObject("palace guard", GUARD, 0, withStatic([guardStatic])),
+    boardObject("savannah lions", LIONS, 1, { tapped: true }),
+    boardObject("goblin guide", GUIDE, 1, { tapped: true }),
+    boardObject("dark confidant", CONFIDANT, 1, { tapped: true }),
+  ];
+  // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
+  for (let seat = 2; seat < seats; seat++) objects.push(boardObject("llanowar elves", 300 + seat, seat));
+  const attackers = [LIONS, GUIDE, CONFIDANT];
+  const blockers = [BRIGADE, BEARS, GUARD];
+  return {
+    ...nativeDefaults,
+    rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
+    players: Array.from({ length: seats }, (_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: [], graveyard: [] })),
+    seat_order: Array.from({ length: seats }, (_, id) => id),
+    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
+    battlefield: objects.map((object) => object.id),
+    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    priority_player: 0, priority_passes: [],
+    // The prompt as the engine publishes it (protocol 88): each offered blocker's row, null for any number.
+    waiting_for: {
+      type: "DeclareBlockers",
+      data: {
+        player: 0, valid_blocker_ids: blockers,
+        valid_block_targets: Object.fromEntries(blockers.map((blocker) => [blocker, attackers])),
+        block_capacities: { [BRIGADE]: 2, [BEARS]: 1, [GUARD]: null },
+      },
+    },
+    priority_passing_modes: { 0: "FullControl" },
+    combat: {
+      attackers: attackers.map((attacker) => ({ object_id: attacker, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+      blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
+      damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
+    },
+  };
+}
+
+async function loadPrompt(page: Page, seats: number) {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  // Every card has an image (a blank one), so the full card face is drawn as it is with art.
+  const imaged = Object.fromEntries(Object.entries(database).map(([key, { name }], index) => [key, {
+    oracle_id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`, name, mana_cost: "", cmc: 0, type_line: "", face_names: [key], colors: [], color_identity: [], keywords: [],
+    faces: [{ normal: `https://cards.scryfall.io/normal/front/0/0/${index}.jpg` }],
+  }]));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: imaged }));
+  await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#345"/></svg>' }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
+  await page.addInitScript(() => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", cardSize: "medium", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0,
+        battlefieldCardDisplay: "full_card", tapRotation: "mtga", logPanelLastChoice: "closed",
+        cardPreviewMode: "side", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+}
+
+const card = (page: Page, id: number) => page.locator(`[data-permanent-card="${id}"]`).first();
+const confirm = (page: Page, count: number) => page.getByRole("button", { name: `Confirm Blockers (${count})`, exact: true });
+// Settled: the click lands on the card the player sees, not a card still sliding into its row.
+const click = async (page: Page, id: number) => { await card(page, id).click(); };
+
+const SETUPS = [
+  { name: "desktop 1920x1080", viewport: { width: 1920, height: 1080 } },
+  { name: "iPad landscape 1180x820", viewport: { width: 1180, height: 820 } },
+];
+
+for (const { name, viewport } of SETUPS) {
+  for (const seats of [2, 4]) {
+    test(`${name}, ${seats} seats: a blocker's clicks stop at the rooms the engine offers, and the declaration is accepted`, async ({ page }, testInfo) => {
+      await page.setViewportSize(viewport);
+      await loadPrompt(page, seats);
+      const frame = async (stage: string) => {
+        await page.screenshot({ path: testInfo.outputPath(`${viewport.width}x${viewport.height}-${seats}p-${stage}.png`) });
+      };
+      await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
+      // Precondition: nothing is staged, so there is nothing to confirm yet.
+      await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+
+      // t = 0: the first click comes the moment the prompt shows, before any worker answer can be relied on.
+      const started = Date.now();
+      await click(page, BRIGADE);
+      await click(page, LIONS);
+      await expect(confirm(page, 1)).toBeVisible();
+      testInfo.annotations.push({ type: "first-block-ms", description: String(Date.now() - started) });
+      await frame("1-brigade-one-block");
+
+      // Foriysian Brigade can block two: the second attacker is taken, the third click changes nothing.
+      await click(page, GUIDE);
+      await expect(confirm(page, 2)).toBeVisible();
+      await click(page, CONFIDANT);
+      await frame("2-brigade-third-refused");
+      expect.soft(await confirm(page, 3).count(), "a third block for Foriysian Brigade").toBe(0);
+      await expect(confirm(page, 2)).toBeVisible();
+
+      // Grizzly Bears can block one: its second attacker is refused.
+      await click(page, BEARS);
+      await click(page, LIONS);
+      await expect(confirm(page, 3)).toBeVisible();
+      await click(page, GUIDE);
+      await frame("3-bears-second-refused");
+      expect.soft(await confirm(page, 4).count(), "a second block for Grizzly Bears").toBe(0);
+
+      // Palace Guard can block any number of creatures.
+      await click(page, GUARD);
+      await click(page, LIONS);
+      await click(page, GUIDE);
+      await click(page, CONFIDANT);
+      await expect(confirm(page, 6)).toBeVisible();
+      await frame("4-guard-any-number");
+
+      // The engine accepts the declaration it was offered: the prompt is gone.
+      await confirm(page, 6).click();
+      await expect(page.getByRole("button", { name: "Block with None", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+    });
+  }
+}
