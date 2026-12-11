@@ -8635,7 +8635,8 @@ enum TournamentSpawnSource {
 }
 
 /// Serve ready pairings following an accepted round/deck action, or serve
-/// only previously hosted pairings queued for recovery by the reaper.
+/// only the pairings queued for the background worker: those whose table was
+/// retired without a result, and those still waiting for a first one.
 ///
 /// Lock order is **lobby → tournament_hosting → game registry**: both the lobby
 /// and hosting guards are taken (owned) up front so the synchronous creation
@@ -8693,7 +8694,9 @@ async fn maybe_spawn_tournament_matches(
 const TOURNAMENT_SPAWN_BATCH: usize = 4;
 
 /// Create one batch of tables. `Break` when no untried pairing or no table slot
-/// is left; pairings left without a slot are queued for the background worker.
+/// is left. Every selected pairing is queued first, so one that gets no table,
+/// because the server filled up or its game failed, is retried by the
+/// background worker. Only a pairing with unplayable decks is dropped.
 #[allow(clippy::too_many_arguments)]
 async fn spawn_tournament_batch(
     code: &str,
@@ -8716,7 +8719,7 @@ async fn spawn_tournament_batch(
     let mut hosting_guard = tournament_hosting.clone().lock_owned().await;
 
     // Keep the readiness snapshot stable through admission and bind. A
-    // recovery tick may only select IDs released by a result-less teardown.
+    // worker tick may only select queued IDs.
     let ready = match source {
         TournamentSpawnSource::AcceptedAction => {
             hosting_guard.unserved_ready_matches(code, lobby_guard.tournaments())
@@ -8729,12 +8732,11 @@ async fn spawn_tournament_batch(
         .into_iter()
         .filter(|pairing| !attempted.contains(&pairing.pairing_id))
         .collect();
+    hosting_guard.queue_waiting(code, ready.iter().map(|pairing| pairing.pairing_id));
+    // Ordinary rooms may still take these before the registry is ours again;
+    // `spawn_ready_matches` holds the real ceiling.
     let free_games = max_games.saturating_sub(game_state.lock().await.game_count());
     let slots = hosting_guard.open_table_slots(max_games).min(free_games);
-    if slots == 0 {
-        hosting_guard.queue_waiting(code, ready.iter().map(|pairing| pairing.pairing_id));
-        return ControlFlow::Break(());
-    }
     ready.truncate(TOURNAMENT_SPAWN_BATCH.min(slots));
     if ready.is_empty() {
         return ControlFlow::Break(());
@@ -8745,7 +8747,7 @@ async fn spawn_tournament_batch(
         .with_registry(game_state, move |game_mgr| {
             // 1. Create + start a game for each newly-ready pairing. These are
             //    NOT yet hosted or bound.
-            let spawns = server_core::TournamentHostingManager::spawn_ready_matches(
+            let outcome = server_core::TournamentHostingManager::spawn_ready_matches(
                 &code_owned,
                 ready,
                 game_mgr,
@@ -8753,8 +8755,9 @@ async fn spawn_tournament_batch(
                 &combo_table,
                 max_games,
             );
+            hosting_guard.drop_refused(&code_owned, &outcome.refused);
             let mut count = 0usize;
-            for spawn in spawns {
+            for spawn in outcome.spawns {
                 // 2. Bind the Full runtime; on failure roll the game back and
                 //    keep any pending recovery for a later tick.
                 let key = match initialize_tournament_match_runtime(game_mgr, &persistence, &spawn)
@@ -27955,6 +27958,106 @@ mod game_submission_tests {
         }
     }
 
+    /// An ordinary room takes the last game slot while a hosted spawn waits for
+    /// the CPU. The pairing keeps its place and the worker hosts it once the
+    /// room closes. A pairing with an illegal deck is not retried.
+    #[tokio::test]
+    async fn a_pairing_that_loses_its_slot_mid_spawn_waits_for_the_worker() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let mut context = ServerContext {
+            hosted_match_spawning: true,
+            game_executor: game_executor::GameExecutor::new(std::num::NonZeroUsize::MIN),
+            ..ServerContext::default()
+        };
+        context.limits.max_games = 1;
+        let (_url, server, _temp_dir, app) = crate::issue_4548_full_create_tests::spawn_server(
+            ServerMode::Full,
+            draft_pools::DraftPools::default(),
+            Arc::new(db),
+            context,
+        )
+        .await;
+        let code = "TOURNEY";
+        let seeded = seed_event_awaiting_last_deck(&app, code, &deck, 2).await;
+        let pairing_id = seeded.round_one[0];
+        let submit = |deck: DeckData| {
+            let (app, last) = (app.clone(), seeded.last.clone());
+            async move {
+                app.lobby
+                    .lock()
+                    .await
+                    .tournaments_mut()
+                    .submit_deck(code, &last, deck, &SysEnv)
+                    .expect("deck");
+            }
+        };
+        let spawn = |source: TournamentSpawnSource| {
+            let app = app.clone();
+            async move {
+                maybe_spawn_tournament_matches(
+                    code,
+                    source,
+                    &app.lobby,
+                    &app.sessions,
+                    &app.db,
+                    &app.combos,
+                    &app.tournament_hosting,
+                    &app.context.game_executor,
+                    &app.game_db,
+                    app.context.limits.max_games,
+                )
+                .await;
+            }
+        };
+        let queued = || async {
+            app.tournament_hosting
+                .lock()
+                .await
+                .pending_rehost_tournaments()
+        };
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let mut illegal = deck.clone();
+            illegal.main_deck.truncate(1);
+            submit(illegal).await;
+            spawn(TournamentSpawnSource::AcceptedAction).await;
+            assert_eq!(hosted_game_code(&app, code, pairing_id).await, None);
+            assert!(
+                queued().await.is_empty(),
+                "unplayable decks are not retried"
+            );
+
+            submit(deck.clone()).await;
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let executor = app.context.game_executor.clone();
+            let busy = tokio::spawn(async move { executor.run(move || held.recv()).await });
+            tokio::task::yield_now().await;
+            let spawning = tokio::spawn(spawn(TournamentSpawnSource::AcceptedAction));
+            // The spawn holds the lobby from its slot count until its games
+            // exist, so a held lobby means it is waiting for the CPU.
+            while app.lobby.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            let (room, _) = app.sessions.lock().await.create_game(
+                engine::game::deck_loading::PlayerDeckPayload::default(),
+                None,
+            );
+            release.send(()).expect("the executor is waiting");
+            busy.await.expect("busy").expect("released");
+            spawning.await.expect("spawn");
+            assert_eq!(hosted_game_code(&app, code, pairing_id).await, None);
+            assert_eq!(app.sessions.lock().await.game_count(), 1);
+            assert_eq!(queued().await, [code]);
+
+            app.sessions.lock().await.remove_game(&room);
+            spawn(TournamentSpawnSource::PendingRehost).await;
+            assert!(hosted_game_code(&app, code, pairing_id).await.is_some());
+            assert!(queued().await.is_empty());
+        })
+        .await;
+        server.abort();
+        result.expect("a pairing must not lose its place");
+    }
+
     /// Nobody attaches: the table stands for its whole claim window, then its
     /// slot is freed with no result and no background re-host. The first
     /// entrant to turn up gets a fresh table in the same claim.
@@ -28027,10 +28130,15 @@ mod game_submission_tests {
             let claim =
                 |seat: usize| claim_frame(code, &event.seeded.tokens[&event.players[seat]], 9);
             let (first_claim, second_claim) = (claim(0), claim(1));
+            // Hold the lobby until both claims wait on it, so each is looked
+            // up before either has re-hosted the pairing.
+            let lobby = app.lobby.clone().lock_owned().await;
             tokio::join!(
                 send_test_message(&mut first, &first_claim, false),
                 send_test_message(&mut second, &second_claim, false),
             );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            drop(lobby);
             let (first_reply, second_reply) = tokio::join!(
                 recv_server_message(&mut first),
                 recv_server_message(&mut second),

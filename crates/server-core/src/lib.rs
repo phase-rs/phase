@@ -84,6 +84,6 @@ pub use takeback::{
     RewindOption, RewindTarget, TakebackOutcome, MAX_TAKEBACK_HISTORY, MAX_TURN_REWIND_HISTORY,
 };
 pub use tournament_hosting::{
-    HostedSeat, HostedTable, TableDisposition, TournamentHostingManager, TournamentMatchSeat,
-    TournamentMatchSpawn, UNCLAIMED_TABLE_TTL,
+    HostedSeat, HostedTable, SpawnOutcome, TableDisposition, TournamentHostingManager,
+    TournamentMatchSeat, TournamentMatchSpawn, UNCLAIMED_TABLE_TTL,
 };

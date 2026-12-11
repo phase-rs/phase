@@ -141,5 +141,6 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 **Known limits.**
 - A table stands for as long as either entrant stays connected, even if nobody plays. The organizer ends it by dropping a player.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
-- A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile.
+- A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile. Nothing tells the players when the table appears, and from then on only the server reports the match, so a pair who started playing elsewhere can no longer report their own result. They play the hosted table or one of them concedes or drops. Settle this before the web UI ships, for example by hosting a waiting pairing only when one of its entrants claims it.
+- Waiting pairings have no order between events, so one event can take a freed slot ahead of another that has waited longer.
 - Tournaments and hosting bindings live in memory, so a restart ends the event and any restored table carries on as an ordinary game.
