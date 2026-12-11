@@ -3433,11 +3433,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         None => None,
     };
 
-    // CR 102.1 + CR 603.2c: On "whenever a player casts..." triggers, "each other
-    // player" excludes the caster (the triggering player), not the source's
-    // controller. Rewrite here immediately after the effect chain is lowered,
-    // before `apply_player_scope_rewrites` (invoked from assembly) can map the
-    // intermediate `Opponent` scope to `AllExcept { exclude: Controller }`.
+    // CR 608.2c: On "whenever a player casts..." triggers (Zenith Chronicler:
+    // "Whenever a player casts their first multicolored spell each turn, each
+    // other player draws a card."), the English antecedent of "each other
+    // player" is the caster (the triggering player), not the source's
+    // controller. The lowered body reaches this point with the controller-
+    // excluding scope already chosen, so rebind its excluded player here.
     if let Some(ability) = execute.as_deref_mut() {
         rewrite_each_other_player_scope_for_any_caster_spell_triggers(
             &def,
@@ -25220,10 +25221,10 @@ fn rewrite_each_other_player_scope_for_any_caster_spell_triggers(
     if !scan_contains(effect_lower, "each other player") {
         return;
     }
-    // Accept both Opponent (legacy intermediate) and AllExcept { Controller }
-    // (direct parse for spells). Both mean "all players except the controller"
-    // and need to be rewritten to "all players except the triggering player"
-    // for SpellCast triggers.
+    // The body may carry either `Opponent` or `AllExcept { Controller }`. They
+    // differ in team games (CR 102.3: `Opponent` leaves out teammates), but on
+    // a SpellCast trigger both exclude the wrong antecedent, so each is
+    // rewritten to "all players except the triggering player".
     let is_each_other_player_scope = match &ability.player_scope {
         Some(PlayerFilter::Opponent) => true,
         Some(PlayerFilter::AllExcept {
