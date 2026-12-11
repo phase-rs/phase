@@ -139,6 +139,30 @@ test("focused view: choices stay clear of the prompt and on screen when the plat
   expect({ clearOfPrompt, promptCentered, promptOnBoard, fullAndClickable, choiceCount }).toEqual({ clearOfPrompt: true, promptCentered: true, promptOnBoard: true, fullAndClickable: true, choiceCount: 4 });
 });
 
+test("choices follow the plate when it is dragged to the middle of the board", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadTargetChoice(page);
+  await expect.poll(() => placement(page)).toMatchObject(placed);
+  const before = await placement(page);
+  await page.keyboard.press("Control+Shift+L");
+  const plate = (await page.locator(bottomHud).boundingBox())!;
+  const wanted = 560;
+  await page.mouse.move(plate.x + 4, plate.y + plate.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(plate.x + 4, wanted + plate.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => Math.abs((await page.locator(bottomHud).boundingBox())!.y - wanted)).toBeLessThan(6);
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await page.waitForTimeout(500);
+  const after = await placement(page);
+  // The plate moved well above its resting place, and the row rose with it: it
+  // sits just over the plate instead of staying at the resting inset below it.
+  expect(before.plateTop - after.plateTop).toBeGreaterThan(300);
+  expect({ abovePlate: after.abovePlate, followed: after.gap >= 7 && after.gap <= 60, fullAndClickable: after.fullAndClickable })
+    .toEqual({ abovePlate: true, followed: true, fullAndClickable: true });
+});
+
 test("choices stay clear of the prompt when the plate is dragged to sit level with it", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadTargetChoice(page);

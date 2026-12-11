@@ -276,7 +276,8 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    return [a > 1.05 && a <= 2, e, f];
+    // Grown past 1x, yet held under the uncapped 2x the grip asked for.
+    return [a > 1.05 && a < 1.5, e, f];
   })).toEqual([true, 0, 0]);
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
