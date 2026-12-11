@@ -139,33 +139,38 @@ fn kill_ao_and_choose_mode(
     runner.cast(murder).target_objects(&[ao]).resolve();
     let mut chooser = None;
     for _ in 0..50 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::AbilityModeChoice {
-                player,
-                unavailable_modes,
-                ..
-            } => {
-                assert!(
-                    unavailable_modes.is_empty(),
-                    "both of Ao's modes are choosable: {unavailable_modes:?}"
-                );
-                chooser = Some(player);
-                runner
-                    .act(GameAction::SelectModes {
-                        indices: vec![mode],
-                    })
-                    .expect("select Ao's mode");
-            }
-            WaitingFor::DigChoice { .. } => break,
-            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            other => panic!(
-                "unexpected prompt while resolving Ao's trigger: {}",
-                other.variant_name()
-            ),
+        let waiting_for = runner.state().waiting_for.clone();
+        if let WaitingFor::AbilityModeChoice {
+            player,
+            unavailable_modes,
+            ..
+        } = &waiting_for
+        {
+            assert!(
+                unavailable_modes.is_empty(),
+                "both of Ao's modes are choosable: {unavailable_modes:?}"
+            );
+            chooser = Some(*player);
+            runner
+                .act(GameAction::SelectModes {
+                    indices: vec![mode],
+                })
+                .expect("select Ao's mode");
+            continue;
         }
+        if matches!(waiting_for, WaitingFor::DigChoice { .. }) {
+            break;
+        }
+        let WaitingFor::Priority { .. } = waiting_for else {
+            panic!(
+                "unexpected prompt while resolving Ao's trigger: {}",
+                waiting_for.variant_name()
+            );
+        };
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
     }
     chooser.expect("Ao's dies trigger asked for a mode")
 }
@@ -180,12 +185,16 @@ fn select_projection(runner: &GameRunner) -> SelectionConstraint {
     let view = derive_viewer_interaction(&state, &filtered, P0);
     view.opportunities
         .iter()
-        .find_map(|opportunity| match &opportunity.response {
-            InteractionOpportunityResponse::Schema {
+        .find_map(|opportunity| {
+            if let InteractionOpportunityResponse::Schema {
                 spec: InteractionResponseSpec::Select { constraint, .. },
                 ..
-            } => Some(constraint.clone()),
-            _ => None,
+            } = &opportunity.response
+            {
+                Some(constraint.clone())
+            } else {
+                None
+            }
         })
         .expect("the dig prompt publishes a Select response")
 }
@@ -663,9 +672,12 @@ fn michelangelos_technique_ai_domain_projection_and_empty_keep() {
     let mana_values = fixture.mana_values();
     let selections: Vec<Vec<ObjectId>> = legal_actions(fixture.runner.state())
         .into_iter()
-        .filter_map(|action| match action {
-            GameAction::SelectCards { cards } => Some(cards),
-            _ => None,
+        .filter_map(|action| {
+            if let GameAction::SelectCards { cards } = action {
+                Some(cards)
+            } else {
+                None
+            }
         })
         .collect();
     assert!(

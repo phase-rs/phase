@@ -7414,7 +7414,13 @@ pub(super) fn apply_clause_continuation(
                 previous.else_ability = None;
                 previous.forward_result = false;
             }
-            if unsupported_budget || unsupported_budgeted_keep(&defs[dig_pos].effect) {
+            if unsupported_budget
+                || matches!(
+                    &*defs[dig_pos].effect,
+                    Effect::Dig { constraint, up_to, keep_count, .. }
+                        if unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
+                )
+            {
                 replace_with_unsupported_budgeted_keep(&mut defs[dig_pos]);
             }
         }
@@ -8314,7 +8320,7 @@ pub(super) fn apply_clause_continuation(
                 return;
             };
             let previous = &mut defs[bound_index];
-            match &mut *previous.effect {
+            let budgeted_keep_unsupported = match &mut *previous.effect {
                 Effect::Dig {
                     keep_count,
                     up_to,
@@ -8322,6 +8328,7 @@ pub(super) fn apply_clause_continuation(
                     rest_destination,
                     rest_split_top_count,
                     rest_remainder,
+                    constraint,
                     ..
                 } => {
                     *keep_count = Some(count);
@@ -8338,12 +8345,13 @@ pub(super) fn apply_clause_continuation(
                         *rest_destination,
                         rest_split_top_count.is_some(),
                     );
+                    // CR 608.2d: an exact exile keep may have no set within an
+                    // earlier clause's budget.
+                    unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
                 }
                 _ => unreachable!(),
-            }
-            // CR 608.2d: an exact exile keep may have no set within an earlier
-            // clause's budget.
-            if unsupported_budgeted_keep(&previous.effect) {
+            };
+            if budgeted_keep_unsupported {
                 replace_with_unsupported_budgeted_keep(previous);
                 return;
             }
@@ -8579,29 +8587,28 @@ pub(super) fn unsupported_double_keep_effect() -> Effect {
 // Single source of truth for the receipt name; tests compare against the const (Gate A family E).
 pub(super) const BUDGETED_KEEP_UNSUPPORTED_SHAPE: &str = "dig_budgeted_keep_unsupported_shape";
 
-/// CR 608.2d + CR 107.1c: whether a Dig carries a whole-set budget on a keep
-/// that does not always have a legal choice, or that the Dig resolver would
-/// settle without the choice the budget is validated at. Accepted: an "or
-/// less" budget on an up-to keep of a literal count above zero ("up to N",
-/// "any number"), where the empty set is always legal. Evaluated on the final
-/// fields of the lowered Dig, wherever a clause rewrites its keep.
-pub(super) fn unsupported_budgeted_keep(effect: &Effect) -> bool {
-    match effect {
-        Effect::Dig {
-            constraint: None, ..
-        } => false,
-        Effect::Dig {
-            constraint:
-                Some(ChooseFromZoneConstraint::TotalManaValue {
-                    comparator: Comparator::LE,
-                    ..
-                }),
-            up_to: true,
-            keep_count: Some(keep),
+/// CR 608.2d + CR 107.1c: whether a Dig's keep fields (`constraint`, `up_to`,
+/// `keep_count`) carry a whole-set budget on a keep that does not always have
+/// a legal choice, or that the Dig resolver would settle without the choice
+/// the budget is validated at. Accepted: an "or less" budget on an up-to keep
+/// of a literal count above zero ("up to N", "any number"), where the empty
+/// set is always legal. Evaluated on the final fields of the lowered Dig,
+/// wherever a clause rewrites its keep.
+pub(super) fn unsupported_budgeted_keep(
+    constraint: Option<&ChooseFromZoneConstraint>,
+    up_to: bool,
+    keep_count: Option<u32>,
+) -> bool {
+    let Some(constraint) = constraint else {
+        return false;
+    };
+    match constraint {
+        ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
             ..
-        } => *keep == 0,
-        Effect::Dig { .. } => true,
-        _ => false,
+        } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
+        ChooseFromZoneConstraint::TotalManaValue { .. }
+        | ChooseFromZoneConstraint::DistinctCardTypes { .. } => true,
     }
 }
 
@@ -15740,81 +15747,49 @@ mod tests {
 
     /// CR 608.2d + CR 107.1c: only an "or less" budget on an up-to keep of a
     /// literal count above zero is enforceable (the empty set is always legal);
-    /// every other budgeted Dig shape is refused, and a Dig without a budget or
-    /// a non-Dig effect is never refused.
+    /// every other budgeted keep shape is refused, and a keep without a budget
+    /// is never refused.
     #[test]
     fn budgeted_keep_shape_predicate_covers_its_input_range() {
-        let budgeted =
-            |constraint: ChooseFromZoneConstraint, up_to: bool, keep: Option<u32>| -> Effect {
-                let mut effect = make_dig_effect();
-                let Effect::Dig {
-                    constraint: dig_constraint,
-                    up_to: dig_up_to,
-                    keep_count,
-                    ..
-                } = &mut effect
-                else {
-                    unreachable!("make_dig_effect builds a Dig");
-                };
-                *dig_constraint = Some(constraint);
-                *dig_up_to = up_to;
-                *keep_count = keep;
-                effect
-            };
         let total = |comparator: Comparator| ChooseFromZoneConstraint::TotalManaValue {
             comparator,
             value: 4,
         };
 
-        for (label, effect) in [
-            ("no budget", make_dig_effect()),
-            (
-                "LE up to two",
-                budgeted(total(Comparator::LE), true, Some(2)),
-            ),
+        for (label, constraint, up_to, keep) in [
+            ("no budget", None, true, Some(2)),
+            ("LE up to two", Some(total(Comparator::LE)), true, Some(2)),
             (
                 "LE any number",
-                budgeted(total(Comparator::LE), true, Some(u32::MAX)),
-            ),
-            (
-                "non-Dig effect",
-                Effect::Shuffle {
-                    target: TargetFilter::Controller,
-                },
+                Some(total(Comparator::LE)),
+                true,
+                Some(u32::MAX),
             ),
         ] {
-            assert!(!unsupported_budgeted_keep(&effect), "{label} is accepted");
+            assert!(
+                !unsupported_budgeted_keep(constraint.as_ref(), up_to, keep),
+                "{label} is accepted"
+            );
         }
 
-        for (label, effect) in [
-            (
-                "LE up to zero",
-                budgeted(total(Comparator::LE), true, Some(0)),
-            ),
-            (
-                "GE up to two",
-                budgeted(total(Comparator::GE), true, Some(2)),
-            ),
-            (
-                "LE exactly two",
-                budgeted(total(Comparator::LE), false, Some(2)),
-            ),
-            (
-                "LE dynamic count",
-                budgeted(total(Comparator::LE), true, None),
-            ),
+        for (label, constraint, up_to, keep) in [
+            ("LE up to zero", total(Comparator::LE), true, Some(0)),
+            ("GE up to two", total(Comparator::GE), true, Some(2)),
+            ("LE exactly two", total(Comparator::LE), false, Some(2)),
+            ("LE dynamic count", total(Comparator::LE), true, None),
             (
                 "distinct card types",
-                budgeted(
-                    ChooseFromZoneConstraint::DistinctCardTypes {
-                        categories: vec![CoreType::Creature, CoreType::Land],
-                    },
-                    true,
-                    Some(2),
-                ),
+                ChooseFromZoneConstraint::DistinctCardTypes {
+                    categories: vec![CoreType::Creature, CoreType::Land],
+                },
+                true,
+                Some(2),
             ),
         ] {
-            assert!(unsupported_budgeted_keep(&effect), "{label} is refused");
+            assert!(
+                unsupported_budgeted_keep(Some(&constraint), up_to, keep),
+                "{label} is refused"
+            );
         }
     }
 
