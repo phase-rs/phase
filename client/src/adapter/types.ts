@@ -5053,6 +5053,7 @@ export interface DerivedViews {
    */
   stack_revealed_cards?: Record<string, string[]>;
   arrangement_destination?: "Graveyard";
+  graveyard_arrangement_names?: Record<ObjectId, string>;
   private_library_pile?: {
     faces: "FaceDownFirst";
     face_down_count: number;

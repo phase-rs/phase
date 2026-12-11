@@ -629,15 +629,6 @@ fn privately_looked_at_ids_for_scope(
             })
         }));
     }
-    if let Some(arrival) = super::zone_pipeline::offered_graveyard_arrangement(state)
-        .filter(|arrival| can_view_private_for_player(arrival.owner))
-    {
-        visible.extend(arrival.members.iter().filter_map(|card| {
-            card.identity
-                .is_current(state)
-                .then_some(card.identity.object_id)
-        }));
-    }
     for (_, search) in state.active_library_searches.iter() {
         if viewer.is_some_and(|viewer| search.learned_audience().contains(&viewer)) {
             for (owner, zone, identity) in search.looked_at() {
@@ -3283,16 +3274,23 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // above. An `OrderOnly` owner who never looked arranges blind: real
         // ids, `Hidden Card` faces.
         //
+        let projected_cards = if can_view_private_for_player(player) {
+            let mut cards = cards.clone();
+            // CR 401.2 + CR 404.3: the graveyard permutation covers the
+            // approved arrivals without disclosing their source library order.
+            if super::zone_pipeline::offered_graveyard_arrangement(state).is_some() {
+                cards.sort_by_key(|id| (state.objects.get(id).map(|card| card.name.as_str()), *id));
+            }
+            cards
+        } else {
+            cards.iter().map(|_| ObjectId(0)).collect()
+        };
         // Re-derived through the constructor so `bottom_count` cannot drift
         // from the redacted `cards` list.
         filtered.waiting_for = WaitingFor::new_dig_rest_split(
             player,
             library_owner,
-            if can_view_private_for_player(player) {
-                cards.clone()
-            } else {
-                cards.iter().map(|_| ObjectId(0)).collect()
-            },
+            projected_cards,
             top_count,
             scope,
             source_id,

@@ -9073,25 +9073,13 @@ pub(crate) fn apply_zone_delivery_tail(
     exile_controller: Option<PlayerId>,
     exile_tracking: ZoneDeliveryExileTracking,
     drain: PostReplacementDrainOwner,
-    // CR 701.24a: when a specific library position was requested, the object was
-    // placed at that index and the library is NOT shuffled — a placement
-    // instruction is not a shuffle instruction (CR 701.24a defines shuffling).
-    // `None` = plain library-destination ZoneChange, which the tail's auto-shuffle
-    // convention then randomizes. The counter-pause continuation
-    // (`ContinueZoneDeliveryTail`) never carries a placement: library placements
-    // bear no enters-with counters and never enter the battlefield, so they
-    // never reach the counter-replacement pause that re-enters this tail.
     library_placement: Option<&LibraryPosition>,
+    library_shuffle: LibraryShuffleMode,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
-    // CR 701.24a: To shuffle a library, randomize the cards within it so that
-    // no player knows their order. A request that places the object at a specific
-    // position is NOT a shuffle (a placement instruction is not a shuffle
-    // instruction), so suppress the tail's auto-shuffle convention when a
-    // `library_placement` was honored by the move above. (CR 701.24g — shuffle and
-    // placement instructed simultaneously, shuffle-with-object-pinned — is a
-    // different case that does not arise here.)
-    if to == Zone::Library && library_placement.is_none() {
+    // CR 701.24a: A fixed placement does not instruct a shuffle. A terminal
+    // Shuffle rider owns randomization even when its move has no position.
+    if to == Zone::Library && library_placement.is_none() && library_shuffle.is_per_object() {
         let owner = state.objects.get(&object_id).map(|o| o.owner);
         if let Some(owner) = owner {
             if !crate::game::library::capture_delivery_shuffle(state, object_id, from, owner) {
@@ -12321,6 +12309,7 @@ fn deliver_replaced_batch_member(
                     exile_tracking,
                     drain,
                     library_placement.as_deref(),
+                    library_shuffle,
                     events,
                 ),
                 BatchMoveResult::NeedsChoice => replacement_pause_delivery_result(state),
@@ -12983,6 +12972,7 @@ fn deliver_replaced_batch_member(
             exile_tracking,
             drain,
             library_placement.as_deref(),
+            library_shuffle,
             events,
         );
         if matches!(result, ZoneDeliveryResult::Done) && enters_attacking && entered_battlefield {

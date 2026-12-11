@@ -927,6 +927,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
   const objects = useGameStore((s) => s.gameState?.objects);
   const destination = useGameStore((s) => s.gameState?.derived?.arrangement_destination);
   const graveyard = destination === "Graveyard";
+  const arrivalNames = useGameStore((s) => s.gameState?.derived?.graveyard_arrangement_names);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
 
@@ -998,13 +999,14 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
           {order.map((id, index) => {
             const obj = objects[id];
             if (!obj) return null;
+            const arrivalName = arrivalNames?.[id];
             const goesOnTop = index < data.top_count;
             return (
               <ReorderCardItem
                 key={id}
                 id={id}
                 index={index}
-                cardName={obj.name}
+                cardName={arrivalName ?? obj.name}
                 move={move}
                 canMove={canMove}
               >
@@ -1016,6 +1018,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                 >
                   <CardImage
                     {...objectImageProps(obj)}
+                    {...(arrivalName ? { cardName: arrivalName } : {})}
                     size="normal"
                     className={CHOICE_CARD_IMAGE_CLASS}
                   />

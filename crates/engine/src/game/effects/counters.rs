@@ -1374,6 +1374,7 @@ fn apply_pending_counter_post_action(
                 // placement is not a shuffle; the tail's auto-shuffle gate is moot
                 // here because this path never delivers to the library.)
                 None,
+                crate::types::ability::LibraryShuffleMode::PerObject,
                 events,
             ) {
                 super::change_zone::ZoneDeliveryResult::Done => {

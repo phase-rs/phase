@@ -11118,6 +11118,7 @@ impl StagedBatchMember {
             Some(ProposedEvent::ZoneChange {
                 to: Zone::Library,
                 library_placement: None,
+                library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
                 ..
             })
         )

@@ -11,6 +11,7 @@ use engine::game::visibility::{
 };
 use engine::types::ability::{EffectKind, PileSource, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -387,6 +388,8 @@ fn fortunes_favor_replacement_shuffle_keeps_approved_sibling_moves() {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, fixture());
+        let trickster =
+            scenario.add_real_card(P1, "Cosi's Trickster", Zone::Battlefield, fixture());
         let names = if colossus_first {
             ["Darksteel Colossus", "Island"]
         } else {
@@ -419,31 +422,107 @@ fn fortunes_favor_replacement_shuffle_keeps_approved_sibling_moves() {
             staged_order(&runner).is_none(),
             "only Island still goes to the graveyard"
         );
-        assert!(events.iter().any(|event| matches!(
-            event,
-            GameEvent::PlayerPerformedAction {
-                player_id: P0,
-                action: engine::types::events::PlayerActionKind::ShuffledLibrary,
-                ..
-            }
-        )));
+        assert_one_colossus_shuffle(&events, colossus);
+        assert_eq!(
+            runner
+                .state()
+                .stack
+                .iter()
+                .filter(|entry| {
+                    entry.source_id == trickster
+                        && entry.controller == P1
+                        && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+                })
+                .count(),
+            1,
+            "one shuffle triggers Trickster once"
+        );
         assert_zones(&runner, &[colossus], Zone::Library);
         assert_zones(&runner, &[island], Zone::Graveyard);
         assert_zones(&runner, &hidden, Zone::Hand);
-        finished(&runner);
+        assert!(runner.state().private_library_piles.is_none());
     }
 }
 
+fn assert_one_colossus_shuffle(events: &[GameEvent], colossus: ObjectId) {
+    let reveal = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event, GameEvent::CardsRevealed { card_ids, .. } if card_ids.contains(&colossus)
+            )
+        })
+        .expect("Colossus is revealed");
+    let shuffle = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: engine::types::events::PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+            .then_some(index)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shuffle.len(),
+        1,
+        "one replacement instruction shuffles once"
+    );
+    assert!(
+        reveal < shuffle[0],
+        "Colossus is revealed before the shuffle"
+    );
+}
+
+#[test]
+fn darksteel_colossus_lone_discard_shuffles_once() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let colossus = scenario.add_real_card(P0, "Darksteel Colossus", Zone::Hand, fixture());
+    let trickster = scenario.add_real_card(P1, "Cosi's Trickster", Zone::Battlefield, fixture());
+    let discard = scenario
+        .add_spell_to_hand_from_oracle(P0, "Discard spell", false, "Discard a card.")
+        .with_mana_cost(engine::types::mana::ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+    let outcome = runner.cast(discard).accept_optional().resolve();
+    assert_one_colossus_shuffle(outcome.events(), colossus);
+    outcome.assert_counters(trickster, CounterType::Plus1Plus1, 1);
+    assert_zones(&runner, &[colossus], Zone::Library);
+}
+
 fn pending_fortunes_favor_graveyard_order() -> (GameRunner, Vec<ObjectId>) {
+    pending_fortunes_favor_graveyard_order_with_positions(false)
+}
+
+fn pending_fortunes_favor_graveyard_order_with_positions(
+    swap_library_positions: bool,
+) -> (GameRunner, Vec<ObjectId>) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, fixture());
     let cards = seed(&mut scenario, 4);
     mana(&mut scenario);
     let mut runner = scenario.build();
+    let mut library_order = cards.clone();
+    if swap_library_positions {
+        library_order.swap(0, 1);
+        library_order.swap(1, 2);
+        // allow-raw-zone: test setup permutes the same card objects before the cast.
+        *runner.state_mut().library_of_mut(P0) = library_order.iter().copied().collect();
+    }
+    let hidden_in_library_order = library_order
+        .iter()
+        .copied()
+        .filter(|id| cards[..2].contains(id))
+        .collect::<Vec<_>>();
     runner.cast(spell).target_player(P1).resolve();
-    let hidden = &cards[..2];
-    partition(&mut runner, P1, &cards, hidden);
+    partition(&mut runner, P1, &library_order, &hidden_in_library_order);
     runner
         .act(GameAction::ChoosePile { pile: PileSide::B })
         .unwrap();
@@ -462,14 +541,26 @@ fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
     let state = runner.state();
     let arranger = filter_state_for_viewer(state, P0);
     let bystander = filter_state_for_viewer(state, P2);
+    let arranger_views = derive_filtered_views(state, &arranger, Some(P0));
+    assert_eq!(
+        arranger_views.arrangement_destination,
+        Some(Zone::Graveyard)
+    );
+    assert_eq!(
+        arranger_views.graveyard_arrangement_names.len(),
+        hidden.len()
+    );
     for id in hidden {
-        assert_eq!(arranger.objects[id].name, state.objects[id].name);
+        assert_eq!(arranger.objects[id].name, HIDDEN_CARD_NAME);
+        assert_eq!(
+            arranger_views.graveyard_arrangement_names[id],
+            state.objects[id].name
+        );
         assert_eq!(bystander.objects[id].name, HIDDEN_CARD_NAME);
     }
-    assert_eq!(
-        derive_filtered_views(state, &arranger, Some(P0)).arrangement_destination,
-        Some(Zone::Graveyard),
-    );
+    assert!(derive_filtered_views(state, &bystander, Some(P2))
+        .graveyard_arrangement_names
+        .is_empty());
     for reverse in [false, true] {
         let mut runner = restore_pile_save(state, reverse);
         let mut chosen = order.clone();
@@ -493,6 +584,55 @@ fn fortunes_favor_orders_approved_graveyard_arrivals_after_restore() {
         );
         assert_zones(&runner, &cards[2..], Zone::Hand);
         finished(&runner);
+    }
+}
+
+#[test]
+fn fortunes_favor_graveyard_arrangement_hides_original_library_positions() {
+    let (original, cards) = pending_fortunes_favor_graveyard_order_with_positions(false);
+    let (permuted, _) = pending_fortunes_favor_graveyard_order_with_positions(true);
+    assert_ne!(
+        original.state().library_of(P0),
+        permuted.state().library_of(P0)
+    );
+    let project = |runner: &GameRunner| {
+        let state = runner.state();
+        let filtered = filter_state_for_viewer(state, P0);
+        let views = derive_filtered_views(state, &filtered, Some(P0));
+        assert_eq!(views.graveyard_arrangement_names.len(), 2);
+        for id in &cards[..2] {
+            assert_eq!(
+                views.graveyard_arrangement_names[id],
+                state.objects[id].name
+            );
+        }
+        assert!(
+            matches!(&filtered.waiting_for, WaitingFor::DigRestSplitChoice { cards: offered, .. }
+            if offered.as_slice() == &cards[..2])
+        );
+        serde_json::to_value((&filtered, &views)).unwrap()
+    };
+    assert_eq!(project(&original), project(&permuted));
+
+    let mut chosen = cards[..2].to_vec();
+    for mut runner in [original, permuted] {
+        runner
+            .act(GameAction::SelectCards {
+                cards: chosen.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            runner
+                .state()
+                .graveyard_of(P0)
+                .iter()
+                .copied()
+                .filter(|id| cards[..2].contains(id))
+                .collect::<Vec<_>>(),
+            chosen
+        );
+        finished(&runner);
+        chosen.reverse();
     }
 }
 

@@ -26,7 +26,7 @@ use crate::game::combat_damage::{
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
+use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
@@ -1059,6 +1059,10 @@ pub struct DerivedViews {
     /// The staged arrangement prompt can order cards entering the graveyard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrangement_destination: Option<Zone>,
+
+    /// CR 401.2 + CR 404.3: prompt-only identities for the arranger.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub graveyard_arrangement_names: BTreeMap<ObjectId, String>,
 
     /// CR 702.40a: the public number of copies the current Storm trigger will
     /// create, or that a newly cast Storm spell would create when no Storm
@@ -2368,8 +2372,29 @@ fn derive_views_with_authority(
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
     views.private_library_pile = private_library_pile_display(state, &state.waiting_for);
-    views.arrangement_destination =
-        super::zone_pipeline::offered_graveyard_arrangement(state).map(|_| Zone::Graveyard);
+    if let Some(arrangement) = super::zone_pipeline::offered_graveyard_arrangement(authority) {
+        views.arrangement_destination = Some(Zone::Graveyard);
+        if viewer.is_some_and(|viewer| {
+            super::visibility::viewer_has_private_access_to_player(
+                authority,
+                viewer,
+                arrangement.owner,
+            )
+        }) {
+            views.graveyard_arrangement_names = arrangement
+                .members
+                .iter()
+                .filter(|member| member.identity.is_current(authority))
+                .filter_map(|member| {
+                    let id = member.identity.object_id;
+                    authority
+                        .objects
+                        .get(&id)
+                        .map(|card| (id, card.name.clone()))
+                })
+                .collect();
+        }
+    }
 
     // CR 303.4 + CR 702.5: Walk the battlefield once and bucket Player-host
     // attachments by their host PlayerId. Object-host attachments are skipped
@@ -3107,9 +3132,6 @@ pub fn derive_filtered_views(
     views.stack_revealed_cards = stack_revealed_card_names(authoritative_state);
     views.private_library_pile =
         private_library_pile_display(authoritative_state, &filtered_state.waiting_for);
-    views.arrangement_destination =
-        super::zone_pipeline::offered_graveyard_arrangement(authoritative_state)
-            .map(|_| Zone::Graveyard);
     if !filtered_state.stack.is_empty() {
         views.stack_display_groups =
             stack_display_groups_revealing(filtered_state, &views.stack_revealed_cards);
