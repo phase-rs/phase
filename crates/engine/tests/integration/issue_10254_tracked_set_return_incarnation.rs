@@ -17,7 +17,6 @@
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
-use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -74,25 +73,37 @@ fn issue_10254_disorder_in_the_court_return_skips_card_exiled_again() {
     move_to_zone(runner.state_mut(), reexiled, Zone::Exile, &mut events);
     assert_eq!(runner.state().objects[&reexiled].zone, Zone::Exile);
 
-    // Advance to the next end step (this turn) and let the delayed return resolve.
-    for _ in 0..200 {
-        let s = runner.state();
-        assert_eq!(
-            s.turn_number, resolve_turn,
-            "the delayed return must resolve at the next end step (turn {resolve_turn}), advanced to turn {}",
-            s.turn_number
-        );
-        if s.phase == Phase::End
-            && s.delayed_triggers.is_empty()
-            && s.stack.is_empty()
-            && matches!(s.waiting_for, WaitingFor::Priority { .. })
-        {
-            break;
-        }
-        runner
-            .act(GameAction::PassPriority)
-            .expect("pass priority toward the end-step return");
-    }
+    // Stop upon first entering this turn's end step: neither exiled card has
+    // returned early, and the delayed return trigger is on the stack.
+    runner.advance_to_end_step();
+    assert_eq!(
+        runner.state().turn_number,
+        resolve_turn,
+        "the end step must be on the resolve turn (turn {resolve_turn})"
+    );
+    assert_eq!(
+        runner.state().phase,
+        Phase::End,
+        "stopped on entry to the next end step"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "reach: the delayed return trigger is on the stack upon entering the end step"
+    );
+    assert_eq!(
+        runner.state().objects[&stays_exiled].zone,
+        Zone::Exile,
+        "neither creature returned before the end step"
+    );
+    assert_eq!(
+        runner.state().objects[&reexiled].zone,
+        Zone::Exile,
+        "the re-exiled creature stayed in exile entering the end step"
+    );
+
+    // Resolve the delayed return trigger.
+    runner.advance_until_stack_empty();
     assert!(runner.state().delayed_triggers.is_empty());
     assert!(runner.state().stack.is_empty());
     assert_eq!(
