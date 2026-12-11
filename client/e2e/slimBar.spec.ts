@@ -968,9 +968,9 @@ for (const [width, height] of [[1024, 768], [1920, 1080], [2560, 1440], [3840, 2
       const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
       expect(Math.abs(wash.y + wash.height - height)).toBeLessThanOrEqual(1);
       expect(wash.y).toBeLessThan(board.y + board.height);
-      // Paint: a strip over the last three pixel rows of the screen, clear of the
-      // hand and the bar, differs with the wash and without it.
-      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 3, width: width * 0.1, height: 3 } });
+      // Paint: the very last pixel row of the screen, clear of the hand and the
+      // bar, differs with the wash and without it.
+      const strip = () => page.screenshot({ animations: "disabled", clip: { x: width * 0.02, y: height - 1, width: width * 0.1, height: 1 } });
       const lit = await strip();
       await page.addStyleTag({ content: ".state-light { display: none !important }" });
       expect((await strip()).equals(lit)).toBe(false);
@@ -1004,8 +1004,8 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
   await expect.poll(async () => Math.abs((await battlefield.boundingBox())!.y - home.y)).toBeGreaterThan(5);
   await expect.poll(gap).toBeLessThanOrEqual(1);
   // The lower band grown past its default: the paint, not just the box, still
-  // reaches the last rows of the screen.
-  const strip = () => page.screenshot({ animations: "disabled", clip: { x: 1920 * 0.02, y: 1080 - 3, width: 1920 * 0.1, height: 3 } });
+  // reaches the last pixel row of the screen.
+  const strip = () => page.screenshot({ animations: "disabled", clip: { x: 1920 * 0.02, y: 1080 - 1, width: 1920 * 0.1, height: 1 } });
   const paintReachesEdge = async () => {
     const lit = await strip();
     const hide = await page.addStyleTag({ content: ".state-light { display: none !important }" });
@@ -1013,7 +1013,16 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
     await hide.evaluate((node) => (node as HTMLElement).remove());
     return !bare.equals(lit);
   };
+  // How much screen lies below the board: the lower band's real size.
+  const lowerRoom = async () => {
+    const box = (await battlefield.boundingBox())!;
+    return 1080 - (box.y + box.height);
+  };
+  const defaultRoom = 1080 - (home.y + home.height);
   await drag("bottom", -110);
+  // The drag must really grow the band past its default, or the paint check
+  // below would only be testing a band the old clip also covered.
+  await expect.poll(lowerRoom).toBeGreaterThan(defaultRoom + 20);
   await expect.poll(gap).toBeLessThanOrEqual(1);
   expect(await paintReachesEdge()).toBe(true);
   await page.getByRole("button", { name: "Reset layout", exact: true }).click();
@@ -1028,6 +1037,7 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
 for (const [width, height, touch] of [
   [1024, 768, false], [1180, 820, true], [1366, 1024, true], [1366, 768, false], [1440, 900, false],
   [1920, 1080, false], [2560, 1440, false], [3200, 1800, false], [3840, 2160, false],
+  [1920, 1080, true], [2560, 1440, true], [3840, 2160, true],
 ] as const) test.describe(`bar width at the chrome scale, ${width}x${height}${touch ? " touch" : ""}`, () => {
   test.use({ hasTouch: touch });
   for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {

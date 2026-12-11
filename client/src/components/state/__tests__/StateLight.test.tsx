@@ -38,6 +38,15 @@ function declarations(selector: string): Map<string, string> {
   return rules[0];
 }
 
+/** Every rule with this exact selector that sets `property` must set it to
+ *  `expected`: a later override further down the sheet cannot change what the
+ *  replay board falls back to unseen. */
+function everyRuleSets(selector: string, property: string, expected: string) {
+  const values = declarationsOf(selector).flatMap((rule) => (rule.has(property) ? [rule.get(property)!] : []));
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) expect(value).toBe(expected);
+}
+
 describe("StateLight", () => {
   afterEach(cleanup);
 
@@ -107,5 +116,12 @@ describe("StateLight", () => {
     const emerald = declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]');
     expect(emerald.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
     expect(emerald.get("height")).toBe("calc(58% + var(--wash-below, 0px))");
+    // No later rule for the same selector may change those fallbacks.
+    const bottomSelector = '.state-light[data-state-side="bottom"]';
+    everyRuleSets(bottomSelector, "bottom", "calc(0px - var(--wash-below, 8%))");
+    everyRuleSets(bottomSelector, "height", "calc(50% + var(--wash-below, 8%))");
+    const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
+    everyRuleSets(emeraldSelector, "bottom", "calc(0px - var(--wash-below, 0px))");
+    everyRuleSets(emeraldSelector, "height", "calc(58% + var(--wash-below, 0px))");
   });
 });
