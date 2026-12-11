@@ -20,3 +20,10 @@ fail-fast = false
 [profile.ci]
 fail-fast = false
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+# The every-option loop proof in this test takes ~170s on a 4-core debug build,
+# so it can cross the 240s guard above on a loaded shared runner. It is
+# legitimate work, not a hang: give it twice the budget.
+[[profile.ci.overrides]]
+filter = 'test(=mandatory_loop_draws::a_choice_tree_past_the_budget_is_not_offered)'
+slow-timeout = { period = "60s", terminate-after = 8 }
