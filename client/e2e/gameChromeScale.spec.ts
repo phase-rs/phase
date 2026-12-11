@@ -911,10 +911,12 @@ test("4K collapsed exile count touches its ghost and stays inside the row scroll
   const count = host.getByLabel("+1 more exiled", { exact: true });
   await expect(count).toBeVisible();
   await expect(host.locator("[data-exile-ghost]")).toHaveCount(1);
-  const ghost = (await host.locator("[data-exile-ghost]").boundingBox())!;
-  const badge = (await count.boundingBox())!;
-  expect(badge.y).toBeLessThanOrEqual(ghost.y + ghost.height);
-  expect(badge.y + badge.height).toBeGreaterThan(ghost.y + ghost.height);
+  // The fitted row settles its decoration scale after the first paint, so the badge and its ghost are judged together once settled.
+  await expect.poll(async () => {
+    const ghost = (await host.locator("[data-exile-ghost]").boundingBox())!;
+    const badge = (await count.boundingBox())!;
+    return { touchesGhost: badge.y <= ghost.y + ghost.height, reachesPast: badge.y + badge.height > ghost.y + ghost.height };
+  }).toEqual({ touchesGhost: true, reachesPast: true });
   const rows = area.locator("[data-opponent-rows-scroller]");
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
   await rows.evaluate((element) => { element.scrollTop = element.scrollHeight; });
