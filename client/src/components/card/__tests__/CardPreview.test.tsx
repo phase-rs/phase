@@ -801,8 +801,8 @@ describe("CardPreview activate labels", () => {
 
 describe("CardPreview card back sleeve", () => {
   // A face-down permanent previews as its owner's sleeve. The lookup is by
-  // object id, so it must follow the game the preview was opened in and stop
-  // once a different game has reused the id.
+  // object id, so it must follow the game the preview was opened in and, once a
+  // different game has reused the id, keep the sleeve the preview opened with.
   const sleeve = { type: "Pattern", pattern: "Orbit", color: "#336699" } as const;
 
   function sleevedState() {
