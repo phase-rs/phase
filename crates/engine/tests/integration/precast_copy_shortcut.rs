@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::{derive_views, AutoPassRefusal};
-use engine::game::engine::{apply, apply_as_current};
+use engine::game::engine::{apply, apply_as_current, ShortenRefusal};
 use engine::game::game_object::GameObject;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -640,6 +640,21 @@ fn precast_three_seat_shorten_waits_for_every_responder_and_replays_once() {
         .is_err());
 }
 
+/// The gate also returns `Err` for any `?` failure while rebuilding the boundary
+/// (e.g. a breakpoint that no longer matches its transcript), so a bare `is_err()`
+/// would pass for the wrong reason. A refusal for "no different choice" is
+/// `InvalidAction` carrying `ShortenRefusal::NoDifferentChoice`'s reason.
+fn assert_refused_for_no_different_choice<T>(result: Result<T, EngineError>, context: &str) {
+    match result {
+        Err(EngineError::InvalidAction(message)) => assert!(
+            message.contains(ShortenRefusal::NoDifferentChoice.reason()),
+            "{context}: refused, but not as no-different-choice: {message}"
+        ),
+        Err(other) => panic!("{context}: refused with the wrong error: {other:?}"),
+        Ok(_) => panic!("{context}: the shorten was accepted"),
+    }
+}
+
 /// CR 732.2b: P1 holds a payable Lightning Bolt ("Lightning Bolt deals 3 damage
 /// to any target.") and a Mountain; P2 holds nothing. P1 shortens, P2 has only a
 /// pass at its own breakpoint so its Shorten is refused and its answer stays
@@ -693,16 +708,14 @@ fn precast_a_refused_shorten_leaves_an_earlier_shorten_standing() {
     assert_eq!(player, P2);
     assert_eq!(breakpoint_ids.len(), 1);
     let before = runner.state().waiting_for.clone();
-    assert!(
-        runner
-            .act(GameAction::PrecastCopyShortcut {
-                epoch,
-                response: PrecastCopyShortcutResponse::Shorten {
-                    breakpoint_id: breakpoint_ids[0],
-                },
-            })
-            .is_err(),
-        "P2 has nothing but a pass at its own breakpoint"
+    assert_refused_for_no_different_choice(
+        runner.act(GameAction::PrecastCopyShortcut {
+            epoch,
+            response: PrecastCopyShortcutResponse::Shorten {
+                breakpoint_id: breakpoint_ids[0],
+            },
+        }),
+        "P2 has nothing but a pass at its own breakpoint",
     );
     assert_eq!(runner.state().waiting_for, before, "P2's answer stays open");
 
@@ -844,9 +857,9 @@ fn precast_shorten_is_refused_where_the_responder_has_no_different_choice() {
                     "{seats} seats: the Bolt holder must make a different choice (CR 732.2c)"
                 );
             } else {
-                assert!(
-                    runner.act(shorten).is_err(),
-                    "{seats} seats: {responder:?} has no choice there but a pass"
+                assert_refused_for_no_different_choice(
+                    runner.act(shorten),
+                    &format!("{seats} seats: {responder:?} has no choice there but a pass"),
                 );
                 assert_eq!(runner.state().waiting_for, before, "the answer stays open");
                 runner
@@ -885,16 +898,14 @@ fn precast_route_with_no_responder_answer_is_taken_whole() {
                 panic!("{seats} seats: expected {responder:?}'s response window");
             };
             assert_eq!(player, responder, "{seats} seats");
-            assert!(
-                runner
-                    .act(GameAction::PrecastCopyShortcut {
-                        epoch,
-                        response: PrecastCopyShortcutResponse::Shorten {
-                            breakpoint_id: breakpoint_ids[0],
-                        },
-                    })
-                    .is_err(),
-                "{seats} seats: {responder:?} has nothing but a pass"
+            assert_refused_for_no_different_choice(
+                runner.act(GameAction::PrecastCopyShortcut {
+                    epoch,
+                    response: PrecastCopyShortcutResponse::Shorten {
+                        breakpoint_id: breakpoint_ids[0],
+                    },
+                }),
+                &format!("{seats} seats: {responder:?} has nothing but a pass"),
             );
             runner
                 .act(GameAction::PrecastCopyShortcut {

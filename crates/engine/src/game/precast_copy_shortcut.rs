@@ -638,11 +638,11 @@ fn shortened_boundary(
 /// breakpoint owner's seat is probed (the semantic owner, never the CR 723.5 submitter) on the
 /// boundary built by `shortened_boundary`.
 ///
-/// Both build the boundary with `shortened_boundary`, so the probe sees the state `materialize`
-/// commits whenever this responder's breakpoint is the one kept (the smallest prefix). For a
-/// responder whose place is later than an earlier Shorten, the probe evaluates that responder's own
-/// named place, which `materialize` does not commit. The probe also holds `SimulationProbeGuard`
-/// and the real replay does not.
+/// `materialize` and this probe both build the boundary with `shortened_boundary`, so the probe
+/// sees the state `materialize` commits whenever this responder's breakpoint is the one kept (the
+/// smallest prefix). For a responder whose place is later than an earlier Shorten, the probe
+/// evaluates that responder's own named place, which `materialize` does not commit. The probe also
+/// holds `SimulationProbeGuard` and the real replay does not.
 ///
 /// CR 732.1 defines a game choice as taking an action or passing priority, and CR 117.1d /
 /// CR 605.3a let a player activate a mana ability whenever they have priority; read literally a
