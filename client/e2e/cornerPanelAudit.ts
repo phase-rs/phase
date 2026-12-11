@@ -91,6 +91,13 @@ export function measurePanel() {
     hits,
     viewport: { w: window.innerWidth, h: window.innerHeight },
     panel: rect(panel), right: rect(right), rows,
+    // The panel's own content edges (inside its border and padding), measured on the panel, not on any band or button.
+    inner: panel ? (() => {
+      const r = panel.getBoundingClientRect(), c = getComputedStyle(panel);
+      const left = r.left + Number.parseFloat(c.borderLeftWidth) + Number.parseFloat(c.paddingLeft);
+      const right = r.right - Number.parseFloat(c.borderRightWidth) - Number.parseFloat(c.paddingRight);
+      return { left, right };
+    })() : null,
     buttons: panel ? (Array.from(panel.querySelectorAll("button")) as HTMLElement[]).filter((b) => b.getBoundingClientRect().width > 0).map(buttonInfo) : [],
     panelStyle: panel ? (() => { const c = getComputedStyle(panel); return { paddingTop: c.paddingTop, gap: c.rowGap, border: c.borderTopWidth }; })() : null,
     activeInfo: active ? { tag: active.tagName, text: (active as HTMLElement).innerText?.replace(/\s+/g, " ").trim(), fv: active.matches(":focus-visible"), boxShadow: getComputedStyle(active).boxShadow, outline: getComputedStyle(active).outlineStyle, box: rect(active) } : null,
@@ -198,7 +205,14 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
     const a = bands[i].box!, b = bands[i + 1].box!;
     expect(b.y, `the ${bands[i + 1].kind} band starts below the ${bands[i].kind} band`).toBeGreaterThanOrEqual(a.y + a.h - 0.5);
   }
+  // The primary is its own band (the band is the button), and an offers wrapper could be narrower than the panel, so each
+  // band is measured against the panel's inner edges, which neither of them sets. A narrowed or centred band fails here.
+  expect(m.inner, "the panel's inner edges are measured").not.toBeNull();
   for (const band of bands.filter((row) => row.kind !== "secondary")) {
+    expect(band.box!.x, `the ${band.kind} band reaches the panel's left inner edge`).toBeLessThanOrEqual(m.inner!.left + 1);
+    expect(band.box!.x, `the ${band.kind} band starts at the panel's left inner edge`).toBeGreaterThanOrEqual(m.inner!.left - 1);
+    expect(band.box!.x + band.box!.w, `the ${band.kind} band reaches the panel's right inner edge`).toBeGreaterThanOrEqual(m.inner!.right - 1);
+    expect(band.box!.x + band.box!.w, `the ${band.kind} band ends at the panel's right inner edge`).toBeLessThanOrEqual(m.inner!.right + 1);
     for (const button of band.buttons.filter((entry) => seen(entry))) {
       expect(button.box!.w, `"${button.name}" fills the ${band.kind} band's width`).toBeGreaterThanOrEqual(band.box!.w - 1.5);
     }
