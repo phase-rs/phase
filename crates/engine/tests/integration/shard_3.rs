@@ -141,6 +141,7 @@ mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
+mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
 #[cfg(feature = "proptest")]
 mod engine_invariants;

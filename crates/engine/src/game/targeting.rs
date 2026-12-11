@@ -5051,9 +5051,18 @@ fn stack_spell_matches_filter(
 }
 
 pub(super) fn target_filter_reads_cast_transition(filter: &TargetFilter, origin: Zone) -> bool {
-    super::layers::target_filter_reads_zone(filter, origin)
-        || super::layers::target_filter_reads_zone(filter, Zone::Stack)
-        || filter_targets_stack_spells(filter)
+    if let TargetFilter::And { filters } | TargetFilter::Or { filters } = filter {
+        return filters
+            .iter()
+            .any(|filter| target_filter_reads_cast_transition(filter, origin));
+    }
+    // CR 601.2a + CR 115.5: A StackSpell candidate leaf gains only the
+    // proposed spell, which the candidate iterator excludes. The shared
+    // walker still sees StackSpell inside contextual predicates and quantities.
+    !matches!(filter, TargetFilter::StackSpell)
+        && (super::layers::target_filter_reads_zone(filter, origin)
+            || super::layers::target_filter_reads_zone(filter, Zone::Stack)
+            || filter_targets_stack_spells(filter))
 }
 
 fn filter_targets_stack_spells(filter: &TargetFilter) -> bool {

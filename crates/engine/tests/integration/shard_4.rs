@@ -286,6 +286,7 @@ mod leading_duration_distribution_7923;
 mod leeching_sliver;
 mod legacy_deferred_spell_delivery_restore;
 mod legacy_pending_shortcut_take_restore;
+mod legal_actions_flat_list;
 mod legend_rule_scope;
 mod level_up_keywords;
 mod leyline_taps_for_mana_repro;

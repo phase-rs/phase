@@ -4785,8 +4785,8 @@ pub(crate) struct AttachCompletion {
 /// Private continuation authority for an interactive player-scope instruction
 /// whose detached unscoped tail must wait until every generated APNAP seat leg
 /// has drained. Keeping the tail here makes the generated legs explicit without
-/// adding runtime provenance to `ResolvedAbility`. It carries two channels, each
-/// read only by the consumer that needs it:
+/// adding runtime provenance to `ResolvedAbility`. It carries one optional
+/// channel per consumer, each read only by the consumer that needs it:
 /// - the linked-exile batch (CR 607.2a + CR 608.2f), live when `after_scope`
 ///   holds a linked-exile consumer;
 /// - each seat's pinned creation result (CR 608.2c + CR 608.2e + CR 608.2f +
@@ -4800,11 +4800,17 @@ pub(crate) struct AttachCompletion {
 ///   when `zone_changed_this_way` is `Some`: every object the clause's seats
 ///   moved, across every pause, published as `last_zone_changed_ids` before
 ///   `after_scope` resolves, exactly as a clause that completes without a
-///   pause publishes its whole event span.
+///   pause publishes its whole event span;
+/// - the clause's per-seat arrival counts (CR 608.2c + CR 608.2i), live when
+///   `arrival_counts` is `Some`: each seat's count of the cards that arrived
+///   in `destination` (CR 614.6: a card a replacement put elsewhere instead
+///   never arrived), published as `last_effect_counts_by_player` before
+///   `after_scope` resolves.
 ///
 /// Wire keys are unchanged from the linked-exile-only sidecar; a sidecar
-/// serialized without `created_tokens` decodes as linked-exile-only, and one
-/// without `zone_changed_this_way` carries no ledger channel.
+/// serialized without `created_tokens` decodes as linked-exile-only, one
+/// without `zone_changed_this_way` carries no ledger channel, and one without
+/// `arrival_counts` carries no count channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PendingPlayerScopeTail {
     pub source_id: ObjectId,
@@ -4815,6 +4821,17 @@ pub(crate) struct PendingPlayerScopeTail {
     pub created_tokens: Option<Vec<SeatCreatedTokens>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone_changed_this_way: Option<Vec<ObjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival_counts: Option<ClauseArrivalCounts>,
+}
+
+/// CR 608.2c + CR 608.2i: a paused player-scope move clause's per-seat count of
+/// the cards that arrived in its destination, for a detached "that many" tail.
+/// Ordered by `PlayerId` so the sidecar serializes deterministically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClauseArrivalCounts {
+    pub destination: Zone,
+    pub by_player: BTreeMap<PlayerId, i32>,
 }
 
 /// CR 608.2e + CR 400.7: one seat's creation result inside a player-scoped
@@ -5133,6 +5150,7 @@ mod player_scope_tail_serde_tests {
             linked_exile_batch: vec![ObjectIncarnationRef::of(ObjectId(11), 2)],
             created_tokens,
             zone_changed_this_way: None,
+            arrival_counts: None,
         }
     }
 
@@ -12619,6 +12637,9 @@ pub enum ChangeZoneCountPolicy {
     /// destination.
     TargetedArrivals { selected: Vec<ObjectId> },
     /// Mass `ChangeZoneAll`: every non-abandoned member regardless of terminal.
+    /// This is the synchronous producer's scalar; a population that paused
+    /// publishes each owner's arrivals and their sum instead
+    /// (`publish_paused_change_zone_all_counts`).
     MassAllMembers,
     /// Effect `EffectZoneChoice`: the synchronous producer keeps
     /// `chosen.len()`; the paused completion counts arrivals among the chosen.
@@ -81875,6 +81896,7 @@ mod restored_exact_attack_authority_tests {
                         linked_exile_batch: vec![],
                         created_tokens: None,
                         zone_changed_this_way: None,
+                        arrival_counts: None,
                     });
                     state.park_ability_continuation(pending);
                     state.waiting_for.clone()

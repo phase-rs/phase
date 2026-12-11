@@ -1,9 +1,9 @@
 import { motion } from "framer-motion";
-import { useEffect, useRef } from "react";
 
 import type { LayerFrame } from "../../animation/presenters/types.ts";
 import { ResolvedAnimationImage } from "./ResolvedAnimationImage.tsx";
 import type { MillCard } from "./MillRevealAnimation.tsx";
+import { useRevealCompletion } from "./useRevealCompletion.ts";
 
 interface RippleRevealAnimationProps {
   cards: MillCard[];
@@ -183,39 +183,16 @@ export function RippleRevealAnimation({
   timeScale = 1,
   onComplete,
 }: RippleRevealAnimationProps) {
-  const completedRef = useRef(false);
   const displayedCards = cards;
   // A non-positive scale is instant: there is no wall-clock duration to divide
   // by, and no frame worth presenting.
   const instant = timeScale <= 0;
 
-  useEffect(() => {
-    if (instant) {
-      if (!completedRef.current) {
-        completedRef.current = true;
-        onComplete();
-      }
-      return;
-    }
-    // Every part of the fan — stagger, flight, hold and the safety buffer —
-    // scales together, so the picture is the same, only sooner.
-    const expectedMs =
-      ((displayedCards.length - 1) * STAGGER_MS + FLIGHT_DURATION * 1000 + HOLD_MS + 500) * timeScale;
-    const timer = setTimeout(() => {
-      if (!completedRef.current) {
-        completedRef.current = true;
-        onComplete();
-      }
-    }, expectedMs);
-    return () => clearTimeout(timer);
-  }, [displayedCards.length, instant, onComplete, timeScale]);
-
-  const handleComplete = () => {
-    if (!completedRef.current) {
-      completedRef.current = true;
-      onComplete();
-    }
-  };
+  // Every part of the fan — stagger, flight, hold and the safety buffer —
+  // scales together, so the picture is the same, only sooner.
+  const expectedMs =
+    ((displayedCards.length - 1) * STAGGER_MS + FLIGHT_DURATION * 1000 + HOLD_MS + 500) * timeScale;
+  const handleComplete = useRevealCompletion(expectedMs, onComplete, instant);
 
   if (instant) return null;
 
