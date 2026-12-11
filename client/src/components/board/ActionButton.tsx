@@ -7,6 +7,7 @@ import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   queueBlockClick,
+  canSubmitBlockDraft,
   useBlockDraft,
   usePrepareBlockOffer,
 } from "../../game/choiceDraft.ts";
@@ -156,11 +157,13 @@ export function ActionButton() {
 
   // A new declaration prompt invalidates a partially selected blocker from the
   // prior prompt, even though both prompts share the same combat mode.
-  const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
-  usePrepareBlockOffer(canActForWaitingState ? blockerPrompt : null);
+  usePrepareBlockOffer(canActForWaitingState);
+  // Keyed on the offer, not the prompt object: every commit installs an equal
+  // copy of the prompt and must not drop the blocker the player just picked.
+  const offerKey = offer?.key ?? null;
   useEffect(() => {
     setPendingBlocker(null);
-  }, [blockerPrompt, setPendingBlocker]);
+  }, [offerKey, setPendingBlocker]);
 
   // Blocker click handler
   const handleBlockerClick = useCallback(
@@ -256,6 +259,7 @@ export function ActionButton() {
   }
 
   function handleConfirmBlockers() {
+    if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
     dispatchAction({
       type: "DeclareBlockers",
       data: { assignments: blockerPairs },

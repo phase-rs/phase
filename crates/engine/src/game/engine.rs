@@ -2857,10 +2857,25 @@ pub(crate) fn finalize_persisted_restore(
     casting::restore_casting_variant_choices(state)?;
     // CR 509.1a + CR 101.1: a blocker prompt saved before it published
     // `block_capacities` restores with an empty map, which the client reads
-    // as "no grant". Rebuild it from the single builder so every restore path
-    // (not only the browser's) re-issues each blocker's published capacity.
-    if let WaitingFor::DeclareBlockers { player, .. } = state.waiting_for {
-        state.waiting_for = super::combat::build_declare_blockers_waiting_for(state, player);
+    // as "no grant". Every offered blocker always gets a row, so an empty map
+    // beside offered targets identifies exactly that legacy save: re-issue the
+    // capacities from the single authority (every restore path, not only the
+    // browser's) and leave the rest of the saved prompt as it was.
+    if let WaitingFor::DeclareBlockers {
+        valid_block_targets,
+        block_capacities,
+        ..
+    } = &state.waiting_for
+    {
+        if block_capacities.is_empty() && !valid_block_targets.is_empty() {
+            let reissued = super::combat::block_capacities(state, valid_block_targets);
+            if let WaitingFor::DeclareBlockers {
+                block_capacities, ..
+            } = &mut state.waiting_for
+            {
+                *block_capacities = reissued;
+            }
+        }
     }
     finalize_display_state(state);
     Ok(())

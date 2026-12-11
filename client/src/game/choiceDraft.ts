@@ -66,7 +66,7 @@ export function blockOfferKey(
     body = stableJson(prompt.data);
     promptJson.set(prompt, body);
   }
-  const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters.join(",")}` : "-";
+  const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters?.join(",") ?? ""}` : "-";
   return `${generation}|${submitters}|${body}`;
 }
 
@@ -97,27 +97,36 @@ const RETRY_DELAYS_MS = [400, 1500, 4000];
 
 /**
  * One local worker query per offer, never per hover or drop. A rejected query is
- * retried a few times; if the worker stays unavailable the draft stays closed and
- * "Block with none" still submits (the engine accepts any legal declaration).
+ * retried with a capped backoff for as long as the prompt stays live, so a worker
+ * that recovers later opens the draft; meanwhile "Block with none" still submits
+ * (the engine accepts any legal declaration).
+ *
+ * The effect depends on the offer key, not on object identity, so the equal
+ * copies every commit installs neither restart an in-flight query nor wipe the
+ * staged blocks. The staging is dropped only when the prompt is gone; a seat that
+ * momentarily cannot act just hides the offer (see {@link useBlockDraft}).
  */
-export function usePrepareBlockOffer(prompt: BlockPrompt | null) {
+export function usePrepareBlockOffer(enabled: boolean) {
+  const prompt = useGameStore((s) => s.waitingFor);
   const generation = useGameStore((s) => s.gameSessionGeneration);
   const viewer = useGameStore((s) => s.viewerInteraction);
+  const key = prompt?.type === "DeclareBlockers" ? blockOfferKey(prompt, generation, viewer) : null;
   useEffect(() => {
-    if (!prompt) {
+    if (key === null) {
       if (useUiStore.getState().blockOffer) {
         useUiStore.setState({ blockOffer: null, blockerAssignments: new Map(), pendingBlocker: null });
       }
       return;
     }
-    const key = blockOfferKey(prompt, generation, viewer);
+    const live = useGameStore.getState().waitingFor;
+    if (!enabled || live?.type !== "DeclareBlockers" || liveKey() !== key) return;
     if (useUiStore.getState().blockOffer?.key === key) return;
 
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const capacities = prompt.data.block_capacities ?? {};
+    const capacities = live.data.block_capacities ?? {};
     const candidates = Object.fromEntries(
-      Object.entries(prompt.data.valid_block_targets).map(([id, targets]) => [id, targets.length]),
+      Object.entries(live.data.valid_block_targets).map(([id, targets]) => [id, targets.length]),
     );
     const prepare = (attempt: number) => {
       getSharedAdapter()
@@ -126,17 +135,14 @@ export function usePrepareBlockOffer(prompt: BlockPrompt | null) {
           // The prompt, session or acting seat may have moved on while the worker ran.
           if (cancelled || liveKey() !== key) return;
           if (useUiStore.getState().blockOffer?.key === key) return;
-          const offer: BlockOffer = { key, prompt, rooms };
+          const offer: BlockOffer = { key, prompt: live, rooms };
           useUiStore.setState({ blockOffer: offer, blockerAssignments: new Map(), pendingBlocker: null });
           drainQueuedBlockClicks(offer);
         })
         .catch((error: unknown) => {
           if (cancelled) return;
-          const delay = RETRY_DELAYS_MS[attempt];
-          if (delay === undefined) {
-            console.error("Block draft rooms unavailable", error);
-            return;
-          }
+          if (attempt === RETRY_DELAYS_MS.length) console.error("Block draft rooms unavailable", error);
+          const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
           retry = setTimeout(() => prepare(attempt + 1), delay);
         });
     };
@@ -145,7 +151,7 @@ export function usePrepareBlockOffer(prompt: BlockPrompt | null) {
       cancelled = true;
       if (retry !== undefined) clearTimeout(retry);
     };
-  }, [prompt, generation, viewer]);
+  }, [key, enabled]);
 }
 
 function offeredTargets(offer: BlockOffer | null, blocker: ObjectId): readonly ObjectId[] | undefined {
@@ -202,6 +208,21 @@ export function isLiveBlockOffer(offer: BlockOffer | null): offer is BlockOffer 
     useGameStore.getState().pendingUndoId === null &&
     getCanActForWaitingState()
   );
+}
+
+/**
+ * The last check before submitting: the live offer is still bound and every
+ * staged edge was offered and fits the blocker's room. The guarded mutators keep
+ * this true; it holds the line if a later writer (a drag path) forgets to.
+ */
+export function canSubmitBlockDraft(offer: BlockOffer | null, assignments: BlockerAssignments): boolean {
+  if (!isLiveBlockOffer(offer)) return false;
+  for (const [blocker, held] of assignments) {
+    const offered = offeredTargets(offer, blocker);
+    if (held.size > blockGroupLimit(offer.rooms, blocker, 0, held.size)) return false;
+    for (const attacker of held) if (!offered?.includes(attacker)) return false;
+  }
+  return true;
 }
 
 /**

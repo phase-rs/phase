@@ -11,6 +11,7 @@ import {
   blockOfferKey,
   canPickBlocker,
   canToggleBlock,
+  canSubmitBlockDraft,
   isLiveBlockOffer,
   queueBlockClick,
   replaceBlockGroup,
@@ -63,11 +64,6 @@ function setPrompt(next: BlockPrompt) {
 }
 
 /** The live blocker prompt, reactively, as ActionButton passes it. */
-function useLivePrompt(): BlockPrompt | null {
-  const waitingFor = useGameStore((s) => s.waitingFor);
-  return waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
-}
-
 const ROOMS = { 100: [1], 101: [2, 1], 102: [3, 2, 1] };
 
 function held(blocker: number): number[] {
@@ -184,6 +180,30 @@ describe("replacing a group of edges atomically", () => {
   });
 });
 
+describe("the final submit check", () => {
+  const stage = (entries: [number, number[]][]) =>
+    new Map(entries.map(([blocker, attackers]) => [blocker, new Set(attackers)]));
+
+  it("passes only a staged set that fits the rooms and was offered", () => {
+    const offer = seedBlockRooms(ROOMS);
+
+    expect(canSubmitBlockDraft(offer, stage([[100, [200]], [101, [200, 201]], [102, [200, 201, 202]]]))).toBe(true);
+    // Grizzly Bears can block one creature: a writer that bypasses the guarded mutators is stopped here.
+    expect(canSubmitBlockDraft(offer, stage([[100, [200, 201]]]))).toBe(false);
+    // A blocker with no published capacity row has no room at all.
+    expect(canSubmitBlockDraft(offer, stage([[103, [200]]]))).toBe(false);
+    // An attacker the engine never offered.
+    expect(canSubmitBlockDraft(offer, stage([[102, [999]]]))).toBe(false);
+    // A stale offer never submits.
+    setPrompt(prompt({ block_capacities: { "100": 1, "101": 1, "102": null } }));
+    expect(canSubmitBlockDraft(offer, stage([[100, [200]]]))).toBe(false);
+  });
+
+  it("keys an offer without throwing on a partial viewer interaction", () => {
+    expect(() => blockOfferKey(prompt(), 1, { canSubmit: true } as never)).not.toThrow();
+  });
+});
+
 describe("an offer is only editable while it is live", () => {
   it("refuses edits once the prompt's offered targets or capacities change", () => {
     const offer = seedBlockRooms(ROOMS);
@@ -280,7 +300,7 @@ describe("usePrepareBlockOffer", () => {
     const live = prompt();
     setPrompt(live);
 
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     await act(async () => {});
 
     expect(queryMock).toHaveBeenCalledTimes(1);
@@ -304,7 +324,7 @@ describe("usePrepareBlockOffer", () => {
     queryMock.mockResolvedValueOnce({ 100: Uint32Array.of(1) });
     act(() => useUiStore.setState({ blockerAssignments: new Map([[101, new Set([200])]]) }));
 
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     setPrompt(prompt({ block_capacities: { "100": 1 } }));
     await act(async () => {});
     await act(async () => resolveFirst(answer));
@@ -319,7 +339,7 @@ describe("usePrepareBlockOffer", () => {
     vi.useFakeTimers();
     queryMock.mockRejectedValueOnce(new Error("worker not ready")).mockResolvedValueOnce(answer);
 
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     await act(async () => {});
     expect(useUiStore.getState().blockOffer).toBeNull();
 
@@ -329,9 +349,44 @@ describe("usePrepareBlockOffer", () => {
     expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
   });
 
+  it("keeps retrying past the first few failures while the prompt is live", async () => {
+    vi.useFakeTimers();
+    queryMock
+      .mockRejectedValueOnce(new Error("down"))
+      .mockRejectedValueOnce(new Error("down"))
+      .mockRejectedValueOnce(new Error("down"))
+      .mockRejectedValueOnce(new Error("down"))
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce(answer);
+
+    renderHook(() => usePrepareBlockOffer(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400 + 1500 + 4000 + 4000 + 100); });
+    expect(useUiStore.getState().blockOffer).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+
+    expect(queryMock).toHaveBeenCalledTimes(6);
+    expect(useUiStore.getState().blockOffer?.rooms).toBe(answer);
+  });
+
+  it("keeps the staged blocks when the seat momentarily cannot act, and drops them when the prompt ends", async () => {
+    queryMock.mockResolvedValue(answer);
+    const { rerender } = renderHook(({ enabled }) => usePrepareBlockOffer(enabled), {
+      initialProps: { enabled: true },
+    });
+    await act(async () => {});
+    act(() => useUiStore.setState({ blockerAssignments: new Map([[101, new Set([200])]]) }));
+
+    rerender({ enabled: false });
+    expect(useUiStore.getState().blockOffer).not.toBeNull();
+    expect(held(101)).toEqual([200]);
+    rerender({ enabled: true });
+    expect(held(101)).toEqual([200]);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
   it("clears the offer when the blocker prompt ends", async () => {
     queryMock.mockResolvedValue(answer);
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     await act(async () => {});
     expect(useUiStore.getState().blockOffer).not.toBeNull();
 
@@ -361,7 +416,7 @@ describe("a click before the engine has answered", () => {
   it("is held and applied in order when the offer binds, not dropped", async () => {
     const reply = deferred<typeof answer>();
     queryMock.mockReturnValueOnce(reply.promise);
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     await act(async () => {});
     expect(useUiStore.getState().blockOffer).toBeNull();
 
@@ -385,7 +440,7 @@ describe("a click before the engine has answered", () => {
     const first = deferred<typeof answer>();
     queryMock.mockReturnValueOnce(first.promise);
     queryMock.mockResolvedValueOnce({ 101: Uint32Array.of(1) });
-    renderHook(() => usePrepareBlockOffer(useLivePrompt()));
+    renderHook(() => usePrepareBlockOffer(true));
     await act(async () => {});
 
     act(() => {

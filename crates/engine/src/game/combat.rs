@@ -9123,7 +9123,7 @@ fn extra_block_limit(state: &GameState, blocker: &GameObject) -> u32 {
 /// `None`) is the grant; a creature with no row has no grant. The client turns
 /// a row into draft rooms through [`block_draft_rooms`]; the declaration
 /// validator reads the same [`block_capacity`] through [`block_draft_slots`].
-fn block_capacities(
+pub(crate) fn block_capacities(
     state: &GameState,
     valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
 ) -> HashMap<ObjectId, Option<u32>> {
