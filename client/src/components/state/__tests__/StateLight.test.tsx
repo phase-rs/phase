@@ -118,6 +118,7 @@ describe("StateLight", () => {
     expect(emerald.get("height")).toBe("calc(58% + var(--wash-below, 0px))");
     // No later rule for the same selector may change those fallbacks.
     const bottomSelector = '.state-light[data-state-side="bottom"]';
+    const unquoted = (selector: string) => selector.replace(/["']/g, "");
     everyRuleSets(bottomSelector, "bottom", "calc(0px - var(--wash-below, 8%))");
     everyRuleSets(bottomSelector, "height", "calc(50% + var(--wash-below, 8%))");
     const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
@@ -127,17 +128,18 @@ describe("StateLight", () => {
     // tone, may set a bottom-side position or height with a different fallback.
     const sheet = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
     const bottomRules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => {
-      const selector = rule[1].trim();
-      return selector.includes(".state-light") && selector.includes('[data-state-side="bottom"]');
+      // The browser matches `[a=b]` and `[a="b"]` alike, so compare unquoted.
+      const selector = unquoted(rule[1].trim());
+      return selector.includes(".state-light") && selector.includes("[data-state-side=bottom]");
     });
     // Only the selectors this test knows may style the bottom side: a new one
     // (a :not() form, a nested one, a per-tone override) must be added here on
     // purpose, with its replay fallback checked, not slip in unseen.
-    const known = new Set([bottomSelector, emeraldSelector]);
-    const unknown = bottomRules.map((rule) => rule[1].trim()).filter((selector) => !known.has(selector));
+    const known = new Set([unquoted(bottomSelector), unquoted(emeraldSelector)]);
+    const unknown = bottomRules.map((rule) => unquoted(rule[1].trim())).filter((selector) => !known.has(selector));
     expect(unknown).toEqual([]);
     for (const rule of bottomRules) {
-      const fallback = rule[1].includes('data-state-tone="emerald"') ? "0px" : "8%";
+      const fallback = unquoted(rule[1]).includes("data-state-tone=emerald") ? "0px" : "8%";
       for (const match of rule[2].matchAll(/(?:^|;)\s*(bottom|height)\s*:\s*([^;]+)/g)) {
         expect(match[2].replace(/\s+/g, " ").trim(), `${rule[1].trim()} ${match[1]}`).toContain(`var(--wash-below, ${fallback})`);
       }

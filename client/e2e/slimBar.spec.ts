@@ -1034,6 +1034,36 @@ test("the table wash still reaches the bottom of the screen after Customize Layo
   expect(await paintReachesEdge()).toBe(true);
 });
 
+// The replay board never publishes `--wash-below`, so its lit bottom-side wash
+// takes the stylesheet's fallbacks: amber and rose spill 8% of the board's
+// height below it, emerald none. Read through the browser's own cascade, on
+// the wash's own classes and attributes, so a later rule in any spelling that
+// removes the spill fails here.
+for (const [tone, spill] of [["amber", 0.08], ["rose", 0.08], ["emerald", 0]] as const) {
+  test(`a lit bottom-side ${tone} wash with no published room ${spill ? "keeps its 8% spill" : "ends at the board's edge"}`, async ({ page }) => {
+    await load(page, 1920, 1080, "closed");
+    const read = await page.evaluate((lit) => {
+      const board = document.createElement("div");
+      board.style.cssText = "position:fixed;left:0;top:0;width:1000px;height:1000px;visibility:hidden";
+      const wash = document.createElement("div");
+      wash.className = "state-light pointer-events-none";
+      wash.dataset.stateLit = "true";
+      wash.dataset.stateTone = lit;
+      wash.dataset.stateSide = "bottom";
+      board.appendChild(wash);
+      document.body.appendChild(board);
+      const style = getComputedStyle(wash);
+      const out = { published: getComputedStyle(wash).getPropertyValue("--wash-below"), bottom: Number.parseFloat(style.bottom), height: Number.parseFloat(style.height) };
+      board.remove();
+      return out;
+    }, tone);
+    expect(read.published.trim()).toBe("");
+    const tall = tone === "emerald" ? 580 : 500;
+    expect(Math.abs(read.bottom + spill * 1000)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(read.height - (tall + spill * 1000))).toBeLessThanOrEqual(0.5);
+  });
+}
+
 // The bar's width follows the chrome scale like the rest of the chrome: 800px
 // times `--screen-scale`, and it gives way only to the slot it sits in.
 for (const [width, height, touch] of [
@@ -1045,6 +1075,9 @@ for (const [width, height, touch] of [
   for (const log of ["closed", "open"] as const) test(`is 800px (970px on a touch tablet) times the scale, or its slot, with the log ${log}`, async ({ page }) => {
     await load(page, width, height, log);
     await expect(page.locator("[data-player-bar-layout]")).toBeVisible();
+    // The setup did what the case says: the docked log panel is up or absent
+    // before the bar is measured.
+    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(log === "open" ? 1 : 0);
     await page.waitForTimeout(400);
     const read = await page.evaluate(() => {
       const bar = document.querySelector("[data-player-bar-layout]")!;
