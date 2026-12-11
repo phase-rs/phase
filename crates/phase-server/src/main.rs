@@ -8693,7 +8693,7 @@ async fn maybe_spawn_tournament_matches(
 const TOURNAMENT_SPAWN_BATCH: usize = 4;
 
 /// Create one batch of tables. `Break` when no untried pairing or no table slot
-/// is left.
+/// is left; pairings left without a slot are queued for the background worker.
 #[allow(clippy::too_many_arguments)]
 async fn spawn_tournament_batch(
     code: &str,
@@ -8725,11 +8725,17 @@ async fn spawn_tournament_batch(
             hosting_guard.pending_rehost_matches(code, lobby_guard.tournaments())
         }
     };
-    let ready: Vec<_> = ready
+    let mut ready: Vec<_> = ready
         .into_iter()
         .filter(|pairing| !attempted.contains(&pairing.pairing_id))
-        .take(TOURNAMENT_SPAWN_BATCH.min(hosting_guard.open_table_slots(max_games)))
         .collect();
+    let free_games = max_games.saturating_sub(game_state.lock().await.game_count());
+    let slots = hosting_guard.open_table_slots(max_games).min(free_games);
+    if slots == 0 {
+        hosting_guard.queue_waiting(code, ready.iter().map(|pairing| pairing.pairing_id));
+        return ControlFlow::Break(());
+    }
+    ready.truncate(TOURNAMENT_SPAWN_BATCH.min(slots));
     if ready.is_empty() {
         return ControlFlow::Break(());
     }
@@ -11425,6 +11431,8 @@ async fn run_contest_driver(
                                 game_over_winner.flatten(),
                             )
                             .await;
+                            let deliveries =
+                                stored_terminal_deliveries(&game_db, &terminal_key, &session);
                             retire_abandoned_game_routes(
                                 &state,
                                 &connections,
@@ -11434,7 +11442,7 @@ async fn run_contest_driver(
                                 &tournament_hosting,
                                 &game_db,
                                 session,
-                                Vec::new(),
+                                deliveries,
                             )
                             .await;
                             return;
@@ -27906,6 +27914,40 @@ mod game_submission_tests {
                     .count();
                 assert_eq!(with_tables, hosted, "ceiling {max_games}");
                 assert_eq!(app.sessions.lock().await.game_count(), hosted);
+
+                // Pairings without a table wait for the worker, which gives
+                // the next one a slot as soon as a table closes.
+                let waiting = app
+                    .tournament_hosting
+                    .lock()
+                    .await
+                    .pending_rehost_tournaments();
+                assert_eq!(!waiting.is_empty(), hosted < PAIRINGS);
+                if hosted < PAIRINGS {
+                    let closing = view
+                        .pairings
+                        .iter()
+                        .find(|pairing| pairing.game_code.is_some())
+                        .expect("a hosted pairing");
+                    app.lobby
+                        .lock()
+                        .await
+                        .tournaments_mut()
+                        .drop_player(code, &closing.players[0].player_key, &SysEnv)
+                        .expect("drop");
+                    let before: HashSet<_> =
+                        app.sessions.lock().await.game_codes().cloned().collect();
+                    let reaper = spawn_reaper(&app);
+                    loop {
+                        let games: HashSet<_> =
+                            app.sessions.lock().await.game_codes().cloned().collect();
+                        if games.len() == hosted && games != before {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    reaper.abort();
+                }
             })
             .await;
             server.abort();
@@ -27966,6 +28008,45 @@ mod game_submission_tests {
         .await;
         server.abort();
         result.expect("an unclaimed table must free its slot");
+    }
+
+    /// Both entrants of a reclaimed pairing claim at once: one new table, and
+    /// each is granted their own seat in it.
+    #[tokio::test]
+    async fn entrants_claiming_a_reclaimed_pairing_together_share_one_table() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let event = host_one_pairing(&app, &url, code, &deck).await;
+            sweep_tables_at(&app, Instant::now() + server_core::UNCLAIMED_TABLE_TTL * 2).await;
+            assert_eq!(app.sessions.lock().await.game_count(), 0);
+
+            let mut first = connect_and_hello(url.clone()).await;
+            let mut second = connect_and_hello(url.clone()).await;
+            let claim =
+                |seat: usize| claim_frame(code, &event.seeded.tokens[&event.players[seat]], 9);
+            let (first_claim, second_claim) = (claim(0), claim(1));
+            tokio::join!(
+                send_test_message(&mut first, &first_claim, false),
+                send_test_message(&mut second, &second_claim, false),
+            );
+            let (first_reply, second_reply) = tokio::join!(
+                recv_server_message(&mut first),
+                recv_server_message(&mut second),
+            );
+            let table = hosted_game_code(&app, code, event.pairing_id)
+                .await
+                .expect("one new table");
+            for (seat, reply) in [(0, first_reply), (1, second_reply)] {
+                let grant = expect_grant(reply, 9, code, event.pairing_id, &table);
+                assert_eq!(grant.2, PlayerId(seat));
+            }
+            assert_eq!(app.sessions.lock().await.game_count(), 1);
+        })
+        .await;
+        server.abort();
+        result.expect("simultaneous claims must share a table");
     }
 
     /// A drop settles the pairing while its table is in play: the sweep closes

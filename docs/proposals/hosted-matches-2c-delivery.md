@@ -122,7 +122,7 @@ D2's substance is unchanged: the secret travels only in a point reply, and the F
 | One past grace, the other at the table when it ran out (even if they left afterwards) | The absent entrant forfeits the match. The engine's `DisconnectedForfeit` sets the score, so games already won are kept. |
 | One past grace, the other already gone by then but still inside their own grace | Wait. The second entrant either returns and wins, or lapses too. |
 | Both past grace, the second having left before the first one's ran out | No result; the pairing is re-hosted. |
-| One past grace, the other never attached | No result; re-hosted. An entrant who never came does not win. |
+| One past grace, the other never attached | No result; re-hosted. An entrant who never came does not win, unless they turn up before the sweep closes the table. |
 | One at the table, the other never attached | Kept. The organizer settles a no-show by dropping them. |
 | Neither ever attached, table older than `UNCLAIMED_TABLE_TTL` (10 minutes) | No result and not a loss; the table is reclaimed. |
 
@@ -141,5 +141,5 @@ The sweep waits five seconds past a grace before acting on it, because a return 
 **Known limits.**
 - A table stands for as long as either entrant stays connected, even if nobody plays. The organizer ends it by dropping a player.
 - The web client has no screen that submits a tournament deck or claims a seat, so no pairing made through it becomes hostable until that UI ships.
-- A pairing that becomes ready while the server is at its game ceiling, or hosted tables at their share of it, is not hosted until the next accepted action. It stays manually reportable meanwhile.
+- A pairing that finds no free table slot waits for the background worker, which hosts it when one opens. It stays manually reportable meanwhile.
 - Tournaments and hosting bindings live in memory, so a restart ends the event and any restored table carries on as an ordinary game.

@@ -59,7 +59,8 @@ const RETURN_IN_FLIGHT: Duration = Duration::from_secs(5);
 pub struct TournamentHostingManager {
     /// `(tournament_code, pairing_id) -> the live game serving it`.
     active_matches: HashMap<(String, PairingId), HostedMatch>,
-    /// Pairings for which the server removed a live binding without a result.
+    /// Pairings the background worker should host: the server removed their
+    /// live binding without a result, or had no free table slot for them.
     pending_rehosts: HashMap<String, HashSet<PairingId>>,
     /// Pairings whose last table was reclaimed because no entrant ever
     /// attached. The background re-host never serves these, so a no-show
@@ -160,11 +161,10 @@ impl TableDisposition {
     }
 
     /// Both seats, in `PlayerId` order. An entrant whose grace ran out forfeits
-    /// to an opponent who was still at the table when it did. What that
-    /// opponent does afterwards changes nothing, so the verdict does not depend
-    /// on when the sweep happens to look. An opponent who had already left
-    /// by then may yet return to win or lapse too, and one who never came has
-    /// not won.
+    /// to an opponent who was still at the table when it did, and that
+    /// opponent leaving afterwards changes nothing. An opponent who had already
+    /// left by then may yet return to win or lapse too. One who never came has
+    /// not won, unless they turn up before the sweep closes the table.
     fn for_seats(seats: [SeatPresence; 2], hosted_at: Instant, now: Instant) -> Self {
         use SeatPresence::{Attached, Away, NeverAttached};
         let lapsed = |absence: SeatAbsence| now > absence.lapses_at + RETURN_IN_FLIGHT;
@@ -370,11 +370,25 @@ impl TournamentHostingManager {
 
     /// How many more tables may be hosted. Tournaments share the server with
     /// ordinary rooms, and one event can ready many pairings at once, so hosted
-    /// tables never take more than half of the game ceiling.
+    /// tables take at most half of the game ceiling (but always at least one).
     pub fn open_table_slots(&self, max_games: usize) -> usize {
         (max_games / 2)
             .max(1)
             .saturating_sub(self.active_matches.len())
+    }
+
+    /// Leave pairings that found no free table slot to the background worker,
+    /// which hosts them once one opens. An entry that stops being ready, for
+    /// example because the players reported the result themselves, is dropped
+    /// by [`Self::pending_rehost_matches`].
+    pub fn queue_waiting(&mut self, code: &str, pairings: impl IntoIterator<Item = PairingId>) {
+        let mut pairings = pairings.into_iter().peekable();
+        if pairings.peek().is_some() {
+            self.pending_rehosts
+                .entry(code.to_string())
+                .or_default()
+                .extend(pairings);
+        }
     }
 
     /// Every live hosted table, for the maintenance sweep.
@@ -464,6 +478,9 @@ impl TournamentHostingManager {
         code: &str,
         tournaments: &TournamentManager,
     ) -> Vec<HostablePairing> {
+        if !self.pending_rehosts.contains_key(code) {
+            return Vec::new();
+        }
         let mut ready = self.unserved_ready_matches(code, tournaments);
         let Some(pending) = self.pending_rehosts.get_mut(code) else {
             return Vec::new();
