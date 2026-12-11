@@ -105,10 +105,9 @@ pub trait CandidateFilter {
 /// - CR 601.2: casting/activation announcement steps (mode count, phyrexian
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
-/// - CR 732.2b: a loop-shortcut responder's `Shorten` at a place `shorten_refusal`
-///   refuses, and a pre-cast responder's `Shorten` at a breakpoint where that
-///   seat has no different game choice (the pre-cast answer is validated by
-///   simulation, so the reducer's refusal removes it from the legal actions).
+/// - CR 732.2b: loop `Shorten` uses the measured `shorten_refusal`. Pre-cast
+///   `Shorten` stays on the [`SimulationFilter`] path, which runs the reducer
+///   and drops a refused action.
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
 /// the four named sub-filters originally planned: `ManaAvailabilityFilter`,
