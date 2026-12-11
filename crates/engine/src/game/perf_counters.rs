@@ -117,6 +117,18 @@ pub struct PerfCounterSnapshot {
     pub legend_rule_mode_gate_scans: u64,
     pub sba_battlefield_snapshot_builds: u64,
     pub sba_empty_battlefield_short_circuits: u64,
+    /// CR 805.10d (R3-F6): blocker-attacker subset choices materialized
+    /// by `BlockDeclarationConstraints::build`, summed over blockers. A
+    /// multi-blocker facing N attackers contributes 2^N; the teammate
+    /// lookahead must probe before building so a singleton completion
+    /// never pays it.
+    pub block_declaration_subset_choices_built: u64,
+    /// CR 805.10d (R3-F6): teammate-lookahead subset-universe builds.
+    /// Unlike the cumulative counter above, this fires only at the
+    /// lookahead's own build site, so a probe-hit regression pins to
+    /// zero exactly instead of hiding inside ambient team-maximum
+    /// and prompt builds.
+    pub block_lookahead_constraint_builds: u64,
 }
 
 /// Work at the copy-entry view seam, separate from AI baseline counters.
@@ -682,6 +694,8 @@ thread_local! {
         legend_rule_mode_gate_scans: 0,
         sba_battlefield_snapshot_builds: 0,
         sba_empty_battlefield_short_circuits: 0,
+        block_declaration_subset_choices_built: 0,
+        block_lookahead_constraint_builds: 0,
     }) };
     #[cfg(feature = "test-support")]
     static HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS: Cell<HomogeneousTargetWalkCacheCounters> = const {
@@ -884,6 +898,16 @@ fn with_mut(f: impl FnOnce(&mut PerfCounterSnapshot)) {
 
 pub fn record_state_clone_for_legality() {
     with_mut(|s| s.state_clone_for_legality += 1);
+}
+
+#[cfg(feature = "test-support")]
+pub fn record_block_declaration_subset_choices_built(count: u64) {
+    with_mut(|s| s.block_declaration_subset_choices_built += count);
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_block_lookahead_constraint_build() {
+    with_mut(|s| s.block_lookahead_constraint_builds += 1);
 }
 
 #[cfg(feature = "test-support")]

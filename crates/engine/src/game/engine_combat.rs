@@ -461,6 +461,59 @@ pub(super) fn handle_declare_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
+/// R3-F1: rewind a teammate-committed split the decliner cannot advance
+/// tax-free. Returns true (the caller re-prompts the first defender)
+/// after restoring the pre-first-declaration backup — combat, turn
+/// block ledgers, mana pools, and life totals, so no payment is
+/// retained for the abandoned split. Returns false, leaving state
+/// untouched for a plain prompt rebuild, when a tax-free declaration
+/// advances, nobody else committed, or no backup exists for a
+/// pre-backup save (those saves predate deferral, so their commits are
+/// always standalone-complete).
+fn maybe_reopen_block_declaration_on_tax_decline(state: &mut GameState, player: PlayerId) -> bool {
+    let committed_by_teammate = state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .blockers_declared_by
+            .iter()
+            .any(|seat| *seat != player)
+    });
+    if !committed_by_teammate || state.block_declaration_backup.is_none() {
+        return false;
+    }
+    // A tax-free way forward means the decline was a choice, not a
+    // strand: the O1 fallback finds it (or proves empty legal) and full
+    // validation confirms it end to end.
+    let fallback = super::combat::complete_blocker_proposal(
+        state,
+        player,
+        &[],
+        crate::game::combat::CombatTaxPosture::Refuse,
+    );
+    if let crate::types::actions::GameAction::DeclareBlockers { assignments } = fallback {
+        if super::combat::validate_blockers_for_player(state, player, &assignments).is_ok() {
+            return false;
+        }
+    }
+    let Some(backup) = state.block_declaration_backup.take() else {
+        return false;
+    };
+    state.combat = Some(backup.combat);
+    state.creature_blocked_attackers_this_turn = backup.blocked_attackers_this_turn;
+    state.creatures_blocked_this_turn = backup.blocked_this_turn;
+    for (player_state, pool) in state.players.iter_mut().zip(backup.pools) {
+        player_state.mana_pool = pool;
+    }
+    for (player_state, life) in state.players.iter_mut().zip(backup.life_totals) {
+        player_state.life = life;
+    }
+    for (id, was_tapped) in backup.tapped {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object.tapped = was_tapped;
+        }
+    }
+    true
+}
+
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Resume a combat declaration after
 /// the combat-tax choice is made.
 ///
@@ -514,6 +567,15 @@ pub(super) fn handle_pay_combat_tax(
         }
         // CR 509.1d: declining discards the whole block proposal. Rebuild the
         // live prompt; do not commit a stale filtered subset or reuse its price.
+        //
+        // R3-F1: but when a teammate already committed and no tax-free
+        // declaration can advance, rebuilding strands the decliner (an
+        // empty declaration fails the engaged floor; re-proposing re-quotes
+        // the declined tax). Reopen the combined declaration instead: void
+        // every committed seat back to the pre-first-declaration backup
+        // (refunding through the snapshotted pools, so no payment is
+        // retained for the abandoned split) and re-prompt the first
+        // defender, who may decline or declare differently.
         CombatTaxPending::Block { assignments } => {
             events.push(GameEvent::CombatTaxDeclined {
                 player,
@@ -523,6 +585,20 @@ pub(super) fn handle_pay_combat_tax(
                     .collect(),
             });
             let _ = (context, per_creature);
+            // A snapshot owned by the decliner predates an abandoned tax
+            // attempt (e.g. suspend, then decline instead of paying): it
+            // can never back a reopen, so drop it rather than letting a
+            // later untaxed commit inherit stale pools.
+            if state
+                .block_declaration_backup
+                .as_ref()
+                .is_some_and(|backup| backup.by_seat == player)
+            {
+                state.block_declaration_backup = None;
+            }
+            if maybe_reopen_block_declaration_on_tax_decline(state, player) {
+                return next_blocker_or_finish_declaration(state, events);
+            }
             Ok(super::combat::build_declare_blockers_waiting_for(
                 state, player,
             ))
@@ -547,6 +623,13 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // R3-F1: snapshot for tax-decline reopen before anything is spent or
+    // committed. Attack taxes need none (a decline discards the whole
+    // single declaration). A resume re-enters here with the bonus in the
+    // pool, refreshing only its own seat's snapshot.
+    if matches!(pending, CombatTaxPending::Block { .. }) {
+        super::combat::refresh_block_declaration_backup_for_reopen(state, player);
+    }
     // CR 605.4a: the declaration's own tax payment carries this exact
     // continuation, so a pre-spend mana choice suspends the payment before any
     // mana of the cost is spent and before the declaration commits.
@@ -1149,6 +1232,10 @@ pub(super) fn next_blocker_or_finish_declaration(
             state, player,
         ));
     }
+
+    // R3-F1: declarations are over — drop the reopen backup so no later
+    // decline can rewind a finished split.
+    state.block_declaration_backup = None;
 
     // CR 509.2a + CR 802.4: After each defending player has declared blockers
     // in APNAP order, put blocker-declaration triggers on the stack before the

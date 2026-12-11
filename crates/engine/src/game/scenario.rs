@@ -949,6 +949,41 @@ impl GameScenario {
         builder
     }
 
+    /// CR 310.4: Add a battle card to hand with abilities parsed from
+    /// Oracle text. Battle-typed from the start, so a cast Siege enters
+    /// as a Siege with its ETB ability — never a converted creature.
+    /// Subtypes (e.g. Siege, CR 310.11) are the caller's concern —
+    /// chain `.with_subtypes(..)` on the returned builder, and set
+    /// printed defense plus counters on the battlefield object after
+    /// the cast: ETB rebuilds type-line metadata from the card
+    /// definition, which an Oracle-text card does not carry.
+    pub fn add_battle_to_hand_from_oracle(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        oracle_text: &str,
+    ) -> CardBuilder<'_> {
+        let card_id = CardId(self.state.next_object_id);
+        let id = create_object(
+            &mut self.state,
+            card_id,
+            player,
+            name.to_string(),
+            Zone::Hand,
+        );
+        let obj = self.state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Battle);
+        obj.base_card_types = obj.card_types.clone();
+        // CR 310.1: battles have no power/toughness (unlike creatures)
+
+        let mut builder = CardBuilder {
+            state: &mut self.state,
+            id,
+        };
+        builder.from_oracle_text(oracle_text);
+        builder
+    }
+
     /// Add an enchantment card to hand with abilities parsed from Oracle text.
     ///
     /// Mirrors `add_artifact_to_hand_from_oracle` for enchantments (CR 303.1).
@@ -1458,6 +1493,18 @@ impl<'a> CardBuilder<'a> {
         obj.base_loyalty = Some(loyalty);
         if obj.zone == Zone::Battlefield {
             obj.counters.insert(CounterType::Loyalty, loyalty);
+        }
+        self.sync_base_card_types();
+        self
+    }
+
+    /// Add the Basic supertype (CR 205.4a: a card's supertypes are printed
+    /// before card types; CR 205.4d: a basic land's subtype matches its
+    /// name — chain `.with_subtypes(..)` for that half).
+    pub fn as_basic(&mut self) -> &mut Self {
+        let obj = self.obj();
+        if !obj.card_types.supertypes.contains(&Supertype::Basic) {
+            obj.card_types.supertypes.push(Supertype::Basic);
         }
         self.sync_base_card_types();
         self

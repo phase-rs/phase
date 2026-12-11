@@ -194,6 +194,8 @@ impl PerfCounters {
             legend_rule_mode_gate_scans,
             sba_battlefield_snapshot_builds,
             sba_empty_battlefield_short_circuits,
+            block_declaration_subset_choices_built,
+            block_lookahead_constraint_builds,
             activation_verdict_passes,
             activation_block_display_abilities_examined,
             activation_verdict_flush_clones,
@@ -340,6 +342,14 @@ impl PerfCounters {
         map.insert(
             "sba_empty_battlefield_short_circuits".to_string(),
             sba_empty_battlefield_short_circuits,
+        );
+        map.insert(
+            "block_declaration_subset_choices_built".to_string(),
+            block_declaration_subset_choices_built,
+        );
+        map.insert(
+            "block_lookahead_constraint_builds".to_string(),
+            block_lookahead_constraint_builds,
         );
         map.insert(
             "activation_verdict_passes".to_string(),
@@ -1224,6 +1234,8 @@ mod tests {
             activation_verdict_passes: 43,
             activation_block_display_abilities_examined: 44,
             activation_verdict_flush_clones: 45,
+            block_declaration_subset_choices_built: 46,
+            block_lookahead_constraint_builds: 47,
         };
         let counters = PerfCounters::from_snapshot(&snapshot);
 

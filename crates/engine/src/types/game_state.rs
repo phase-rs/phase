@@ -33504,6 +33504,33 @@ pub struct HeldBatchRider {
     pub host_incarnation: Option<u64>,
 }
 
+/// R3-F1: pre-first-declaration snapshot for tax-decline reopen. When a
+/// teammate declines a block tax and no tax-free declaration can advance,
+/// the combined declaration reopens: restoring this rewinds combat, the
+/// turn block ledgers, and every mana pool and life total to before the
+/// first declaration, so no payment is retained for the abandoned split.
+/// Set once per combat (first block commit on a shared turn); cleared at
+/// block finish and combat creation. Boxed: 8 B inline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlockDeclarationBackup {
+    /// Seat whose declaration sequence this snapshot predates: refresh
+    /// only overwrites a snapshot owned by the resuming seat.
+    pub by_seat: PlayerId,
+    pub combat: CombatState,
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+    pub blocked_attackers_this_turn: HashSet<BlockHistoryPair>,
+    #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
+    pub blocked_this_turn: HashSet<ObjectId>,
+    /// Parallel to `players`: exact mana pools (units, slots, provenance).
+    pub pools: Vec<crate::types::mana::ManaPool>,
+    /// Parallel to `players`: life totals (phyrexian-style tax options).
+    pub life_totals: Vec<i32>,
+    /// Tapped flag per object id: block-tax payment auto-taps lands, and
+    /// the reopen must unwind those taps too (a refunded pool with
+    /// tapped lands would strand the re-declaration).
+    pub tapped: Vec<(ObjectId, bool)>,
+}
+
 // A pre-entry board keeps its objects and their derived indexes together. Every
 // other field is refreshed exhaustively from live state by declare_game_state.
 macro_rules! refresh_pre_entry_context_field {
@@ -33826,6 +33853,12 @@ declare_game_state! {
 
     // Combat
     pub combat: Option<CombatState>,
+    /// R3-F1: pre-first-block-declaration snapshot (see struct docs).
+    /// `None` outside an in-progress shared-turn block sequence.
+    /// INTENTIONALLY omitted from `impl PartialEq for GameState` — rewind
+    /// history, not board position (same treatment as pause-scoped state).
+    #[serde(default)]
+    pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
 
     // Game flow
     pub waiting_for: WaitingFor,
@@ -46369,6 +46402,7 @@ impl GameState {
             rng_word_pos: 0,
             rng: GameRng::seed_from_u64(seed),
             combat: None,
+            block_declaration_backup: None,
             waiting_for: WaitingFor::Priority {
                 player: starting_player,
             },
@@ -50540,6 +50574,8 @@ impl GameState {
             damage_dealt_this_turn: _,
             creature_blocked_attackers_this_turn: _,
             combat: _,
+            // Rewind snapshot OF combat (plus pools/life): ranked with it.
+            block_declaration_backup: _,
             crew_activated_this_turn: _,
             crew_resolved_this_turn: _,
             crew_history_this_turn: _,
@@ -52300,6 +52336,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         rng_word_pos: _,
         rng: _,
         combat: _,
+        block_declaration_backup: _,
         waiting_for: _,
         // `game_end` (CR 104.1 terminal record): EXCLUDED from `impl PartialEq for
         // GameState`, and that is the SAFE direction. It is written once, when the game
