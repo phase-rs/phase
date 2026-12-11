@@ -155,16 +155,17 @@ fn stagger_binds_the_combat_recipient_and_checks_live_control_until_next_turn() 
         if runner.state().active_player == P0 && runner.state().phase == Phase::Upkeep {
             break;
         }
-        match runner.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("advance toward P0's upkeep");
-            }
-            WaitingFor::DeclareAttackers { player: P1, .. } => {
-                runner.declare_attackers(&[]).expect("P1 declines attacks");
-            }
-            ref other => panic!("unexpected decision before P0's upkeep: {other:?}"),
+        let waiting = runner.state().waiting_for.clone();
+        if let WaitingFor::DeclareAttackers { player: P1, .. } = waiting {
+            runner.declare_attackers(&[]).expect("P1 declines attacks");
+        } else {
+            assert!(
+                matches!(waiting, WaitingFor::Priority { .. }),
+                "unexpected decision before P0's upkeep: {waiting:?}"
+            );
+            runner
+                .act(GameAction::PassPriority)
+                .expect("advance toward P0's upkeep");
         }
     }
     assert_eq!(runner.state().active_player, P0);
