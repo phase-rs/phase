@@ -238,6 +238,7 @@ fn replay_receipt(
 ) -> engine::game::replay::ReplayPlayer {
     use engine::types::replay::{ReplayHeader, ReplayLog};
     let mut replay = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::standard(),
         match_config: Default::default(),
         player_count: checkpoint.players.len() as u8,
