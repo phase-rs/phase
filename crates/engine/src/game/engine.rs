@@ -4301,6 +4301,25 @@ fn build_cert(
     }
 }
 
+/// One measured cascade for test reads: `(count, entries)`, each entry `(repetition, seats)`.
+#[cfg(any(test, feature = "test-support"))]
+pub type MeasuredCascadeForTests = (u32, Vec<(u32, BTreeSet<PlayerId>)>);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The `own` cascade [`bounded_offer_tail`] last measured; read only by test-support
+    /// drivers asserting the production mint's own measurement.
+    static LAST_BOUNDED_CASCADE_FOR_TESTS: std::cell::RefCell<Option<MeasuredCascadeForTests>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-support read of the cascade the last [`bounded_offer_tail`] mint measured — the same
+/// `own` cascade (post-truncation) whose count the mint publishes, not a reconstruction.
+#[cfg(any(test, feature = "test-support"))]
+pub fn measured_cascade_for_tests() -> Option<MeasuredCascadeForTests> {
+    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| cell.borrow().clone())
+}
+
 /// One recorded period handed to [`bounded_offer_tail`]: its certifying pair, the frames before
 /// `current` in order, the per-period signature, the published decision points and the answers the
 /// confirmer recorded.
@@ -4504,6 +4523,16 @@ fn bounded_offer_tail(
             lead,
         )
         .map(|cascade| truncate_to_declared_seats(cascade, pins.as_ref(), state))?;
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| {
+        *cell.borrow_mut() = Some((
+            own.capacity_count(),
+            own.entries
+                .iter()
+                .map(|entry| (entry.repetition, entry.seats.clone()))
+                .collect(),
+        ));
+    });
     // Re-aiming a chosen recorded target after its seat leaves is this witness's alone, over the
     // slots `entry_announces` charges; a slot it refuses keeps the record's aim, and the count ends
     // at that seat's departure.

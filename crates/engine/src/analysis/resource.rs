@@ -384,10 +384,10 @@ pub struct ResourceVector {
     #[serde(with = "map_key_pairs")]
     pub library_delta: BTreeMap<PlayerId, i64>,
 
-    /// CR 121.1 + CR 704.5b: per-seat draws from the shared library pile.
-    /// Only populated for shared-library formats (Dandân); empty for normal libraries.
+    /// CR 121.1 + CR 704.5b: per-seat draws from the library pile during one period.
     /// **Event-fed** — populated from replay events during `PeriodicDelta` construction,
-    /// left empty by `snapshot`.
+    /// left empty by `snapshot`. The shared-library crossing reads it for attribution;
+    /// the ordinary-library crossing reads physical depletion instead.
     #[serde(default, with = "map_key_pairs")]
     pub library_draws: BTreeMap<PlayerId, i64>,
 
@@ -1690,9 +1690,6 @@ impl PeriodicDelta {
         Some(EliminationCascade { count, entries })
     }
 
-
-
-
     /// CR 704.5a / CR 704.5c / CR 104.3c + CR 121.4: the first repetition at which THIS seat
     /// crosses a CR 704 threshold under `declaration`, or `None` when no axis takes it there.
     ///
@@ -2254,41 +2251,6 @@ impl PeriodicDelta {
     }
 }
 
-/// Test-support accessor for [`PeriodicDelta::elimination_cascade`].
-pub fn elimination_cascade_for_test(
-    periodic: &PeriodicDelta,
-    state: &crate::types::game_state::GameState,
-    proposer: crate::types::player::PlayerId,
-    declaration: Option<&crate::analysis::decision_template::DecisionTemplate>,
-    observed: Option<&crate::analysis::decision_template::DecisionTemplate>,
-    points: &[crate::analysis::decision_template::DecisionPoint],
-    bound: ChargeBound,
-    lead: AnnouncedLead<'_>,
-) -> Option<EliminationCascade> {
-    periodic.elimination_cascade(state, proposer, declaration, observed, points, bound, lead)
-}
-
-/// Test-support accessor for [`EliminationCascade::count`].
-pub fn elimination_cascade_count(cascade: &EliminationCascade) -> u32 {
-    cascade.count
-}
-
-/// Test-support accessor for [`EliminationCascade::entries`].
-pub fn elimination_cascade_entries(cascade: &EliminationCascade) -> &[PredictedDeparture] {
-    &cascade.entries
-}
-
-/// Test-support accessor for [`PredictedDeparture::repetition`].
-pub fn predicted_departure_repetition(departure: &PredictedDeparture) -> u32 {
-    departure.repetition
-}
-
-/// Test-support accessor for [`PredictedDeparture::seats`].
-pub fn predicted_departure_seats(departure: &PredictedDeparture) -> &std::collections::BTreeSet<crate::types::player::PlayerId> {
-    &departure.seats
-}
-
-
 /// CR 704.5a: how far a cascade walk looks for a life crossing — a TERMINATION REQUIREMENT, not
 /// a tuning knob.
 ///
@@ -2487,7 +2449,7 @@ impl SlotCharge {
 /// [`EliminationBound::predicted_departure`] gives: a caller holding a seat set beside a loose
 /// index can compare the wrong one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PredictedDeparture {
+pub(crate) struct PredictedDeparture {
     /// CR 732.2a: which repetition of the period this crossing falls on, counted from 1 — the
     /// same index a drive compares its own loop position against.
     pub(crate) repetition: u32,
@@ -2541,7 +2503,7 @@ pub(crate) fn survived_repetitions(
 /// would refuse the cycle it was accepted to deliver.
 ///
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EliminationCascade {
+pub(crate) struct EliminationCascade {
     /// CR 732.2a: the largest count this declaration may legally be repeated — the last entry's
     /// own repetition, or the lower cleanup hand bound of a turn-cycle period (CR 514.1),
     /// because CR 704.3's sweep at that crossing is itself a place a player has
@@ -29553,7 +29515,11 @@ mod tests {
     /// CR 400.1 as modified by a shared-zone format: each seat's library size is the pile's.
     #[test]
     fn snapshot_reads_the_shared_pile_for_every_seat() {
-        let state = shared_pile_state(5);
+        let mut state = shared_pile_state(5);
+        state.players[0].poison_counters = 1;
+        state.players[0].energy = 2;
+        state.players[1].poison_counters = 4;
+        state.players[1].energy = 3;
         assert_eq!(
             state.players[0].library.len(),
             5,
@@ -29568,6 +29534,16 @@ mod tests {
         // no entry for non-holder (P1).
         assert_eq!(v.library_delta[&PlayerId(0)], 5);
         assert!(!v.library_delta.contains_key(&PlayerId(1)));
+        assert_eq!(
+            (
+                v.poison[&PlayerId(0)],
+                v.poison[&PlayerId(1)],
+                v.energy[&PlayerId(0)],
+                v.energy[&PlayerId(1)]
+            ),
+            (1, 4, 2, 3),
+            "non-holder poison and energy survive the shared-pile snapshot"
+        );
 
         let mut standard = GameState::new_two_player(7);
         for (owner, count) in [(PlayerId(0), 3), (PlayerId(1), 5)] {
@@ -29645,10 +29621,7 @@ mod tests {
             Some(5)
         );
         // P1's headroom: infinite (no drain) -> None
-        assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[1], &[]),
-            None
-        );
+        assert_eq!(v.seat_headroom_bound(&state, &state.players[1], &[]), None);
     }
 
     /// The C1b residual compares STORED containers pairwise: a stray id in the seat

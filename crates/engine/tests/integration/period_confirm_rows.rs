@@ -1,19 +1,20 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
+use engine::ai_support::legal_actions;
 use engine::analysis::decision_template::{IterationCount, PinnedDecision, ReplayMode};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
-    ChargeBound, AnnouncedLead, EliminationCascade,
-    elimination_cascade_for_test, elimination_cascade_count, elimination_cascade_entries,
-    predicted_departure_repetition, predicted_departure_seats,
     history_covers_for_tests, FodderCoverRefusal, ObjectGrowthVerdict, PeriodSignature,
     RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::{attach_to, attach_to_player};
-use engine::game::engine::{certify_object_growth_frames_for_tests, EngineError};
+use engine::game::engine::{
+    certify_object_growth_frames_for_tests, measured_cascade_for_tests, EngineError,
+    MeasuredCascadeForTests,
+};
 use engine::game::functioning_abilities::active_trigger_definitions;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
@@ -61,7 +62,8 @@ use engine::types::zones::Zone;
 use crate::food_chain_board::{self, BoardCMember};
 use crate::loop_period_remade_token_source::{markers, take_recorded};
 use crate::play_trace::{
-    ability, activate, altar_board, cast, chooses_color, is_offer, names, place, settle,
+    ability, activate, altar_board, altar_board_in, cast, chooses_color, is_offer, names, place,
+    settle,
 };
 use crate::support::shared_card_db;
 
@@ -2301,6 +2303,46 @@ fn losses_in(events: &[GameEvent]) -> Vec<(PlayerId, BTreeSet<LossReason>)> {
         .collect()
 }
 
+/// [`settle`], collecting every emitted event so a drive can assert the loss it ends in.
+fn settle_collecting(
+    runner: &mut GameRunner,
+    score: &dyn Fn(&GameAction) -> i32,
+) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..400 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => return events,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
+            WaitingFor::Priority { .. } => {
+                events.extend(runner.pass_holding_team().expect("the holding team passes"));
+            }
+            _ => {
+                let best = legal_actions(runner.state())
+                    .into_iter()
+                    .filter(|action| {
+                        !matches!(
+                            action,
+                            GameAction::PassPriority
+                                | GameAction::CancelCast
+                                | GameAction::DeclineShortcut
+                                | GameAction::DeclareShortcut { .. }
+                                | GameAction::UntapLandForMana { .. }
+                                | GameAction::UnspendPoolMana { .. }
+                                | GameAction::BackToManaPayment
+                                | GameAction::Concede { .. }
+                        )
+                    })
+                    .enumerate()
+                    .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                    .map(|(_, action)| action)
+                    .unwrap_or(GameAction::PassPriority);
+                events.extend(act_events(runner, best));
+            }
+        }
+    }
+    panic!("the drive did not settle");
+}
+
 fn eliminated(state: &GameState) -> Vec<PlayerId> {
     state
         .players
@@ -4526,35 +4568,10 @@ fn fixed(count: &IterationCount) -> u32 {
     }
 }
 
-/// The confirmer's verdicts on the carried spans the trace names at `state`.
-
-/// Extract the elimination cascade from a LoopShortcut offer's certificate.
-fn elimination_cascade_of(state: &GameState) -> Option<EliminationCascade> {
-    let WaitingFor::LoopShortcut {
-        proposer,
-        certificate,
-        schema,
-        declaration,
-        ..
-    } = &state.waiting_for else {
-        return None;
-    };
-    let periodic = match &certificate.per_cycle {
-        Some(PeriodSignature::EveryRepetition(p)) => p,
-        Some(PeriodSignature::OneRepetition(_)) | None => return None,
-    };
-    let declaration_ref = declaration.as_ref();
-    let observed_ref = declaration_ref;
-    elimination_cascade_for_test(
-        periodic,
-        state,
-        *proposer,
-        declaration_ref,
-        observed_ref,
-        &schema.points,
-        ChargeBound::Ceiling,
-        AnnouncedLead::None,
-    )
+/// The cascade the production mint measured for the standing offer, captured at
+/// `bounded_offer_tail` — `(count, entries)` with each entry `(repetition, seats)`.
+fn measured_cascade() -> MeasuredCascadeForTests {
+    measured_cascade_for_tests().expect("the production mint measured a cascade")
 }
 
 /// The confirmer's verdicts on the carried spans the trace names at `state`.
@@ -5077,7 +5094,7 @@ fn untapped_islands(state: &GameState) -> usize {
 /// The turn-cycle period at P0's precombat main: Time Warp on P0, Ghostly Flicker on
 /// Archaeomancer and Mnemonic Wall, Archaeomancer returning Time Warp and the Wall returning
 /// Flicker; a discard keeps the two spells, and every other priority passes.
-fn warp_step(runner: &mut GameRunner) {
+fn warp_step(runner: &mut GameRunner) -> Vec<GameEvent> {
     let state = runner.state();
     let hand = &state.players[0].hand;
     let action = match &state.waiting_for {
@@ -5166,7 +5183,7 @@ fn warp_step(runner: &mut GameRunner) {
         },
         other => panic!("the Time Warp drive has no answer to {other:?}"),
     };
-    act(runner, action);
+    act_events(runner, action)
 }
 
 fn warp_until(runner: &mut GameRunner, until: impl Fn(&GameState) -> bool) {
@@ -5175,6 +5192,21 @@ fn warp_until(runner: &mut GameRunner, until: impl Fn(&GameState) -> bool) {
             return;
         }
         warp_step(runner);
+    }
+    panic!("the Time Warp drive did not reach its stop");
+}
+
+/// [`warp_until`], collecting every emitted event so a drive can assert the loss it ends in.
+fn warp_until_collecting(
+    runner: &mut GameRunner,
+    until: impl Fn(&GameState) -> bool,
+) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..8000 {
+        if until(runner.state()) {
+            return events;
+        }
+        events.extend(warp_step(runner));
     }
     panic!("the Time Warp drive did not reach its stop");
 }
@@ -5259,7 +5291,10 @@ fn carpet_warp_step(runner: &mut GameRunner) {
             choice: ManaChoice::SingleColor(ManaType::Green),
             count: 1,
         },
-        _ => return warp_step(runner),
+        _ => {
+            warp_step(runner);
+            return;
+        }
     };
     act(runner, action);
 }
@@ -10326,14 +10361,11 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
         "offer should allow exactly 2 repetitions (7 cards / 3 per cycle = 2 safe)"
     );
 
-    // Verify the cascade predicts only P0 crossing on repetition 3.
-    // CR 704.5b: the crossing is repetition 3 (the draw from empty library),
-    // and the cascade count is the crossing, not the suggested take.
-    let cascade = elimination_cascade_of(&state).expect("cascade should exist");
-    assert_eq!(elimination_cascade_count(&cascade), 3);
-    assert_eq!(elimination_cascade_entries(&cascade).len(), 1);
-    assert_eq!(predicted_departure_repetition(&elimination_cascade_entries(&cascade)[0]), 3);
-    assert_eq!(*predicted_departure_seats(&elimination_cascade_entries(&cascade)[0]), BTreeSet::from([P0]));
+    // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 3
+    // (the draw from an already empty pile); its count is the crossing, not the take.
+    let (cascade_count, entries) = measured_cascade();
+    assert_eq!(cascade_count, 3);
+    assert_eq!(entries, vec![(3, BTreeSet::from([P0]))]);
 
     // Take the offer (2 repetitions) and verify 1 card remains and P0 not yet eliminated.
     // 7 cards - (2 cycles × 3 cards/cycle) = 1 card left.
@@ -10358,13 +10390,77 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
         "no eliminations should occur during the take"
     );
 
-    // Now draw a card to empty the library, then attempt another draw.
-    // CR 704.5b: only P0 loses (the drawing seat).
-    // Drive one more cycle manually to deplete the last card and attempt the losing draw.
-    // The cycle: Liliana's mill takes the one remaining card (CR 701.17b: as many as
-    // possible), then Moldervine Reclamation's draw meets the empty pile and P0 loses in
-    // that same repetition (CR 704.5b).
-    // For simplicity, just verify the cascade prediction and that P1 has no library crossing.
+    // CR 701.17b + CR 704.5b: one more live repetition mills the last card (as many as
+    // possible), then Moldervine Reclamation's draw meets the empty pile and only the
+    // drawing seat, P0, loses — in that same repetition.
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler_id])(action) + chooses_color(ManaType::Black)(action)
+    };
+    cast(&mut runner, gravecrawler_id, vec![], CastPaymentMode::Auto);
+    let mut loss_events = settle_collecting(&mut runner, &score);
+    while is_offer(runner.state()) {
+        act(&mut runner, GameAction::DeclineShortcut);
+        loss_events.extend(settle_collecting(&mut runner, &score));
+    }
+    let index = ability(runner.state(), altar, true);
+    activate(&mut runner, altar, index);
+    loss_events.extend(settle_collecting(&mut runner, &score));
+    assert_eq!(
+        losses_in(&loss_events),
+        [(P0, BTreeSet::from([LossReason::DrewFromEmptyLibrary]))]
+    );
+    assert_eq!(eliminated(runner.state()), vec![P0]);
+}
+
+/// CR 701.17b + CR 704.5b: on a shared pile, Liliana the Repentant's self-mill
+/// ("Whenever another creature or planeswalker you control enters, mill two cards.")
+/// depletes the pile without any draw, so it is offered without end while the pile holds
+/// a card and empties it losing nobody — milling an empty library loses nothing.
+#[test]
+fn a_shared_pile_liliana_self_mill_period_depletes_without_decking() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    let (mut runner, altar, gravecrawler) =
+        altar_board_in(scenario, Some("Liliana the Repentant"), db);
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    let mut certificates = Vec::new();
+    for _ in 0..20 {
+        if runner.state().library_of(P0).is_empty() {
+            break;
+        }
+        for activates in [false, true] {
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(&mut runner, altar, index);
+            } else {
+                cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+            }
+            settle(&mut runner, &score);
+            while let WaitingFor::LoopShortcut { certificate, .. } = &runner.state().waiting_for {
+                certificates.push(certificate.clone());
+                act(&mut runner, GameAction::DeclineShortcut);
+                settle(&mut runner, &score);
+            }
+        }
+    }
+    assert!(
+        !certificates.is_empty(),
+        "reach: the mill-only period was offered while the pile held cards"
+    );
+    for certificate in &certificates {
+        assert_eq!(certificate.unbounded, [ResourceAxis::LibraryDelta(P0)]);
+    }
+    assert_eq!(runner.state().library_of(P0).len(), 0);
+    assert!(
+        eliminated(runner.state()).is_empty(),
+        "reach: milling the shared pile to empty loses nobody"
+    );
+    assert_eq!(latest_verdict(runner.state()), Err(OfferRefusal::NoAxis));
 }
 
 /// CR 704.5c + CR 701.34a: shared-pile Kilo period — P0 proliferates, giving P1 poison.
@@ -10373,69 +10469,50 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
 #[test]
 fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
     let Some(db) = shared_card_db() else { return };
+    // Offered at P0 (20 life, 0 poison), P1 (16 life, 3 poison) under both formats:
+    // poison (CR 704.5c) crosses on repetition 7, life (CR 704.5a) only on repetition 8.
+    let offered = [(20, 0), (16, 3)];
+
     let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    // Shared pile: 20 cards
     for _ in 0..20 {
         scenario.add_real_card(P0, "Swamp", Zone::Library, db);
     }
-    // Loop pieces
-    let kilo = scenario.add_real_card(P0, "Kilo, Apogee Mind", Zone::Battlefield, db);
-    let relic = scenario.add_real_card(P0, "Relic of Legends", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Scheming Aspirant", Zone::Battlefield, db);
+    let mut shared = kilo_offer(scenario, &offered, &[P1], db);
+    assert!(matches!(
+        shared.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    let (shared_count, shared_entries) = measured_cascade();
+    assert_eq!(shared_count, 7);
+    assert_eq!(shared_entries, vec![(7, BTreeSet::from([P1]))]);
+    let shared_n = fixed(&offer_of(shared.state()).1);
+    assert_eq!(shared_n, 7);
+    let events = take(&mut shared, shared_n);
+    assert_eq!(
+        losses_in(&events),
+        [(P1, BTreeSet::from([LossReason::Poison]))]
+    );
+    assert!(shared.state().players[1].is_eliminated);
+    assert!(!shared.state().players[0].is_eliminated);
 
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    runner.state_mut().active_player = P0;
-    runner.state_mut().priority_player = P0;
-    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
-    // Place Freed directly on battlefield and attach to Kilo (avoiding Aura entry prompt)
-    let freed = place(runner.state_mut(), P0, "Freed from the Real", db);
-    attach_to(runner.state_mut(), freed, kilo);
-    // Seed P1 with 2 poison and 18 life before the live cycle.
-    // After one cycle (proliferate + Aspirant trigger), P1 will have 3 poison and 16 life.
-    runner.state_mut().players[1].poison_counters = 2;
-    runner.state_mut().players[1].life = 18;
-
-    // Drive one cycle to get the offer
-    use crate::kilo_live_offer_from_real_dump::{FREED_UNTAP, RELIC_TAP_MANA};
-    let wanted: Vec<TargetRef> = [P1].iter().copied().map(TargetRef::Player).collect();
-    let score = |action: &GameAction| {
-        names(&[kilo])(action)
-            + chooses_color(ManaType::Blue)(action)
-            + i32::from(matches!(action, GameAction::SelectTargets { targets }
-                if targets == &wanted))
-    };
-    activate(&mut runner, relic, RELIC_TAP_MANA);
-    settle(&mut runner, &score);
-    activate(&mut runner, freed, FREED_UNTAP);
-    settle(&mut runner, &score);
-
-    // Verify the offer
-    let state = runner.state().clone();
-    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
-
-    let offer = offer_of(&state).1;
-    let n = fixed(&offer);
-    // At the offer, P1 has 3 poison and 16 life (after the live cycle).
-    // Poison crosses at 10: (10 - 3) = 7 more needed, 1 per cycle = repetition 7.
-    // Life crosses at 0: 16 life, 2 per cycle = repetition 8.
-    // The cascade should predict poison crossing on repetition 7.
-    // Verify the offered totals match expectations.
-    assert_eq!(state.players[1].poison_counters, 3, "P1 should have 3 poison at offer");
-    assert_eq!(state.players[1].life, 16, "P1 should have 16 life at offer");
-    let cascade = elimination_cascade_of(&state).expect("cascade should exist");
-    assert_eq!(elimination_cascade_count(&cascade), 7);
-    assert_eq!(elimination_cascade_entries(&cascade).len(), 1);
-    assert_eq!(predicted_departure_repetition(&elimination_cascade_entries(&cascade)[0]), 7);
-    assert_eq!(*predicted_departure_seats(&elimination_cascade_entries(&cascade)[0]), BTreeSet::from([P1]));
-
-    // Take the offer
-    let events = take(&mut runner, n);
-    let after = runner.state();
-    assert_eq!(after.players[1].poison_counters, 10);
-    assert!(after.players[1].is_eliminated);
-    assert!(!after.players[0].is_eliminated);
+    // Ordinary-library control at the same offered totals measures the same crossing.
+    let mut ordinary = kilo_offer(GameScenario::new(), &offered, &[P1], db);
+    assert!(matches!(
+        ordinary.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    let (ordinary_count, ordinary_entries) = measured_cascade();
+    assert_eq!(
+        (ordinary_count, ordinary_entries),
+        (shared_count, shared_entries)
+    );
+    let ordinary_n = fixed(&offer_of(ordinary.state()).1);
+    assert_eq!(ordinary_n, shared_n);
+    let events = take(&mut ordinary, ordinary_n);
+    assert_eq!(
+        losses_in(&events),
+        [(P1, BTreeSet::from([LossReason::Poison]))]
+    );
 }
 
 /// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.
@@ -10492,12 +10569,11 @@ fn shared_pile_time_warp_binds_on_library_before_cleanup() {
         3,
         "3 cards in hand at offer (Time Warp, Ghostly Flicker, drawn Swamp)"
     );
-    // The cascade should predict library crossing on repetition 5 (4 cards left, 5th draw fails)
-    let cascade = elimination_cascade_of(&state).expect("cascade should exist");
-    assert_eq!(elimination_cascade_count(&cascade), 5);
-    assert_eq!(elimination_cascade_entries(&cascade).len(), 1);
-    assert_eq!(predicted_departure_repetition(&elimination_cascade_entries(&cascade)[0]), 5);
-    assert_eq!(*predicted_departure_seats(&elimination_cascade_entries(&cascade)[0]), BTreeSet::from([P0]));
+    // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 5
+    // (4 cards left; the fifth draw finds the pile empty).
+    let (cascade_count, entries) = measured_cascade();
+    assert_eq!(cascade_count, 5);
+    assert_eq!(entries, vec![(5, BTreeSet::from([P0]))]);
 
     // Take the suggested count (4 repetitions) and verify library is empty.
     // Each extra turn draws 1 card. After 4 draws, library is empty.
@@ -10512,4 +10588,15 @@ fn shared_pile_time_warp_binds_on_library_before_cleanup() {
     // P0 should not be eliminated (offer prevents the losing draw)
     assert!(!after.players[0].is_eliminated);
     assert!(!after.players[1].is_eliminated);
+
+    // CR 504.1 + CR 704.5b: the next turn's draw finds the shared pile empty, and only
+    // the drawing seat, P0, loses.
+    let loss_events = warp_until_collecting(&mut runner, |state| {
+        eliminated(state).contains(&P0) || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_eq!(
+        losses_in(&loss_events),
+        [(P0, BTreeSet::from([LossReason::DrewFromEmptyLibrary]))]
+    );
+    assert_eq!(eliminated(runner.state()), vec![P0]);
 }
