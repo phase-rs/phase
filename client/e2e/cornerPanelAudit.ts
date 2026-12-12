@@ -8,14 +8,14 @@ import { expect, type Page } from "@playwright/test";
  * red-leg gate counts a failure as an assertion only when the error text starts with "expect(", so the label goes after it.
  */
 export function labelled<T>(value: T, label: string): ReturnType<typeof expect<T>> {
-  const wrap = (target: any): any => new Proxy(target, {
+  const wrap = (target: object): object => new Proxy(target, {
     get(obj, key) {
-      const member = obj[key];
-      if (key === "not") return wrap(member);
+      const member: unknown = Reflect.get(obj, key);
+      if (key === "not") return wrap(member as object);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
         try {
-          return member.apply(obj, args);
+          return Reflect.apply(member, obj, args);
         } catch (error) {
           if (error instanceof Error) error.message += `\n(${label})`;
           throw error;
@@ -23,7 +23,7 @@ export function labelled<T>(value: T, label: string): ReturnType<typeof expect<T
       };
     },
   });
-  return wrap(expect(value));
+  return wrap(expect(value)) as unknown as ReturnType<typeof expect<T>>;
 }
 
 /** Runs in the page: boxes and text measurements of the corner panel. */
