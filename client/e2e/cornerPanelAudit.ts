@@ -221,23 +221,26 @@ export function expectBandsFillPanel(m: PanelMeasure) {
   const bands = ["offers", "primary", "secondary"]
     .map((kind) => m.rows.find((row) => row.kind === kind))
     .filter((row): row is NonNullable<typeof row> => row != null && row.box != null && row.buttons.length > 0);
+  // These expects carry no custom message: mcheck's red-leg gate counts a failure as an assertion only when the error starts
+  // with expect(, so the context (which band, which edge) sits in a labelled value that the diff prints.
   for (let i = 0; i + 1 < bands.length; i++) {
-    const a = bands[i].box!, b = bands[i + 1].box!;
-    expect(b.y, `the ${bands[i + 1].kind} band starts below the ${bands[i].kind} band`).toBeGreaterThanOrEqual(a.y + a.h - 0.5);
+    const a = bands[i], b = bands[i + 1];
+    const gap = b.box!.y - (a.box!.y + a.box!.h);
+    expect({ below: a.kind, band: b.kind, overlap: gap >= -0.5 ? 0 : Math.round(gap) }).toEqual({ below: a.kind, band: b.kind, overlap: 0 });
   }
   // The primary is its own band (the band is the button), and an offers wrapper could be narrower than the panel, so each
   // band is measured against the panel's inner edges, which neither of them sets. A narrowed or centred band fails here.
-  expect(m.inner, "the panel's inner edges are measured").not.toBeNull();
+  expect(m.inner).not.toBeNull();
+  const off = (delta: number) => (Math.abs(delta) <= 1 ? 0 : Math.round(delta));
   for (const band of bands) {
-    expect(band.box!.x, `the ${band.kind} band reaches the panel's left inner edge`).toBeLessThanOrEqual(m.inner!.left + 1);
-    expect(band.box!.x, `the ${band.kind} band starts at the panel's left inner edge`).toBeGreaterThanOrEqual(m.inner!.left - 1);
-    expect(band.box!.x + band.box!.w, `the ${band.kind} band reaches the panel's right inner edge`).toBeGreaterThanOrEqual(m.inner!.right - 1);
-    expect(band.box!.x + band.box!.w, `the ${band.kind} band ends at the panel's right inner edge`).toBeLessThanOrEqual(m.inner!.right + 1);
+    const left = off(band.box!.x - m.inner!.left), right = off(band.box!.x + band.box!.w - m.inner!.right);
+    expect({ band: band.kind, leftEdgeOffBy: left, rightEdgeOffBy: right }).toEqual({ band: band.kind, leftEdgeOffBy: 0, rightEdgeOffBy: 0 });
     // The primary band is its own button, so it is covered by the edge checks above. Buttons share the secondary band side by
     // side, so only the offers' buttons are held to the band's width, each on its own row.
     if (band.kind !== "offers") continue;
     for (const button of band.buttons.filter((entry) => seen(entry))) {
-      expect(button.box!.w, `"${button.name}" fills the ${band.kind} band's width`).toBeGreaterThanOrEqual(band.box!.w - 1.5);
+      const short = button.box!.w >= band.box!.w - 1.5 ? 0 : Math.round(button.box!.w - band.box!.w);
+      expect({ button: button.name, shortOfBand: short }).toEqual({ button: button.name, shortOfBand: 0 });
     }
   }
 }
