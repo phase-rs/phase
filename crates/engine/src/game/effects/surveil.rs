@@ -1,10 +1,9 @@
 use crate::game::quantity::resolve_quantity_with_targets;
+use crate::game::turn_control::decision_audience_for_player;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{GameState, WaitingFor};
-use crate::types::resolved_commands::{
-    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
-};
+use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 
 /// CR 701.25a: Surveil N — look at top N, put any number into graveyard, rest on top in any order.
 ///
@@ -81,14 +80,19 @@ pub fn resolve(
         .copied()
         .collect::<Vec<_>>();
 
-    // CR 701.25a: The surveil look discloses library cards to the controller.
-    // Journal this as a private reveal so Undo cannot step back past it.
-    let _ = state.resolve_and_apply_information(
-        &cards,
-        ResolvedInformationAudience::Controller(surveil_player),
-        ResolvedInformationLifetime::UntilActionBoundary,
-        ResolvedInformationEdit::Reveal,
-    );
+    // CR 701.25a + CR 701.20e: The surveil look discloses library cards to the
+    // controller. Record as private knowledge (per-viewer) and journal a
+    // private look for the Undo boundary, without publishing to opponents.
+    let audience = decision_audience_for_player(state, surveil_player);
+    state.remember_card_identities(audience.iter().copied(), &cards);
+    let cause = state.current_or_begin_rules_execution_node();
+    let _ = state
+        .resolved_rules_journal
+        .record_private_look(ResolvedPrivateLookCommand {
+            player: surveil_player,
+            card_ids: cards.clone(),
+            cause,
+        });
 
     state.waiting_for = WaitingFor::SurveilChoice {
         player: surveil_player,

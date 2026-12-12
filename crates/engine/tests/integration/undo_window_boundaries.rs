@@ -9,13 +9,18 @@
 //! checkpoint at a time.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::undo_window::{crossed_boundary, UndoBoundary};
+use engine::game::undo_window::{
+    admit_undo_checkpoint, crossed_boundary, UndoBoundary, UndoCheckpointRefusal,
+};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+use engine::types::counter::CounterType;
+use engine::types::game_state::{AutoPassMode, CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::keywords::Keyword;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 /// Chromatic Sphere, verbatim Oracle text (Scryfall).
@@ -27,6 +32,39 @@ const MILLIKIN: &str = "{T}, Mill a card: Add {C}.";
 
 /// Lightning Strike, verbatim Oracle text (Scryfall).
 const LIGHTNING_STRIKE: &str = "Lightning Strike deals 3 damage to any target.";
+
+/// Lightning Bolt, verbatim Oracle text (Scryfall).
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
+
+/// Fencing Ace, verbatim Oracle text (Scryfall).
+const FENCING_ACE: &str =
+    "Double strike (This creature deals both first-strike and regular combat damage.)";
+
+/// Man-o'-War, verbatim Oracle text (Scryfall).
+const MAN_O_WAR: &str = "When this creature enters, return target creature to its owner's hand.";
+
+/// Inferno Titan, verbatim Oracle text (Scryfall).
+const INFERNO_TITAN: &str = "{R}: This creature gets +1/+0 until end of turn.\n\
+Whenever this creature enters or attacks, it deals 3 damage divided as you choose among one, two, or three targets.";
+
+/// Deadly Designs, verbatim Oracle text (Scryfall).
+const DEADLY_DESIGNS: &str = "{2}: Put a plot counter on this enchantment. Any player may activate this ability.\n\
+When there are five or more plot counters on this enchantment, sacrifice it. If you do, destroy up to two target creatures.";
+
+/// Eyes of the Watcher, verbatim Oracle text (Scryfall).
+const EYES_OF_THE_WATCHER: &str = "Whenever you cast an instant or sorcery spell, you may pay {1}. If you do, scry 2. (Look at the top two cards of your library, then put any number of them on the bottom and the rest on top in any order.)";
+
+/// Marchesa, Dealer of Death, verbatim Oracle text (Scryfall).
+const MARCHESA: &str = "Whenever you commit a crime, you may pay {1}. If you do, look at the top two cards of your library. Put one of them into your hand and the other into your graveyard. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime.)";
+
+/// Cryptic Annelid, verbatim Oracle text (Scryfall).
+const CRYPTIC_ANNELID: &str = "When this creature enters, scry 1, then scry 2, then scry 3. (To scry X, look at the top X cards of your library, then put any number of them on the bottom and the rest on top in any order.)";
+
+/// Soul Summons, verbatim Oracle text (Scryfall).
+const SOUL_SUMMONS: &str = "Manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)";
+
+/// Ashnod's Altar, verbatim Oracle text (Scryfall).
+const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
 
 fn main_phase() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -41,6 +79,8 @@ fn act(runner: &mut GameRunner, action: GameAction) -> Option<UndoBoundary> {
     let before: GameState = runner.state().clone();
     let journal_start = before.resolved_rules_journal.entries().len();
     let label = format!("{action:?}");
+    // CR 117.3d: a pass made while holding priority is witnessed by the action
+    // boundary itself (`PassPriority` also confirms payments and prompts).
     runner
         .act(action)
         .unwrap_or_else(|error| panic!("{label} must be accepted: {error}"));
@@ -403,3 +443,516 @@ fn a_manually_paid_cast_is_reversible_until_its_payment_completes() {
     assert_eq!(runner.state().objects[&strike].zone, Zone::Stack);
     assert_priority(&runner, P0);
 }
+
+/// Give `player` `count` units of `mana` in their pool.
+fn add_mana(runner: &mut GameRunner, player: PlayerId, mana: ManaType, count: usize) {
+    for _ in 0..count {
+        let _ = runner
+            .state_mut()
+            .add_mana_to_pool(player, ManaUnit::new(mana, ObjectId(0), false, vec![]));
+    }
+}
+
+/// Answer every prompt the way a player who wants the stack resolved would —
+/// pass priority, accept an optional "you may pay", confirm a payment — until
+/// `stop` holds. Returns the state each optional acceptance was made from, the
+/// pre-payment checkpoints a player would Undo to.
+#[track_caller]
+fn drive(runner: &mut GameRunner, stop: impl Fn(&WaitingFor) -> bool) -> Vec<GameState> {
+    let mut offers = Vec::new();
+    for _ in 0..64 {
+        let waiting_for = runner.state().waiting_for.clone();
+        if stop(&waiting_for) {
+            return offers;
+        }
+        let action = match waiting_for {
+            WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
+                GameAction::PassPriority
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                offers.push(runner.state().clone());
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            other => panic!("unexpected prompt while driving: {other:?}"),
+        };
+        act(runner, action);
+    }
+    panic!("the drive never stopped: {:?}", runner.state().waiting_for);
+}
+
+/// Cast `spell` from P0's hand with its cost paid from the pool, targeting
+/// `targets`.
+fn cast(runner: &mut GameRunner, spell: ObjectId, targets: Vec<TargetRef>) {
+    let card_id = runner.state().objects[&spell].card_id;
+    act(
+        runner,
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if let Some(target) = targets.first() {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            act(
+                runner,
+                GameAction::ChooseTarget {
+                    target: Some(target.clone()),
+                },
+            );
+        }
+    }
+}
+
+/// Engine admission of a checkpoint taken at `checkpoint` over the installed game.
+fn admit(runner: &GameRunner, checkpoint: &GameState) -> Result<(), UndoCheckpointRefusal> {
+    admit_undo_checkpoint(
+        &runner.state().local_checkpoint_boundary(),
+        &checkpoint.local_checkpoint_boundary(),
+    )
+}
+
+/// CR 117.3d + CR 117.4 + CR 510.4: the opponent's standing auto-pass answers
+/// the active player's pass in the window between the combat damage steps, so
+/// one action completes the round, deals the regular damage, and gives the
+/// active player priority again in the same step with no pass recorded. The
+/// endpoints look alike; the pass still closes the window.
+#[test]
+fn a_round_completing_pass_closes_the_window_even_when_the_endpoints_match() {
+    let mut scenario = main_phase();
+    let ace = scenario
+        .add_creature(P0, "Fencing Ace", 1, 1)
+        .from_oracle_text_with_keywords(&["Double strike"], FENCING_ACE)
+        .id();
+    let mut runner = scenario.build();
+    assert!(runner.state().objects[&ace].has_keyword(&Keyword::DoubleStrike));
+    super::rules::run_combat_first_damage_step(&mut runner, vec![ace], vec![], &[]);
+    assert!(
+        runner.between_combat_damage_steps(),
+        "reach guard: P0 holds priority between the damage steps"
+    );
+    assert_eq!(
+        runner.life(P1),
+        19,
+        "reach guard: the first-strike hit landed"
+    );
+    runner.state_mut().auto_pass.insert(
+        P1,
+        AutoPassMode::UntilTurnBoundary {
+            until: Default::default(),
+        },
+    );
+
+    let before = runner.state().clone();
+    let journal_start = before.resolved_rules_journal.entries().len();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes in the window");
+    assert_eq!(
+        runner.life(P1),
+        18,
+        "the auto-pass let the regular step deal damage"
+    );
+    assert_priority(&runner, P0);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_eq!(
+        crossed_boundary(&before, runner.state(), journal_start),
+        None,
+        "reach guard: the endpoints alone show no boundary"
+    );
+    assert_eq!(
+        runner.state().undo_window,
+        before.undo_window + 1,
+        "the pass the action made closed the window"
+    );
+    assert_eq!(
+        admit(&runner, &before),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 603.3d: Man-o'-War's trigger is put on the stack before its target is
+/// chosen. Choosing the target completes its placement, which commits it to
+/// the stack: Undo cannot reopen the target prompt.
+#[test]
+fn choosing_a_triggers_target_commits_it_to_the_stack() {
+    let mut scenario = main_phase();
+    let man_o_war = scenario
+        .add_creature_to_hand_from_oracle(P0, "Man-o'-War", 2, 2, MAN_O_WAR)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id();
+    let bear = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Blue, 3);
+    cast(&mut runner, man_o_war, Vec::new());
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::TriggerTargetSelection { .. })
+    });
+    let entry = runner
+        .state()
+        .pending_trigger_entry
+        .expect("reach guard: the trigger is on the stack, under construction");
+    let prompt = runner.state().clone();
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bear)],
+            }
+        ),
+        Some(UndoBoundary::StackCommitted),
+        "completing the trigger's placement commits it"
+    );
+    assert_eq!(runner.state().pending_trigger_entry, None);
+    let committed = runner
+        .state()
+        .stack
+        .iter()
+        .find(|item| item.id == entry)
+        .expect("the same entry is on the stack");
+    assert_eq!(
+        committed.ability().map(|ability| ability.targets.clone()),
+        Some(vec![TargetRef::Object(bear)]),
+        "with its chosen target"
+    );
+    assert_eq!(
+        admit(&runner, &prompt),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 601.2d + CR 603.3d: Inferno Titan's trigger announces its division after
+/// its targets. Choosing the targets is a step of the trigger's construction
+/// that Undo can take back; announcing the division completes the placement
+/// and commits it.
+#[test]
+fn a_divided_triggers_targets_stay_reversible_until_its_division_is_announced() {
+    let mut scenario = main_phase();
+    let titan = scenario
+        .add_creature_to_hand_from_oracle(P0, "Inferno Titan", 6, 6, INFERNO_TITAN)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+            generic: 4,
+        })
+        .id();
+    let bear = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Red, 6);
+    cast(&mut runner, titan, Vec::new());
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::TriggerTargetSelection { .. })
+    });
+    let prompt = runner.state().clone();
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bear), TargetRef::Player(P1)],
+            }
+        ),
+        None,
+        "choosing the targets leaves the trigger under construction"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DistributeAmong { .. }
+        ),
+        "reach guard: the division is pending, {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().pending_trigger_entry.is_some());
+    assert_eq!(
+        admit(&runner, &prompt),
+        Ok(()),
+        "Undo can reopen the target prompt"
+    );
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(bear), 2), (TargetRef::Player(P1), 1)],
+            }
+        ),
+        Some(UndoBoundary::StackCommitted),
+        "announcing the division completes the placement"
+    );
+    assert_eq!(runner.state().pending_trigger_entry, None);
+    assert_eq!(
+        admit(&runner, &prompt),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 603.8: Deadly Designs' state trigger has no triggering event. Choosing
+/// its target completes its placement and commits it like any other trigger.
+#[test]
+fn a_state_triggers_target_commits_it_without_an_event() {
+    let mut scenario = main_phase();
+    let designs = scenario
+        .add_enchantment_from_oracle(P0, "Deadly Designs", DEADLY_DESIGNS)
+        .id();
+    scenario.with_counter(designs, CounterType::Generic("plot".into()), 4);
+    let bear = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Colorless, 2);
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: designs,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::TriggerTargetSelection { .. })
+    });
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(bear)],
+            }
+        ),
+        Some(UndoBoundary::StackCommitted)
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&designs].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+}
+
+/// The top `count` cards of P0's library, top first.
+fn library_top(runner: &GameRunner, count: usize) -> Vec<ObjectId> {
+    let library = &runner.state().players[0].library;
+    library.iter().take(count).copied().collect()
+}
+
+/// CR 701.22a: paying for Eyes of the Watcher's scry shows P0 the top two cards
+/// of their library. The checkpoint from before the payment would let P0 take
+/// the payment back having seen them, so the look closes the window.
+#[test]
+fn a_scry_look_closes_the_window() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Island", "Swamp", "Plains"]);
+    scenario.add_enchantment_from_oracle(P0, "Eyes of the Watcher", EYES_OF_THE_WATCHER);
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Red, 2);
+    let seen = library_top(&runner, 2);
+    cast(&mut runner, bolt, vec![TargetRef::Player(P1)]);
+    let offers = drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::ScryChoice { .. })
+    });
+    let WaitingFor::ScryChoice { cards, .. } = &runner.state().waiting_for else {
+        unreachable!()
+    };
+    assert_eq!(
+        cards, &seen,
+        "the production prompt shows the top two cards"
+    );
+    assert_eq!(library_top(&runner, 2), seen, "they are still on top");
+    let offer = offers.last().expect("P0 was offered the payment");
+    assert_eq!(
+        admit(&runner, offer),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 701.20e: paying for Marchesa's trigger looks at the top two cards. The
+/// look closes the window while both cards are still on top.
+#[test]
+fn a_private_dig_look_closes_the_window() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Island", "Swamp", "Plains"]);
+    scenario.add_creature_from_oracle(P0, "Marchesa, Dealer of Death", 3, 4, MARCHESA);
+    let bolt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Lightning Bolt", true, LIGHTNING_BOLT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Red, 2);
+    let seen = library_top(&runner, 2);
+    cast(&mut runner, bolt, vec![TargetRef::Player(P1)]);
+    let offers = drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::DigChoice { .. })
+    });
+    let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
+        unreachable!()
+    };
+    let mut shown = cards.clone();
+    shown.sort();
+    let mut expected = seen.clone();
+    expected.sort();
+    assert_eq!(
+        shown, expected,
+        "the production prompt shows the top two cards"
+    );
+    assert_eq!(library_top(&runner, 2), seen, "they are still on top");
+    let offer = offers.last().expect("P0 was offered the payment");
+    assert_eq!(
+        admit(&runner, offer),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 701.22a: each of Cryptic Annelid's scries is its own look. Answering the
+/// first shows P0 new cards, so Undo cannot take the first answer back.
+#[test]
+fn each_scry_of_a_sequence_closes_the_window() {
+    let mut scenario = main_phase();
+    scenario.with_library_top(
+        P0,
+        &["Island", "Swamp", "Plains", "Forest", "Mountain", "Wastes"],
+    );
+    let annelid = scenario
+        .add_creature_to_hand_from_oracle(P0, "Cryptic Annelid", 1, 4, CRYPTIC_ANNELID)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Blue, 4);
+    cast(&mut runner, annelid, Vec::new());
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::ScryChoice { .. })
+    });
+    let first = runner.state().clone();
+    let WaitingFor::ScryChoice { cards, .. } = &first.waiting_for else {
+        unreachable!()
+    };
+    assert_eq!(cards.len(), 1, "reach guard: scry 1");
+
+    assert_eq!(
+        act(&mut runner, GameAction::SelectCards { cards: Vec::new() }),
+        Some(UndoBoundary::HiddenInformation),
+        "the second look shows new cards"
+    );
+    let WaitingFor::ScryChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!("reach guard: scry 2, {:?}", runner.state().waiting_for)
+    };
+    assert_eq!(cards.len(), 2);
+    assert_eq!(
+        admit(&runner, &first),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 708.9: a manifested permanent sacrificed to Ashnod's Altar is revealed
+/// to every player as it leaves. The Altar's mana ability puts nothing on the
+/// stack, and the reveal still closes the window.
+#[test]
+fn a_face_down_permanent_revealed_as_it_leaves_closes_the_window() {
+    let mut scenario = main_phase();
+    let mountain = scenario.add_land_to_library_top(P0, "Mountain").id();
+    let summons = scenario
+        .add_spell_to_hand_from_oracle(P0, "Soul Summons", false, SOUL_SUMMONS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::White, 2);
+    cast(&mut runner, summons, Vec::new());
+    runner.advance_until_stack_empty();
+    assert_priority(&runner, P0);
+    assert_eq!(runner.state().objects[&mountain].zone, Zone::Battlefield);
+    assert!(
+        runner.state().objects[&mountain].face_down,
+        "reach guard: the Mountain was manifested"
+    );
+    let before_altar = runner.state().clone();
+
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        act(
+            &mut runner,
+            GameAction::SelectCards {
+                cards: vec![mountain],
+            },
+        );
+    }
+    assert_priority(&runner, P0);
+    assert!(
+        runner.state().stack.is_empty(),
+        "the Altar's mana ability uses no stack"
+    );
+    let revealed = &runner.state().objects[&mountain];
+    assert_eq!(revealed.zone, Zone::Graveyard);
+    assert!(
+        !revealed.face_down,
+        "the Mountain is revealed in the graveyard"
+    );
+    assert_eq!(
+        crossed_boundary(
+            &before_altar,
+            runner.state(),
+            before_altar.resolved_rules_journal.entries().len()
+        ),
+        Some(UndoBoundary::HiddenInformation)
+    );
+    assert_eq!(
+        admit(&runner, &before_altar),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// The debug panel's turn restore is not an Undo step: it may restore a
+/// checkpoint of the same game across any number of boundaries, while a step
+/// back stays fenced to the live window. Neither reaches another game.
+#[test]
+fn a_turn_restore_crosses_closed_windows_but_a_step_back_does_not() {
+    let mut scenario = main_phase();
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+    let turn_start = runner.state().clone();
+    act(&mut runner, GameAction::PassPriority);
+    act(&mut runner, GameAction::PassPriority);
+    assert!(runner.state().undo_window > turn_start.undo_window);
+
+    let installed = runner.state().local_checkpoint_boundary();
+    let checkpoint = turn_start.local_checkpoint_boundary();
+    assert_eq!(
+        admit_undo_checkpoint(&installed, &checkpoint),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+    assert_eq!(admit_undo_checkpoint(&installed, &checkpoint), Ok(()));
+    let mut other_game = checkpoint;
+    other_game.game_number += 1;
+    assert_eq!(
+        admit_undo_checkpoint(&installed, &other_game),
+        Err(UndoCheckpointRefusal::OutsideGame)
+    );
+}
+

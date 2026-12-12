@@ -20,7 +20,10 @@ use crate::types::game_state::{
     GameState, LocalCheckpointBoundary, PendingCastOwner, StackEntryKind,
 };
 use crate::types::identifiers::ObjectId;
-use crate::types::resolved_commands::{ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime, ResolvedRulesCommand};
+use crate::types::resolved_commands::{
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+    ResolvedRulesCommand,
+};
 use crate::types::zones::Zone;
 
 /// Why an applied action closed the Undo window.
@@ -111,6 +114,17 @@ pub fn crossed_boundary(
     {
         return Some(UndoBoundary::HiddenInformation);
     }
+    // CR 701.20e: A private "look at" (scry, surveil, dig, search, arrange)
+    // discloses library cards to one player and creates an Undo boundary.
+    if after
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+        .any(|command| matches!(command, ResolvedRulesCommand::PrivateLook(_)))
+    {
+        return Some(UndoBoundary::HiddenInformation);
+    }
     if before.rng.get_word_pos() != after.rng.get_word_pos() {
         return Some(UndoBoundary::RandomOutcome);
     }
@@ -136,6 +150,14 @@ pub enum UndoCheckpointRefusal {
     OutsideGame,
     /// An irreversible boundary lies between the checkpoint and the game.
     WindowClosed,
+}
+
+
+/// Which kind of local rewind the client is requesting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalRewind {
+    Step,
+    TurnStart,
 }
 
 /// Whether Undo may restore a checkpoint (`checkpoint`) over the installed
@@ -247,6 +269,22 @@ pub(crate) fn is_reversal_barrier(
         | ResolvedRulesCommand::StackPush(_)
         | ResolvedRulesCommand::StackEntryFinalize(_)
         | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-        | ResolvedRulesCommand::StackRemoval(_) => false,
+        | ResolvedRulesCommand::StackRemoval(_)
+        | ResolvedRulesCommand::PrivateLook(_) => false,
+    }
+}
+
+
+/// Whether an action counts as an Undo step (reversible action) rather than a
+/// pure bookkeeping mutation such as rearranging one's hand.
+pub fn is_undo_step(action: &crate::types::actions::GameAction) -> bool {
+    !matches!(action, crate::types::actions::GameAction::ReorderHand { .. })
+}
+
+/// Preserve the hand arrangement made after a stepped-back action when restoring
+/// a checkpoint.
+pub fn keep_hand_arrangements(checkpoint: &mut GameState, installed: &GameState) {
+    for (cp, inst) in checkpoint.players.iter_mut().zip(&installed.players) {
+        cp.hand = inst.hand.clone();
     }
 }

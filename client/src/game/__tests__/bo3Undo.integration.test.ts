@@ -149,10 +149,12 @@ async function seed(gameId: string, checkpoint: TrustedGameStateEnvelope): Promi
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.setState({ gameMode: "local" });
   await expect(useGameStore.getState().resumeGame(gameId, adapter, checkpoint)).resolves.toBe("installed");
-  const scope = useGameStore.getState().localPosition?.scope;
-  if (!scope) throw new Error("Expected a playable local checkpoint scope");
+  const position = useGameStore.getState().localPosition;
+  const scope = position?.scope;
+  if (!position || !scope) throw new Error("Expected a playable local checkpoint scope");
+  // The checkpoint is the installed game, so it is in the engine's live Undo window.
   useGameStore.setState({
-    stateHistory: [{ state: checkpoint, scope, undoWindow: 0, logSeq: 0 }],
+    stateHistory: [{ state: checkpoint, scope, undoWindow: position.undoWindow, logSeq: 0 }],
     turnCheckpoints: [{ state: checkpoint, scope }],
   });
   await waitFor(async () => {
@@ -322,7 +324,51 @@ async function parkFinalDispatch(gameId: string) {
   return async () => { release.resolve(); await inFlight; };
 }
 
-it("retires finished-game history before Z can rewind; priority pass closes Undo window", async () => {
+/**
+ * Pass by ordinary actions until P0 may play a land, then play a Forest
+ * (moving a card out of a hidden zone closes the Undo window). Returns it.
+ */
+function advanceToMainWithForest(): number {
+  for (let step = 0; step < 20; step++) {
+    const { actions } = get_legal_actions_for_viewer_js(0) as { actions: GameAction[] };
+    const play = actions.find((action) => action.type === "PlayLand");
+    if (play?.type === "PlayLand") {
+      apply(0, play);
+      return play.data.object_id;
+    }
+    const actor = waitingPlayer(trusted().state.waiting_for);
+    if (actor === null) break;
+    apply(actor, pass);
+  }
+  throw new Error("P0 never reached a main phase with a land to play");
+}
+
+/** Game one at P0's first main phase, with a Forest P0 played. Returns the Forest. */
+function startAtMainWithForest(): number {
+  startMatch();
+  return advanceToMainWithForest();
+}
+
+/** The engine-authored mana activation of P0's `land`. */
+async function manaAction(land: number): Promise<GameAction> {
+  const legal = await adapter.getLegalActionsForViewer(0);
+  const action = [...legal.actions, ...(legal.legalActionsByObject?.[land] ?? [])].find((candidate) =>
+    (candidate.type === "TapLandForMana" || candidate.type === "ActivateManaSource")
+    && candidate.data.selection.source.object_id === land);
+  if (!action) throw new Error("Expected the Forest's mana ability");
+  return action;
+}
+
+/** Tap `forest` for mana through the store's dispatch: a reversible step. */
+async function tapForest(forest: number): Promise<void> {
+  const before = useGameStore.getState().stateHistory.length;
+  const tap = await manaAction(forest);
+  await act(async () => { await useGameStore.getState().dispatch(tap); });
+  expect(trusted().state.objects[forest].tapped).toBe(true);
+  expect(useGameStore.getState().stateHistory).toHaveLength(before + 1);
+}
+
+it("retires finished-game history before Z can rewind, then undoes a real game-two step", async () => {
   await seed("bo3-keyboard", beforeLoss);
   const restore = vi.spyOn(adapter, "undoToCheckpoint");
   renderHook(() => useKeyboardShortcuts());
@@ -357,29 +403,39 @@ it("retires finished-game history before Z can rewind; priority pass closes Undo
   apply(1, keep);
   useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } });
-  // Priority pass is an irreversible boundary; it closes the Undo window.
-  await act(async () => { await useGameStore.getState().dispatch(pass); });
-  expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
-  expect(useGameStore.getState().stateHistory).toHaveLength(0);
-  // Undo should not be available after a priority pass.
+  const forest = advanceToMainWithForest();
+  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  expect(useGameStore.getState().stateHistory, "playing a land closed the window").toEqual([]);
+  await tapForest(forest);
   await act(async () => { await undoLastAction(); });
-  expect(restore).not.toHaveBeenCalled();
+  expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: expect.anything(), scope: expect.any(String) }));
   expect(trusted().state).toMatchObject({
-    game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "Priority", data: { player: 1 } },
+    game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "Priority", data: { player: 0 } },
   });
+  expect(trusted().state.objects[forest].tapped).toBe(false);
+  // The finished game one is outside this game: an import cannot reach it as a rewind.
+  await expect(restoreGameState(beforeLoss, { source: "external" })).resolves.toBeNull();
+  expect(trusted().state.game_number ?? 1).toBe(1);
 }, 30_000);
 
-it("priority pass in game one closes Undo window", async () => {
-  startMatch();
+it("preserves ordinary keyboard Undo in game one, up to the pass that closes its window", async () => {
+  const forest = startAtMainWithForest();
   await seed("bo3-same-game", trusted());
   renderHook(() => useKeyboardShortcuts());
+  await tapForest(forest);
+  await act(async () => { fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" }); });
+  await waitFor(() => expect(trusted().state.objects[forest].tapped).toBe(false));
+  expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } });
+  expect(trusted().state.game_number ?? 1).toBe(1);
+
+  // A priority pass closes the window: nothing before it is an Undo step.
   await act(async () => { await useGameStore.getState().dispatch(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
-  expect(useGameStore.getState().stateHistory).toHaveLength(0);
+  expect(useGameStore.getState().stateHistory).toEqual([]);
+  const undo = vi.spyOn(adapter, "undoToCheckpoint");
   await act(async () => { fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" }); });
-  // Undo should not be available after a priority pass.
-  await waitFor(() => expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } }));
-  expect(trusted().state.game_number ?? 1).toBe(1);
+  expect(undo).not.toHaveBeenCalled();
+  expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
 }, 30_000);
 
 it.each(["undo", "debug"] as const)("recovers and reloads the finished match after a stale %s", async (origin) => {
@@ -392,7 +448,8 @@ it.each(["undo", "debug"] as const)("recovers and reloads the finished match aft
     if (origin === "debug") await restoreGameState({ state: beforeLoss, scope }, { preserveCheckpoints: true });
     else await undoLastAction();
   });
-  expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: beforeLoss, scope }));
+  if (origin === "debug") expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: beforeLoss, scope }), "turnStart");
+  else expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: beforeLoss, scope }));
   await expect(restore.mock.results[0].value).rejects.toMatchObject({ code: AdapterErrorCode.STALE_ACTION });
   await releaseDispatch();
   await waitFor(async () => {
@@ -1047,8 +1104,8 @@ it("prunes the old ring in the sole final ordinary save after a posted no-effect
   }
 }, 30_000);
 
-it("keeps the pass checkpoint when a real same-game preference is delivered by recovery", async () => {
-  startMatch();
+it("keeps the tap checkpoint when a real same-game preference is delivered by recovery", async () => {
+  const forest = startAtMainWithForest();
   const initial = trusted();
   const gameId = "bo3-same-game-ordered-undo";
   await seed(gameId, initial);
@@ -1065,10 +1122,11 @@ it("keeps the pass checkpoint when a real same-game preference is delivered by r
     await release.promise;
     return receipt;
   });
-  const pending = dispatchAction(pass, actor);
+  const tap = await manaAction(forest);
+  const pending = dispatchAction(tap, actor);
   try {
     const first = await reached.promise;
-    if (first.kind !== "completed" || !first.after || !first.checkpoint) throw new Error("Expected a scoped pass checkpoint");
+    if (first.kind !== "completed" || !first.after || !first.checkpoint) throw new Error("Expected a scoped tap checkpoint");
     const stops = [{ phase: "End" as const, scope: "AllTurns" as const }];
     const later = await submitLocalMutation(incumbent, {
       kind: "action", actor, action: { type: "SetPhaseStops", data: { stops } },
@@ -1093,6 +1151,7 @@ it("keeps the pass checkpoint when a real same-game preference is delivered by r
     await undoLastAction();
     expect(restore).toHaveBeenCalledOnce();
     expect(useGameStore.getState().waitingFor).toEqual(initial.state.waiting_for);
+    expect(trusted().state.objects[forest].tapped).toBe(false);
     expect(useGameStore.getState().logHistory.some(({ seq }) => seq >= 100)).toBe(false);
   } finally {
     release.resolve();
@@ -3483,14 +3542,15 @@ it.each(["undo", "debug"] as const)(
     startMatch();
     apply(0, pass);
     const replacement = trusted();
-    startMatch();
+    const forest = startAtMainWithForest();
     await seed(`bo3-import-during-${origin}`, trusted());
-    await dispatchAction(pass, 0);
+    await dispatchAction(await manaAction(forest), 0);
     const before = useGameStore.getState();
     const binding = getLocalGameBinding()!;
     const checkpoint = before.stateHistory.at(-1);
     if (!checkpoint) throw new Error("Expected a real playable checkpoint");
-    expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 0 } });
+    expect(trusted().state.objects[forest].tapped).toBe(true);
 
     const restored = defer<EngineSnapshot>();
     const releasePair = defer<void>();
@@ -3556,19 +3616,19 @@ it.each(["undo", "debug"] as const)(
 it.each(["undo", "debug"] as const)(
   "sends Full Control after the real %s pair commits and the local input fence clears",
   async (origin) => {
-    startMatch();
+    const forest = startAtMainWithForest();
     await seed(`bo3-preferences-rewind-${origin}`, trusted());
     usePreferencesStore.setState({ phaseStops: [endStop], priorityPassingMode: "Standard" });
     usePreferencesStore.setState({ priorityPassingMode: "Standard" });
     renderHook(() => useGameplayPreferencesSync());
     await waitFor(() => expect(trusted().state.phase_stops?.[0]).toEqual([endStop]));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));
-    await dispatchAction(pass, 0);
+    await dispatchAction(await manaAction(forest), 0);
     const before = useGameStore.getState();
     const checkpoint = before.stateHistory.at(-1);
-    if (!checkpoint) throw new Error("Expected the real pass to have captured its pre-action state");
+    if (!checkpoint) throw new Error("Expected the real tap to have captured its pre-action state");
     expect(persistedGameStateView(checkpoint.state).priority_passing_modes?.[0]).not.toBe("FullControl");
-    expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 1 } });
+    expect(before.waitingFor).toEqual({ type: "Priority", data: { player: 0 } });
     act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await waitFor(() => expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl"));
     await waitFor(() => expect(isDispatchIdle()).toBe(true));

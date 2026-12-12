@@ -5649,6 +5649,8 @@ export interface LocalMutationAdmission {
 interface LocalMutationEngine {
   position(): LocalGamePosition | null;
   capture(position: string): LocalCaptureWire;
+  /** The engine's `is_undo_step`: whether the checkpoint taken before `action` is kept. */
+  undoStep(action: GameAction): boolean;
   snapshot(position: LocalGamePosition): LocalSnapshotPair;
   action(actor: PlayerId, action: GameAction): unknown;
   interaction(actor: PlayerId, submission: InteractionSubmission): unknown;
@@ -5686,7 +5688,10 @@ export function runLocalMutationInline(
   }
 
   let checkpoint: LocalCaptureWire | undefined;
-  if (request.captureBefore && before.scope) {
+  // The engine decides which actions are Undo steps; a prompt answer always is.
+  const command = request.command;
+  const undoStep = command.kind !== "action" || engine.undoStep(command.action);
+  if (request.captureBefore && undoStep && before.scope) {
     try {
       const capture = engine.capture(before.position);
       if (capture.kind === "captured" && capture.context.position === before.position
@@ -5698,7 +5703,6 @@ export function runLocalMutationInline(
     }
   }
 
-  const command = request.command;
   let outcome: LocalMutationOutcome;
   switch (command.kind) {
     case "action":
@@ -6740,6 +6744,9 @@ export type AiProposalSubmission =
  */
 export type UndoOutcome = { status: "restored" } | { status: "gameEnded" } | { status: "windowClosed" };
 
+/** Which local rewind puts a checkpoint back (the engine's `LocalRewind`). */
+export type LocalRewind = "step" | "turnStart";
+
 export interface EngineAdapter {
   initialize(): Promise<void>;
   initializeGame(
@@ -6875,9 +6882,13 @@ export interface EngineAdapter {
     request: LocalMutationRequest,
     admission: LocalMutationAdmission,
   ): Promise<LocalMutationResult>;
-  undoToCheckpoint?(checkpoint: LocalCheckpoint): Promise<UndoOutcome>;
-  /** Classify a GameAction without applying it. Returns whether the action is an actor-scoped preference (does not create an Undo step). */
-  classifyAction?(action: GameAction): Promise<boolean>;
+  /**
+   * Put `checkpoint` back over the installed game. A `"step"` (Undo, the
+   * default) is admitted only within the game's live Undo window; a
+   * `"turnStart"` (the debug panel's turn restore) may cross closed windows of
+   * the same game. Neither rewinds a game that has ended.
+   */
+  undoToCheckpoint?(checkpoint: LocalCheckpoint, rewind?: LocalRewind): Promise<UndoOutcome>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

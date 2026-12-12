@@ -1018,6 +1018,17 @@ pub struct ResolvedInformationCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// A private "look at" disclosure (CR 701.20e) — library cards shown to one
+/// player without publishing to the table. Used for scry, surveil, dig, search,
+/// and library-top arrangement looks. This creates an Undo boundary without
+/// exposing card identities to opponents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedPrivateLookCommand {
+    pub player: PlayerId,
+    pub card_ids: Vec<ObjectId>,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// One exact constrained-trigger ledger fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTriggerLedgerEdit {
@@ -1763,6 +1774,7 @@ pub enum ResolvedRulesCommand {
     PlayerLeave(ResolvedPlayerLeaveCommand),
     TokenCreation(Box<ResolvedTokenCreationCommand>),
     Information(ResolvedInformationCommand),
+    PrivateLook(ResolvedPrivateLookCommand),
     LedgerEdit(ResolvedLedgerEditCommand),
     LibraryShuffle(ResolvedLibraryShuffleCommand),
     ZoneChange(Box<ResolvedZoneChangeCommand>),
@@ -1800,6 +1812,9 @@ impl ResolvedRulesCommand {
             // CR 701.20a: `remember_public_reveals` reads the controller reveals since the action's
             // start at the action boundary, after a shortcut's repetitions have committed.
             Self::Information(_) => JournalRetention::Turn,
+            // CR 701.20e: private look disclosures create Undo boundaries and are read
+            // by the boundary scan at action boundaries.
+            Self::PrivateLook(_) => JournalRetention::Turn,
             // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
             Self::LedgerEdit(_) => JournalRetention::Turn,
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
@@ -3003,6 +3018,15 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::Information(command))
     }
 
+    /// Records one private "look at" disclosure (CR 701.20e) under its causal node.
+    /// This creates an Undo boundary without publishing card identities to opponents.
+    pub fn record_private_look(
+        &mut self,
+        command: ResolvedPrivateLookCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::PrivateLook(command))
+    }
+
     /// Records one exact semantic ledger mutation under its causal node.
     pub fn record_ledger_edit(
         &mut self,
@@ -3518,7 +3542,8 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::StackPush(_)
                 | ResolvedRulesCommand::StackEntryFinalize(_)
                 | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-                | ResolvedRulesCommand::StackRemoval(_) => {}
+                | ResolvedRulesCommand::StackRemoval(_)
+                | ResolvedRulesCommand::PrivateLook(_) => {}
             }
         }
         for node in &self.nodes {
@@ -4172,6 +4197,7 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
+            ResolvedRulesCommand::PrivateLook(_) => {}
         }
         Ok(())
     }

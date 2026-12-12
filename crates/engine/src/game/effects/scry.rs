@@ -2,14 +2,13 @@ use std::collections::HashSet;
 
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
+use crate::game::turn_control::decision_audience_for_player;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::resolved_commands::{
-    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
-};
+use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 
 /// CR 701.22a: Scry N — look at top N, put any number on bottom in any order, rest on top in any order.
 ///
@@ -214,14 +213,19 @@ fn apply_scry_after_replacement_without_draw(
         .copied()
         .collect::<Vec<_>>();
 
-    // CR 701.22a: The scry look discloses library cards to the controller.
-    // Journal this as a private reveal so Undo cannot step back past it.
-    let _ = state.resolve_and_apply_information(
-        &cards,
-        ResolvedInformationAudience::Controller(player_id),
-        ResolvedInformationLifetime::UntilActionBoundary,
-        ResolvedInformationEdit::Reveal,
-    );
+    // CR 701.22a + CR 701.20e: The scry look discloses library cards to the
+    // controller. Record as private knowledge (per-viewer) and journal a
+    // private look for the Undo boundary, without publishing to opponents.
+    let audience = decision_audience_for_player(state, player_id);
+    state.remember_card_identities(audience.iter().copied(), &cards);
+    let cause = state.current_or_begin_rules_execution_node();
+    let _ = state
+        .resolved_rules_journal
+        .record_private_look(ResolvedPrivateLookCommand {
+            player: player_id,
+            card_ids: cards.clone(),
+            cause,
+        });
 
     state.waiting_for = WaitingFor::ScryChoice {
         player: player_id,

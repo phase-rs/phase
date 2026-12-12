@@ -3437,8 +3437,7 @@ fn finish_action_boundary_with_lifecycle(
     EngineError,
 > {
     let before = std::sync::Arc::clone(&raw.boundary_snapshot);
-    let _journal_start = raw.journal_start;
-    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle, before, _journal_start)?;
+    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle, before)?;
     Ok(finished)
 }
 
@@ -3448,7 +3447,6 @@ fn settle_action_boundary(
     mode: PublicFinalizeMode,
     return_outer_lifecycle: bool,
     before: std::sync::Arc<GameState>,
-    journal_start: usize,
 ) -> Result<
     (
         ActionResult,

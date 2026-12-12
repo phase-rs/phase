@@ -18,6 +18,7 @@ import type {
   AiActionProposal,
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
+  GameAction,
   GameEvent,
   LocalResumeExecution,
   LocalResumePreferences,
@@ -51,6 +52,8 @@ const captureLocalCheckpointJs = vi.hoisted(() => vi.fn());
 const eligibleLocalCheckpointsJs = vi.hoisted(() => vi.fn());
 const restoreGameStateJs = vi.hoisted(() => vi.fn());
 const undoToCheckpointJs = vi.hoisted(() => vi.fn());
+const restoreTurnCheckpointJs = vi.hoisted(() => vi.fn());
+const isLocalUndoStepJs = vi.hoisted(() => vi.fn());
 const submitActionJs = vi.hoisted(() => vi.fn());
 const driveContestJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
@@ -85,6 +88,8 @@ vi.mock("@wasm/engine", () => ({
   eligible_local_checkpoints: eligibleLocalCheckpointsJs,
   restore_game_state: restoreGameStateJs,
   undo_to_checkpoint: undoToCheckpointJs,
+  restore_turn_checkpoint: restoreTurnCheckpointJs,
+  is_local_undo_step: isLocalUndoStepJs,
   submit_action: submitActionJs,
   drive_contest_js: driveContestJs,
   get_legal_actions_js: getLegalActionsJs,
@@ -1406,6 +1411,43 @@ describe("WasmAdapter", () => {
         [JSON.stringify(checkpoint.state), checkpoint.scope],
       ]);
       expect(restoreGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("routes the debug turn restore to its own engine admission", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      restoreTurnCheckpointJs.mockReturnValueOnce({ status: "restored" });
+      const checkpoint = { state: { state }, scope: localPosition.scope! };
+      await expect(adapter.undoToCheckpoint(checkpoint, "turnStart")).resolves.toEqual({ status: "restored" });
+      expect(restoreTurnCheckpointJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(checkpoint.state), checkpoint.scope);
+      expect(undoToCheckpointJs).not.toHaveBeenCalled();
+    });
+
+    it("keeps the checkpoint before an action only when the engine calls it an Undo step", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const captured = { kind: "captured", context: localPosition, json: JSON.stringify({ state }) };
+      const after = { ...localPosition, position: "after" };
+      const mutate = (action: GameAction) => {
+        localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(after);
+        submitActionJs.mockReturnValueOnce({ status: "applied", result: { events: [] } });
+        return adapter.mutateLocal!({
+          command: { kind: "action", actor: 0, action },
+          installation: localPosition.installation,
+          captureBefore: true,
+        }, { admit: () => true, posted: vi.fn(), settled: vi.fn(), failed: vi.fn() });
+      };
+      isLocalUndoStepJs.mockReturnValueOnce(false);
+      captureLocalCheckpointJs.mockReturnValue(captured);
+      const reorder: GameAction = { type: "ReorderHand", data: { order: [] } };
+      await expect(mutate(reorder)).resolves.toMatchObject({ kind: "completed", checkpoint: undefined });
+      expect(isLocalUndoStepJs).toHaveBeenLastCalledWith(reorder);
+      expect(captureLocalCheckpointJs).not.toHaveBeenCalled();
+
+      isLocalUndoStepJs.mockReturnValueOnce(true);
+      const untap: GameAction = { type: "UntapLandForMana", data: { object_id: 10 } };
+      await expect(mutate(untap)).resolves.toMatchObject({ kind: "completed", checkpoint: { state: { state } } });
+      expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(localPosition.position);
     });
 
     it("classifies loss while capturing separately from a typed stale position", async () => {

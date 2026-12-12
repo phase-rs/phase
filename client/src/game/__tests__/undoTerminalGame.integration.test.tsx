@@ -16,8 +16,7 @@ import init, {
 } from "@wasm/engine";
 
 import { WasmAdapter } from "../../adapter/wasm-adapter";
-import type { GameAction, GameState } from "../../adapter/types";
-import { persistedGameStateView } from "../../adapter/types";
+import type { GameAction, GameState, LocalCheckpoint } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { formatMetadata } from "../../data/formatRegistry";
 import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../stores/gameStore";
@@ -27,7 +26,6 @@ import i18n from "../../i18n";
 import {
   abandonPendingDispatches,
   dispatchAction,
-  dispatchAiActionProposal,
   isDispatchIdle,
   restoreGameState,
 } from "../dispatch";
@@ -84,8 +82,8 @@ function engine(): GameState {
   return (JSON.parse(export_game_state_json()) as { state: GameState }).state;
 }
 
-function cardInHand(state: GameState, name: string): number | undefined {
-  return state.players[0].hand.find((id) => state.objects[id].name === name);
+function cardInHand(state: GameState, name: string, player = 0): number | undefined {
+  return state.players[player].hand.find((id) => state.objects[id].name === name);
 }
 
 /**
@@ -111,12 +109,13 @@ function startAtFirstMain(): number {
     ) as { error?: boolean; reasons?: string[] };
     expect(result.error, result.reasons?.join("; ")).toBeFalsy();
     const dealt = engine();
-    if (cardInHand(dealt, "Lightning Bolt") !== undefined && cardInHand(dealt, "Mountain") !== undefined) {
+    if ([0, AI_SEAT].every((player) => cardInHand(dealt, "Lightning Bolt", player) !== undefined
+      && cardInHand(dealt, "Mountain", player) !== undefined)) {
       state = dealt;
       break;
     }
   }
-  if (!state) throw new Error("No seed in 1..=50 dealt P0 a Lightning Bolt and a Mountain");
+  if (!state) throw new Error("No seed in 1..=50 dealt each player a Lightning Bolt and a Mountain");
 
   while (state.waiting_for.type === "MulliganDecision") {
     act({ type: "MulliganDecision", data: { choice: { type: "Keep" } } }, state.waiting_for.data.pending[0].player);
@@ -137,11 +136,38 @@ function startAtFirstMain(): number {
 }
 
 /**
- * Present the installed game in a solo AI game's store, then pass P0's
- * priority through the dispatch pipeline. A priority pass is an irreversible
- * boundary, so no checkpoint is captured: P1 holds priority with an empty
- * undo ring.
+ * From P0's first main phase, pass every priority (discarding to hand size
+ * when asked) until P0's next main phase, and play a second Mountain there.
+ * P0 holds priority with two untapped Mountains and an empty stack.
  */
+function advanceToSecondMain(): void {
+  let state = engine();
+  const turn = state.turn_number;
+  for (let actions = 0; ; actions += 1) {
+    expect(actions, "actions to P0's second main phase").toBeLessThan(40);
+    const { waiting_for: waitingFor } = state;
+    if (waitingFor.type === "Priority" && waitingFor.data.player === 0 && state.active_player === 0 && state.phase === "PreCombatMain"
+      && state.stack.length === 0 && state.turn_number > turn) break;
+    if (waitingFor.type === "DiscardToHandSize") {
+      act({ type: "SelectCards", data: { cards: waitingFor.data.cards.slice(0, waitingFor.data.count) } }, waitingFor.data.player);
+    } else if (waitingFor.type === "Priority") {
+      act({ type: "PassPriority" }, waitingFor.data.player);
+    } else {
+      throw new Error(`Unexpected prompt on the way to P0's second turn: ${waitingFor.type}`);
+    }
+    state = engine();
+  }
+  const mountain = cardInHand(state, "Mountain");
+  if (mountain === undefined) throw new Error("P0 drew no second Mountain");
+  act({ type: "PlayLand", data: { object_id: mountain, card_id: state.objects[mountain].card_id } }, 0);
+}
+
+function untappedMountains(state: GameState): number[] {
+  return state.battlefield.filter((id) => state.objects[id].name === "Mountain"
+    && state.objects[id].controller === 0 && !state.objects[id].tapped);
+}
+
+/** Present the installed game in a solo AI game's store, bound to the local engine. */
 async function present(): Promise<void> {
   vi.useFakeTimers();
   // A real animation window, which is where an in-flight play waits.
@@ -152,57 +178,91 @@ async function present(): Promise<void> {
   const snapshot = await adapter.getSnapshot();
   useGameStore.getState().commitEngineSnapshot(snapshot);
   expect(bindLocalGame(adapter, snapshot.localPosition)).toBeDefined();
+}
 
-  const pass = dispatchAction({ type: "PassPriority" }, 0);
+/** The engine-authored mana activation of `land`, as the board offers it. */
+async function manaAction(land: number): Promise<GameAction> {
+  const legal = await adapter.getLegalActionsForViewer(0);
+  const action = [...legal.actions, ...(legal.legalActionsByObject?.[land] ?? [])].find((candidate) =>
+    (candidate.type === "TapLandForMana" || candidate.type === "ActivateManaSource")
+    && candidate.data.selection.source.object_id === land);
+  if (!action) throw new Error(`No mana activation offered for ${land}`);
+  return action;
+}
+
+/** Tap `land` for mana through the dispatch pipeline and let its play present. */
+async function tap(land: number): Promise<void> {
+  const tapped = dispatchAction(await manaAction(land), 0);
   await vi.advanceTimersByTimeAsync(30_000);
-  await pass;
-  // Priority pass closes the Undo window; no checkpoint is captured.
-  expect(useGameStore.getState().stateHistory).toHaveLength(0);
-  expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
+  await tapped;
+  expect(engine().objects[land].tapped).toBe(true);
+}
+
+async function clickUndo(): Promise<void> {
+  cleanup();
+  render(<UndoButton />);
+  fireEvent.click(screen.getByRole("button", { name: /undo/i }));
+  await vi.advanceTimersByTimeAsync(30_000);
+}
+
+/**
+ * From P0's first main phase, pass to P1's first main phase. P1 plays a
+ * Mountain and casts Lightning Bolt at P0 ("Lightning Bolt deals 3 damage to
+ * any target."), then passes: P0 holds priority over the Bolt with its own
+ * Mountain untapped.
+ */
+function boltAimedAtP0(): void {
+  let state = engine();
+  for (let passes = 0; !(state.active_player === AI_SEAT && state.phase === "PreCombatMain"
+    && state.waiting_for.type === "Priority" && state.waiting_for.data.player === AI_SEAT); passes += 1) {
+    expect(passes, "passes to P1's first main phase").toBeLessThan(16);
+    const { waiting_for: waitingFor } = state;
+    if (waitingFor.type !== "Priority") throw new Error(`Expected priority, got ${waitingFor.type}`);
+    act({ type: "PassPriority" }, waitingFor.data.player);
+    state = engine();
+  }
+  const mountain = cardInHand(state, "Mountain", AI_SEAT)!;
+  act({ type: "PlayLand", data: { object_id: mountain, card_id: state.objects[mountain].card_id } }, AI_SEAT);
+  const bolt = cardInHand(engine(), "Lightning Bolt", AI_SEAT)!;
+  act({ type: "CastSpell", data: { object_id: bolt, card_id: engine().objects[bolt].card_id, targets: [] } }, AI_SEAT);
+  while (engine().waiting_for.type === "TargetSelection") {
+    act({ type: "ChooseTarget", data: { target: { Player: 0 } } }, AI_SEAT);
+  }
+  expect(engine().stack).toHaveLength(1);
+  act({ type: "PassPriority" }, AI_SEAT);
+  expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
 }
 
 it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt during a %s rewind attempt", async (origin) => {
-  const bolt = startAtFirstMain();
+  startAtFirstMain();
+  boltAimedAtP0();
   await present();
 
-  // P1's pass on the empty stack moves the turn on; P0 holds priority again.
-  act({ type: "PassPriority" }, AI_SEAT);
-  const before = engine();
-  expect(before.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
-  expect(before.stack).toHaveLength(0);
-  expect(before.turn_number).toBe(1);
-
-  // Lightning Bolt: "Lightning Bolt deals 3 damage to any target." P0 aims it at P1.
-  act({ type: "CastSpell", data: { object_id: bolt, card_id: before.objects[bolt].card_id, targets: [] } }, 0);
-  while (engine().waiting_for.type === "TargetSelection") {
-    act({ type: "ChooseTarget", data: { target: { Player: AI_SEAT } } }, 0);
-  }
-  expect(engine().stack).toHaveLength(1);
-  act({ type: "PassPriority" }, 0);
-  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  // An ordinary reversible step through the dispatch pipeline: P0 taps its
+  // Mountain while holding priority. The ring holds its checkpoint, in the
+  // game's live window.
+  const [mountain] = untappedMountains(engine());
+  await tap(mountain);
+  const ring = useGameStore.getState().stateHistory;
+  expect(ring).toHaveLength(1);
+  expect(ring[0].undoWindow).toBe(useGameStore.getState().localPosition?.undoWindow);
 
   const undo = vi.spyOn(adapter, "undoToCheckpoint");
-  // P1's pass resolves the Bolt. CR 120.3a: its 3 damage takes P1 from 3 life
-  // to 0. CR 704.5a: P1 loses the game. CR 104.2a: P0, the only player left,
-  // wins.
-  // The AI seat's pass goes through the production AI path: the engine issues
-  // the proposal and the dispatcher submits it. A human pass needs the bound
-  // offer a viewer-scoped snapshot carries; this proof's snapshot is P0's.
-  const proposal = await adapter.getAiActionProposal("Medium", AI_SEAT);
-  expect(proposal).toMatchObject({ actor: AI_SEAT, action: { type: "PassPriority" } });
-  const lethal = dispatchAiActionProposal(proposal!);
+  // P0 passes after P1 did, so the Bolt resolves (CR 117.4). CR 120.3a: its 3
+  // damage takes P0 from 3 life to 0. CR 704.5a: P0 loses the game. CR 104.2a:
+  // P1, the only player left, wins.
+  const lethal = dispatchAction({ type: "PassPriority" }, 0);
   await vi.advanceTimersByTimeAsync(0);
 
   // The engine has ended the game while the store still presents the board
   // before it: the damage is animating and the Undo button is there to press.
-  expect(engine().waiting_for).toEqual({ type: "GameOver", data: { winner: 0 } });
-  expect(engine().players[AI_SEAT].life).toBe(0);
-  expect(useGameStore.getState().waitingFor).toEqual({ type: "Priority", data: { player: AI_SEAT } });
+  expect(engine().waiting_for).toEqual({ type: "GameOver", data: { winner: AI_SEAT } });
+  expect(engine().players[0].life).toBe(0);
+  expect(useGameStore.getState().waitingFor).toEqual({ type: "Priority", data: { player: 0 } });
   expect(isDispatchIdle()).toBe(false);
-  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+  expect(useGameStore.getState().stateHistory).toBe(ring);
 
   const rewindCount = useGameStore.getState().rewindCount;
-  const ring = useGameStore.getState().stateHistory;
   if (origin === "undo") {
     render(<UndoButton />);
     fireEvent.click(screen.getByRole("button", { name: /undo/i }));
@@ -211,9 +271,8 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
     const language = i18n.language;
     await i18n.changeLanguage("de");
     try {
-      const checkpoint = ring[ring.length - 1];
-      await expect(restoreGameState(checkpoint, { preserveCheckpoints: true }))
-        .resolves.toBe("Dieser Speicherpunkt geh\u00f6rt nicht zum aktuellen Spiel.");
+      await expect(restoreGameState(ring[0], { preserveCheckpoints: true }))
+        .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
     } finally {
       await i18n.changeLanguage(language);
     }
@@ -228,7 +287,7 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
   await lethal;
   expect(isDispatchIdle()).toBe(true);
   const store = useGameStore.getState();
-  expect(store.waitingFor).toEqual({ type: "GameOver", data: { winner: 0 } });
+  expect(store.waitingFor).toEqual({ type: "GameOver", data: { winner: AI_SEAT } });
   expect(store.stateHistory).toHaveLength(0);
   expect(store.pendingUndoId).toBeNull();
   expect(store.eventHistory.filter((event) => event.type === "GameOver")).toHaveLength(1);
@@ -238,43 +297,94 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
   expect(has_replay_recording()).toBe(true);
   const json = export_replay_log();
   const log = JSON.parse(json) as { actions: { actor: number; action: GameAction }[] };
-  expect(log.actions.at(-1)).toMatchObject({ actor: AI_SEAT, action: { type: "PassPriority" } });
+  expect(log.actions.at(-1)).toMatchObject({ actor: 0, action: { type: "PassPriority" } });
   const recorded = load_replay_for_playback(json);
   expect(recorded).toBe(log.actions.length);
   const ended = (replay_seek_js(recorded) as { state: GameState }).state;
-  expect(ended.waiting_for).toEqual({ type: "GameOver", data: { winner: 0 } });
+  expect(ended.waiting_for).toEqual({ type: "GameOver", data: { winner: AI_SEAT } });
   const beforeLethal = (replay_seek_js(recorded - 1) as { state: GameState }).state;
-  expect(beforeLethal.waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
+  expect(beforeLethal.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
   expect(beforeLethal.stack).toHaveLength(1);
 }, 60_000);
 
-it("restores the checkpoint of a game in progress", async () => {
+it("steps back one reversible tap at a time, from the engine's newest action, and never across a pass", async () => {
   startAtFirstMain();
+  advanceToSecondMain();
   await present();
-  // No checkpoint after priority pass. Perform a reversible action (tap land)
-  // to generate a checkpoint.
-  const forest = engine().battlefield.find((id) => engine().objects[id].name === "Forest")!;
-  act({ type: "UntapLandForMana", data: { object_id: forest } }, 0);
+  const [first, second] = untappedMountains(engine());
+  await tap(first);
   expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-  const checkpoint = persistedGameStateView(useGameStore.getState().stateHistory[0].state);
-  expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
+  // The second tap is applied in the engine while its play is still
+  // presenting: the store's newest checkpoint is the first tap's.
+  const parked = dispatchAction(await manaAction(second), 0);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(engine().objects[second].tapped).toBe(true);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
   const undo = vi.spyOn(adapter, "undoToCheckpoint");
-  render(<UndoButton />);
-  fireEvent.click(screen.getByRole("button", { name: /undo/i }));
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(undo).toHaveBeenCalledOnce();
+  await clickUndo();
+  await parked;
   await expect(undo.mock.results[0].value).resolves.toEqual({ status: "restored" });
+  expect(engine().objects[second].tapped, "the newest tap is stepped back").toBe(false);
+  expect(engine().objects[first].tapped, "the earlier tap is kept").toBe(true);
+  expect(useGameStore.getState().gameState?.objects[first].tapped).toBe(true);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-  const restored = engine();
-  expect(restored.waiting_for).toEqual(checkpoint.waiting_for);
-  expect(restored.phase).toBe(checkpoint.phase);
-  expect(restored.turn_number).toBe(checkpoint.turn_number);
-  expect(restored.battlefield).toEqual(checkpoint.battlefield);
-  expect(restored.players[0].hand).toEqual(checkpoint.players[0].hand);
-  const store = useGameStore.getState();
-  expect(store.waitingFor).toEqual({ type: "Priority", data: { player: 0 } });
-  expect(store.stateHistory).toEqual([]);
-  expect(has_replay_recording()).toBe(false);
+  await clickUndo();
+  await expect(undo.mock.results[1].value).resolves.toEqual({ status: "restored" });
+  expect(engine().objects[first].tapped).toBe(false);
+  expect(useGameStore.getState().stateHistory).toEqual([]);
+
+  // A pass closes the window: the tap before it cannot be stepped back.
+  await tap(first);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+  const pass = dispatchAction({ type: "PassPriority" }, 0);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await pass;
+  expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
+  expect(useGameStore.getState().stateHistory).toEqual([]);
+  expect(screen.queryByRole("button", { name: /undo/i })).toBeNull();
+}, 60_000);
+
+it("neither records nor reverts a hand rearrangement made after a tap", async () => {
+  startAtFirstMain();
+  await present();
+  const [mountain] = untappedMountains(engine());
+  await tap(mountain);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+  // CR 402.3: P0 rearranges its hand, which is no Undo step.
+  const order = [...engine().players[0].hand].reverse();
+  const reorder = dispatchAction({ type: "ReorderHand", data: { order } }, 0);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await reorder;
+  expect(engine().players[0].hand).toEqual(order);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+  await clickUndo();
+  expect(engine().objects[mountain].tapped, "the tap is stepped back").toBe(false);
+  expect(engine().players[0].hand, "the rearrangement is kept").toEqual(order);
+  expect(useGameStore.getState().stateHistory).toEqual([]);
+}, 60_000);
+
+it("restores an earlier turn through the debug turn restore, which ordinary Undo cannot reach", async () => {
+  startAtFirstMain();
+  await present();
+  const turnOne = await adapter.captureLocalCheckpoint!();
+  if (turnOne?.kind !== "captured" || !turnOne.context.scope) throw new Error("Expected a turn-one checkpoint");
+  const checkpoint: LocalCheckpoint = { state: turnOne.state, scope: turnOne.context.scope };
+  vi.useRealTimers();
+  advanceToSecondMain();
+  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
+  expect(engine().turn_number).toBe(3);
+
+  // Ordinary Undo is fenced to the live window, and changes nothing.
+  await expect(adapter.undoToCheckpoint(checkpoint)).resolves.toEqual({ status: "windowClosed" });
+  expect(engine().turn_number).toBe(3);
+
+  // The debug panel's turn restore is not.
+  await expect(restoreGameState(checkpoint, { preserveCheckpoints: true })).resolves.toBeNull();
+  expect(engine().turn_number).toBe(1);
+  expect(useGameStore.getState().gameState?.turn_number).toBe(1);
 }, 60_000);

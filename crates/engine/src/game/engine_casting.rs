@@ -1490,6 +1490,7 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::PlayerLeave(_)
                     | C::TokenCreation(_)
                     | C::Information(_)
+                    | C::PrivateLook(_)
                     | C::LedgerEdit(_)
                     | C::LibraryShuffle(_)
                     | C::FrameTransition(_)

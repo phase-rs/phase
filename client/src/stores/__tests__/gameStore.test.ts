@@ -478,18 +478,6 @@ describe("gameStore", () => {
     expect(hasUndoableHistory(useGameStore.getState())).toBe(false);
   });
 
-  it("a preference write is not an Undo step", async () => {
-    const state1 = buildGameState({ turn_number: 1 });
-    const exportPersistenceState = vi.fn().mockResolvedValue("{}");
-    const adapter = buildEngineAdapterMock(state1, { exportPersistenceState });
-
-    await act(() => useGameStore.getState().initGame("test-id", adapter));
-    await act(() => useGameStore.getState().dispatch({ type: "ReorderHand", data: { order: [] } }));
-
-    expect(exportPersistenceState).not.toHaveBeenCalled();
-    expect(useGameStore.getState().stateHistory).toHaveLength(0);
-  });
-
   it("consecutive undos step back one reversible action at a time", async () => {
     const states = [1, 2, 3].map((step) => buildGameState({ turn_number: 1, priority_pass_count: step }));
     let current = states[0];

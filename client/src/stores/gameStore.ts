@@ -32,7 +32,6 @@ import type {
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, MAX_UNDO_STEPS, PLAYER_ID } from "../constants/game";
-import { isUndoStepAction } from "../game/undoSteps";
 import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
@@ -587,6 +586,8 @@ export interface LocalReplacementSave {
 type LocalDelivery = {
   outcome?: LocalMutationResult | "canceled" | "uncertain";
   observed?: boolean;
+  /** Sent asking for its pre-action checkpoint: it may be an Undo step. */
+  capturing?: boolean;
 };
 
 export interface LocalGameBinding {
@@ -612,7 +613,7 @@ export interface LocalGameBinding {
   trusted?: TrustedLocalCapture;
   producer?: OwnedLocalReceipt;
   pendingCapture?: OwnedLocalReceipt;
-  submitted: Set<object>;
+  submitted: Set<LocalDelivery>;
   owed: Map<OwnedLocalReceipt, { events: GameEvent[]; logEntries: GameLogEntry[] }>;
   forward?: {
     before: LocalGamePosition;
@@ -885,6 +886,34 @@ export async function waitForLocalPublication(binding: LocalGameBinding): Promis
   return localPublicationAllowed(binding);
 }
 
+/**
+ * The Undo steps the engine has applied whose receipts are not yet published,
+ * oldest first. An action can be applied in the engine while its receipt waits
+ * for presentation, so its checkpoint is not on the ring yet and the ring's
+ * newest step predates it: restoring that one would take back both actions.
+ * Undo steps back from what the engine holds, which is the newest of these,
+ * when there is one. Published receipts have left `binding.delivery`.
+ */
+/**
+ * Whether an action that may be an Undo step was sent to the engine and is not
+ * answered yet: until it is, which step is the newest is not known.
+ */
+export function hasUnansweredUndoStep(binding: LocalGameBinding): boolean {
+  return [...binding.submitted].some(({ capturing }) => capturing);
+}
+
+export function unpublishedUndoSteps(binding: LocalGameBinding, scope: string): LocalUndoCheckpoint[] {
+  let steps: LocalUndoCheckpoint[] = [];
+  for (const { outcome } of binding.delivery) {
+    if (typeof outcome !== "object" || outcome.kind !== "completed" || outcome.outcome.status !== "applied") continue;
+    // An action that closed the engine's Undo window leaves no earlier step to
+    // take back, its own included; the engine refuses the ring's too.
+    if (outcome.after && outcome.after.undoWindow !== outcome.before.undoWindow) steps = [];
+    else if (outcome.checkpoint?.scope === scope) steps.push(outcome.checkpoint);
+  }
+  return steps;
+}
+
 export function localMutationSidecars(receipt: OwnedLocalReceipt) {
   const { outcome } = receipt;
   if (outcome.status === "applied") {
@@ -939,7 +968,7 @@ export async function submitLocalMutation(
   expectedPosition?: string,
   witness?: LocalMutationWitness,
 ): Promise<LocalMutationResult> {
-  const attempt: LocalDelivery = {};
+  const attempt: LocalDelivery = { capturing: captureBefore };
   const admit = () => localPublicationAllowed(binding);
   if (!admit()) return { kind: "notApplied", disposition: "stale", before: null };
   const settle = (outcome: NonNullable<LocalDelivery["outcome"]>) => {
@@ -2256,7 +2285,9 @@ export const useGameStore = create<GameStore>()(
       if (binding) {
         const before = binding.position ?? undefined;
         const actor = getPlayerId();
-        const captureBefore = await adapter.classifyAction?.(submittedAction) ?? isUndoStepAction(submittedAction);
+        // The engine keeps the checkpoint only when the action is an Undo step
+        // (`runLocalMutationInline`): a preference write is not.
+        const captureBefore = true;
         const witness: LocalMutationWitness = {};
         let receipt;
         try {
@@ -2295,16 +2326,13 @@ export const useGameStore = create<GameStore>()(
         return receipt.outcome.result.events;
       }
 
-      // Save current state for undo. Two conditions must hold:
-      // 1. The action is an Undo step (not a preference write). Whether it
-      //    stays undoable is the engine's call: an irreversible action closes
-      //    the Undo window and the commit drops the checkpoint.
-      // 2. Single-player mode â€” multiplayer sessions can't undo because
-      //    rewinding this client's view would desync from the authoritative
-      //    game state on the wire.
-      const shouldSaveHistory =
-        isUndoStepAction(submittedAction) &&
-        !isAuthorityRemote(gameMode);
+      // Save current state for undo in single-player mode only: multiplayer
+      // sessions can't undo because rewinding this client's view would desync
+      // from the authoritative game state on the wire. Whether a step stays
+      // undoable is the engine's call: an irreversible action closes the Undo
+      // window and the commit drops the checkpoint. Only the local engine's
+      // mutation pipeline classifies preference writes, and only it can undo.
+      const shouldSaveHistory = !isAuthorityRemote(gameMode);
 
       // Fire the trusted-envelope capture WITHOUT awaiting it: both engine
       // transports execute requests strictly in call order (worker message

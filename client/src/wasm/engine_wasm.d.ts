@@ -610,6 +610,13 @@ export function isCardCompanion(name: string): boolean;
 export function is_card_commander_eligible(name: string): boolean;
 
 /**
+ * Whether the local mutation pipeline keeps the checkpoint it took before
+ * `action`: the engine's [`is_undo_step`]. Read on the same engine queue turn
+ * as the action it classifies.
+ */
+export function is_local_undo_step(action: any): boolean;
+
+/**
  * Read the multiplayer enforcement flag. Exposed primarily for tests and
  * adapters that need to defend their own paths (e.g., skip history pushes).
  */
@@ -789,6 +796,13 @@ export function respond_takeback_js(actor: number, approve: boolean, ai_players:
 export function restore_game_state(json_str: string): void;
 
 /**
+ * The debug panel's restore of a turn-start checkpoint: [`undo_to_checkpoint`]
+ * for one deliberate rewind to an earlier turn of the same game, which is not
+ * fenced by the Undo window. A game that has ended is still not rewound.
+ */
+export function restore_turn_checkpoint(json_str: string, expected_scope: string): any;
+
+/**
  * Resume a multiplayer host session from a persisted `GameState`.
  *
  * Called when a P2P host returns after a crash/reload and needs to restore
@@ -962,7 +976,8 @@ export function take_last_panic_message(): string | undefined;
 
 /**
  * Undo: put a checkpoint back over the installed game, unless that game has
- * ended. Admission is the engine's `admit_rewind`, the rule
+ * ended or has since crossed an irreversible boundary (the checkpoint's Undo
+ * window is no longer the game's). Admission is the engine's `admit_rewind`, the rule
  * `TakebackLedger::request` shares. It reads the game this call would
  * replace, in the same call, so an action that ends the game cannot land
  * between the check and the restore, whatever board the client is still
@@ -1052,6 +1067,7 @@ export interface InitOutput {
     readonly isCardCommanderEligibleForFormat: (a: number, b: number, c: any) => number;
     readonly isCardCompanion: (a: number, b: number) => number;
     readonly is_card_commander_eligible: (a: number, b: number) => number;
+    readonly is_local_undo_step: (a: any) => [number, number, number];
     readonly is_multiplayer_mode: () => number;
     readonly legal_targets_for_castable_js: (a: number) => any;
     readonly legal_targets_for_castables_js: (a: any) => any;
@@ -1075,6 +1091,7 @@ export interface InitOutput {
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
     readonly respond_takeback_js: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly restore_game_state: (a: number, b: number) => [number, number];
+    readonly restore_turn_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly resume_multiplayer_host_state: (a: number, b: number) => [number, number, number];
     readonly resume_restored_game_state: () => [number, number, number];
     readonly search_cards_js: (a: any) => [number, number, number];

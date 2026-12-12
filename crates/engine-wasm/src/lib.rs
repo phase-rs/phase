@@ -32,7 +32,9 @@ use engine::game::takeback::{
     admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
     TakebackResolution, TakebackVote,
 };
-use engine::game::undo_window::{admit_undo_checkpoint, UndoCheckpointRefusal};
+use engine::game::undo_window::{
+    admit_undo_checkpoint, is_undo_step, keep_hand_arrangements, UndoCheckpointRefusal,
+};
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
 use engine::game::deck_validation::{
@@ -3106,18 +3108,14 @@ pub fn submit_action(actor: u8, action: JsValue) -> JsValue {
     }
 }
 
-/// Classify a `GameAction` without applying it. Returns whether the action is
-/// an actor-scoped preference (does not create an Undo step).
+/// Whether the local mutation pipeline keeps the checkpoint it took before
+/// `action`: the engine's [`is_undo_step`]. Read on the same engine queue turn
+/// as the action it classifies.
 #[wasm_bindgen]
-pub fn classify_action(action: JsValue) -> Result<JsValue, JsValue> {
-    let action: GameAction = match serde_wasm_bindgen::from_value(action) {
-        Ok(a) => a,
-        Err(_) => {
-            return Err(JsValue::from_str("Invalid action format"));
-        }
-    };
-    let is_actor_scoped_preference = action.is_actor_scoped_preference();
-    Ok(to_js(&is_actor_scoped_preference))
+pub fn is_local_undo_step(action: JsValue) -> Result<bool, JsValue> {
+    let action: GameAction = serde_wasm_bindgen::from_value(action)
+        .map_err(|error| JsValue::from_str(&format!("is_local_undo_step: {error}")))?;
+    Ok(is_undo_step(&action))
 }
 
 /// The natively-callable body of [`submit_action`]. In a hosted game a takeback
@@ -5155,13 +5153,13 @@ fn restore_local_game_state(
     json_str: &str,
     validate: impl FnOnce(&GameState) -> Result<(), String>,
 ) -> Result<(), String> {
-    restore_local_game_state_with_intent(json_str, LocalInstall::Replace, validate)
+    restore_local_game_state_with_intent(json_str, LocalInstall::Replace, |state| validate(state))
 }
 
 fn restore_local_game_state_with_intent(
     json_str: &str,
     intent: LocalInstall,
-    validate: impl FnOnce(&GameState) -> Result<(), String>,
+    admit: impl FnOnce(&mut GameState) -> Result<(), String>,
 ) -> Result<(), String> {
     if MULTIPLAYER_MODE.with(|cell| cell.get()) {
         return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
@@ -5171,7 +5169,7 @@ fn restore_local_game_state_with_intent(
         Ok(())
     })?;
     let mut state = restored.state;
-    validate(&state)?;
+    admit(&mut state)?;
     state.debug_mode = true;
     backfill_legacy_debug_permissions(&mut state, restored.debug_permitted_was_serialized, false);
     bind_interaction_session(&mut state);
@@ -5221,15 +5219,33 @@ enum UndoOutcome {
 /// [`restore_game_state`], which admits any game.
 #[wasm_bindgen]
 pub fn undo_to_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
-    undo_to_checkpoint_inner(json_str, expected_scope)
+    local_rewind_inner(json_str, expected_scope)
         .map(|outcome| to_js(&outcome))
         .map_err(|error| JsValue::from_str(&error))
+}
+
+/// The debug panel's restore of a turn-start checkpoint: [`undo_to_checkpoint`]
+/// for one deliberate rewind to an earlier turn of the same game, which is not
+/// fenced by the Undo window. A game that has ended is still not rewound.
+#[wasm_bindgen]
+pub fn restore_turn_checkpoint(json_str: &str, expected_scope: &str) -> Result<JsValue, JsValue> {
+    local_rewind_inner(json_str, expected_scope)
+        .map(|outcome| to_js(&outcome))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+#[cfg(test)]
+fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<UndoOutcome, String> {
+    local_rewind_inner(json_str, expected_scope)
 }
 
 const STALE_GAME_CHECKPOINT: &str =
     "undo_to_checkpoint refused: checkpoint is outside the active game";
 
-fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<UndoOutcome, String> {
+fn local_rewind_inner(
+    json_str: &str,
+    expected_scope: &str,
+) -> Result<UndoOutcome, String> {
     if is_multiplayer_mode() {
         return Err("restore_game_state refused: undo is disabled in multiplayer sessions".into());
     }
@@ -5244,13 +5260,18 @@ fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<Undo
     if context.scope.as_deref() != Some(expected_scope) {
         return Err(STALE_GAME_CHECKPOINT.into());
     }
-    let installed = with_installed_state(GameState::local_checkpoint_boundary)
-        .map_err(|_| STALE_GAME_CHECKPOINT.to_string())?;
+    let installed =
+        with_installed_state(GameState::clone).map_err(|_| STALE_GAME_CHECKPOINT.to_string())?;
+    let boundary = installed.local_checkpoint_boundary();
     let mut window_closed = false;
     let restored =
         restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
-            match admit_undo_checkpoint(&installed, &checkpoint.local_checkpoint_boundary()) {
-                Ok(()) => Ok(()),
+            match admit_undo_checkpoint(&boundary, &checkpoint.local_checkpoint_boundary())
+            {
+                Ok(()) => {
+                    keep_hand_arrangements(checkpoint, &installed);
+                    Ok(())
+                }
                 Err(UndoCheckpointRefusal::OutsideGame) => Err(STALE_GAME_CHECKPOINT.into()),
                 Err(UndoCheckpointRefusal::WindowClosed) => {
                     window_closed = true;
@@ -5717,6 +5738,34 @@ mod restored_card_db_requirements_tests {
             undo_to_checkpoint_inner(&checkpoint, &scope),
             Ok(UndoOutcome::Restored)
         );
+        clear_game_state();
+    }
+
+    /// The debug panel's turn restore is admitted across closed Undo windows of
+    /// the same game, where ordinary Undo is refused.
+    #[test]
+    fn a_turn_restore_crosses_a_closed_undo_window() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut turn_start = GameState::new_two_player(17);
+        turn_start.undo_window = 2;
+        let checkpoint = serde_json::to_string(&turn_start).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.undo_window = 7;
+        install_recorded_game(live);
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+
+        assert_eq!(
+            local_rewind_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::WindowClosed),
+            "ordinary Undo stays in its window"
+        );
+        assert_eq!(
+            local_rewind_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(with_state(|state| state.undo_window).unwrap(), 2);
         clear_game_state();
     }
 
