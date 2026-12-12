@@ -847,6 +847,24 @@ fn accept_combat_tax(
         CombatTaxPending::Block {
             assignments: snapshot,
         } => {
+            // CR 509.1b + CR 509.1d: lock this seat's CHOSEN pairs for
+            // combined legality BEFORE survivors are resolved below — ALL
+            // snapshot ids, including blockers the settled payment moved
+            // (CR 509.1e-f window, CR 400.7). Merged onto the team's
+            // locked set (deduped, declaration order); survivors still
+            // land alone via the existing path and nothing revalidates
+            // post-payment (the 509.1d lock).
+            if let Some(combat) = state.combat.as_mut() {
+                let mut merged: Vec<(ObjectId, ObjectId)> =
+                    super::combat::block_legality_pairs(combat).to_vec();
+                for (blocker, attacker) in &snapshot {
+                    let pair = (blocker.object_id, attacker.object_id);
+                    if !merged.contains(&pair) {
+                        merged.push(pair);
+                    }
+                }
+                combat.chosen_block_pairs = Some(merged);
+            }
             // CR 509.1g + CR 400.7: the mana-ability window (CR 509.1e) can
             // move a chosen blocker — a sacrifice-for-mana payment leaves a
             // new graveyard object behind — so the pre-payment restore is
@@ -1333,10 +1351,15 @@ fn merge_blocker_declaration_events(events: Vec<GameEvent>) -> Vec<GameEvent> {
 
 /// CR 702.22h + CR 509.3: band members blocked only via propagation
 /// still became blocked, so their pairs join the merged trigger input
-/// alongside the explicit declaration. Unions run over EXPLICIT
-/// declared pairs (placed blockers never enter declaration-trigger
-/// inputs); per-attacker (509.3c) and per-blocker (509.3a) dedup in the
-/// matchers keeps counts exact. Boards without bands are untouched.
+/// alongside the explicit declaration. The union runs over the SURVIVOR
+/// maps (`blocker_to_attacker`), sorted for determinism — the chosen
+/// legality set (which keeps vanished blockers, CR 509.1b/509.1d) never
+/// enters trigger inputs — while membership stays on the explicit
+/// declared survivor pairs (placed blockers, which enter maps but never
+/// declared pairs, cannot exist yet when this runs: declarations finish
+/// before any post-declaration placement); per-attacker (509.3c) and
+/// per-blocker (509.3a) dedup in the matchers keeps counts exact.
+/// Boards without bands are untouched.
 fn append_banding_propagated_trigger_pairs(state: &GameState, events: &mut [GameEvent]) {
     let Some(combat) = state.combat.as_ref() else {
         return;
@@ -1359,11 +1382,14 @@ fn append_banding_propagated_trigger_pairs(state: &GameState, events: &mut [Game
             .map(|a| a.object_id)
             .collect();
         let mut union: Vec<ObjectId> = Vec::new();
-        for &(blocker, attacker) in &combat.declared_block_pairs {
-            if members.contains(&attacker) && !union.contains(&blocker) {
-                union.push(blocker);
+        for (blocker, attackers) in &combat.blocker_to_attacker {
+            if attackers.iter().any(|attacker| members.contains(attacker))
+                && !union.contains(blocker)
+            {
+                union.push(*blocker);
             }
         }
+        union.sort_unstable();
         if union.is_empty() {
             continue;
         }

@@ -29,7 +29,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -80,6 +80,9 @@ const ANCIENT_TOMB: &str = "{T}: Add {C}{C}. This land deals 2 damage to you.";
 const QAL_SISMA_BEHEMOTH: &str = "This creature can't attack or block unless you pay {2}.";
 const COURTLY_PROVOCATEUR: &str =
     "{T}: Target creature attacks this turn if able.\n{T}: Target creature blocks this turn if able.";
+const BOGGART_BRUTE: &str = "Menace";
+const KOZILEKS_PREDATOR: &str = "When this creature enters, create two 0/1 colorless Eldrazi Spawn creature tokens. They have \"Sacrifice this token: Add {C}.\"";
+const ELDRAZI_SPAWN: &str = "Sacrifice this token: Add {C}.";
 
 fn team_board() -> GameScenario {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -182,6 +185,20 @@ fn blocker_prompt(runner: &GameRunner) -> BlockerPromptView {
         ),
         other => panic!("expected DeclareBlockers, got {other:?}"),
     }
+}
+
+/// Suppress the creatureless auto-submit for `seat` at declare-blockers so
+/// the seat holds an explicit prompt and submits through the live split:
+/// without a stop, a seat with no valid blockers auto-declares empty on
+/// the canonical base (bypassing staged teammates) instead of submitting.
+fn hold_declare_blockers_prompt(runner: &mut GameRunner, seat: PlayerId) {
+    runner.state_mut().phase_stops.insert(
+        seat,
+        vec![PhaseStop {
+            phase: Phase::DeclareBlockers,
+            scope: PhaseStopScope::AllTurns,
+        }],
+    );
 }
 
 /// Create a Treasure token on `owner`'s battlefield (mirrors the
@@ -5541,4 +5558,610 @@ fn completion_lookahead_builds_at_the_sum_boundary() {
             "each menace settles with its Bear plus the Avatar"
         );
     }
+}
+
+/// CR 509.1b + CR 509.1d + CR 702.111b + CR 509.1g (review 6310544930 F1
+/// witness): combined legality judges the CHOSEN pre-payment pairs while
+/// only surviving incarnations block. P0 attacks P2 with Archangel of
+/// Tithes (block tax {1} while attacking) + Boggart Brute (menace); P2
+/// blocks Brute with Kozilek's Predator + one Eldrazi Spawn and pays the
+/// {2} by sacrificing BOTH Spawn (the declared one plus an undeclared
+/// second — P2's only mana). P3 holds no creatures and submits empty:
+/// ACCEPTED — menace was satisfied by the 2-pair chosen declaration —
+/// with only Predator blocking and receiving damage.
+#[test]
+fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let predator = sc
+        .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
+        .id();
+    let spawn1 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let spawn2 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    // P3 deliberately creatureless: its empty submission is the judgement
+    // under test.
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // Hold P3's prompt: without the stop the creatureless seat
+    // auto-submits on the canonical base instead of through the split.
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
+        .expect("the taxed 2-pair menace declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    let mut events = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} by sacrificing both Spawn")
+    .events;
+    // P3 (no creatures) submits empty — must be ACCEPTED through the
+    // split: menace was satisfied by the 2-pair chosen declaration
+    // (CR 509.1b/702.111b). Pre-fix the survivor-only set holds 1 pair
+    // against a floor of 2, so split admission rejects and the empty
+    // bypasses onto the canonical base, orphaning the split.
+    let p3 = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3's empty is accepted: the chosen 2-pair satisfied menace");
+    events.extend(p3.events);
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach: the split completed through the replay commit (no bypass orphan)"
+    );
+
+    // Reach-guard: the tax prompt was seen (above) and both Spawn were
+    // consumed paying the {2}, so the survivor-only state below cannot
+    // hide behind an unpaid tax.
+    for spawn in [spawn1, spawn2] {
+        assert_eq!(
+            runner.state().objects[&spawn].zone,
+            Zone::Graveyard,
+            "both Spawn are consumed paying the {{2}}"
+        );
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.chosen_block_pairs,
+        Some(vec![(predator, brute), (spawn1, brute)]),
+        "the locked chosen set keeps the sacrificed blocker's pair for legality"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&brute)
+            .is_some_and(|blockers| blockers == &vec![predator]),
+        "only the surviving Predator blocks Brute"
+    );
+    assert!(
+        !combat.declared_block_pairs.contains(&(spawn1, brute)),
+        "the declared pairs omit the sacrificed blocker"
+    );
+    // Declaration events name only the surviving incarnation.
+    let declared_union: Vec<(ObjectId, ObjectId)> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::BlockersDeclared { assignments, .. } => Some(assignments.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        declared_union,
+        vec![(predator, brute)],
+        "the published declarations name exactly the surviving pair"
+    );
+    let brute_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == brute)
+        .expect("Brute attacks");
+    assert!(
+        brute_info.blocked,
+        "Brute stays blocked by the surviving Predator"
+    );
+
+    // CR 510.2: blocked Brute deals none to players while unblocked
+    // Archangel deals 3 to the defending team.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 3);
+    // Predator received Brute's 3 (mutual destruction: 3/3 meets 3/2).
+    assert_eq!(
+        runner.state().objects[&predator].zone,
+        Zone::Graveyard,
+        "Predator received Brute's lethal 3"
+    );
+    assert_eq!(
+        runner.state().objects[&brute].zone,
+        Zone::Graveyard,
+        "Brute died to Predator's 3"
+    );
+    // Attacker-departure rot: Brute's death dropped every chosen pair on
+    // it (the blocker-side keep across the sacrifice prune is pinned by
+    // the pre-damage chosen assertion above).
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.chosen_block_pairs,
+        Some(vec![]),
+        "the departed attacker's chosen pairs rotted"
+    );
+    assert!(
+        combat.declared_block_pairs.is_empty(),
+        "the declared survivor pairs rotted with the departed attacker"
+    );
+}
+
+/// CR 509.1b "or not at all" + CR 509.1g (F1 hostile corner): when the
+/// ONLY declared blockers sacrifice themselves to pay, the attacker ends
+/// UNBLOCKED (nothing survived to block) and the teammate's empty is
+/// accepted. P2 declares only the two Spawn on Brute and sacrifices both
+/// for the {2}; P3 (creatureless) submits empty. Pins that the fix judges
+/// legality on the chosen pairs without marking the attacker blocked.
+#[test]
+fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let spawn1 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let spawn2 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // Hold P3's prompt: without the stop the creatureless seat
+    // auto-submits on the canonical base instead of through the split.
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(spawn1, brute), (spawn2, brute)])
+        .expect("the taxed 2-Spawn menace declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    let mut events = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} by sacrificing both declared Spawn")
+    .events;
+    declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3's empty is accepted after the all-vanished block")
+        .events
+        .drain(..)
+        .for_each(|event| events.push(event));
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Reach-guards: the tax prompt was seen (above) and both declared
+    // Spawn were consumed, so the unblocked end state cannot hide behind
+    // an unpaid tax or an undeclared blocker.
+    for spawn in [spawn1, spawn2] {
+        assert_eq!(
+            runner.state().objects[&spawn].zone,
+            Zone::Graveyard,
+            "both declared Spawn are consumed paying the {{2}}"
+        );
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.chosen_block_pairs,
+        Some(vec![(spawn1, brute), (spawn2, brute)]),
+        "the locked chosen set keeps both vanished pairs though nothing survived"
+    );
+    assert!(
+        combat.blocker_assignments.get(&brute).is_none(),
+        "no block is recorded for the vanished blockers"
+    );
+    assert!(
+        combat.declared_block_pairs.is_empty(),
+        "no declared pairs survive the all-vanished block"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::BlockersDeclared { assignments, .. }
+            if assignments.contains(&(spawn1, brute))
+                || assignments.contains(&(spawn2, brute))
+        )),
+        "no declaration event names the sacrificed blockers"
+    );
+    assert!(
+        combat.attackers.iter().all(|info| !info.blocked),
+        "both attackers are unblocked after every blocker vanished"
+    );
+
+    // CR 510.2: Brute (3) plus Archangel (3) deal 6 to the defender.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 6);
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d (F1 staged-split inheritance): the
+/// witness board driven through an explicit staged split — P2's accept
+/// stages via `begin_block_split` (live descriptor, canonical base
+/// uncommitted) and the replay commit inherits the chosen pairs, so
+/// P3's empty is accepted on the 2-pair menace and only Predator lands.
+#[test]
+fn staged_split_inherits_chosen_pairs_through_replay_commit() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let predator = sc
+        .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
+        .id();
+    let spawn1 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let spawn2 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // Hold P3's prompt: without the stop the creatureless seat
+    // auto-submits on the canonical base instead of through the split.
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
+        .expect("the taxed 2-pair menace declaration prompts for payment");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2's accept stages the split");
+    // The accept staged: a live split descriptor, and nothing committed
+    // on the canonical base.
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "P2's accept stages the split"
+    );
+    let staged = runner
+        .state()
+        .payment_transaction
+        .as_deref()
+        .expect("staged");
+    assert!(
+        matches!(
+            staged.root,
+            PaymentTransactionRoot::BlockSplit(ref split) if split.opener == P2
+        ),
+        "the staged root is P2's block split"
+    );
+    assert!(
+        !runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by
+            .contains(&P2),
+        "the opener is staged, not committed, on the canonical base"
+    );
+    for spawn in [spawn1, spawn2] {
+        assert_eq!(
+            runner.state().objects[&spawn].zone,
+            Zone::Battlefield,
+            "the provisional payment leaves the Spawn on the canonical base"
+        );
+    }
+    // P3's empty completes the split; the replay commit inherits the
+    // staged chosen pairs. Pre-fix this strands on the survivor-only set.
+    let mut events = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3's empty completes the staged split")
+        .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the finished split settles its descriptor"
+    );
+
+    // Reach-guards: the staged descriptor was seen (above) and the replay
+    // commit consumed both Spawn for real.
+    for spawn in [spawn1, spawn2] {
+        assert_eq!(
+            runner.state().objects[&spawn].zone,
+            Zone::Graveyard,
+            "the finished split consumes both Spawn for real"
+        );
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.chosen_block_pairs,
+        Some(vec![(predator, brute), (spawn1, brute)]),
+        "the replay commit inherited the staged chosen pairs"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&brute)
+            .is_some_and(|blockers| blockers == &vec![predator]),
+        "only the surviving Predator blocks Brute after the replay commit"
+    );
+    let declared_union: Vec<(ObjectId, ObjectId)> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::BlockersDeclared { assignments, .. } => Some(assignments.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        declared_union,
+        vec![(predator, brute)],
+        "the replay commit publishes exactly the surviving pair"
+    );
+
+    // CR 510.2: blocked Brute deals none; unblocked Archangel deals 3.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 3);
+}
+
+/// Old-save fallback: a wire without `chosen_block_pairs` restores with
+/// chosen None and legality falls back to declared (accessor == declared).
+/// Untaxed menace board (no Archangel, so no chosen set ever locks): P2
+/// lands Predator + Spawn on Brute directly; the save at P3's prompt,
+/// stripped of the key, restores — and P3's completing Bear is ACCEPTED,
+/// proving the fallback judged P2's 2 declared pairs (an empty fallback
+/// would strand P3's single pair at 1 against a floor of 2).
+#[test]
+fn old_save_without_chosen_falls_back_to_declared() {
+    let mut sc = team_board();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let predator = sc
+        .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
+        .id();
+    let spawn1 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(brute, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
+        .expect("the untaxed 2-pair menace declaration lands directly");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ),
+        "reach: the save pauses at P3's prompt"
+    );
+
+    let mut wire = capture_wire(runner.state());
+    let stripped = strip_wire_key(&mut wire, "chosen_block_pairs");
+    assert!(stripped > 0, "reach: the fresh save carries the chosen key");
+    let restored = restore_persisted(wire).expect("the old save restores");
+    assert!(
+        restored
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .chosen_block_pairs
+            .is_none(),
+        "a wire without the chosen key restores with chosen None (declared fallback)"
+    );
+    assert_eq!(
+        restored
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .declared_block_pairs,
+        vec![(predator, brute), (spawn1, brute)],
+        "the restored save keeps P2's declared pairs"
+    );
+    *runner.state_mut() = restored;
+
+    // The fallback judges the declared 2-pair: P3's third pair completes
+    // to 3 and is accepted. An empty fallback would reject it (1 < 2).
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, brute)])
+        .expect("P3's third pair is accepted via the declared fallback");
+}
+
+/// CR 805.10d multi-authority (F1): P2 AND P3 are each taxed and each
+/// sacrifice — P2 declares Predator + Spawn on Brute and pays the {2}
+/// with both Spawn, P3 declares Blood Pet on Brute and pays the {1}
+/// with the Pet itself. The chosen set accumulates across both seats
+/// while only Predator survives blocking.
+#[test]
+fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let predator = sc
+        .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
+        .id();
+    let spawn1 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let spawn2 = sc
+        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
+        .with_subtypes(vec!["Eldrazi", "Spawn"])
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P3, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
+        .expect("P2's taxed 2-pair menace declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} by sacrificing both Spawn");
+    declare_blockers_as(&mut runner, P3, &[(pet, brute)])
+        .expect("P3's taxed Pet declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    let mut events = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays the {1} by sacrificing the Pet")
+    .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach: the split completed through the replay commit (no bypass orphan)"
+    );
+
+    // Reach-guards: both seats' tax prompts were seen (above) and every
+    // sacrificing payer was consumed, so the survivor-only state below
+    // cannot hide behind an unpaid tax.
+    for sacrificed in [spawn1, spawn2, pet] {
+        assert_eq!(
+            runner.state().objects[&sacrificed].zone,
+            Zone::Graveyard,
+            "every sacrificing payer is consumed"
+        );
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.chosen_block_pairs,
+        Some(vec![(predator, brute), (spawn1, brute), (pet, brute)]),
+        "the chosen set accumulated across both taxed seats"
+    );
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&brute)
+            .is_some_and(|blockers| blockers == &vec![predator]),
+        "only the surviving Predator blocks Brute"
+    );
+    assert!(
+        !combat
+            .declared_block_pairs
+            .iter()
+            .any(|&(blocker, _)| blocker == spawn1 || blocker == pet),
+        "the declared pairs omit both sacrificed blockers"
+    );
+    let declared_union: Vec<(ObjectId, ObjectId)> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::BlockersDeclared { assignments, .. } => Some(assignments.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(
+        declared_union,
+        vec![(predator, brute)],
+        "the published declarations name exactly the surviving pair"
+    );
+    let brute_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == brute)
+        .expect("Brute attacks");
+    assert!(
+        brute_info.blocked,
+        "Brute stays blocked by the surviving Predator"
+    );
+
+    // CR 510.2: blocked Brute deals none; unblocked Archangel deals 3.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 3);
 }

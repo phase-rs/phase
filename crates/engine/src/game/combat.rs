@@ -377,13 +377,29 @@ pub struct CombatState {
     /// every defending player has declared blockers.
     #[serde(default)]
     pub pending_blocker_declaration_events: Vec<GameEvent>,
-    /// CR 805.10d + CR 509.1b: explicitly declared (blocker, attacker)
-    /// pairs across the defending team's sequential declarations, in
-    /// declaration order. Floors, maxima and scope judge these pairs —
-    /// banding propagation (CR 702.22h) applies to the settled
-    /// `blocker_assignments`, never to legality.
+    /// CR 805.10d + CR 509.1g: explicitly declared (blocker, attacker)
+    /// pairs whose incarnations SURVIVED to land, across the defending
+    /// team's sequential declarations, in declaration order. State, events
+    /// and damage read these pairs; floors, maxima and scope judge the
+    /// chosen set via [`block_legality_pairs`] (which falls back to these
+    /// when no tax window locked a chosen set in) — banding propagation
+    /// (CR 702.22h) applies to the settled `blocker_assignments`, never to
+    /// legality.
     #[serde(default)]
     pub declared_block_pairs: Vec<(ObjectId, ObjectId)>,
+    /// CR 509.1b + CR 509.1d + CR 509.1g: `(blocker, attacker)` pairs AS
+    /// CHOSEN (pre-payment), in declaration order, across the defending
+    /// team's sequential declarations. `None` until a taxed seat's accept
+    /// locks its snapshot in; then `Some` accumulates every taxed seat's
+    /// snapshot ids (deduped), INCLUDING blockers the settled payment
+    /// itself moved (CR 509.1e-f mana-ability window, CR 400.7). Floors,
+    /// maxima and scope judge THIS set via [`block_legality_pairs`]
+    /// (legality locks at choice, CR 509.1d); `declared_block_pairs`
+    /// keeps only surviving incarnations for state, events and damage
+    /// (CR 509.1g). Rots only on attacker departure (see
+    /// `prune_object_from_combat`).
+    #[serde(default)]
+    pub chosen_block_pairs: Option<Vec<(ObjectId, ObjectId)>>,
     /// CR 508.6 + CR 702.121a: For each attacking player, the defending players
     /// they attacked in this combat. Declaration history, not live attacker
     /// membership, so Melee counts remain stable if attackers leave combat
@@ -464,6 +480,7 @@ impl PartialEq for CombatState {
             && self.blockers_declared_by == other.blockers_declared_by
             && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
             && self.declared_block_pairs == other.declared_block_pairs
+            && self.chosen_block_pairs == other.chosen_block_pairs
             && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
             && self.creature_attacked_defenders_this_combat
                 == other.creature_attacked_defenders_this_combat
@@ -479,6 +496,18 @@ impl PartialEq for CombatState {
 }
 
 impl Eq for CombatState {}
+
+/// CR 509.1b + CR 509.1d + CR 509.1g: the pair set combined legality
+/// (floors, maxima, scope) judges: the locked chosen pairs when a taxed
+/// seat's accept recorded them, else the declared survivor pairs (which
+/// equal the chosen ones when no tax window could move a blocker, and
+/// which old saves restore without ever writing a chosen key).
+pub(crate) fn block_legality_pairs(combat: &CombatState) -> &[(ObjectId, ObjectId)] {
+    combat
+        .chosen_block_pairs
+        .as_deref()
+        .unwrap_or(&combat.declared_block_pairs)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackerInfo {
@@ -854,6 +883,9 @@ pub(crate) fn prune_object_from_combat(state: &mut GameState, oid: ObjectId) -> 
         .iter()
         .find(|a| a.object_id == oid)
         .map(|a| a.defending_player);
+    // Required lookup first: the retain below drops the entry, and the
+    // chosen set rots only when the departed object was an attacker.
+    let was_attacker = departing_defender.is_some();
     let attackers_before = combat.attackers.len();
     combat.attackers.retain(|a| a.object_id != oid);
     let mut changed = combat.attackers.len() != attackers_before;
@@ -891,12 +923,23 @@ pub(crate) fn prune_object_from_combat(state: &mut GameState, oid: ObjectId) -> 
         changed |= blockers.len() != before;
     }
     // CR 805.10d: explicit declared pairs rot the same way — drop any
-    // pair naming oid so combined legality never counts the departed.
+    // pair naming oid so state, events and damage never name the departed (legality reads the chosen set above).
     let pairs_before = combat.declared_block_pairs.len();
     combat
         .declared_block_pairs
         .retain(|(blocker, attacker)| *blocker != oid && *attacker != oid);
     changed |= combat.declared_block_pairs.len() != pairs_before;
+    // CR 509.1b + CR 509.1d: the chosen set locks legality at choice time —
+    // a departed BLOCKER stays counted (its pair was chosen); only pairs
+    // on a departed ATTACKER rot (nothing blocks a creature that is no
+    // longer attacking).
+    if was_attacker {
+        if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+            let chosen_before = chosen.len();
+            chosen.retain(|(_, attacker)| *attacker != oid);
+            changed |= chosen.len() != chosen_before;
+        }
+    }
     // CR 506.4: oid itself stops being a blocking creature.
     changed |= combat.blocker_to_attacker.remove(&oid).is_some();
     // CR 509.1g: prune oid from every blocker's attacker list (oid was an
@@ -3670,7 +3713,7 @@ impl SearchPruneBounds {
             std::collections::HashSet::new();
         let mut attackers: Vec<ObjectId> = Vec::new();
         if let Some(combat) = state.combat.as_ref() {
-            for (_, attacker) in &combat.declared_block_pairs {
+            for (_, attacker) in block_legality_pairs(combat) {
                 *committed_per_attacker.entry(*attacker).or_default() += 1;
             }
             committed_blockers.extend(combat.blocker_to_attacker.keys().copied());
@@ -4393,8 +4436,7 @@ fn union_cover_satisfied(
 /// declaration), so searches skip them without validating.
 fn attacker_maxed_in_committed(state: &GameState, attacker: ObjectId) -> bool {
     let committed = state.combat.as_ref().map_or(0, |combat| {
-        combat
-            .declared_block_pairs
+        block_legality_pairs(combat)
             .iter()
             .filter(|(_, declared_attacker)| *declared_attacker == attacker)
             .count()
@@ -4418,7 +4460,7 @@ impl ProbeSkipCache {
         let block_restriction = BlockRestrictions::from_statics(state);
         let mut committed: HashMap<ObjectId, u32> = HashMap::new();
         if let Some(combat) = state.combat.as_ref() {
-            for (_, attacker) in &combat.declared_block_pairs {
+            for (_, attacker) in block_legality_pairs(combat) {
                 *committed.entry(*attacker).or_default() += 1;
             }
         }
@@ -4575,6 +4617,14 @@ fn defender_has_legal_completion(
                 .contains(&(blocker_id, attacker_id))
             {
                 combat.declared_block_pairs.push((blocker_id, attacker_id));
+            }
+            // CR 509.1b/509.1d: the hypothetical must read through the
+            // legality accessor — extend the locked chosen set too when
+            // one exists (a `None` chosen keeps reading declared).
+            if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+                if !chosen.contains(&(blocker_id, attacker_id)) {
+                    chosen.push((blocker_id, attacker_id));
+                }
             }
         }
         propagate_banding_block_state(combat);
@@ -4792,6 +4842,13 @@ fn team_requirement_maximum(
             if !combat.declared_block_pairs.contains(&(blocker, attacker)) {
                 combat.declared_block_pairs.push((blocker, attacker));
             }
+            // CR 509.1b/509.1d: the scratch must read through the legality
+            // accessor — extend the locked chosen set too when one exists.
+            if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+                if !chosen.contains(&(blocker, attacker)) {
+                    chosen.push((blocker, attacker));
+                }
+            }
         }
         if !extra_committed.is_empty() {
             propagate_banding_block_state(combat);
@@ -4807,7 +4864,7 @@ fn team_requirement_maximum(
     let committed: Vec<(ObjectId, ObjectId)> = scratch
         .combat
         .as_ref()
-        .map(|combat| combat.declared_block_pairs.clone())
+        .map(|combat| block_legality_pairs(combat).to_vec())
         .unwrap_or_default();
     let banked = team_set
         .iter()
@@ -4947,6 +5004,13 @@ fn greedy_feasible_team_score(
             if !combat.declared_block_pairs.contains(&(*blocker, *attacker)) {
                 combat.declared_block_pairs.push((*blocker, *attacker));
             }
+            // CR 509.1b/509.1d: the scratch must read through the legality
+            // accessor — extend the locked chosen set too when one exists.
+            if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+                if !chosen.contains(&(*blocker, *attacker)) {
+                    chosen.push((*blocker, *attacker));
+                }
+            }
             combat
                 .blocker_assignments
                 .entry(*attacker)
@@ -4975,7 +5039,7 @@ fn greedy_feasible_team_score(
     let committed: Vec<(ObjectId, ObjectId)> = state
         .combat
         .as_ref()
-        .map(|combat| combat.declared_block_pairs.clone())
+        .map(|combat| block_legality_pairs(combat).to_vec())
         .unwrap_or_default();
     let combined: Vec<(ObjectId, ObjectId)> = committed.into_iter().chain(taken).collect();
     team_set
@@ -5025,7 +5089,10 @@ fn team_max_search(
         // live maps stay at committed-only so each core call below counts
         // committed + its own seat once (M3: pre-landing joint double-
         // counts it against the submitted declaration under a cap).
-        let saved_pairs = std::mem::replace(&mut combat.declared_block_pairs, combined);
+        // Both vectors swap so the legality accessor reads the joint set
+        // whether or not a chosen set is locked.
+        let saved_pairs = std::mem::replace(&mut combat.declared_block_pairs, combined.clone());
+        let saved_chosen = std::mem::replace(&mut combat.chosen_block_pairs, Some(combined));
         let saved_assignments = combat.blocker_assignments.clone();
         let saved_to_attacker = combat.blocker_to_attacker.clone();
         let mut legal = true;
@@ -5086,6 +5153,7 @@ fn team_max_search(
         }
         if let Some(combat) = scratch.combat.as_mut() {
             combat.declared_block_pairs = saved_pairs;
+            combat.chosen_block_pairs = saved_chosen;
             combat.blocker_assignments = saved_assignments;
             combat.blocker_to_attacker = saved_to_attacker;
         }
@@ -5626,11 +5694,12 @@ fn validate_blockers_core(
     let team_combined_block = super::topology::side_takes_shared_turn(state, player);
     let mut combined_per_attacker: HashMap<ObjectId, HashSet<ObjectId>> = HashMap::new();
     // CR 805.10d + CR 509.1b: the combined declaration is what was
-    // EXPLICITLY declared across the team's submissions — banding
-    // propagation applies to the settled combat, never to legality.
+    // EXPLICITLY declared across the team's submissions — the locked
+    // chosen pairs when a tax window recorded them (`block_legality_pairs`)
+    // — banding propagation applies to the settled combat, never to legality.
     if team_combined_block {
         if let Some(combat) = &state.combat {
-            for &(blocker, attacker_id) in &combat.declared_block_pairs {
+            for &(blocker, attacker_id) in block_legality_pairs(combat) {
                 combined_per_attacker
                     .entry(attacker_id)
                     .or_default()
@@ -9916,8 +9985,9 @@ pub(crate) fn land_block_declaration(
     if !combat.blockers_declared_by.contains(&player) {
         combat.blockers_declared_by.push(player);
     }
-    // CR 805.10d: retain the explicit pairs for combined legality —
-    // floors and maxima judge what was declared, not the propagated
+    // CR 805.10d: retain the explicit survivor pairs — floors and maxima
+    // judge the chosen set (`block_legality_pairs`), which falls back to
+    // these when no tax window locked one in, never the propagated
     // settled state below.
     for &(blocker_id, attacker_id) in assignments {
         if !combat

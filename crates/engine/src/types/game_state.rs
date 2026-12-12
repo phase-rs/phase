@@ -51146,6 +51146,7 @@ impl GameState {
                 blockers_declared_by: _,
                 pending_blocker_declaration_events: _,
                 declared_block_pairs: _,
+                chosen_block_pairs: _,
                 attacked_defenders_this_combat: _,
                 creature_attacked_defenders_this_combat: _,
                 removed_attackers_this_combat: _,
