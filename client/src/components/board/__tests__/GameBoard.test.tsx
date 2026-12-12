@@ -6,7 +6,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
-import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildCommanderGameObject, buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
 import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
@@ -202,6 +202,85 @@ describe("GameBoard multiplayer layout", () => {
 
     expect(screen.getByTestId("player-area-0")).toBeInTheDocument();
     expect(screen.getByTestId("player-area-1")).toBeInTheDocument();
+  });
+
+  it("leaves a seat's command dock to the seat's own area unless the page drew that very seat's dock", () => {
+    // A finished 1v1: the eliminated opponent is still on the board, but the page resolves no live
+    // opponent to draw a dock for, so the seat's own area must keep drawing it.
+    const commander = buildCommanderGameObject({ id: 301, owner: 1, controller: 1 });
+    useGameStore.setState({
+      gameMode: "local",
+      gameState: buildGameState({
+        players: buildPlayers([
+          { id: 0, life: 20 },
+          { id: 1, life: 0 },
+        ]),
+        objects: buildObjectMap(commander),
+        command_zone: [commander.id],
+        waiting_for: { type: "GameOver", data: { winner: 0 } },
+        seat_order: [0, 1],
+        eliminated_players: [1],
+      }),
+      waitingFor: { type: "GameOver", data: { winner: 0 } },
+      legalActionsByObject: {},
+    });
+    const props = { effectiveMultiplayerBoardLayout: "focused" as const, oppHud: <div />, playerHud: <div /> };
+    const docks = () => document.querySelectorAll('[data-command-dock="opponent"]').length;
+    const { rerender } = render(<GameBoard {...props} />);
+    expect(docks(), "the area draws the dock when the page drew none").toBe(1);
+    const row = () => screen.getByTestId("player-area-1").querySelector<HTMLElement>('[data-debug-label="Middle Row"]')!;
+    expect(row().style.paddingRight).toBe("");
+
+    rerender(<GameBoard {...props} commandUnderPilesFor={1} commandReserve={{ w: 70, h: 90 }} />);
+    expect(docks(), "the page draws it under the piles instead").toBe(0);
+    expect(row().style.paddingRight, "the row keeps the dock's width and a gap clear").toBe("78px");
+
+    rerender(<GameBoard {...props} commandUnderPilesFor={1} commandReserve={{ w: 0, h: 0 }} />);
+    expect(docks(), "a dock that is drawn but not yet measured still hides the area's own").toBe(0);
+    expect(row().style.paddingRight, "and holds no room until it has a width").toBe("");
+
+    rerender(<GameBoard {...props} commandUnderPilesFor={2} commandReserve={{ w: 70, h: 90 }} />);
+    expect(docks(), "a dock drawn for another seat does not take this seat's").toBe(1);
+    expect(row().style.paddingRight).toBe("");
+  });
+
+  it("keeps the focused opponent's Battle row clear of a page-drawn dock", () => {
+    const commander = buildCommanderGameObject({ id: 301, owner: 1, controller: 1 });
+    const battle = buildGameObjectWithCoreTypes(["Battle"], {
+      id: 401, name: "Alpha", owner: 1, controller: 1, zone: "Battlefield",
+      printed_ref: { oracle_id: ORACLE, face_name: "Alpha" },
+      display_visible_to_viewer: true,
+      printing: { set_code: "own", collector_number: "1" },
+    });
+    useGameStore.setState({
+      gameMode: "local",
+      gameState: buildGameState({
+        players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
+        objects: buildObjectMap(commander, battle),
+        battlefield: [battle.id],
+        command_zone: [commander.id],
+        waiting_for: buildPriorityWaitingFor(),
+        seat_order: [0, 1],
+        eliminated_players: [],
+      }),
+      waitingFor: buildPriorityWaitingFor(),
+      legalActionsByObject: {},
+    });
+    const props = { effectiveMultiplayerBoardLayout: "focused" as const, oppHud: <div />, playerHud: <div /> };
+    // The reserve rides a box nested inside the painted row, so the row's own inline tap
+    // clearance stays in place and the dock's width is added to it.
+    const battleRow = () => {
+      const row = screen.getByTestId("player-area-1")
+        .querySelector<HTMLElement>('[data-opponent-paint-row="other"]');
+      expect(row, "the focused opponent draws a Battle row").not.toBeNull();
+      return row!.firstElementChild as HTMLElement;
+    };
+    const { rerender } = render(<GameBoard {...props} />);
+    expect(battleRow().style.paddingRight, "no dock reserve, so no extra padding").toBe("");
+    rerender(<GameBoard {...props} commandUnderPilesFor={1} commandReserve={{ w: 70, h: 90 }} />);
+    expect(battleRow().style.paddingRight, "the Battle row keeps the dock's width and a gap clear too").toBe("78px");
+    rerender(<GameBoard {...props} commandUnderPilesFor={1} commandReserve={{ w: 0, h: 0 }} />);
+    expect(battleRow().style.paddingRight, "a dock that is drawn but not yet measured holds no room").toBe("");
   });
 
   it.each(["focused", "split"] as const)("updates real collapsed creature and land surfaces on unchanged state (%s)", async (layout) => {

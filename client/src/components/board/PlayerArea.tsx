@@ -32,6 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
+import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -374,6 +375,9 @@ interface PlayerAreaProps {
   splitOverview?: boolean;
   /** Zoom this area to fit when a many-seat split board leaves it too little room. */
   fitSeat?: boolean;
+  /** The page draws this opponent's command dock under their piles: the command cell stays empty,
+   *  and the rows under the dock keep its measured width clear (0 until it is measured). */
+  commandReserve?: MeasuredBox | null;
 }
 
 export function PlayerArea({
@@ -386,6 +390,7 @@ export function PlayerArea({
   hud,
   splitOverview = false,
   fitSeat = false,
+  commandReserve = null,
 }: PlayerAreaProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
@@ -527,6 +532,10 @@ export function PlayerArea({
       paddingInline: `max(0.5rem, calc(${tapClearance.inline} * ${scale} + max(${inlines.join(", ")})))`,
     } as CSSProperties;
   };
+  // The focused opponent's Battle row sits above the middle row, in the strip the
+  // page-drawn command dock reaches down into. It is right-aligned, so it keeps
+  // the dock's width and a gap clear on top of its own tap clearance.
+  const commandDockReserve = commandReserve != null && commandReserve.w > 0 ? commandReserve.w + 8 : 0;
   const otherPaintStyle = constrainOpponentRows ? tapPadding(battlefieldView?.other ?? []) : undefined;
   // The viewer's own area (mode "full"). Only this area exposes the lands↔support
   // boundary markers so the editor grabs a single, predictable divider — the
@@ -633,7 +642,9 @@ export function PlayerArea({
       labelKey: "zone.commandZone",
       editClass: "ring-2 ring-amber-400/70 bg-amber-400/10",
       badgeClass: "bg-amber-400",
-      content: (
+      // The page draws the opponent's dock under their piles: this cell stays empty and the middle
+      // row below keeps the dock's width clear instead, so a reordered cell cannot slide under it.
+      content: commandReserve ? null : (
         <CommandDock
           playerId={playerId}
           isMirrored={isMirrored}
@@ -693,6 +704,7 @@ export function PlayerArea({
     ) : (
       <div
         className={middleRowClass}
+        style={commandReserve && commandReserve.w > 0 ? { paddingRight: commandReserve.w + 8 } : undefined}
         data-debug-label="Middle Row"
         data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
@@ -811,7 +823,11 @@ export function PlayerArea({
                 <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
+                      {/* The dock reaches this row from above. A nested box adds its width to the
+                          row's own tap clearance instead of replacing it. */}
+                      <div style={commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}>
+                        <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
+                      </div>
                     </OpponentPaintRow>
                   )}
                   {middleRow}

@@ -29,6 +29,9 @@ interface CommandDockProps {
    *  screen), so the compact popover must open downward instead of upward. */
   isMirrored: boolean;
   splitOverview?: boolean;
+  /** Draw the inline cluster at the larger opponent scale: the page's dock
+   *  under the focused opponent's piles, which has the room. */
+  large?: boolean;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -44,6 +47,8 @@ function dockStyle(scale: number): React.CSSProperties {
 }
 
 const INLINE_SCALE = 0.68;
+/** The opponent's dock under their piles: 0.9 / 0.68 = 1.32x the inline scale. */
+export const OPPONENT_DOCK_SCALE = 0.9;
 const POPOVER_SCALE = 0.82;
 
 /**
@@ -55,7 +60,7 @@ const POPOVER_SCALE = 0.82;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, large = false }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -115,7 +120,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false }: Com
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(INLINE_SCALE)}
+        style={dockStyle(large ? OPPONENT_DOCK_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >

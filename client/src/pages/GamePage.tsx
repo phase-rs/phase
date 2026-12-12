@@ -52,6 +52,7 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -163,6 +164,7 @@ import { TurnStatusLine } from "../components/hud/TurnStatusLine.tsx";
 import { DayNightBadge } from "../components/hud/HudBadges.tsx";
 import { GraveyardPile } from "../components/zone/GraveyardPile.tsx";
 import { LibraryPile } from "../components/zone/LibraryPile.tsx";
+import { CommandDock } from "../components/zone/CommandDock.tsx";
 import { ExilePile } from "../components/zone/ExilePile.tsx";
 import { ZoneViewer } from "../components/zone/ZoneViewer.tsx";
 import {
@@ -1230,6 +1232,17 @@ function GamePageContent({
     effectiveMultiplayerBoardLayout,
     seatCount,
   );
+  // The focused opponent's command dock sits under their piles wherever the top
+  // row renders and the page has room for it (the slim bar's layouts); a phone or
+  // a short window keeps it in the opponent's middle row.
+  // It is the dock of one seat, so the board hands the seat's own area the same id: a seat the
+  // page did not draw (the eliminated opponent of a finished 1v1) keeps drawing its own dock.
+  const opponentDockPlayerId = renderFocusedOpponentTopRow && slimBar ? activeOpponentId : null;
+  // Its measured width is what the board holds back for it, as right padding on the seat strip and
+  // on the opponent's rows the dock reaches; their own command cell is left empty.
+  const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
+  const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
+  const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
@@ -1896,27 +1909,35 @@ function GamePageContent({
           style={{ gridArea: "2 / 1 / 3 / 2" }}
         />
 
-        {/* Row 1: Opponent hand + zone piles. Equal flexible side tracks keep
+        {/* Row 1: Opponent hand + zone piles. When the page draws the opponent's command
+            dock under the piles, the dock reaches down into the battlefield's rows, so the
+            piles widget (which holds it) rises to z-[31] above the battlefield (z-30) and the
+            row gives up its own z-20 so that rise is not trapped under it; the hand is
+            isolated, which keeps its per-card z-indexes inside its own box. With no dock the
+            row is exactly as it was. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
         <div
-          className={`relative z-20 min-w-0 w-full ${renderFocusedOpponentTopRow ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex"} ${splitBoardActive ? "overflow-hidden" : "overflow-visible"}`}
+          className={`relative ${opponentDockDrawn ? "" : "z-20"} min-w-0 w-full ${renderFocusedOpponentTopRow ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex"} ${splitBoardActive ? "overflow-hidden" : "overflow-visible"}`}
           data-flex-zone="opp-row"
         >
           {renderFocusedOpponentTopRow && (
             <>
               <div aria-hidden />
-              <div className="min-w-0">
+              {/* Isolated: each hand card carries its own z-index, which must stay inside this row
+                  now that the row is no stacking context of its own. */}
+              <div className={`min-w-0${opponentDockDrawn ? " isolate" : ""}`}>
                 <OpponentHand />
               </div>
               <DraggableWidget
                 target={{ kind: "widget", key: "opponentPiles" }}
                 flexZone="opponentPiles"
-                className="flex items-start justify-self-end gap-1.5 px-1 py-1"
+                className={`${opponentDockDrawn ? "relative z-[31] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
                 style={playerZoneRailStyle}
               >
                 {activeOpponentId != null ? (
                   <>
+                    <div className="flex items-start gap-1.5">
                     <ExilePile
                       playerId={activeOpponentId}
                       size={pileSize}
@@ -1942,6 +1963,12 @@ function GamePageContent({
                         }
                       />
                     )}
+                    </div>
+                    {opponentDockPlayerId != null && (
+                      <div ref={setOpponentDockHost} className="contents">
+                        <CommandDock playerId={opponentDockPlayerId} isMirrored large />
+                      </div>
+                    )}
                   </>
                 ) : null}
               </DraggableWidget>
@@ -1955,6 +1982,8 @@ function GamePageContent({
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
             playerHud={slimBar ? undefined : playerHud}
+            commandUnderPilesFor={opponentDockPlayerId}
+            commandReserve={opponentDockBox}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}
