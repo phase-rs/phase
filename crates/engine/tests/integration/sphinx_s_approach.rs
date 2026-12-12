@@ -15,7 +15,7 @@
 //!     applying the effect, and can't choose an option that is impossible.
 //!   * CR 608.2f + CR 603.2c — the spell and the four cards are one
 //!     multi-object action; a batched "one or more" trigger fires once.
-//!   * CR 121.1 — "Draw two cards" is two individual card draws.
+//!   * CR 121.2 — "Draw two cards" is two individual card draws.
 //!   * CR 701.23 — the search itself is a `SearchChoice`, and its shuffle
 //!     emits `PlayerActionKind::ShuffledLibrary`.
 //!   * CR 609.3 — a shortfall is read by the counted-pick cardinality
