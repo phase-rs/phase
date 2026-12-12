@@ -25544,11 +25544,9 @@ one on the bottom of your library.";
         }
 
         /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
-        /// ("({T}: Add {R}.)") is now issued the Shorten (CR 732.1: taking a mana ability is an
-        /// action, CR 605.3a), and still answers Accept: the AI never lists a standalone mana tap
-        /// as a priority candidate and the pass is withheld at the shortened boundary, so its
-        /// priority domain there is empty, `acts_at_place` is false and it accepts instead of
-        /// shortening: it is never stranded behind its own Shorten.
+        /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
+        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
+        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
         #[test]
         fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
             let mut scenario = GameScenario::new_n_player(3, 42);
@@ -25653,9 +25651,9 @@ one on the bottom of your library.";
 
         /// R5d. A pre-cast responder whose only other action is turning a face-down Bane of the
         /// Living ("Morph {X}{B}{B} ...") face up with {B}{B}{B} floating is issued no Shorten and
-        /// accepts: the flip needs an X that no public action carries, so it is not a choice the
-        /// responder can make (CR 107.3d), and the engine refuses the Shorten (the public
-        /// breakpoint stays issued).
+        /// accepts. The wire action `TurnFaceUp` carries X, and the published priority choices
+        /// omit flips that require the player to choose X (CR 107.3d). The public breakpoint
+        /// stays issued.
         #[test]
         fn an_x_morph_only_precast_responder_is_issued_no_shorten_and_accepts() {
             use engine::types::identifiers::ObjectId;
