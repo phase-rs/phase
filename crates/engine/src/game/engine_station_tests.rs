@@ -226,8 +226,8 @@ fn stationed_perpetual_grant_keywords_applies_to_stationing_creature() {
                 },
             ));
         let obj = state.objects.get_mut(&spacecraft_id).unwrap();
-        obj.trigger_definitions.push(trigger_def.clone());
         std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger_def);
+        obj.materialize_base_trigger_definitions();
     }
     reindex_object_triggers(&mut state, spacecraft_id);
 

@@ -620,21 +620,6 @@ describe("CardPreview blocked abilities", () => {
   });
 });
 
-// CR 732.2a / CR 701.34a: the hover status box under the full card render is the
-// THIRD counter render site (after PermanentCard's pill and ArtCropCard's badge).
-// An accepted counter-growth ∞ loop annotates the pumped row in
-// `derived.counter_display` and deliberately leaves the object's real count
-// finite (engine.rs `materialize_object_growth_shortcut`: "the object's real
-// counter count is NOT mutated ... this only marks the pill to render ∞"), so a
-// site that reads `obj.counters` alone shows a stale pre-shortcut number.
-//
-// Values taken from the real 4p playtest dump where the bug was observed
-// (`.kilo-dump/game-state-turn-1-2026-07-22T20-04-12-617Z.json`): Pentad Prism is
-// object 409 with `counters = {"charge": 2}`; accepting the Kilo/Freed/Relic
-// proliferate loop marks (409, charge) unbounded — asserted end-to-end from that
-// board by the engine test
-// `kilo_accept_marks_pentad_charge_as_unbounded_display_target`.
-//
 // Matched pair: the ONLY difference between the two cases is the engine mark, so
 // it is the discriminator.
 describe("CardPreview unbounded counters", () => {
@@ -704,13 +689,7 @@ describe("CardPreview unbounded counters", () => {
     expect(screen.queryByText(/2 charge counters/i)).not.toBeInTheDocument();
   });
 
-  // REGRESSION (F2) — this test used to assert the GAP, and now asserts its fix. The ∞ counter
-  // targets are derived by `analysis::resource::grown_beneficial_counter_deltas` over the two
-  // frames `game::engine::drive_one_period_frames` produces, and its BEFORE frame is a clone of
-  // the LIVE state. A pair that grows 0 → 1 across the driven period is therefore registered
-  // while the live object carries none of that counter. While the channel published bare counter
-  // TYPES, every display mode iterated `obj.counters` and such a mark rendered NOWHERE — a real,
-  // accepted, registered ∞ that was invisible.
+  // REGRESSION (F2).
   //
   // The engine now publishes a self-sufficient ROW carrying the live count (`0` when absent), so
   // the display renders it without synthesizing anything: the frontend still must NOT invent a

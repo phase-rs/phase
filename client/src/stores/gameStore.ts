@@ -1733,12 +1733,6 @@ export async function resumeWithGameplayPreferences(
   if (!adapter.resumeRestoredGameState) return null;
   const restored = await adapter.getSnapshot();
   if (!stillOwnsEngine()) return null;
-  if (restored.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) {
-    // A live choice owns this prompt, so a preference action would be refused.
-    // The normal preference sync follows it. The saved game's own automation
-    // still resumes, exactly as it did before preferences were installed here.
-    return adapter.resumeRestoredGameState();
-  }
   // Local game loading can precede publication of the new mode/seat.
   const actor = PLAYER_ID;
   let installedMode = restored.state.priority_passing_modes?.[actor] ?? "Standard";

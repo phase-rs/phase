@@ -187,7 +187,7 @@ pub(crate) fn advance_to_next_player(
             continue;
         }
 
-        state.waiting_for = WaitingFor::EachPlayerCopyChosenSelection {
+        state.set_waiting_for(WaitingFor::EachPlayerCopyChosenSelection {
             player,
             eligible: eligible.into_iter().map(TargetRef::Object).collect(),
             min: params.min,
@@ -202,7 +202,7 @@ pub(crate) fn advance_to_next_player(
             all_choices,
             scoped_players: params.scoped_players.clone(),
             trigger_event: params.trigger_event.clone(),
-        };
+        });
         return Ok(());
     }
 }

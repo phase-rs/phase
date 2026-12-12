@@ -928,6 +928,15 @@ impl RwProfile {
         self.member_binding.is_per_member()
     }
 
+    /// Whether the profile reads or writes its triggering event's object: a live read, a
+    /// per-member binding, a legacy event-context ref, or an event-object write.
+    pub(crate) fn reads_event(&self) -> bool {
+        self.reads_event_live
+            || self.reads_member_bound()
+            || self.legacy_batch_prompt
+            || self.writes_event_object.any()
+    }
+
     /// CR 603.10a: record a per-member binding read.
     fn bind_per_member(&mut self) {
         self.member_binding = self.member_binding.merge(MemberBinding::PerMember);

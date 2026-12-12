@@ -31,7 +31,7 @@ pub(super) fn clear_preexisting_unstacked_triggers(state: &mut GameState) {
         );
     }
     terminal_firings.extend(
-        std::mem::take(&mut state.deferred_triggers)
+        crate::game::triggers::withdraw_deferred(state, |_, _| true)
             .into_iter()
             .map(|context| context.firing()),
     );
@@ -107,8 +107,9 @@ fn exile_spell_from_stack(
     ) {
         ZoneMoveResult::Done => true,
         ZoneMoveResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             false
         }
         ZoneMoveResult::NeedsAuraAttachmentChoice => false,

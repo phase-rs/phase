@@ -177,7 +177,7 @@ pub(crate) fn begin(
     *state = base;
     record_failure(state, recorded_failure(&shadow));
     state.payment_transaction = Some(Box::new(transaction));
-    state.waiting_for = shadow.waiting_for;
+    state.set_waiting_for(shadow.waiting_for);
     state.cost_payment_failed_flag = false;
     state.payment_transaction_replay = false;
     state.payment_transaction_just_handled = true;
@@ -215,7 +215,9 @@ fn replay(
     // its open cursor on the departure-adjusted base. Replaying the root from
     // the canonical base again would re-execute work the player already
     // completed, so the checkpoint is the authority while it exists.
-    let (mut shadow, mut buffered_events, mut buffered_log_entries, consumed) =
+    // `journaled` counts the transcript entries whose answers the shadow's journal already holds:
+    // a live clone holds every one, and a checkpoint those below its `consumed`.
+    let (mut shadow, mut buffered_events, mut buffered_log_entries, consumed, journaled) =
         if let Some(checkpoint) = transaction.recovered.as_deref() {
             if checkpoint.consumed > transaction.transcript.len() {
                 return Err(EngineError::InvalidAction(
@@ -225,11 +227,13 @@ fn replay(
             let mut shadow = hydrated_checkpoint(state, checkpoint);
             shadow.payment_transaction_replay = true;
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
+            let consumed = checkpoint.consumed.min(transaction.transcript.len());
             (
                 shadow,
                 checkpoint.events.clone(),
                 checkpoint.log_entries.clone(),
-                checkpoint.consumed.min(transaction.transcript.len()),
+                consumed,
+                consumed,
             )
         } else {
             let mut shadow = state.clone();
@@ -237,7 +241,7 @@ fn replay(
             shadow.payment_transaction_replay = true;
             shadow.payment_transaction_just_handled = false;
             shadow.cost_payment_failed_flag = false;
-            shadow.waiting_for = transaction.base_waiting_for.clone();
+            shadow.set_waiting_for(transaction.base_waiting_for.clone());
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
 
             let mut buffered = Vec::new();
@@ -274,7 +278,13 @@ fn replay(
                 // claims end here.
                 shadow.consumed_before_priority_trigger_events.clear();
             }
-            (shadow, buffered, Vec::new(), 0usize)
+            (
+                shadow,
+                buffered,
+                Vec::new(),
+                0usize,
+                transaction.transcript.len(),
+            )
         };
     shadow.payment_transaction_replay = true;
     // Each transcript answer runs in an action boundary of its own, whose
@@ -282,13 +292,19 @@ fn replay(
     // prefix recorded is carried past them.
     let prefix_failure = recorded_failure(&shadow);
 
-    for entry in transaction.transcript.iter().skip(consumed) {
+    for (position, entry) in transaction.transcript.iter().enumerate().skip(consumed) {
         restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
+        let answer = if position < journaled {
+            engine::AnswerJournal::AlreadyJournaled
+        } else {
+            engine::AnswerJournal::Record
+        };
         let result = engine::apply_admitted_recorded_action(
             &mut shadow,
             entry.authenticated_actor,
             entry.semantic_owner,
             entry.action.clone(),
+            answer,
         )?;
         buffered_events.extend(result.events);
         buffered_log_entries.extend(result.log_entries);
@@ -442,7 +458,7 @@ fn settle_replay_outcome(
             restored.payment_transaction = None;
             restored.payment_transaction_replay = false;
             restored.payment_transaction_just_handled = false;
-            restored.waiting_for = transaction.base_waiting_for;
+            restored.set_waiting_for(transaction.base_waiting_for);
             restored.cost_payment_failed_flag = true;
             *state = restored;
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
@@ -478,7 +494,7 @@ fn settle_replay_outcome(
             }
             let mut projected = state.clone();
             projected.payment_transaction = Some(Box::new(transaction));
-            projected.waiting_for = waiting_for.clone();
+            projected.set_waiting_for(waiting_for.clone());
             projected.cost_payment_failed_flag = false;
             projected.payment_transaction_replay = false;
             projected.payment_transaction_just_handled = false;
@@ -720,13 +736,10 @@ fn checkpoint_state(shadow: &GameState) -> GameState {
     checkpoint.payment_transaction_replay = false;
     checkpoint.payment_transaction_just_handled = false;
     checkpoint.ingress_life_window = None;
-    // CR 701.24a / CR 706.1a: a shuffle or roll sampled on the shadow advances its stream;
+    // CR 701.24a / CR 706.1: a shuffle or roll sampled on the shadow advances its stream;
     // stamp the serialized high-water so the recorded position travels with
     // the checkpoint even when the resolver did not capture it explicitly.
-    let sampled = checkpoint.rng.get_word_pos();
-    if sampled > checkpoint.rng_word_pos {
-        checkpoint.rng_word_pos = sampled;
-    }
+    checkpoint.capture_rng_word_pos();
     checkpoint
 }
 
@@ -737,10 +750,8 @@ fn adopt_host_stream(shadow: &mut GameState, live: &GameState) {
     let shadow_position = shadow.rng.get_word_pos();
     shadow.rng = live.rng.clone();
     shadow.rng_seed = live.rng_seed;
-    shadow.rng_word_pos = live.rng_word_pos;
     if shadow_seed == live.rng_seed && shadow_position > shadow.rng.get_word_pos() {
         shadow.rng.set_word_pos(shadow_position);
-        shadow.rng_word_pos = shadow_position;
     }
 }
 
@@ -800,8 +811,14 @@ pub(crate) fn mirror_outside_action(state: &mut GameState, actor: PlayerId, acti
             }
         }
         shadow.players[actor.0 as usize].hand = merged.into_iter().collect();
-    } else if engine::apply_admitted_recorded_action(&mut shadow, actor, actor, action.clone())
-        .is_err()
+    } else if engine::apply_admitted_recorded_action(
+        &mut shadow,
+        actor,
+        actor,
+        action.clone(),
+        engine::AnswerJournal::Record,
+    )
+    .is_err()
     {
         return;
     }
@@ -880,6 +897,7 @@ pub(crate) fn hydrated_checkpoint(
     let mut shadow = (*checkpoint.state).clone();
     shadow.payment_transaction = None;
     shadow.payment_transaction_replay = false;
+    shadow.action_prompt_node = None;
     shadow.payment_transaction_just_handled = false;
     shadow.cost_payment_failed_flag = false;
     hydrate_runtime_authorities(&mut shadow, live);
@@ -900,7 +918,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     // Runtime-only (serde-skipped) published identity: a checkpoint-derived shadow must not
     // install an older counter and repeat a value already published.
     shadow.priority_windows_opened = live.priority_windows_opened;
-    // CR 701.24a + CR 706.1a + CR 118.12: the accepted prefix's outcomes (including any
+    // CR 701.24a + CR 706.1: the accepted prefix's outcomes (including any
     // recorded shuffle permutation) are already in the shadow's state; the
     // future stream belongs to the restored host, whose fresh reseed must not
     // be overwritten by the checkpoint's older cursor. If the action consumed
@@ -963,6 +981,7 @@ fn resettle_parked_replacement_after_departure(
         actor,
         actor,
         GameAction::ChooseReplacement { index: 0 },
+        engine::AnswerJournal::Record,
     )?;
     events.extend(result.events);
     log_entries.extend(result.log_entries);
@@ -1014,7 +1033,7 @@ pub(crate) fn abandon_failed_recovery(state: &mut GameState) {
         } else {
             state.active_player
         };
-        state.waiting_for = WaitingFor::Priority { player };
+        state.set_waiting_for(WaitingFor::Priority { player });
     }
 }
 

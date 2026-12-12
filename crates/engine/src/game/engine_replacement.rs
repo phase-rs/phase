@@ -606,7 +606,7 @@ pub(super) fn answer_replacement_choice(
         super::triggers::finish_accepted_triggered_mana_action(state, events, event_start)?
     {
         let wait = *wait;
-        state.waiting_for = wait.clone();
+        state.set_waiting_for(wait.clone());
         return Ok(wait);
     }
     Ok(produced)
@@ -678,7 +678,7 @@ pub(super) fn handle_replacement_choice_resume(
             events,
         )
         .unwrap_or_else(|| state.waiting_for.clone());
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         return Ok(waiting_for);
     }
     match resume {
@@ -791,9 +791,9 @@ fn resume_earlier_damage_choice(
     if !effects::deal_damage::defer_choice_behind_earlier_players(state, player) {
         return Ok(None);
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     super::engine::resume_pending_continuation_if_priority(state, events)?;
     Ok(Some(state.waiting_for.clone()))
 }
@@ -837,15 +837,16 @@ fn resolve_pending_replacement(
     let placeholder = WaitingFor::Priority {
         player: state.active_player,
     };
-    let answered = std::mem::replace(&mut state.waiting_for, placeholder.clone());
+    let answered = state.waiting_for.clone();
+    state.set_waiting_for(placeholder.clone());
     match handle_replacement_choice_body(state, events, operation) {
         Ok(waiting_for) => {
-            state.waiting_for = waiting_for.clone();
+            state.set_waiting_for(waiting_for.clone());
             Ok(waiting_for)
         }
         Err(error) => {
             if state.waiting_for == placeholder {
-                state.waiting_for = answered;
+                state.set_waiting_for(answered);
             }
             Err(error)
         }
@@ -999,7 +1000,7 @@ fn settle_replacement_after_departure_inner(
     }
     if let Some(waiting) = super::costs::settle_replacement_may_cost_after_departure(state, events)?
     {
-        state.waiting_for = waiting;
+        state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
     let Some(pending) = state.pending_replacement.as_ref() else {
@@ -1009,7 +1010,7 @@ fn settle_replacement_after_departure_inner(
             || state.waiting_for.acting_player() == interrupted.actor
         {
             let waiting = finish_abandoned_replacement(state, &interrupted.boundary, events)?;
-            state.waiting_for = waiting;
+            state.set_waiting_for(waiting);
             return Ok(replacement_departure_settlement(state));
         }
         return Ok(DepartureSettlement::NotSettled);
@@ -1082,7 +1083,7 @@ fn settle_replacement_after_departure_inner(
             record.awaiting_staged_gain = false;
         }
         let waiting = finish_abandoned_replacement(state, &interrupted.boundary, events)?;
-        state.waiting_for = waiting;
+        state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
     // CR 800.4a + CR 118.12 + CR 616.1: a replacement that a surviving payment
@@ -1108,7 +1109,7 @@ fn settle_replacement_after_departure_inner(
         let waiting = resolve_pending_replacement(state, events, |state, events| {
             super::replacement::continue_replacement(state, 1, events)
         })?;
-        state.waiting_for = waiting;
+        state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
     if interrupted.replacement_choice.is_none()
@@ -1129,7 +1130,7 @@ fn settle_replacement_after_departure_inner(
         events,
         super::replacement::reconsult_pending_replacement,
     )?;
-    state.waiting_for = waiting;
+    state.set_waiting_for(waiting);
     Ok(replacement_departure_settlement(state))
 }
 
@@ -1254,7 +1255,7 @@ fn settle_replacement_choice_wait(
     // CR 616.1g: this is also how a batch parked on its substitute's prompt
     // (counters, mill) resumes — once that prompt's round trip has settled.
     let WaitingFor::Priority { player } = waiting_for else {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         // CR 603.6a + CR 616.1f: this answer's battlefield entries leave with its
         // buffer. Hand them to the entry gate: an entrant whose instruction is
         // still suspended is held for the scan that follows its last co-entrant.
@@ -1272,7 +1273,7 @@ fn settle_replacement_choice_wait(
             super::engine::living_priority_seat(state)
         },
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     super::combat_damage::resume_pending_combat_lifelink(state, action_event_start, None, events)
         .unwrap_or(waiting_for)
 }
@@ -1295,9 +1296,9 @@ fn answer_player_scope_sacrifice_consult(
         }
         effects::PlayerScopeSacrificeConsultAnswer::Consulted => {}
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     resume_paused_player_scope_sacrifice(state, events)?;
     super::engine::resume_pending_continuation_if_priority(state, events)?;
     Ok(state.waiting_for.clone())
@@ -1415,7 +1416,7 @@ fn finish_replacement_execute_epilogue(
     let mut waiting_for = WaitingFor::Priority {
         player: state.active_player,
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
 
     // CR 701.9a + CR 614.6: the replaced discard still happened; record it
     // now that its move has been delivered, before post-replacement and
@@ -1943,7 +1944,7 @@ fn finish_replacement_execute_epilogue(
     // shared resumer first retires the outer continuation/frame, then
     // advances the typed phase owner exactly once.
     if matches!(waiting_for, WaitingFor::Priority { .. }) {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
 
         // CR 608.3a + CR 616.1f: the parked entry context is the structural PARENT
         // of every drain stage above. Complete it only once they have all retired
@@ -2723,9 +2724,9 @@ fn handle_replacement_choice_inner(
                     }
                 }
                 event @ ProposedEvent::OutsideGameCardEntry { entry_ref, .. } => {
-                    state.waiting_for = WaitingFor::Priority {
+                    state.set_waiting_for(WaitingFor::Priority {
                         player: state.active_player,
-                    };
+                    });
                     settle_outside_game_entry(state, entry_ref, event, false, events);
                     super::engine::resume_pending_continuation_if_priority(state, events)?;
                     return Ok(state.waiting_for.clone());
@@ -2739,11 +2740,12 @@ fn handle_replacement_choice_inner(
                         .is_some_and(|entry| entry.copy_settlement.is_some())
                     {
                         // The answered ordering prompt is spent (as in the copy-answer branch).
-                        state.waiting_for = WaitingFor::Priority {
+                        state.set_waiting_for(WaitingFor::Priority {
                             player: state.active_player,
-                        };
-                        state.waiting_for =
+                        });
+                        let next =
                             resume_token_copy_settlement(state, entry_ref, event, false, events)?;
+                        state.set_waiting_for(next);
                         super::engine::resume_pending_continuation_if_priority(state, events)?;
                         return Ok(state.waiting_for.clone());
                     }
@@ -2952,7 +2954,7 @@ fn handle_replacement_choice_inner(
                         None,
                         events,
                     ) {
-                        state.waiting_for = waiting_for;
+                        state.set_waiting_for(waiting_for);
                         return Ok(state.waiting_for.clone());
                     }
                 }
@@ -3188,8 +3190,9 @@ fn handle_replacement_choice_inner(
                             events,
                         )
                     {
-                        state.waiting_for =
-                            crate::game::replacement::replacement_choice_waiting_for(player, state);
+                        state.set_waiting_for(
+                            crate::game::replacement::replacement_choice_waiting_for(player, state),
+                        );
                         return Ok(state.waiting_for.clone());
                     }
                 }
@@ -3534,9 +3537,9 @@ fn handle_replacement_choice_inner(
             }
             // CR 616.1 + CR 603.6d: render an as-enters roll's next prompt
             // from the same pre-entry board its re-scan used.
-            state.waiting_for = viewed_choice.unwrap_or_else(|| {
+            state.set_waiting_for(viewed_choice.unwrap_or_else(|| {
                 super::replacement::replacement_choice_waiting_for(player, state)
-            });
+            }));
             // CR 101.4d + CR 616.1: a staged member's answer exposed a further
             // choice on its own event; the batch holds it and asks again in
             // APNAP order.
@@ -3748,9 +3751,9 @@ fn handle_replacement_choice_inner(
                     AnsweredLifeGain::Substituted,
                 )
             }) {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 super::engine::resume_pending_continuation_if_priority(state, events)?;
                 return Ok(state.waiting_for.clone());
             }
@@ -3762,9 +3765,9 @@ fn handle_replacement_choice_inner(
                 // through this pipeline would claim it and be logged as mana
                 // burn. `actual: 0` consumes without emitting.
                 super::turns::note_empty_pool_life_loss_resolved(state, loser, 0, events);
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 // CR 614.6: A cross-event replacement's substitute completes
                 // before the original phase-transition drain may resume. If it
                 // pauses again, preserve the phase cursor and surface that
@@ -3773,7 +3776,7 @@ fn handle_replacement_choice_inner(
                     if let Some(waiting_for) =
                         apply_pending_post_replacement_effect(state, None, None, None, events)
                     {
-                        state.waiting_for = waiting_for;
+                        state.set_waiting_for(waiting_for);
                         super::turns::mark_phase_transition_awaiting_post_replacement(state);
                     }
                 }
@@ -3798,9 +3801,9 @@ fn handle_replacement_choice_inner(
                         == crate::types::game_state::PhaseTransitionDrainState::AwaitingPostReplacementContinuation
                 })
             {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 super::engine::resume_pending_continuation_if_priority(state, events)?;
                 return Ok(state.waiting_for.clone());
             }
@@ -3819,25 +3822,25 @@ fn handle_replacement_choice_inner(
             // non-connive Prevented resolution) skip entirely so control falls
             // through to the existing pending-* blocks unchanged.
             if state.active_connive_reentry().is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 if let Some(wf) = drain_pending_connive_reentry(state, events) {
                     return Ok(wf);
                 }
                 return Ok(state.waiting_for.clone());
             }
             if state.active_life_total_assignment().is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 drain_pending_life_total_assignment(state, events);
                 return Ok(state.waiting_for.clone());
             }
             if state.active_counter_additions().is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 effects::counters::drain_pending_counter_additions(state, events);
                 if matches!(state.waiting_for, WaitingFor::Priority { .. })
                     && state.active_copy_token().is_some()
@@ -3862,9 +3865,9 @@ fn handle_replacement_choice_inner(
                 return Ok(state.waiting_for.clone());
             }
             if pending_was_counter_move {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 effects::counters::drain_pending_counter_moves(state, events);
                 if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
                     effects::drain_pending_continuation(state, events);
@@ -3880,9 +3883,9 @@ fn handle_replacement_choice_inner(
             // queue, damage, a resolution-time cost) and any other parked root resumes after
             // it, in the Execute arm's order.
             if pending_was_counter_removal {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 // CR 614.6 + CR 616.1: a batch zone move whose member's delivery-tail
                 // post-effect proposed this removal is parked on top of the removal's own
                 // work (`zone_pipeline::deliver_batch`, `NewChild`). It is part of the same
@@ -3942,9 +3945,9 @@ fn handle_replacement_choice_inner(
                 return Ok(state.waiting_for.clone());
             }
             if state.active_copy_token().is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 effects::token_copy::drain_pending_copy_token_resolution(state, events);
                 // CR 101.4 + CR 616.1: resume an `EachPlayerCopyChosen` walk whose
                 // inner token copy was prevented — drive the counter step.
@@ -3954,9 +3957,9 @@ fn handle_replacement_choice_inner(
             // CR 603.10a + CR 616.1: the paused batch object's event was
             // prevented outright — the remaining parked tail still delivers.
             if state.active_batch_delivery().is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
                 // CR 120.3f + CR 614.6: a prevented Horde mill member whose
                 // leg parked its results: once the batch retires, the paused
@@ -3975,9 +3978,9 @@ fn handle_replacement_choice_inner(
             // root's replacement subtree finishes that subtree first; the root resumes once
             // it retires.
             if state.counter_cost_root_subtree() == CounterCostRootSubtree::Unfinished {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 super::engine::resume_pending_continuation_if_priority(state, events)?;
                 return Ok(state.waiting_for.clone());
             }
@@ -3997,9 +4000,9 @@ fn handle_replacement_choice_inner(
                         | PendingCostMoveResume::ReplacementMayCostInnerChoice { .. }
                 )
             ) {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 if let Some(wf) = resume_active_draw_sequences(state, events) {
                     return Ok(wf);
                 }
@@ -4030,9 +4033,9 @@ fn handle_replacement_choice_inner(
                 // CR 614.11a: finish the whole draw instruction (its remaining
                 // units and their substitutes) before the interrupted payer
                 // resumes; only then does the cost count as settled.
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 if let Some(wf) = resume_active_draw_sequences(state, events) {
                     return Ok(wf);
                 }
@@ -4040,11 +4043,12 @@ fn handle_replacement_choice_inner(
                     .pending_discard_for_cost
                     .is_some()
                     .then_some(replacement_action_event_start);
-                state.waiting_for = super::casting_costs::resume_interrupted_cost_payment(
+                let next = super::casting_costs::resume_interrupted_cost_payment(
                     state,
                     events,
                     resume_cost_event_start,
                 )?;
+                state.set_waiting_for(next);
             }
             if let Some(waiting_for) = resume_cost_move_root_after_prevention(
                 state,
@@ -4095,9 +4099,9 @@ fn handle_replacement_choice_inner(
             // remaining steps still run. Re-pauses re-park through this same
             // hook, so nested pauses keep composing.
             if state.pending_hero_event.is_some() {
-                state.waiting_for = WaitingFor::Priority {
+                state.set_waiting_for(WaitingFor::Priority {
                     player: state.active_player,
-                };
+                });
                 match super::boss::drain_pending_hero_event(state, events) {
                     super::boss::HeroEventDrainOutcome::Idle => {}
                     super::boss::HeroEventDrainOutcome::InvalidDamageContinuation => {
@@ -4126,9 +4130,9 @@ fn handle_replacement_choice_inner(
                     }
                 }
             }
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             super::engine::resume_pending_continuation_if_priority(state, events)?;
             Ok(state.waiting_for.clone())
         }
@@ -4276,9 +4280,9 @@ fn resume_cost_move_root_after_prevention(
     // completes that cost-payment step. No fresh prompt remains at this point,
     // so restore the normal reducer boundary before draining its typed
     // continuation.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     let resumed_mana_ability_cost = matches!(
         state.pending_cost_move_resume,
         Some(PendingCostMoveResume::ManaAbilityPayment { .. })
@@ -4587,9 +4591,9 @@ fn complete_copy_surfaced_payment(
             crate::game::layers::mark_layers_full(state);
         }
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     if entry_park_holds_entrant(state, *object_id) {
         if let Some(waiting_for) = replay_deferred_entry_events(state, *object_id, events)? {
             return Ok(waiting_for);
@@ -4797,9 +4801,9 @@ fn handle_persist_chosen_attribute_choice(
     // `Effect::ChoosePermanent` (unlike `BecomeCopy`) is itself the post-
     // replacement continuation being answered; leaving it paused through replay
     // lets a nested prompt return and then re-surface the same ChoosePermanent.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     state.finish_active_paused_post_replacement_dispatch();
 
     // CR 614.12a + CR 603.2: replay the Aura's deferred battlefield-entry event
@@ -4938,9 +4942,9 @@ fn handle_copy_token_source_choice(
         // The nested question owns the pause; its own resume path retires it.
         return Ok(state.waiting_for.clone());
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     state.finish_active_paused_post_replacement_dispatch();
 
     // No `replay_deferred_entry_events` here, and that omission is deliberate
@@ -4965,7 +4969,7 @@ pub(super) fn handle_copy_target_choice(
 ) -> Result<WaitingFor, EngineError> {
     let action_event_start = events.len();
     let waiting_for = apply_copy_target_choice(state, waiting_for, target, events)?;
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
     // CR 117.2e + CR 608.2c: every successful copy answer shares this boundary.
     // A settled liminal batch can expose an enclosing copy owner or replacement
     // drain; finish that resolution before priority, preserving any new prompt.
@@ -5569,9 +5573,9 @@ fn apply_copy_target_choice(
             );
             *enter_with_choices = None;
             *enter_as_copy = Some(Box::new(copy));
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: state.active_player,
-            };
+            });
             state.finish_active_paused_post_replacement_dispatch();
             settle_outside_game_entry(state, source_id, event, true, events);
             return Ok(state.waiting_for.clone());
@@ -5624,9 +5628,9 @@ fn apply_copy_target_choice(
         // own non-liminal tail below, `handle_persist_chosen_attribute_choice` (which is where the
         // Aura completion clear lives), and `effects::token::continue_liminal_copy_token_batch`,
         // which opens by setting `Priority` exactly like this.
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
         let mut ability = copy_effect_for_source(state, source_id)
             .map(|effect_def| {
                 build_resolved_from_def_with_targets(
@@ -5856,9 +5860,9 @@ fn apply_copy_target_choice(
     )? {
         return Ok(waiting_for);
     }
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     Ok(state.waiting_for.clone())
 }
 
@@ -6017,8 +6021,14 @@ fn finish_copy_target_choice_entry_counters(
         let modifiers =
             super::replacement::current_self_enter_replacement_modifiers(&board, source_id);
         if let Some(tapped) = modifiers.enter_tapped {
-            if let Some(obj) = state.objects.get_mut(&source_id) {
-                obj.tapped = tapped;
+            if state.objects.contains_key(&source_id) {
+                crate::game::object_state::resolve_and_apply_object_edit(
+                    state,
+                    source_id,
+                    crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                    tapped,
+                )
+                .expect("a present entering copy accepts its entry tap state");
             }
         }
         modifiers.counters
@@ -6150,7 +6160,7 @@ pub(crate) fn resume_copy_target_choice_entry(
     };
     match waiting_for {
         Some(waiting_for) => {
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             Ok(CopyEntryResumption::Paused)
         }
         None => Ok(CopyEntryResumption::Completed),
@@ -6411,7 +6421,7 @@ fn finish_copy_target_choice_entry_after_counters(
                 counter_pause_post_actions,
                 child_stack_start,
             );
-            state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+            state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                 player: controller,
                 source_id,
                 returned_id: source_id,
@@ -6428,7 +6438,7 @@ fn finish_copy_target_choice_entry_after_counters(
                     source_id,
                     controller,
                 )),
-            };
+            });
             return Ok(Some(state.waiting_for.clone()));
         }
     }
@@ -8120,7 +8130,7 @@ fn take_settled_entry_continuation_events(state: &mut GameState) -> Vec<GameEven
         }
     }
     let live = super::triggers::retire_departed_controller_contexts(state, held);
-    state.deferred_triggers.extend(live);
+    super::triggers::defer_pending(state, live);
     super::triggers::filter_already_collected_trigger_events_from(
         state,
         &completed,
@@ -8579,12 +8589,11 @@ pub(super) fn resolve_post_replacement_chain(
     // CR 117.2e: this is an internal execution sentinel, not a priority grant.
     // Isolate before running the chain: an inherited resolution choice would
     // otherwise park its synchronous tail, even if the first effect completed.
-    let caller_wait = std::mem::replace(
-        &mut state.waiting_for,
-        WaitingFor::Priority {
-            player: state.priority_player,
-        },
-    );
+    let caller_wait = state.waiting_for.clone();
+    let sentinel = WaitingFor::Priority {
+        player: state.priority_player,
+    };
+    state.set_waiting_for(sentinel);
     // CR 608.2c + CR 614.6: a substitute resolves as its own chain. An
     // enclosing instruction's settled discard is still the antecedent of
     // that instruction's later clauses, including after a child prompt.
@@ -8607,7 +8616,7 @@ pub(super) fn resolve_post_replacement_chain(
             // publishing into the substitute's set, not the enclosing one.
             state.chain_tracked_set_id = enclosing_tracked_set;
             state.resolving_modal_instruction = enclosing_modal_instruction;
-            state.waiting_for = caller_wait;
+            state.set_waiting_for(caller_wait);
             None
         }
         // A new child prompt may have exactly the same payload as caller_wait.
@@ -9026,17 +9035,21 @@ pub(crate) fn apply_pending_spell_resolution(
     // conditions like "if you cast it from your hand".
     // CR 702.33d + CR 702.33f: Propagate kicker payments so ETB
     // replacement / triggered abilities can gate on which kickers were paid.
-    if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-        obj.cast_from_zone = ctx.cast_from_zone;
-        obj.cast_controller = ctx.cast_controller;
+    let turn = state.turn_number;
+    crate::game::zones::stamp_cast(state, ctx.object_id, |stamp| {
+        stamp.cast_from_zone = ctx.cast_from_zone;
+        stamp.cast_controller = ctx.cast_controller;
         if let Some(permission) = ctx.cast_timing_permission {
-            obj.cast_timing_permission = Some((permission, state.turn_number));
+            stamp.cast_timing_permission = Some((permission, turn));
         }
-        obj.kickers_paid.clone_from(&ctx.kickers_paid);
-        obj.additional_cost_payment_count = ctx.additional_cost_payment_count;
-        obj.additional_cost_payments
+        stamp.kickers_paid.clone_from(&ctx.kickers_paid);
+        stamp.additional_cost_payment_count = ctx.additional_cost_payment_count;
+        stamp
+            .additional_cost_payments
             .clone_from(&ctx.additional_cost_payments);
-        obj.convoked_creatures.clone_from(&ctx.convoked_creatures);
+        stamp.convoked_creatures.clone_from(&ctx.convoked_creatures);
+    });
+    if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
         crate::database::synthesis::ensure_paid_offspring_etb_copy_triggers(obj);
     }
 
@@ -9129,12 +9142,11 @@ pub(crate) fn apply_pending_spell_resolution(
     // for permanent spells; non-permanent Sneak casts (instants/sorceries)
     // get only the `cast_variant_paid` tag and resolve normally.
     if let CastingVariant::Sneak { placement, .. } = ctx.casting_variant {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Sneak,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::Sneak,
+        );
         if let Some(p) = placement {
             let mut events = Vec::new();
             super::combat::place_attacking_alongside(
@@ -9148,23 +9160,21 @@ pub(crate) fn apply_pending_spell_resolution(
     }
 
     if let CastingVariant::WebSlinging { .. } = ctx.casting_variant {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::WebSlinging,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::WebSlinging,
+        );
     }
 
     // CR 702.74a: Evoke-cast permanent gets the `cast_variant_paid` tag so the
     // synthesized intervening-if ETB sacrifice trigger fires once it enters.
     if ctx.casting_variant == CastingVariant::Evoke {
-        if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
-            obj.cast_variant_paid = Some((
-                crate::types::ability::CastVariantPaid::Evoke,
-                state.turn_number,
-            ));
-        }
+        stamp_cast_variant_paid(
+            state,
+            ctx.object_id,
+            crate::types::ability::CastVariantPaid::Evoke,
+        );
     }
 }
 
@@ -9316,14 +9326,27 @@ pub(super) fn apply_etb_counters(
         .as_ref()
         .and_then(|pending| pending.proposed.affected_object_id())
         == Some(object_id);
-    if !replacement_choice_for_object {
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            if obj.has_keyword(&Keyword::Compleated) {
-                obj.phyrexian_life_paid = 0;
-            }
-        }
+    if !replacement_choice_for_object
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|obj| obj.has_keyword(&Keyword::Compleated))
+    {
+        crate::game::zones::stamp_cast(state, object_id, |stamp| stamp.phyrexian_life_paid = 0);
     }
     true
+}
+
+/// CR 601.2f: tags the permanent with the alternative cost its spell was cast for this turn.
+pub(crate) fn stamp_cast_variant_paid(
+    state: &mut GameState,
+    object_id: ObjectId,
+    variant: crate::types::ability::CastVariantPaid,
+) {
+    let turn = state.turn_number;
+    crate::game::zones::stamp_cast(state, object_id, |stamp| {
+        stamp.cast_variant_paid = Some((variant, turn));
+    });
 }
 
 pub fn find_copy_targets(
@@ -9395,7 +9418,9 @@ pub(crate) fn settle_liminal_token_entry_replacements(
             match replacement::replace_event(state, event, events) {
                 ReplacementResult::Execute(next) => event = next,
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                     return ReplacementResult::NeedsChoice(player);
                 }
                 ReplacementResult::Prevented => return ReplacementResult::Prevented,
@@ -9426,9 +9451,9 @@ pub(crate) fn settle_liminal_token_entry_replacements(
         } else {
             None
         };
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
         if let Some(waiting_for) = apply_pending_post_replacement_effect(
             state,
             Some(source_id),
@@ -9456,7 +9481,7 @@ pub(crate) fn settle_liminal_token_entry_replacements(
                     *pending_player = player;
                 }
             }
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return ReplacementResult::NeedsChoice(player);
         }
         // Preserve terminal delivery of foreign entry work, too. Only selected own
@@ -9511,7 +9536,8 @@ pub(crate) fn settle_outside_game_entry(
             match replacement::replace_event(state, event, events) {
                 ReplacementResult::Execute(next) => event = next,
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    let next = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(next);
                     return;
                 }
                 ReplacementResult::Prevented => {
@@ -9547,7 +9573,7 @@ pub(crate) fn settle_outside_game_entry(
                     .acting_player()
                     .unwrap_or(state.active_player);
             }
-            state.waiting_for = pause.waiting_for;
+            state.set_waiting_for(pause.waiting_for);
             return;
         }
         let Some(PendingLiminalEntryResume::OutsideGameCard { event: settled, .. }) =
@@ -9668,8 +9694,9 @@ pub(super) fn resume_pending_liminal_token_entry(
     // CR 616.1f: the paused selected work has finished. Rediscover on its same
     // event (including applied identities), then use the shared entry completion.
     if state.liminal_entries[&source_id].copy_settlement.is_some() {
-        state.waiting_for = resume_token_copy_settlement(state, source_id, event, true, events)
+        let next = resume_token_copy_settlement(state, source_id, event, true, events)
             .expect("settling a staged copy resumes its valid copy choice");
+        state.set_waiting_for(next);
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return Some(state.waiting_for.clone());
         }

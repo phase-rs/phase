@@ -79,15 +79,15 @@
 // resource, locally, on engine-source edits. It is NOT checked in GitHub CI, and CI
 // enrollment is policy-blocked (`.agents/pr-review-policy.toml` `[hard_stops]` lists
 // `.github/workflows/**`). A green block in a merged commit is not a CI-verified block.
-// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:d69797cdfe9c9a2a
-// instrument rustc = rustc 1.97.0-nightly (0febdbab2 2026-04-18)
+// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:3703f63f28e95656
+// instrument rustc = rustc 1.102.0-nightly (65ce8611f 2026-11-18)
 // | probe | mutation | expect | verdict | firing assertion (anchor) | provenance |
 // |---|---|---|---|---|---|
 // | P0_control | (none) | pass | pass | (control; no mounts) | — |
-// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (28, 24) / right: (29, 24) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (29, 23) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (30, 24) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (31, 24) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (32, 25) / right: (33, 25) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (33, 24) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (34, 25) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (35, 25) / right: (33, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 6) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P7_coverage_half_unpaired | decision_template.rs ×1 | fail | fail | validating pin VALUES without also running | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
@@ -338,11 +338,11 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (30, 24),
+        (33, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
-         offer) and `offer_draw_without_end` (its out-only arm), both in \
+         offer) and `offer_draw` (its mandatory-span arm), both in \
          `engine/src/game/engine.rs`. \
          `game/visibility.rs`'s `filter_state_for_viewer` writer is EXCLUDED by name and not \
          silently: it re-emits an ALREADY-minted offer into a per-viewer projection and cannot \
@@ -369,8 +369,10 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/ai_support/candidates.rs".to_string(), 1),
             ("engine/src/analysis/corpus.rs".to_string(), 1),
             ("engine/src/analysis/corpus_tests.rs".to_string(), 1),
+            ("engine/src/analysis/repetition_delta.rs".to_string(), 1),
             ("engine/src/game/derived_views.rs".to_string(), 1),
-            ("engine/src/game/engine.rs".to_string(), 5),
+            ("engine/src/game/effects/mod.rs".to_string(), 1),
+            ("engine/src/game/engine.rs".to_string(), 6),
             ("engine/src/game/interaction.rs".to_string(), 5),
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),

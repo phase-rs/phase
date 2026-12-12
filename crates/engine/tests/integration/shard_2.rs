@@ -373,6 +373,7 @@ mod context_ref_slot_hygiene;
 mod controlled_color_protection_from_oracle_text;
 mod controls_commander_statics;
 mod converge_colors_spent_trigger_lifetime;
+mod convoke_cast_link_counters;
 mod coordinated_clobbering_prevention_aggregation;
 mod coordinated_player_subjects;
 mod copied_ability_transform_generation;

@@ -1323,6 +1323,27 @@ pub(crate) fn transient_cant_be_countered_prohibits(
     transient_object_rule_applies(state, object_id, &StaticMode::CantBeCountered)
 }
 
+/// A live transient effect granting `StaticMode::CantBeTargeted`, with its `who`.
+pub(crate) type CantBeTargetedGrant<'a> = (&'a TransientContinuousEffect, &'a ProhibitionScope);
+
+/// The live transient `CantBeTargeted` grants: the target-invariant half of
+/// [`transient_cant_be_targeted_prohibits`], collected once per target enumeration.
+pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGrant<'_>> {
+    state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|tce| {
+            let who = tce.modifications.iter().find_map(|m| match m {
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBeTargeted { who },
+                } => Some(who),
+                _ => None,
+            })?;
+            crate::game::layers::transient_effect_is_live(state, tce).then_some((tce, who))
+        })
+        .collect()
+}
+
 /// CR 611.2c + CR 613.11 + CR 109.5: True iff a live resolution-created effect
 /// ("creatures you control can't be the targets of spells or abilities your
 /// opponents control this turn", "target creature can't be the target of ...")
@@ -1338,19 +1359,11 @@ pub(crate) fn transient_cant_be_countered_prohibits(
 /// (CR 109.5), which a resolved spell or ability retains.
 pub(crate) fn transient_cant_be_targeted_prohibits(
     state: &GameState,
+    grants: &[CantBeTargetedGrant<'_>],
     obj: &crate::game::game_object::GameObject,
     source_controller: PlayerId,
 ) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        let who = tce.modifications.iter().find_map(|m| match m {
-            ContinuousModification::AddStaticMode {
-                mode: StaticMode::CantBeTargeted { who },
-            } => Some(who),
-            _ => None,
-        });
-        let Some(who) = who else {
-            return false;
-        };
+    grants.iter().any(|&(tce, who)| {
         // CR 109.2: an unzoned card-type description ("creatures you control")
         // means permanents on the battlefield, so a creature spell on the stack
         // is outside the rule's scope. A filter naming its own zone, or a
@@ -1358,7 +1371,6 @@ pub(crate) fn transient_cant_be_targeted_prohibits(
         let in_scope = obj.zone == Zone::Battlefield
             || !crate::game::filter::filter_denotes_battlefield_permanent(&tce.affected);
         in_scope
-            && crate::game::layers::transient_effect_is_live(state, tce)
             && matches_target_filter(
                 state,
                 obj.id,

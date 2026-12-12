@@ -799,7 +799,6 @@ fn confiscate_on_risky_move_fires_its_gain_trigger_to_completion() {
     let seed = seed_for_flip(false);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     act(
         &mut runner,
@@ -1005,7 +1004,6 @@ fn shackles_hold_risky_move<T>(
     let seed = seed_for_flip(true);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     let mut events = Vec::new();
     let outcome = runner.activate(shackles, 0).target_object(risky).resolve();
@@ -1081,7 +1079,6 @@ fn shackles_destroyed_before_risky_move_still_fires_its_gain_trigger_for_p0() {
     let seed = seed_for_flip(false);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     let mut events = Vec::new();
     settle_answering_risky_move(runner, &mut events);

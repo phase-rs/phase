@@ -371,26 +371,32 @@ fn no_target_class_producer_constructs_a_choice_class_player_pin() {
             ("engine/src/analysis/decision_template.rs", 1),
             ("engine/src/analysis/resource.rs", 2),
             ("engine/src/game/engine.rs", 1),
-            ("engine/src/game/interaction.rs", 4),
-            ("engine/src/game/period_confirm.rs", 1),
+            ("engine/src/game/interaction.rs", 3),
+            ("engine/src/game/period_confirm.rs", 4),
             ("engine/src/game/visibility.rs", 1),
             ("engine/src/types/actions.rs", 1),
         ],
-        "the TARGET-class spelling must be CONSTRUCTED by BOTH producers — `game/engine.rs` \
+        "the ranked spelling's provenance is (spelling, point): a `Seat` at a CR 601.2c target \
+         point is a TARGET, and at a CR 508.1b `AttackTarget` point a chosen defender \
+         (CR 115.1). It must be CONSTRUCTED by BOTH target producers — `game/engine.rs` \
          (`announced_target_pins`, which pins an announced seat) and `game/interaction.rs` \
          (`materialize_loop_shortcut_response`) — beside its READ sites: \
-         `evaluate_schedule`'s CR 601.2c resolver arm in `analysis/decision_template.rs` and \
-         the wildcard-free redaction arm in `game/visibility.rs`, and `GameAction`'s object-id \
-         collection arm in `types/actions.rs`. `game/interaction.rs`'s occurrences are the \
-         human ingress's mint in `shortcut_announcement_subject`, \
-         `declared_targets_statement`'s declared-subject mint beside its subject-to-candidate \
-         read arm, and `suggested_allocation`'s segment-seat read arm. \
+         `evaluate_schedule`'s resolver arm in `analysis/decision_template.rs`, which selects the \
+         authority by the slot's point, the wildcard-free redaction arm in `game/visibility.rs`, \
+         and `GameAction`'s object-id collection arm in `types/actions.rs`. \
+         `game/interaction.rs`'s occurrences are the human ingress's mint in \
+         `shortcut_announcement_subject`, `declared_targets_statement`'s declared-subject mint, \
+         and `subject_candidate`'s subject-to-candidate read arm. \
          `analysis/resource.rs`'s occurrences are `piecewise_witness`'s per-segment mint and its \
          measured-zero park pin, TARGET-class PRODUCERS: the witness is published as the offer's \
          suggested declaration and driven, and every `TargetSchedule` variant is typed over \
          `Ranking`, so no choice-class spelling is expressible there. `game/period_confirm.rs`'s \
-         occurrence is `measure_seat_takes`'s declared-seat pin, a TARGET-class PRODUCER: the \
-         declaration it builds is replayed from the offer frame. \
+         occurrences are `measure_seat_takes`'s declared-seat pin, a TARGET-class PRODUCER: the \
+         declaration it builds is replayed from the offer frame, and `defender_subject`'s \
+         defender mint, an `AttackTarget`-point seat chosen by the attacking player \
+         (CR 508.1b + CR 115.1), and `announced_stop`'s read of the seat a trigger's \
+         declaration names at its target stop and its mint of the seats the walk tries \
+         there instead, each at a CR 601.2c target point, so TARGET-class. \
          A MISSING producer is the revert this row exists to catch; an EXTRA file is \
          a new producer that must be classified rather than absorbed. got {ranked:?}"
     );

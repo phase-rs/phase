@@ -29,6 +29,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::zones::Zone;
 
 const BARBARIAN_CLASS_L1: &str = "If you would roll one or more dice, instead roll that many \
 dice plus one and ignore the lowest roll.";
@@ -1713,4 +1714,146 @@ fn a_run_ignoring_every_roll_is_determined_not_a_vacuous_prompt() {
         vec![0, 1],
         "CR 706.6: only the rolls tied for the lowest are legal picks"
     );
+}
+
+const ABERRANT_MIND_SORCERER: &str = "Psionic Spells — When this creature enters, choose target \
+instant or sorcery card in your graveyard, then roll a d20.\n1—9 | You may put that card on top of \
+your library.\n10—20 | Return that card to your hand.";
+const PIXIE_GUIDE_CARD: &str = "Flying\nGrant an Advantage — If you would roll one or more dice, \
+instead roll that many dice plus one and ignore the lowest roll.";
+const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the \
+bottom.)\nDraw a card.";
+
+/// Casts Aberrant Mind Sorcerer and drives its entry trigger until a prompt other than priority
+/// stands or the stack empties.
+fn cast_sorcerer_until_prompt(
+    runner: &mut engine::game::scenario::GameRunner,
+    sorcerer: engine::types::identifiers::ObjectId,
+    opt: engine::types::identifiers::ObjectId,
+) {
+    let card_id = runner.state().objects[&sorcerer].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: sorcerer,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .expect("the Sorcerer is cast");
+    for _ in 0..20 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(engine::types::TargetRef::Object(opt)),
+                }
+            }
+            _ => return,
+        };
+        runner.act(action).expect("the drive's action is legal");
+    }
+}
+
+/// CR 706.3a + CR 608.2d: Aberrant Mind Sorcerer's "1—9" result beside Pixie Guide suspends on
+/// its "may" with the die-roll owner, installed before the branch, beneath the optional-effect
+/// frame; answering the "may" settles the roll.
+#[test]
+fn a_printed_die_branch_suspends_above_its_pre_installed_owner() {
+    use engine::types::resolution::{FrameKind, ResolutionFrame};
+    use engine::types::resolved_commands::{
+        ResolvedFrameTransition, ResolvedPromptTransition, ResolvedRulesCommand,
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let sorcerer = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Aberrant Mind Sorcerer",
+            3,
+            4,
+            ABERRANT_MIND_SORCERER,
+        )
+        .id();
+    scenario.add_creature_from_oracle(P0, "Pixie Guide", 1, 3, PIXIE_GUIDE_CARD);
+    let opt = scenario
+        .add_spell_to_hand_from_oracle(P0, "Opt", true, OPT)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::zones::move_to_zone(runner.state_mut(), opt, Zone::Graveyard, &mut Vec::new());
+    let parsed = serde_json::to_string(&runner.state().objects[&sorcerer].trigger_definitions)
+        .expect("triggers serialize");
+    assert!(!parsed.contains("Unimplemented"), "{parsed}");
+
+    let start = runner.state().clone();
+    let seed = (0..512)
+        .find(|&seed| {
+            let mut trial = engine::game::scenario::GameRunner::from_state(start.clone());
+            trial.state_mut().rng = engine::types::game_state::GameRng::seed_from_u64(seed);
+            cast_sorcerer_until_prompt(&mut trial, sorcerer, opt);
+            matches!(
+                trial.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { .. }
+            )
+        })
+        .expect("a seed rolls the 1—9 result");
+    runner.state_mut().rng = engine::types::game_state::GameRng::seed_from_u64(seed);
+    let journal_start = runner.state().resolved_rules_journal.entries().len();
+    cast_sorcerer_until_prompt(&mut runner, sorcerer, opt);
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+        "reach: {:?}",
+        state.waiting_for
+    );
+    let frames: Vec<FrameKind> = state
+        .resolution_stack
+        .iter()
+        .map(ResolutionFrame::kind)
+        .collect();
+    assert_eq!(
+        frames[frames.len() - 2..],
+        [FrameKind::DieRoll, FrameKind::OptionalEffect]
+    );
+    let commands: Vec<ResolvedRulesCommand> = state
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .filter_map(|entry| entry.command.clone())
+        .collect();
+    let die_push = commands
+        .iter()
+        .position(|command| {
+            matches!(command, ResolvedRulesCommand::FrameTransition(frame)
+                if matches!(&frame.transition, ResolvedFrameTransition::Push { frame }
+                    if frame.kind() == FrameKind::DieRoll))
+        })
+        .expect("the die-roll owner's push is journaled");
+    let may = commands
+        .iter()
+        .position(|command| {
+            matches!(command, ResolvedRulesCommand::PromptTransition(prompt)
+            if matches!(&prompt.transition, ResolvedPromptTransition::Prompt {
+                resulting: WaitingFor::OptionalEffectChoice { .. },
+                ..
+            }))
+        })
+        .expect("the branch's prompt is journaled");
+    assert!(
+        die_push < may,
+        "the owner is installed before the branch runs"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the branch's own prompt is answerable");
+    let state = runner.state();
+    assert!(
+        !state
+            .resolution_stack
+            .iter()
+            .any(|frame| frame.kind() == FrameKind::DieRoll),
+        "the roll settles"
+    );
+    assert_eq!(state.players[0].library.front(), Some(&opt));
 }

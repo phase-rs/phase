@@ -17,7 +17,6 @@ use engine::analysis::resource::{
     loop_detect_cost, loop_states_equal_modulo_resources, reset_loop_detect_cost, BoardDelta,
     ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis,
 };
-use engine::game::derived_views::{FamilyCollapseState, UnboundedFamily};
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
@@ -337,7 +336,7 @@ const BANKED_ENERGY: u32 = 30;
 /// The 2p recorded-road board: P0 controls Automated Assembly Line with `BANKED_ENERGY` energy
 /// banked. `include_hulk` parks the REAL Blaster Hulk in P0's hand — the only variable between
 /// the bounded runs below. Each Module refunds one energy on entry. Interactive mode, so the
-/// recorded road (and the `take_route` it feeds) runs.
+/// recorded road runs.
 fn setup_energy_activation_loop(include_hulk: bool, module_count: usize) -> (GameState, ObjectId) {
     let mut scenario = GameScenario::new_n_player(2, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -408,13 +407,12 @@ fn robots(state: &GameState) -> usize {
 /// production recorded road. Its first activation is enough for the confirmer to name, CONFIRM
 /// and OFFER the period (reach control: the recurrence/offer boundary really is reached), and the
 /// offer is the counting replay's SPEND bound — the reserve left at the offer divided by three —
-/// not an unbounded ∞ certificate, because every repetition consumes counters. A
-/// bounded period is PERFORMED, so an accepted take replays the printed payment each time
-/// instead of marking the period and omitting the journal change (CR 732.2c).
+/// not an unbounded ∞ certificate, because every repetition consumes counters. An accepted take
+/// replays the printed payment each time (CR 732.2c).
 ///
 /// The real Blaster Hulk in hand is the ONLY variable between the two runs (CR 601.2f): its
 /// projection-priced reduction must neither suppress the confirmed period nor change what the
-/// take performs, and the journal assertions are exactly what a mark route would omit.
+/// take performs.
 #[test]
 fn printed_energy_activation_period_reaches_the_recorded_offer_and_replays_each_payment() {
     let (mut control, line) = setup_energy_activation_loop(false, 0);
@@ -625,6 +623,73 @@ fn printed_energy_initial_confirmation_refuses_when_cycle_unrepresentable_withou
         "after live cycle 2, offer must be withheld again, leaving priority; got {:?}",
         state.waiting_for
     );
+}
+
+/// CR 107.14 + CR 732.2a: a batched take honours the bound a performed one does. Four Decoction
+/// Modules refund one energy more than each Robot's `{E}{E}{E}` (an energy gained and three paid
+/// each repetition), so the offer states the repetitions the nearer `u32` counter holds, and the
+/// take lands it on the limit whether its middle repetitions are applied or performed.
+#[test]
+fn a_batched_energy_take_lands_on_the_limit_a_performed_take_lands_on() {
+    use engine::game::period_batch::PerformEveryRepetition;
+    const FIT: u32 = 8;
+    type Seed = fn(&mut engine::types::player::Player);
+    type Read = fn(&engine::types::player::Player) -> u32;
+    let rows: [(Seed, Read); 2] = [
+        (|p| p.energy = u32::MAX - FIT - 1, |p| p.energy),
+        (
+            |p| p.energy_paid_or_lost_this_turn = u32::MAX - 3 * (FIT + 1),
+            |p| p.energy_paid_or_lost_this_turn,
+        ),
+    ];
+    for (seed, read) in rows {
+        let (mut state, line) = setup_energy_activation_loop(false, 4);
+        let index = energy_activation_index(&state, line);
+        seed(&mut state.players[P0.0 as usize]);
+        energy_activation_period(&mut state, line, index);
+        let WaitingFor::LoopShortcut { schema, .. } = &state.waiting_for else {
+            panic!("offered: {:?}", state.waiting_for);
+        };
+        assert_eq!(
+            (schema.iteration_count.clone(), schema.deliverable_capacity),
+            (IterationCount::Fixed(FIT), FIT)
+        );
+        let made = robots(&state);
+
+        engine::game::perf_counters::reset_take_cost();
+        let mut batched = state.clone();
+        take_recorded(&mut batched, FIT);
+        let records = take_cost_records();
+        assert!(
+            records.iter().any(|record| record.applied > 0),
+            "reach: the take applied its middle repetitions: {records:?}"
+        );
+        let mut performed = state.clone();
+        {
+            let _every = PerformEveryRepetition::enter();
+            take_recorded(&mut performed, FIT);
+        }
+        for taken in [&batched, &performed] {
+            assert_eq!(read(&taken.players[P0.0 as usize]), u32::MAX);
+            assert_eq!(robots(taken), made + FIT as usize);
+        }
+
+        let mut over = state.clone();
+        engine::game::engine::apply_as_current(
+            &mut over,
+            GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(FIT + 1),
+                template: None,
+            },
+        )
+        .expect("a refused declaration is handed back");
+        assert!(
+            matches!(over.waiting_for, WaitingFor::Priority { player } if player == P0),
+            "{:?}",
+            over.waiting_for
+        );
+        assert_eq!(robots(&over), made);
+    }
 }
 
 const PRIMAL_PRAYERS: &str = "When this enchantment enters, you get {E}{E} (two energy counters).\nYou may cast creature spells with mana value 3 or less by paying {E} rather than paying their mana costs. If you cast a spell this way, you may cast it as though it had flash.";
@@ -1085,6 +1150,21 @@ fn setup_3p_optional_cascade(mode: LoopDetectionMode) -> (GameRunner, ObjectId) 
     scenario.add_bolt_to_hand(P1);
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = mode;
+    (runner, wine)
+}
+
+/// [`priest_drain_scenario`] at `lives`, P1 holding Lightning Bolt off a Mountain so the loop is
+/// optional, and `prepare` applied before the build. Returns the runner and Blessed Wine.
+fn optional_drain(
+    lives: &[i32],
+    prepare: impl FnOnce(&mut GameScenario),
+) -> (GameRunner, ObjectId) {
+    let (mut scenario, wine, _priest) = priest_drain_scenario(lives);
+    scenario.add_basic_land(P1, ManaColor::Red);
+    scenario.add_bolt_to_hand(P1);
+    prepare(&mut scenario);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     (runner, wine)
 }
 
@@ -2963,8 +3043,7 @@ fn object_growth_offer_survives_a_face_down_permanent_under_either_controller() 
 
 /// Kodama of the East Tree's growing-class-reading trigger (Scryfall / card-data).
 /// Its body puts a permanent "with equal or lesser mana value" from hand onto the
-/// battlefield — a `ChangeZone` whose target filter reads a mutable board aggregate,
-/// so `fire_time_conditions_read_growing_class` flags it IF it is scanned.
+/// battlefield — a `ChangeZone` whose target filter reads a mutable board aggregate.
 const KODAMA_TRIGGER_ORACLE: &str = "Whenever another permanent you control enters, if it wasn't put onto the battlefield with this ability, you may put a permanent card with equal or lesser mana value from your hand onto the battlefield.";
 
 /// The 51st fixture with Kodama relocated into `zone`, where its "another permanent you
@@ -3127,20 +3206,10 @@ fn object_named_in_zone(
         .map(|o| o.id)
 }
 
-/// P2 ⭐ (updated 2026-07-18, user directive): ACCEPTING an unbounded object-growth (fodder /
-/// token) shortcut MARKS the certificate's ∞ axes via the shared `mark_unbounded_loop` writer
-/// and materializes ZERO discrete tokens — the ∞ status IS the applied result (contrast the
-/// old O(N) drive, which capped the infinite at N and cost ≈0.4 s/token / 212 s for 500). The
-/// finite tokens are minted later, at the CR 500.4 phase/turn boundary, when the player names a
-/// finite count for each ∞ status; accept itself only flags the status. Declaring `Fixed(5)`
-/// yet getting 0 tokens is itself discriminating — it proves the count is ignored (no drive).
-///
-/// DISCRIMINATING (revert-probe verified): deleting the `mark_unbounded_loop` call in
-/// `materialize_object_growth_shortcut` leaves `unbounded_resources` empty ⇒ the ∞-status
-/// assertion FLIPS to fail ("must mark unbounded_resources"); a re-introduced N-iteration drive
-/// would break the board-invariance assertion (it would add ≥1 Saproling).
+/// CR 732.2c: accepting an unbounded object-growth shortcut performs its declared count at the
+/// take and marks the certificate's unbounded axes for the controller.
 #[test]
-fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
+fn object_growth_51st_accept_mints_its_count_and_marks_unbounded() {
     let (mut runner, sprout, fodder) = sprout_swarm_scenario(4);
     let outcome = runner
         .cast(sprout)
@@ -3161,23 +3230,23 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
     );
     let at_offer = saproling_count(runner.state());
 
-    // P0 (LoopShortcut.proposer — inferred submitter) declares a Fixed(5) shortcut. The count
-    // is ignored for an unbounded loop (the ∞ mark is count-independent); Fixed(5) here is a
-    // discriminator that a re-introduced drive would turn into +5 tokens.
     runner
         .act(GameAction::DeclareShortcut {
             count: IterationCount::Fixed(5),
             template: None,
         })
         .expect("declare shortcut");
-    // The lone opponent (P1 — inferred RespondToShortcut submitter) accepts ⇒ mark ∞.
     runner
         .act(GameAction::RespondToShortcut {
             response: ShortcutResponse::Accept,
         })
         .expect("respond accept");
 
-    // (1) ∞ status APPLIED — the revert-probe target.
+    assert_eq!(
+        saproling_count(runner.state()),
+        at_offer + 5,
+        "CR 732.2c: the take performs its five repetitions"
+    );
     let axes = runner
         .state()
         .unbounded_resources
@@ -3186,12 +3255,6 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
     assert!(
         axes.contains(&ResourceAxis::TokensCreated),
         "the marked axis must be TokensCreated, got {axes:?}"
-    );
-    // (2) ZERO tokens minted at accept — the finite count is named later, at the phase boundary.
-    assert_eq!(
-        saproling_count(runner.state()),
-        at_offer,
-        "accepting an unbounded loop must not drive discrete iterations"
     );
     assert!(
         object_named_in_zone(
@@ -3203,7 +3266,6 @@ fn object_growth_51st_accept_marks_unbounded_and_mints_no_tokens() {
         .is_some(),
         "CR 702.27a: Sprout Swarm must still be in P0's hand after accept"
     );
-    // (3) priority handed back to a living seat — the protocol closed cleanly.
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "priority handed back after accept, got {:?}",
@@ -3860,10 +3922,7 @@ fn sprout_shell_scenario(body: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
 /// deterministically by one Saproling per cycle (so the fodder cover + sign-check pass), but the
 /// coin makes the loop outcome-dependent ⇒ NOT a legal CR 732.2a shortcut ⇒ NO offer.
 ///
-/// Why this fixture (not an external coin trigger): the fodder cover's
-/// `fire_time_conditions_read_growing_class` already rejects a randomness-bearing *permanent*
-/// ability (coin/die classify `Axes::CONSERVATIVE`), so an external coin trigger is caught by the
-/// cover regardless of A2 — it cannot discriminate A2. The cover does NOT scan the resolving
+/// The cover does NOT scan the resolving
 /// recast *spell's* body, so a coin flip there is exactly the gap A2 closes; MEASURED: with BOTH
 /// A2 halves reverted this fixture wrongly OFFERS (the coin advances the RNG 2→6 yet the cover
 /// passes).
@@ -3984,8 +4043,7 @@ fn object_growth_offer_schema_has_live_convoke_taps() {
     };
     // CR 732.2a + CR 732.2c: the object-growth mint overwrites the win-kind seed with the budget
     // and measures no threshold, so this offer's suggestion and capacity coincide — the frontend
-    // echoes this value verbatim and the accepted count caps the CR 500.5 collapse prompt, so a
-    // smaller seed would cap it too.
+    // echoes this value verbatim.
     assert_eq!(
         schema.iteration_count,
         IterationCount::Fixed(schema.deliverable_capacity)
@@ -6686,9 +6744,7 @@ fn phase_reachable_ledger_observer_whose_filter_matches_the_class_still_suppress
 }
 
 // ===========================================================================
-// R6a — the ∞ badge stays up while a collapse is merely SCHEDULED (the engine defers APPLYING
-// an accepted shortcut's growth to the CR 500.5 boundary, while advancing to the proposal's
-// ending point per CR 732.2c), and CR 732.2c bounds the boundary prompt by the accepted count.
+// R6a
 // ===========================================================================
 
 /// Sprout Swarm in P0's hand in the `witherbloom_sprout_lumaret_simple_4p` capture.
@@ -6712,8 +6768,7 @@ fn r6a_offer_state() -> GameState {
     outcome.state().clone()
 }
 
-/// The real 4p Sprout board whose take batches: its accept stashes a `Tokens` collapse for the
-/// CR 500.5 boundary, where the Witherbloom board above now performs at the take.
+/// The real 4p Sprout board at its offer.
 fn batched_offer_state() -> GameState {
     crate::combo_infinite_pile::offer_state()
 }
@@ -6741,262 +6796,17 @@ fn r6a_declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32)
     }
 }
 
-/// Pass priority through the real production path until the CR 500.5 step/phase
-/// boundary surfaces a non-`Priority` prompt (the `LoopCollapse` pay-amount) or the
-/// phase advances with no prompt. Bounded so a wedge fails loudly.
-fn r6a_drive_to_boundary(state: &mut GameState) {
-    let start_phase = state.phase;
-    for _ in 0..64 {
-        let WaitingFor::Priority { player } = state.waiting_for.clone() else {
-            return;
-        };
-        apply(state, player, GameAction::PassPriority)
-            .expect("pass priority toward the next phase boundary");
-        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) || state.phase != start_phase {
-            return;
-        }
-    }
-    panic!("r6a_drive_to_boundary: no phase boundary within 64 passes");
-}
-
-/// R6a-1 (PRIMARY), INVERTED to option (B). Accepting the batched Sprout loop writes
-/// `unbounded_resources = {P0: [TokensCreated]}` plus a non-empty ∞ pile, and
-/// registers a finite collapse. The COUNT is fixed at accept (`pending_materialization_count`,
-/// which bounds the boundary prompt per CR 732.2c); what this engine defers is APPLYING it, until
-/// the CR 500.5 boundary (`game::turns`), while the game advances to the proposal's ending point
-/// (CR 732.2c; `types::game_state`'s `scheduled_collapse_axes` doc has the full reading). This test
-/// pins what the engine DOES during that window: the marks are still live, so the
-/// projection KEEPS every `∞` surface. CR 732.2c bounds the collapse; it never licensed hiding a
-/// mark the store still carries, which is what the BASE gate used it for.
-///
-/// NEVER HIDE — and never filter the store either. The store must still carry the mark
-/// (the boundary reads it until it applies the growth), so this row asserts store AND wire.
-///
-/// NON-VACUITY: every wire assertion here is a NON-emptiness paired with the store's own
-/// non-emptiness at (1), so a projection that returned nothing fails immediately.
-///
-/// ASSERTION ORDER inside the viewer loop is PILE FIRST, then rows: RP-1 (pile guard) and
-/// RP-1d (row guard) each panic on their own line, so whichever comes first hides the other.
-/// Pile-first buys RP-1d an in-test rows→pile control; the rows control RP-1 loses here is
-/// supplied out-of-loop by `unregistered_axis_still_renders_its_infinity_badge`, whose
-/// pre-clear rows assertion is green under RP-1 and red under RP-1d.
-///
-/// REVERT-PROBES (RUN):
-/// ⓐ RP-1 — restore `if collapse_scheduled(controller, &TokensCreated) { continue; }` in
-///    `derive_views`' pile loop ⇒ the PILE assertion below FAILS; the rows assertion is
-///    unreached here and is controlled out-of-loop (above).
-/// ⓑ RP-1d — restore `if collapse_scheduled(controller, &axis) { continue; }` in the resource
-///    row loop ⇒ the ROWS assertion below FAILS while the PILE assertion above it passes.
-#[test]
-fn scheduled_collapse_still_renders_the_unbounded_badge() {
-    let mut state = batched_offer_state();
-
-    // (0) reach-guard: the real cast reached the CR 732.2a offer.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the buyback+convoke recast must surface P0's offer, got {:?}",
-        state.waiting_for
-    );
-
-    // BASELINE, captured BEFORE the accept so the unmaterialized claim below is falsifiable.
-    let saprolings = |s: &GameState| {
-        s.battlefield
-            .iter()
-            .filter(|id| {
-                s.objects
-                    .get(id)
-                    .is_some_and(|o| o.controller == P0 && o.name == "Saproling")
-            })
-            .count()
-    };
-    let saprolings_before = saprolings(&state);
-
-    r6a_declare_and_accept_all(&mut state, P0, 200);
-
-    // (1) POSITIVE CONTROL — the accept really marked the ∞ axes in the STORE. Without
-    // this the emptiness in (3) would be vacuous.
-    let marked = state
-        .unbounded_resources
-        .get(&P0)
-        .expect("accept must mark P0's ∞ axes in the store")
-        .clone();
-    assert!(
-        marked.contains(&ResourceAxis::TokensCreated),
-        "the accept marks TokensCreated ∞, got {marked:?}"
-    );
-    assert!(
-        !state.unbounded_loop_pile.is_empty(),
-        "the object-growth accept writes a non-empty ∞ pile (store still populated)"
-    );
-    assert_eq!(
-        state.pending_unbounded_materialization.len(),
-        1,
-        "exactly one controller has a scheduled collapse"
-    );
-    // The growth is UNMATERIALIZED: the accepted count has not been applied, so P0's Saprolings
-    // are EXACTLY what they were before the accept; a premature materialization of the accepted
-    // 200 mints moves this number.
-    assert_eq!(
-        saprolings(&state),
-        saprolings_before,
-        "the ∞-badged token axis must be UNMATERIALIZED at this point"
-    );
-
-    // (2) FAIL-CLOSED CONTROL, in the SAME state: every ∞ axis the accept scheduled is
-    // covered by the shared authority. An axis it does not name keeps its badge (R6a-2/-3).
-    let scheduled = state.scheduled_collapse_axes(
-        state
-            .pending_unbounded_materialization
-            .get(&P0)
-            .expect("stash present"),
-    );
-    assert!(
-        marked.iter().all(|a| scheduled.contains(a)),
-        "every marked axis on this board is scheduled; marked={marked:?} scheduled={scheduled:?}"
-    );
-
-    // (3) DISCRIMINATOR — on the WIRE, for EVERY viewer (and the spectator view), the ∞ pile and
-    // both ∞ rows still project. No ∞ surface consults the collapse schedule, so the HUD can never
-    // show a card group's ∞ while hiding its resource badge. The pile's own positive row is
-    // `combo_infinite_pile::real_4p_object_growth_accept_writes_infinite_pile`, so a regression on
-    // ONE surface stays visible even though this row covers pile + rows at once.
-    for viewer in [None, Some(P0), Some(P1), Some(P2), Some(PlayerId(3))] {
-        let views = engine::game::derived_views::derive_views(&state, viewer);
-        assert!(
-            !views.unbounded_pile.is_empty(),
-            "the scheduled collapse still projects the ∞ pile (viewer {viewer:?})"
-        );
-        let axes: Vec<ResourceAxis> = views.unbounded_resources.iter().map(|r| r.axis).collect();
-        assert!(
-            axes.contains(&ResourceAxis::TokensCreated),
-            "...and the ∞ row beside it (viewer {viewer:?}), got {axes:?}"
-        );
-    }
-
-    // (3b) A TRIPWIRE, NOT A SECOND PRODUCER. Multiplayer broadcasts (`phase-server`) and the
-    // WASM `wrap_filtered` getter go through `derive_filtered_views`, which CALLS
-    // `derive_views(filtered_state, viewer)` and then overrides only
-    // `unique_authorized_submitter` and `blocker_assignment_pairs`. It WRAPS; it does not
-    // bypass. So `derive_views` alone decides what the broadcast path shows — there is no other
-    // producer of these three fields, and this row costs zero production code.
-    //
-    // What it DOES guard is the INPUT: `filter_state_for_viewer` is a clone-and-redact with
-    // ZERO `unbounded` references today, so a filtered viewer sees the same ∞ surfaces the
-    // hot-seat viewer does. If a future redaction ever dropped the ∞ stores from the filtered
-    // clone, the broadcast path alone would go dark — remote players would lose the ∞ pile and
-    // rows while the local viewer kept them. That asymmetry is the regression this row catches.
-    // EXACT MEMBERSHIP, not non-emptiness. A non-empty check passes a PARTIAL projection that
-    // drops one of the two axes or loses pile members, which is precisely the regression described
-    // above. These rows pin the SET and the FULL membership, both compared against the store so the
-    // expectation cannot drift away from what the accept actually wrote.
-    let expected_axes: std::collections::BTreeSet<ResourceAxis> = marked.iter().copied().collect();
-    // CR 110.1: the projection emits only pile members still ON THE BATTLEFIELD, so the oracle
-    // must model that filter. A legitimately stale STORED id (the store is deliberately
-    // unfiltered) is the projection being RIGHT, not a regression — without this filter the
-    // equality below would indict the correct behaviour. On this fixture every stored member is
-    // still on the battlefield here, so the filter is a no-op TODAY: it is latent correctness,
-    // and `stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store` below is the case
-    // that actually makes the stale/live distinction bite.
-    let expected_pile: std::collections::BTreeSet<ObjectId> = state
-        .unbounded_loop_pile
-        .values()
-        .flat_map(|ids| ids.iter().copied())
-        .filter(|id| state.battlefield.contains(id))
-        .collect();
-    assert!(
-        !expected_axes.is_empty() && !expected_pile.is_empty(),
-        "control: the expectations themselves must be non-trivial, got {expected_axes:?} / \
-         {} pile members",
-        expected_pile.len()
-    );
-    for viewer in [P0, P1, P2, PlayerId(3)] {
-        let filtered = engine::game::visibility::filter_state_for_viewer(&state, viewer);
-        let views =
-            engine::game::derived_views::derive_filtered_views(&state, &filtered, Some(viewer));
-        let got_axes: std::collections::BTreeSet<ResourceAxis> =
-            views.unbounded_resources.iter().map(|r| r.axis).collect();
-        assert_eq!(
-            got_axes, expected_axes,
-            "the viewer-FILTERED broadcast path must project EVERY marked ∞ axis, not merely some \
-             (viewer {viewer:?})"
-        );
-        let got_pile: std::collections::BTreeSet<ObjectId> =
-            views.unbounded_pile.iter().copied().collect();
-        assert_eq!(
-            got_pile, expected_pile,
-            "the viewer-FILTERED broadcast path must project the FULL ∞ pile membership \
-             (viewer {viewer:?})"
-        );
-
-        // NOTE ON WHAT COVERS "flagging must not FILTER rows": the `got_axes == expected_axes`
-        // assertion above is exact-set equality against every marked axis, so it already fails if
-        // the scheduled flag ever suppressed a row. A separate "a TokensCreated row exists" pin
-        // used to sit here and was strictly subsumed by it — no mutation could red the pin without
-        // first reding the equality — so it is gone rather than left as decoration. (Rows CAN be
-        // dropped, by `object_growth_backing`, for a TOKEN axis whose whole registered pile left
-        // the battlefield; this fixture keeps its backing intact, pinned by `expected_pile`.)
-        //
-        // R2 — the SCHEDULE survives the viewer-filtered broadcast path. Read off
-        // `unbounded_families`, the channel that replaced the per-row `scheduled` flag; what
-        // matters here is that a scheduled family reaches every viewer.
-        let scheduled_families: Vec<UnboundedFamily> = views
-            .unbounded_families
-            .iter()
-            .filter(|f| matches!(f.state, FamilyCollapseState::Scheduled { .. }))
-            .map(|f| f.family)
-            .collect();
-        assert!(
-            scheduled_families.contains(&UnboundedFamily::Tokens),
-            "R2/filtered: the filtered broadcast path reports the scheduled family (viewer \
-             {viewer:?}), got {:?}",
-            views.unbounded_families
-        );
-        // R1 — the channel survives serialize→deserialize, and a POPULATED channel is EMITTED.
-        // `unbounded_families` is `skip_serializing_if = "Vec::is_empty"`, so the emission half is
-        // what catches a state that is computed correctly and then silently dropped on the wire.
-        let json = serde_json::to_string(&views).expect("serialize");
-        let back: engine::game::derived_views::DerivedViews =
-            serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(
-            back.unbounded_families, views.unbounded_families,
-            "R1/roundtrip: the family collapse states survive serialize→deserialize (viewer \
-             {viewer:?})"
-        );
-        assert!(
-            json.contains("\"unbounded_families\"") && json.contains("\"Scheduled\""),
-            "R1/emitted: a populated family channel is EMITTED, not skipped (viewer {viewer:?})"
-        );
-    }
-
-    // (4) THE STORE IS UNTOUCHED — the projection read, it did not mutate.
-    assert_eq!(
-        state.unbounded_resources.get(&P0),
-        Some(&marked),
-        "the ∞ store must survive the projection (the boundary still reads it)"
-    );
-    assert!(
-        !state.unbounded_loop_pile.is_empty(),
-        "the ∞ pile must survive the projection too"
-    );
-}
-
 /// MED-2 (CR 732.2a + CR 110.1): a pile member that has LEFT the battlefield is omitted from
-/// the WIRE while the STORE keeps it. Sibling of the oracle filter added to
-/// `scheduled_collapse_still_renders_the_unbounded_badge` above, which is a no-op on that
-/// fixture (nothing is stale there) — this test is what makes the distinction bite.
+/// the WIRE while the STORE keeps it.
 ///
 /// The store/wire split is the whole contract: `unbounded_loop_pile` must stay unfiltered
-/// because the boundary collapse reads it,
 /// so the liveness filter has to live in the projection.
 ///
 /// MUTATIONS (RUN, measured over the 164-test loop/∞ blast radius):
 /// - Delete `if state.battlefield.contains(id)` from `derive_views`' pile loop ⇒ row (1) reds
 ///   here ("the wire omits the stale member (viewer None)") and NOTHING else moves — 1 failed
 ///   / 163 passed. That zero collateral is the finding, not a footnote: before this test, the
-///   pile loop's liveness filter had no runnable guard at all. In particular the oracle filter
-///   added to `scheduled_collapse_still_renders_the_unbounded_badge` stays GREEN under this
-///   mutation, because no member is stale on that fixture — the filter there is latent
-///   correctness, and THIS test is what makes the distinction bite.
+///   pile loop's liveness filter had no runnable guard at all.
 /// - "Fix" it by pruning the STORE instead of the wire (drop the departing id from
 ///   `unbounded_loop_pile` in `zones::apply_zone_exit_cleanup`) ⇒ rows (1), (2) and (4) go
 ///   GREEN and only row (3) reds. Row (3) is the discriminator against that wrong fix.
@@ -7022,9 +6832,7 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
     assert!(
         stored.len() >= 2,
         "reach-guard: this rig's pile has >= 2 members, so removing ONE leaves a non-empty \
-         wire — the case is about a STALE member, not about the whole backing set dying. The \
-         whole-set case is `accepted_object_growth_row_survives_losing_its_entire_pile`, which \
-         asserts the row SURVIVES it, because that rig's collapse has been accepted (CR 732.2c); \
+         wire — the case is about a STALE member, not about the whole backing set dying; \
          got {}",
         stored.len()
     );
@@ -7044,7 +6852,7 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
 
     // (3) THE STORE IS NOT FILTERED. This is the discriminator against a "fix" that prunes
     //     `unbounded_loop_pile` itself: that mutation satisfies (1), (2) and (4) and reds only
-    //     this row. The store must survive because the boundary collapse reads it.
+    //     this row.
     assert!(
         state
             .unbounded_loop_pile
@@ -7083,8 +6891,8 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
         );
     }
 
-    // The ROW survives: the rest of the pile still backs the axis. This is the `Some(true)`
-    // arm of `derived_views::object_growth_backing` — a partial departure is not a revocation.
+    // The ROW survives: the rest of the pile still backs the axis. A partial departure is not a
+    // revocation.
     let axes: Vec<ResourceAxis> = engine::game::derived_views::derive_views(&state, None)
         .unbounded_resources
         .iter()
@@ -7094,188 +6902,6 @@ fn stale_pile_member_is_omitted_from_the_wire_but_kept_in_the_store() {
         axes.contains(&ResourceAxis::TokensCreated),
         "one stale member leaves live backing behind, so the ∞ row persists, got {axes:?}"
     );
-}
-
-/// R6a-3 (FAIL-CLOSED), under option (B). ONE rig, TWO arms that fail on DIFFERENT wrong
-/// implementations — the pair is what pins "the ∞ rows do not depend on the collapse schedule at
-/// all", which is strictly stronger than either arm alone.
-///
-/// 1. PRE-CLEAR arm (stash PRESENT) — kills any STASH-KEYED hide filter. This is also the
-///    load-bearing rows control for the sibling test above: it is green under the pile-guard probe
-///    (RP-1) and red under the row-guard probe (RP-1d), i.e. it discriminates in BOTH directions,
-///    which is what lets that test assert pile-first.
-/// 2. POST-CLEAR arm (stash DROPPED, marks kept) — kills any LABELLABILITY-KEYED hide filter.
-///    `LoopCollapseAxis::from_resource_axis` maps `TokensCreated` / `Counter(..)` / `Life(..)` to
-///    a label, so "hide every axis that has a collapse label" is a one-liner that passes arm 1's
-///    sibling rows and still hides an axis nothing will ever collapse. Arm 2 is the only row in
-///    this file that reds it.
-///
-/// REVERT-PROBE (RP-1d, RUN): restore `if collapse_scheduled(controller, &axis) { continue; }` in
-/// `derive_views`' resource-row loop ⇒ arm 1 FAILS (stash present ⇒ rows hidden) while arm 2 stays
-/// green (stash cleared ⇒ nothing scheduled ⇒ rows project). That asymmetry is why both arms
-/// exist.
-///
-/// REVERT-PROBE (RP-4, RUN): hide rows matching
-/// `matches!(axis, ResourceAxis::TokensCreated | ResourceAxis::Counter(..) | ResourceAxis::Life(_))`
-/// — a *transcription* of the three `Some` arms of `LoopCollapseAxis::from_resource_axis`
-/// (`types/game_state.rs`), inlined because that fn is declared as a bare module-private
-/// `fn` and `game::derived_views` is a sibling module, so calling it is
-/// `error[E0624]: associated function from_resource_axis is private`. Do not widen its
-/// visibility. ⇒ BOTH arms FAIL, and arm 2 is the one that is unreachable by any stash-keyed
-/// probe, because the stash is already gone when it runs.
-#[test]
-fn unregistered_axis_still_renders_its_infinity_badge() {
-    let mut state = batched_offer_state();
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
-        state.waiting_for
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 200);
-
-    // Both arms need the STORE marks present; arm 1 additionally needs the registration present.
-    let marked = state
-        .unbounded_resources
-        .get(&P0)
-        .expect("accept marked the ∞ axes")
-        .clone();
-    assert!(
-        marked.contains(&ResourceAxis::TokensCreated),
-        "reach-guard: the labellable token axis is marked, got {marked:?}"
-    );
-    assert_eq!(
-        state.pending_unbounded_materialization.len(),
-        1,
-        "reach-guard for arm 1: the registration is present, so a stash-keyed filter would fire"
-    );
-
-    // ARM 1, BEFORE the drop: while the collapse is merely SCHEDULED the ∞ rows stay projected.
-    let scheduled_rows =
-        engine::game::derived_views::derive_views(&state, None).unbounded_resources;
-    let scheduled_axes: Vec<ResourceAxis> = scheduled_rows.iter().map(|r| r.axis).collect();
-    assert!(
-        scheduled_axes.contains(&ResourceAxis::TokensCreated),
-        "a merely-SCHEDULED collapse still projects the ∞ row, got {scheduled_axes:?}"
-    );
-
-    // R3 PRE-CLEAR positive control — without it the post-clear "every family Unscheduled" below
-    // is VACUOUS: a mutant that never reports a schedule at all satisfies the post-clear
-    // assertion, so the pair only discriminates because this arm proves a schedule CAN be reported
-    // on this same state.
-    {
-        let v = engine::game::derived_views::derive_views(&state, None);
-        let j = serde_json::to_string(&v).unwrap();
-        assert!(
-            v.unbounded_families
-                .iter()
-                .any(|f| matches!(f.state, FamilyCollapseState::Scheduled { .. }))
-                && j.contains("\"Scheduled\""),
-            "R3/pre-clear: a registered materialization SCHEDULES a family AND emits it, got {:?}",
-            v.unbounded_families
-        );
-    }
-
-    // ARM 2: drop the registrations, keep the marks — an ∞ axis that is collapsible-LABELLED but
-    // has nothing scheduled to collapse it.
-    state.pending_unbounded_materialization.clear();
-
-    // R3 — with nothing scheduled EVERY family is `Unscheduled`, which is deliberately NOT the
-    // same as "the channel disappears": the ∞ badges are still on screen, they just promise
-    // nothing. The rows must therefore still be there, and the `Scheduled` encoding must be gone
-    // from the wire entirely.
-    {
-        let v = engine::game::derived_views::derive_views(&state, None);
-        let j = serde_json::to_string(&v).unwrap();
-        assert!(
-            !v.unbounded_families.is_empty()
-                && v.unbounded_families
-                    .iter()
-                    .all(|f| f.state == FamilyCollapseState::Unscheduled),
-            "R3/post-clear: with nothing scheduled every family is Unscheduled — and the channel \
-             is still populated, so this is not vacuous; got {:?}",
-            v.unbounded_families
-        );
-        assert!(
-            !j.contains("\"Scheduled\""),
-            "R3/post-clear: no Scheduled state reaches the wire, got {j}"
-        );
-        let back: engine::game::derived_views::DerivedViews = serde_json::from_str(&j).unwrap();
-        assert_eq!(
-            back.unbounded_families, v.unbounded_families,
-            "R3/default: the Unscheduled channel round-trips unchanged"
-        );
-        assert!(
-            !back.unbounded_resources.is_empty(),
-            "R3/default reach: …and it still carries the rows, so the line above is not vacuous"
-        );
-    }
-
-    let rows = engine::game::derived_views::derive_views(&state, None).unbounded_resources;
-    let axes: Vec<ResourceAxis> = rows.iter().map(|r| r.axis).collect();
-    assert!(
-        axes.contains(&ResourceAxis::TokensCreated),
-        "FAIL-CLOSED: a collapsible-LABELLED axis with NO registered materialization is \
-         still unbounded and must keep its ∞ badge, got {axes:?}"
-    );
-}
-
-/// R4-C4b (CR 732.2c). "Once the last player has either accepted or shortened the shortcut
-/// proposal, the shortcut is taken" — its ending point is fixed at the accepted N, so the
-/// CR 500.5 boundary collapse prompt may not offer a WIDER range than the table agreed to.
-/// BASE re-asked with `max = MAX_SHORTCUT_CYCLES` (1000), letting a controller who proposed
-/// 7 cycles walk away with 1000.
-///
-/// REVERT-PROBE (RUN): restore `max: crate::game::engine::MAX_SHORTCUT_CYCLES` ⇒ `max`
-/// reads 1000 ⇒ FAILS. `min: 0` is asserted unchanged (a collapse-to-nothing stays legal).
-#[test]
-fn accepted_fixed_count_bounds_the_boundary_collapse_prompt() {
-    let mut state = batched_offer_state();
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
-        state.waiting_for
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 7);
-    assert!(
-        state.pending_unbounded_materialization.contains_key(&P0),
-        "reach-guard: the accept scheduled a collapse, so the boundary WILL prompt"
-    );
-
-    r6a_drive_to_boundary(&mut state);
-
-    match &state.waiting_for {
-        WaitingFor::PayAmountChoice {
-            player,
-            resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-            min,
-            max,
-            ..
-        } => {
-            assert_eq!(*player, P0, "the loop controller is prompted");
-            assert_eq!(
-                *max, 7,
-                "CR 732.2c: the accepted Fixed(7) bounds the collapse prompt (BASE: 1000)"
-            );
-            assert_eq!(*min, 0, "a collapse-to-nothing stays legal");
-        }
-        other => {
-            panic!("the CR 500.5 boundary must prompt P0 for the collapse count, got {other:?}")
-        }
-    }
-
-    // REJECTION DISCRIMINATOR — the bound is ENFORCED by the reducer, not merely advertised
-    // in the prompt. This is the control a widened-`max` BASE cannot pass: with
-    // `max = MAX_SHORTCUT_CYCLES` a submit of 8 is ACCEPTED, so this assertion is what makes
-    // the range assertion above load-bearing rather than cosmetic.
-    let over = apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 8 });
-    assert!(
-        matches!(&over, Err(EngineError::InvalidAction(msg)) if msg.contains("[0, 7]")),
-        "CR 732.2c: collapsing PAST the accepted count must be rejected, got {over:?}"
-    );
-
-    // The bound is honored end-to-end: submitting exactly N is still accepted.
-    apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 7 })
-        .expect("collapsing at exactly the accepted count is legal");
 }
 
 // ===========================================================================
@@ -7357,12 +6983,51 @@ fn history_copies(cycle: &TakeCostCounters) -> u64 {
     cycle.history_entries_copied + cycle.history_map_entries_unshared
 }
 
-/// Drives `take` on a fresh board at a small count and at `large`, and checks that the history
-/// entries copied per cycle stay within twice the small take's maximum, that every keyed journal
-/// read examines at most the record it finds, that each take snapshots the state once, and that a
-/// state copy after the large take shares every history structure it grew (`grown`, `maps`).
-/// `take` builds its board, calls `perf_counters::reset`, performs the take and returns the state.
+/// `im::Vector`'s chunk capacity: `VectorChunkSize = U64` in im 15's `config.rs`.
+const CHUNK_SIZE: u64 = 64;
+
+/// The `GameState` vectors whose chunk copies clone a counted history entry; the journal's
+/// `entries` hold `Arc`s, so their chunk copies count nothing.
+const HISTORY_VECTORS: u64 = 5;
+
+/// The most history entries one cycle of the large take may copy.
+enum HistoryCopyBound {
+    /// Twice the small take's most.
+    TwiceSmall,
+    /// One `im` chunk per copy run of the small take's worst cycle, plus two per history vector: a
+    /// write after a state copy copies at most the chunk it writes, and a vector's tail spills into
+    /// its tree at most once a cycle, copying at most two chunks.
+    ChunkCeiling,
+}
+
+/// `assert_take_history_work_is_bounded` under `HistoryCopyBound::TwiceSmall`.
 pub(crate) fn assert_take_history_work_is_flat(
+    large: u32,
+    grown: &[TakeHistoryVector],
+    maps: &[TakeHistoryMap],
+    take: impl FnMut(u32) -> GameState,
+) {
+    assert_take_history_work_is_bounded(HistoryCopyBound::TwiceSmall, large, grown, maps, take);
+}
+
+/// `assert_take_history_work_is_bounded` under `HistoryCopyBound::ChunkCeiling`.
+pub(crate) fn assert_take_history_work_is_within_chunk_ceiling(
+    large: u32,
+    grown: &[TakeHistoryVector],
+    maps: &[TakeHistoryMap],
+    take: impl FnMut(u32) -> GameState,
+) {
+    assert_take_history_work_is_bounded(HistoryCopyBound::ChunkCeiling, large, grown, maps, take);
+}
+
+/// Drives `take` on a fresh board at a small count and at `large`, and checks that the history
+/// entries copied per cycle stay within `bound` (twice the small take's maximum, or `im`'s chunk
+/// ceiling), that every keyed journal read examines at most the record it finds, that each take
+/// snapshots the state once, and that a state copy after the large take shares every history
+/// structure it grew (`grown`, `maps`). `take` builds its board, calls `perf_counters::reset`,
+/// performs the take and returns the state.
+fn assert_take_history_work_is_bounded(
+    bound: HistoryCopyBound,
     large: u32,
     grown: &[TakeHistoryVector],
     maps: &[TakeHistoryMap],
@@ -7376,7 +7041,11 @@ pub(crate) fn assert_take_history_work_is_flat(
 
     for (record, n) in [(&small, SMALL), (&large_take, large)] {
         assert_eq!(
-            (record.count, record.delivered, record.cycles.len()),
+            (
+                record.count,
+                record.delivered,
+                record.cycles.len() + record.applied as usize
+            ),
             (n, n, n as usize),
             "reach: the take at {n} delivers every cycle"
         );
@@ -7403,15 +7072,37 @@ pub(crate) fn assert_take_history_work_is_flat(
     );
     let most = |record: &TakeCostRecord| record.cycles.iter().map(history_copies).max();
     let (small_most, large_most) = (most(&small).unwrap_or(0), most(&large_take).unwrap_or(0));
-    assert!(
-        small_most > 0,
-        "reach: the small take copies history entries"
-    );
-    assert!(
-        large_most <= 2 * small_most,
-        "history entries copied per cycle grow with the count: {large_most} at {large} against \
-         {small_most} at {SMALL}"
-    );
+    match bound {
+        HistoryCopyBound::TwiceSmall => {
+            assert!(
+                small_most > 0,
+                "reach: the small take copies history entries"
+            );
+            assert!(
+                large_most <= 2 * small_most,
+                "history entries copied per cycle grow with the count: {large_most} at {large} \
+                 against {small_most} at {SMALL}"
+            );
+        }
+        HistoryCopyBound::ChunkCeiling => {
+            let small_runs = small
+                .cycles
+                .iter()
+                .map(|cycle| cycle.history_copy_runs)
+                .max()
+                .unwrap_or(0);
+            assert!(
+                small_runs > 0,
+                "reach: the small take copies history entries"
+            );
+            let ceiling = (small_runs + 2 * HISTORY_VECTORS) * CHUNK_SIZE;
+            assert!(
+                large_most <= ceiling,
+                "history entries copied per cycle grow with the count: {large_most} at {large} \
+                 against a ceiling of {ceiling} from {small_runs} chunk copies a cycle at {SMALL}"
+            );
+        }
+    }
 
     let before = take_cost_snapshot();
     let copy = state.clone();
@@ -7442,7 +7133,11 @@ pub(crate) fn assert_take_pool_walk_is_flat(large: u32, mut take: impl FnMut(u32
 
     for (record, n) in [(&small, SMALL), (&large_take, large)] {
         assert_eq!(
-            (record.count, record.delivered, record.cycles.len()),
+            (
+                record.count,
+                record.delivered,
+                record.cycles.len() + record.applied as usize
+            ),
             (n, n, n as usize),
             "reach: the take at {n} delivers every cycle"
         );
@@ -7552,171 +7247,10 @@ fn treasure_sacrifice_take_history_work_is_flat_per_cycle() {
     );
 }
 
-/// R6a FIX-2 (CR 732.2c). MEASURED DEFECT in the first cut of the collapse bound: the stash
-/// `register_pending_materialization` APPENDS ("two accepts by the same controller, coexist"),
-/// but the bound was written with a bare `insert`, i.e. it OVERWROTE. A controller who accepts
-/// `Fixed(1)` and then, in the SAME phase, accepts `Fixed(1000)` therefore ends up with a
-/// two-item stash bounded at 1000 — and since the boundary applies ONE submitted amount to
-/// EVERY item, the first accept's loop would materialize 1000 times though the table agreed to
-/// exactly one.
-///
-/// SHIPPED SEMANTICS, PINNED HERE EXPLICITLY: the bound is the MINIMUM of the accepted counts.
-/// The second accept's agreed 1000 is UNDER-delivered down to 1. That is still a divergence
-/// from what the table agreed to — but it is the safe polarity: no accept in the stash can ever
-/// be over-materialized, which is the CR 732.2c violation ("the shortcut is taken" at the count
-/// the last player accepted, not at some later, larger one). The exact per-accept bound needs
-/// the flat stash to become accept-grouped and is deliberately NOT smuggled in here; the
-/// boundary's pause-safety `sort_by_key` reorders that flat list, so a positional parallel
-/// bound vector is not a valid shortcut to it.
-///
-/// REVERT-PROBE (RUN): restore `pending_materialization_count.insert(proposal.proposer, n)` in
-/// `materialize_fixed_shortcut` ⇒ the bound reads 1000, the prompt offers `max == 1000`, and the
-/// out-of-range submit is ACCEPTED ⇒ assertions (4), (5) and (6) FAIL.
-#[test]
-fn two_accepts_in_one_phase_bound_the_collapse_to_the_smallest_accepted_count() {
-    let mut state = batched_offer_state();
-
-    // (1) reach-guard: the first real cast reached the CR 732.2a offer.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the first buyback+convoke recast must surface P0's offer, got {:?}",
-        state.waiting_for
-    );
-    let phase_at_first_accept = state.phase;
-    r6a_declare_and_accept_all(&mut state, P0, 1);
-    assert_eq!(
-        state.pending_materialization_count.get(&P0).copied(),
-        Some(1),
-        "the first accept records its own Fixed(1) bound"
-    );
-
-    // (2) The buyback returned Sprout Swarm to hand and priority came back, so a SECOND real
-    // cast is available in the SAME phase — this is what makes the append reachable at all.
-    let fodder = *state
-        .battlefield
-        .iter()
-        .find(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == P0 && !o.tapped && o.name.contains("Saproling"))
-        })
-        .expect("an untapped P0 Saproling remains to convoke the second cast");
-    let sprout = state
-        .objects
-        .values()
-        .find(|o| o.name == "Sprout Swarm" && o.zone == engine::types::zones::Zone::Hand)
-        .map(|o| o.id)
-        .expect("the buyback returned Sprout Swarm to P0's hand");
-    let mut state = GameRunner::from_state(state)
-        .cast(sprout)
-        .accept_optional()
-        .convoke_with(&[fodder])
-        .commit()
-        .resolve()
-        .state()
-        .clone();
-
-    // (3) reach-guard: the second cast really produced a second offer, in the same phase.
-    assert!(
-        matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the second recast must surface a second offer, got {:?}",
-        state.waiting_for
-    );
-    assert_eq!(
-        state.phase, phase_at_first_accept,
-        "both accepts land in ONE phase, so they share ONE stash and ONE boundary prompt"
-    );
-    r6a_declare_and_accept_all(&mut state, P0, 1000);
-
-    // (4) THE PREMISE + THE FIX. The stash APPENDED (two items, one boundary amount for both),
-    // and the bound is the MINIMUM — not the latest write.
-    assert_eq!(
-        state
-            .pending_unbounded_materialization
-            .get(&P0)
-            .map(Vec::len),
-        Some(2),
-        "premise: the two accepts coexist in ONE stash, so ONE amount will scale BOTH"
-    );
-    assert_eq!(
-        state.pending_materialization_count.get(&P0).copied(),
-        Some(1),
-        "CR 732.2c: min(1, 1000) — the later Fixed(1000) may NOT re-scale the Fixed(1) accept \
-         (BASE overwrite: 1000)"
-    );
-
-    let p0_permanents = |s: &GameState| {
-        s.battlefield
-            .iter()
-            .filter(|id| s.objects.get(id).is_some_and(|o| o.controller == P0))
-            .count()
-    };
-    let permanents_before = p0_permanents(&state);
-
-    r6a_drive_to_boundary(&mut state);
-
-    // (5) The prompt advertises the minimum.
-    let WaitingFor::PayAmountChoice {
-        player,
-        resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-        max,
-        ..
-    } = &state.waiting_for
-    else {
-        panic!(
-            "the CR 500.5 boundary must prompt P0 for the collapse count, got {:?}",
-            state.waiting_for
-        )
-    };
-    assert_eq!(*player, P0, "the loop controller is prompted");
-    assert_eq!(
-        *max, 1,
-        "CR 732.2c: the prompt is bounded by the SMALLEST accepted count (BASE: 1000)"
-    );
-
-    // (6) And the reducer ENFORCES it — the second accept's agreed 1000 is unreachable.
-    let over = apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 1000 });
-    assert!(
-        matches!(&over, Err(EngineError::InvalidAction(msg)) if msg.contains("[0, 1]")),
-        "CR 732.2c: the later accept's 1000 cannot be collapsed at, got {over:?}"
-    );
-
-    // (7) WHAT B'S 1000 ACTUALLY BECOMES: exactly 1. Each of the two stashed collapses mints
-    // ONCE — one new token per collapse — so the first accept keeps precisely the single cycle the
-    // table agreed to, and the second is capped down to the same.
-    //
-    // NOT the BASE discriminator, and deliberately not claimed as one: this submits
-    // `amount: 1`, which the BASE overwrite ALSO materializes as Δ2. A bare-`insert` revert
-    // probe was RUN and fails only at assertion (5) (`left: Some(1000)`). What BASE gets
-    // wrong is that it ADVERTISES `max: 1000` and PERMITS a 1000× submit — assertions (4),
-    // (5) and (6) are the rows that catch that. This row exists to pin the post-collapse
-    // board, i.e. that the enforced bound is also the delivered one.
-    apply(&mut state, P0, GameAction::SubmitPayAmount { amount: 1 })
-        .expect("collapsing at the minimum accepted count is legal");
-    assert_eq!(
-        p0_permanents(&state) - permanents_before,
-        2,
-        "one materialized cycle per stashed accept, never 1000"
-    );
-}
-
-/// CR 732.2c: a count of ZERO performs nothing and TAKES the shortcut — on either response.
-/// "The game advances to the last proposed ending point, with all game choices contained in the
-/// shortcut proposal having been taken": a place of zero names the sequence's start, so arriving
-/// there means performing no iteration. The board is unchanged, nothing is stashed, the CR 500.5
-/// boundary mints no collapse prompt, the trace offers the period no more, and the beat that follows
-/// is a priority window rather than a fresh offer of the shortcut just taken.
-///
-/// One rule, both responses, so neither is the only one it is bought on: the `Accept` leg drives
-/// a real cast, a real `Fixed(0)` declaration and real APNAP accepts on the sprout board; the
-/// `Shorten` leg names place 0 on the mana engine, the subclass that stashes nothing at all.
-///
-/// The `Fixed(1)` control is the instrument: on the same rig an accept at one still registers a
-/// stash and still mints the prompt, so the zero leg's absences are a property of the count and
-/// not of a fixture that never materializes. The consumed period and the priority beat are
-/// assertions rather than remarks — route the zero back through the per-cycle drive and every
-/// other assertion still passes while this same `apply()` re-offers the shortcut it just took.
+/// CR 732.2c: a count of ZERO performs nothing and TAKES the shortcut, on either response: the
+/// board is unchanged, the trace offers the period no more, and a priority window follows. The
+/// `Fixed(1)` control on the same rig performs its repetition at the accept, so the zero leg's
+/// unchanged board is a property of the count.
 #[test]
 fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() {
     let board = |s: &GameState| {
@@ -7729,52 +7263,30 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
         )
     };
 
-    // ── The control: the same rig at ONE registers and prompts.
+    // ── The control: the same rig at ONE performs its repetition at the accept.
     let mut one = batched_offer_state();
+    let one_at_offer = board(&one);
     r6a_declare_and_accept_all(&mut one, P0, 1);
-    assert_eq!(
-        one.pending_unbounded_materialization
-            .get(&P0)
-            .map_or(0, Vec::len),
-        1,
-        "control: an accept at a NON-ZERO count still registers a deferred collapse"
-    );
-    r6a_drive_to_boundary(&mut one);
-    assert!(
-        matches!(
-            one.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "control: that accept reaches the CR 500.5 boundary prompt, got {:?}",
-        one.waiting_for
+    assert_ne!(
+        board(&one),
+        one_at_offer,
+        "control: CR 732.2c an accept at a NON-ZERO count performs at the take"
     );
 
-    // ── The Accept leg, on the subclass that registers.
+    // ── The Accept leg.
     let mut zero = batched_offer_state();
     assert!(
-        matches!(zero.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: at the offer, got {:?}",
+        matches!(&zero.waiting_for, WaitingFor::LoopShortcut { proposer, period, .. } if *proposer == P0 && !period.is_empty()),
+        "reach-guard: at the offer with a confirmed period, got {:?}",
         zero.waiting_for
     );
     let at_offer = board(&zero);
-    assert!(
-        matches!(&zero.waiting_for, WaitingFor::LoopShortcut { period, .. } if !period.is_empty()),
-        "reach-guard: the offer's routing signal — its confirmed period — is live going in"
-    );
     r6a_declare_and_accept_all(&mut zero, P0, 0);
 
     assert_eq!(
         board(&zero),
         at_offer,
         "CR 732.2c: a sequence performed zero times leaves the board where it found it"
-    );
-    assert!(
-        zero.pending_unbounded_materialization.is_empty()
-            && zero.pending_materialization_count.is_empty(),
-        "nothing was performed, so nothing may be stashed and no bound may be written"
     );
     assert!(
         no_offered_span(&zero),
@@ -7787,20 +7299,8 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
          just answered; got {:?}",
         zero.waiting_for
     );
-    r6a_drive_to_boundary(&mut zero);
-    assert!(
-        !matches!(
-            zero.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "nothing was stashed, so the boundary mints no collapse prompt; got {:?}",
-        zero.waiting_for
-    );
 
-    // ── The Shorten leg, on the subclass that registers nothing.
+    // ── The Shorten leg, on the mana engine.
     let Some(db) = super::support::shared_card_db() else {
         return;
     };
@@ -7852,8 +7352,8 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
         "CR 732.2c: zero periods were performed, so the pool did not move"
     );
     assert!(
-        after.unbounded_resources.is_empty() && after.pending_unbounded_materialization.is_empty(),
-        "a sequence performed zero times grants no unbounded advance and stashes nothing"
+        after.unbounded_resources.is_empty(),
+        "a sequence performed zero times grants no unbounded advance"
     );
     assert!(
         no_offered_span(after),
@@ -7983,18 +7483,12 @@ fn diverge_with_relic(state: &mut GameState, shortener: PlayerId, relic: ObjectI
     );
 }
 
-/// CR 732.2c on the object-growth subclass that REGISTERS: a shortened proposal is PERFORMED,
-/// not elided. The elision defers the growth to a CR 500.5 boundary collapse under a ceiling the
-/// accept wrote; a responder who named a place accepted no unbounded advance, so the named
-/// number of periods is delivered instead — the growth the elision would have deferred, standing
-/// on the board.
-///
-/// The Accept control is the instrument, and the stash and the prompt are the discriminators
-/// because they are exactly what the elision produces and performance does not. The two
-/// shortening lengths separate performing the named number from performing one. P1 holds Relic of
-/// Progenitus, so each place it names is one where it has a different game choice (CR 732.2b).
+/// CR 732.2c: a shortened proposal performs the named number of periods, and the accepted
+/// control performs its own count at the take, so the two shortening lengths separate performing
+/// the named number from performing the proposal. P1 holds Relic of Progenitus, so each place it
+/// names is one where it has a different game choice (CR 732.2b).
 #[test]
-fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_stashed() {
+fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
     let Some((offer, relic)) = relic_offer_state() else {
         return;
     };
@@ -8009,33 +7503,13 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
     };
     let at_offer = board(&offer);
 
-    // Control: ACCEPTED at a non-zero count — the growth is deferred, not delivered.
+    // Control: ACCEPTED at two — the take performs both periods.
     let mut accepted = offer.clone();
     r6a_declare_and_accept_all(&mut accepted, P0, 2);
     assert_eq!(
         board(&accepted),
-        at_offer,
-        "control: the elision defers the growth, so the accept itself moves no board"
-    );
-    assert_eq!(
-        accepted
-            .pending_unbounded_materialization
-            .get(&P0)
-            .map_or(0, Vec::len),
-        1,
-        "control: the accept registers the deferred collapse"
-    );
-    r6a_drive_to_boundary(&mut accepted);
-    assert!(
-        matches!(
-            accepted.waiting_for,
-            WaitingFor::PayAmountChoice {
-                resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                ..
-            }
-        ),
-        "control: the stash mints the CR 500.5 collapse prompt, got {:?}",
-        accepted.waiting_for
+        (at_offer.0 + 2, at_offer.1),
+        "control: CR 732.2c the accept performs its two periods at the take"
     );
 
     for place in [1u32, 2] {
@@ -8079,11 +7553,6 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
             "CR 732.2c at place {place}: that many real periods stand on the board"
         );
         assert!(
-            state.pending_unbounded_materialization.is_empty()
-                && state.pending_materialization_count.is_empty(),
-            "performance defers nothing, so there is no stash and no ceiling to write"
-        );
-        assert!(
             no_offered_span(&state),
             "the trace offers the period no more after the taking"
         );
@@ -8099,19 +7568,6 @@ fn a_relic_holders_shortened_sprout_loop_is_performed_while_an_accepted_one_is_s
             "CR 732.2c: the shortener owes a different choice than a pass; got {pass:?}"
         );
         diverge_with_relic(&mut state, shortener, relic);
-
-        r6a_drive_to_boundary(&mut state);
-        assert!(
-            !matches!(
-                state.waiting_for,
-                WaitingFor::PayAmountChoice {
-                    resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-                    ..
-                }
-            ),
-            "nothing was stashed, so the boundary mints no collapse prompt; got {:?}",
-            state.waiting_for
-        );
     }
 }
 
@@ -8268,86 +7724,6 @@ fn a_refused_place_inside_the_published_range_leaves_the_window_to_accept() {
         },
     )
     .expect("P1 accepts in the window the refusal left");
-}
-
-/// The `LoopCollapse` clamp, on the ingress that outlives the swallow above: a DECODE, not a
-/// mint. After a zero-count shortcut performs nothing and stashes nothing, no live path writes a
-/// zero into `pending_materialization_count` — but a save written BEFORE that carries one, and
-/// the production restore admits it. The restored state then drives to the CR 500.5 boundary,
-/// mints the prompt at a zero-width range, and the production candidate generator answers it.
-///
-/// The stash is the reach-guard: the boundary picks the prompt's controller by walking
-/// `pending_unbounded_materialization` for a non-empty entry and only then reads the count, so a
-/// save carrying the bound alone mints no prompt and this row would assert nothing. The live
-/// control is the same drive at a bound of ONE, which is what separates a restored zero from an
-/// absent bound — an absent bound is not a zero at this prompt, it is the engine-wide ceiling.
-///
-/// REVERT-PROBE (RUN, MEASURED): restore `GameAction::SubmitPayAmount { amount: 1 }` in
-/// `ai_support::candidates` ⇒ `legal_actions` returns `[]`. The generator validates its
-/// candidates against the reducer, so the illegal `amount: 1` is not merely rejected on submit —
-/// it is dropped, leaving the AI with NO legal action at this prompt.
-#[test]
-fn the_collapse_candidate_is_clamped_to_a_bound_restored_from_an_older_save() {
-    // A save written before the swallow: a registered stash AND the bound its accept wrote.
-    let saved = |bound: u32| {
-        let mut state = batched_offer_state();
-        r6a_declare_and_accept_all(&mut state, P0, 1);
-        assert_eq!(
-            state
-                .pending_unbounded_materialization
-                .get(&P0)
-                .map_or(0, Vec::len),
-            1,
-            "reach-guard: the save must carry the pending-materialization STASH, or the boundary \
-             selects no controller and mints no prompt at all"
-        );
-        state.pending_materialization_count.insert(P0, bound);
-        let payload = serde_json::to_value(&state).expect("the saved board serializes");
-        serde_json::from_value::<engine::types::game_state::PersistedGameState>(payload)
-            .expect("it decodes through the production restore chokepoint")
-            .into_game_state()
-            .expect("persisted test snapshot satisfies the checked restore contract")
-    };
-
-    for bound in [0u32, 1] {
-        let mut state = saved(bound);
-        assert_eq!(
-            state.pending_materialization_count.get(&P0).copied(),
-            Some(bound),
-            "the restored bound survives the decode — without this the row measures something else"
-        );
-        r6a_drive_to_boundary(&mut state);
-
-        let WaitingFor::PayAmountChoice {
-            player,
-            resource: engine::types::game_state::PayableResource::LoopCollapse { .. },
-            min,
-            max,
-            ..
-        } = &state.waiting_for
-        else {
-            panic!(
-                "bound={bound}: the restored stash must reach the boundary prompt, got {:?}",
-                state.waiting_for
-            )
-        };
-        assert_eq!(
-            (*player, *min, *max),
-            (P0, 0, bound),
-            "CR 732.2c: the prompt is bounded by the count the save carried"
-        );
-
-        let candidates = engine::ai_support::legal_actions(&state);
-        assert_eq!(
-            candidates,
-            vec![GameAction::SubmitPayAmount {
-                amount: bound.min(1)
-            }],
-            "bound={bound}: the sole collapse candidate is clamped to what the reducer admits"
-        );
-        apply(&mut state, P0, candidates[0].clone())
-            .expect("the generated candidate must be one the reducer accepts");
-    }
 }
 
 // ===========================================================================
@@ -8955,6 +8331,62 @@ fn bloodloop_state(players: u8) -> GameState {
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
     runner.state().clone()
+}
+
+/// CR 121.1 + CR 121.2 + CR 119.3: each bloodloop repetition resolves the Psychosis Crawler
+/// trigger of the card the previous repetition drew; certification pairs that carried card with the
+/// card the next repetition draws, so a take of 12 at 2, 3 and 4 seats applies nine repetitions and
+/// reaches what performing every one reaches.
+#[test]
+fn a_bloodloop_take_carries_its_drawn_card_forward() {
+    use engine::analysis::repetition_delta::{
+        probe_certification_for_tests, repetition_state_diff,
+    };
+    use engine::game::perf_counters::{
+        arm_repetition_capture, take_cost_records, take_repetition_captures,
+    };
+    for players in [2u8, 3, 4] {
+        let mut offer = bloodloop_state(players);
+        drive_to_bounded_offer(&mut offer, 400).expect("the bounded offer");
+        let library = offer.players[0].library.len();
+
+        take_repetition_captures();
+        arm_repetition_capture();
+        let mut performed = offer.clone();
+        {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            r6a_declare_and_accept_all(&mut performed, P0, 12);
+        }
+        let captures = take_repetition_captures();
+        let frames = [&captures[0].start, &captures[1].start, &captures[2].start];
+        let probe =
+            probe_certification_for_tests(frames, GameState::clone, P0, |_| {}).expect("one shape");
+        assert!(probe.condition_one, "{players}p");
+
+        let mut batched = offer.clone();
+        let from = take_cost_records().len();
+        r6a_declare_and_accept_all(&mut batched, P0, 12);
+        let record = take_cost_records()
+            .into_iter()
+            .nth(from)
+            .expect("the take recorded its cost");
+        assert_eq!(record.applied, 9, "{players}p");
+        assert_eq!(
+            repetition_state_diff(&batched, &performed),
+            vec![],
+            "{players}p"
+        );
+        assert_eq!(batched.players[0].library.len(), library - 12, "{players}p");
+        for (seat, player) in batched
+            .players
+            .iter()
+            .enumerate()
+            .take(usize::from(players))
+            .skip(1)
+        {
+            assert_eq!(player.life, 7, "{players}p seat {seat}");
+        }
+    }
 }
 
 /// PR-7 Phase 5c ACCEPTANCE — the bounded CR 732.2a offer fires on a MANDATORY-DRAW
@@ -9781,7 +9213,7 @@ fn an_accepted_bounded_grant_drains_even_with_a_foreign_period_in_state() {
          this row silently tests the rejection arm; bound = {bound}"
     );
 
-    // ── THE PROPERTY: the DRAIN materializer ran, not the object-growth one ──
+    // ── THE PROPERTY: the take committed `n` published periods ──
     for (seat, delta) in &committed {
         assert_eq!(
             *delta,
@@ -10238,6 +9670,7 @@ fn bounded_fixed_drive_commits_the_terminal_cycle_that_eliminates_one_seat() {
         let n = u32::try_from(first_crossing).expect("fits");
 
         let result = take_recorded(&mut doctored, n);
+        assert_last_take_applied("terminal");
 
         // CR 732.1b + CR 704.5a: each repetition is Dina, Soul Steeper's "Whenever you gain life,
         // each opponent loses 1 life." answered by Bloodthirsty Conqueror's "Whenever an opponent
@@ -11241,6 +10674,25 @@ pub(crate) fn take_with_edited_departures(
     at_offer: &GameState,
     edit: fn(&mut Vec<serde_json::Value>),
 ) -> (Vec<(u32, Vec<PlayerId>)>, GameState) {
+    let (recorded, mut state) = window_with_edited_departures(at_offer, edit);
+    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+        apply(
+            &mut state,
+            player,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("accept");
+    }
+    (recorded, state)
+}
+
+/// [`take_with_edited_departures`]'s response window, before any responder answers.
+fn window_with_edited_departures(
+    at_offer: &GameState,
+    edit: fn(&mut Vec<serde_json::Value>),
+) -> (Vec<(u32, Vec<PlayerId>)>, GameState) {
     fn walk(
         value: &mut serde_json::Value,
         edit: fn(&mut Vec<serde_json::Value>),
@@ -11299,16 +10751,6 @@ pub(crate) fn take_with_edited_departures(
         !recorded.is_empty(),
         "reach-guard: the record the take reads predicts departures"
     );
-    while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
-        apply(
-            &mut state,
-            player,
-            GameAction::RespondToShortcut {
-                response: ShortcutResponse::Accept,
-            },
-        )
-        .expect("accept");
-    }
     (recorded, state)
 }
 
@@ -11521,8 +10963,78 @@ fn an_absent_prediction_admits_no_departure() {
 fn a_departure_on_an_iteration_the_prediction_did_not_name_is_refused() {
     let at_offer = dina_bounded_offer().0;
     let (recorded, taken) = take_with_edited_departures(&at_offer, shift_departures_one_early);
+    assert_last_take_applied("one early");
     assert_refused_at("one early", &at_offer, &taken, &recorded, 0);
     assert_unedited_take_wins("one early", &at_offer);
+}
+
+/// The last take recorded on this thread applies a certified stretch.
+fn assert_last_take_applied(label: &str) {
+    let records = take_cost_records();
+    let take = records.last().expect("a take record");
+    assert!(
+        take.count > 3,
+        "[{label}] reach: a take of {} leaves a stretch to apply",
+        take.count
+    );
+    assert!(
+        take.applied > 0,
+        "[{label}] the take applies a certified stretch: {take:?}"
+    );
+}
+
+/// CR 732.1b + CR 732.2b: runs `take` on a copy of `board` normally and on another inside
+/// `PerformEveryRepetition`; their outputs agree, each take delivers the same repetitions either
+/// way, and what a seat observes agrees: its reply, the next prompt and the position. The prompt is
+/// compared by `WaitingFor`'s ordinary equality, which skips every strict-only field in it, the
+/// answer receipts among them, which record how a performance was scheduled; that is sound because
+/// every caller's `take` ends at a window or at the take's `Priority` or `GameOver`. Returns the
+/// normal board, its output and its take records.
+pub(crate) fn taken_both_ways<T: std::fmt::Debug>(
+    board: &GameState,
+    take: impl Fn(&mut GameState) -> T,
+) -> (GameState, T, Vec<TakeCostRecord>) {
+    let run = |every: bool| {
+        let mut state = board.clone();
+        let from = take_cost_records().len();
+        let out = {
+            let _every = every.then(engine::game::period_batch::PerformEveryRepetition::enter);
+            take(&mut state)
+        };
+        (state, out, take_cost_records().split_off(from))
+    };
+    let (mut batched, out, records) = run(false);
+    let (mut performed, performed_out, performed_records) = run(true);
+    assert_eq!(batched.waiting_for, performed.waiting_for);
+    let prompt = std::mem::replace(
+        &mut batched.waiting_for,
+        WaitingFor::GameOver { winner: None },
+    );
+    performed.waiting_for = WaitingFor::GameOver { winner: None };
+    assert_eq!(
+        engine::analysis::repetition_delta::repetition_state_diff(&batched, &performed),
+        vec![]
+    );
+    batched.waiting_for = prompt;
+    assert_eq!(format!("{out:?}"), format!("{performed_out:?}"));
+    let delivered = |records: &[TakeCostRecord]| {
+        records
+            .iter()
+            .map(|take| {
+                (
+                    take.count,
+                    take.delivered,
+                    take.cycles.len() + take.applied as usize,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(delivered(&records), delivered(&performed_records));
+    assert!(
+        performed_records.iter().all(|take| take.applied == 0),
+        "{performed_records:?}"
+    );
+    (batched, out, records)
 }
 
 /// **V5b — CR 732.2a: an unsigned proposal keeps COMMIT-AND-STOP at a mid-drive departure.**
@@ -11705,9 +11217,7 @@ fn the_honest_count_reaches_the_cross_lethal_arm_when_the_crossing_takes_the_las
 /// runner nor a filter recorded beside it, so it named a shape nobody could reproduce; it is
 /// deleted rather than re-dressed, exactly as the same count was at
 /// `bounded_offer_conjunct_tests`' module doc. The reproducible claim is this row's own
-/// REVERT-PROBE line below.) Its sibling one screen away
-/// (`the_collapse_candidate_is_clamped_to_a_bound_restored_from_an_older_save`) sets the standard
-/// this row mirrors — generate the candidate through the production generator, then `apply()` it.
+/// REVERT-PROBE line below.)
 ///
 /// Without that candidate an AI proposer at a bounded offer can only decline. The block is the
 /// difference between an AI that can take this shortcut and one that structurally cannot.
@@ -13849,31 +13359,37 @@ fn self_damage_recast_offers(
         }
     }
     for _ in 0..12 {
-        if matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }) {
-            runner.act(GameAction::DeclineShortcut).expect("decline");
-        }
-        let state = runner.state();
-        let card = state
-            .objects
-            .values()
-            .find(|o| o.name == "Sprout Swarm" && o.zone == engine::types::zones::Zone::Hand)
-            .map(|o| o.id)
-            .expect("Sprout Swarm returns by buyback");
-        let tapper = state
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| state.objects[id].name == "Saproling" && !state.objects[id].tapped)
-            .expect("an untapped Saproling");
-        runner
-            .cast(card)
-            .accept_optional()
-            .convoke_with(&[tapper])
-            .commit()
-            .resolve();
+        decline_and_recast_sprout(&mut runner);
         offers.push(offered(runner.state()));
     }
     offers
+}
+
+/// Declines a pending offer, then recasts the bought-back Sprout Swarm with buyback, convoked by
+/// an untapped Saproling.
+fn decline_and_recast_sprout(runner: &mut GameRunner) {
+    if matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }) {
+        runner.act(GameAction::DeclineShortcut).expect("decline");
+    }
+    let state = runner.state();
+    let card = state
+        .objects
+        .values()
+        .find(|o| o.name == "Sprout Swarm" && o.zone == Zone::Hand)
+        .map(|o| o.id)
+        .expect("Sprout Swarm returns by buyback");
+    let tapper = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == "Saproling" && !state.objects[id].tapped)
+        .expect("an untapped Saproling");
+    runner
+        .cast(card)
+        .accept_optional()
+        .convoke_with(&[tapper])
+        .commit()
+        .resolve();
 }
 
 fn runner_capacity(runner: &GameRunner) -> u32 {
@@ -13886,14 +13402,14 @@ fn runner_capacity(runner: &GameRunner) -> u32 {
 /// CR 704.5g + CR 732.2a: each recast fires "Whenever you cast a spell, Test Drain Engine deals 1
 /// damage to Test Drain Engine." on the controller's 9/9, so damage grows on the engine and the
 /// period is counted by replay, not left unbounded. Nothing stops the recasts when the engine
-/// dies, so the count stands at the cap; a take of the whole count makes a Saproling a cycle and
-/// the engine is gone. Once it is gone the period repeats without bound: after the take at once,
+/// dies, so the count is the shortcut's most; a take of the whole count makes a Saproling a cycle
+/// and the engine is gone. Once it is gone the period repeats without bound: after the take at once,
 /// and after declining once its death is behind the count. Where the replay would cross its death
 /// the reproduced-class arm refuses the pair, so the seventh and eighth recasts are not offered.
 /// The same loop without the drain is unbounded from the first recast.
 #[test]
 fn object_growth_self_damage_recast_is_counted() {
-    let counted = Some((true, 25));
+    let counted = Some((true, 1000));
     let unbounded = Some((false, 1000));
     let mode = LoopDetectionMode::Interactive;
     let mut declined = vec![counted; 6];
@@ -13938,6 +13454,74 @@ fn object_growth_self_damage_recast_is_counted() {
         .iter()
         .any(|id| taker.state().objects[id].name == "Test Drain Engine"));
 
+    // CR 120.3e: each performed repetition's journal slice re-applies the engine's self-damage.
+    // No printed card forces a cast trigger's damage onto its own source; the nearest is Rockslide
+    // Sorcerer ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1
+    // damage to any target."), aimed at itself.
+    let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
+        4,
+        Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+    );
+    measured
+        .cast(measured_sprout)
+        .accept_optional()
+        .convoke_with(&[measured_fodder[0]])
+        .commit()
+        .resolve();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        measured
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(3),
+                template: None,
+            })
+            .expect("declare");
+        while matches!(
+            measured.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            measured
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accept");
+        }
+    }
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    assert_eq!(captures.len(), 3, "reach: every repetition captured");
+    for capture in &captures {
+        let drain_engine = capture
+            .start
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| capture.start.objects[id].name == "Test Drain Engine")
+            .expect("reach: the engine is on the battlefield");
+        assert_eq!(
+            capture.end.objects[&drain_engine].damage_marked,
+            capture.start.objects[&drain_engine].damage_marked + 1,
+            "reach: the engine marks its own damage each repetition"
+        );
+        let slice = engine::analysis::repetition_delta::slice_between(&capture.start, &capture.end)
+            .expect("one turn's journal extends the other");
+        let mut applied = capture.start.clone();
+        assert_eq!(
+            engine::game::period_batch::apply_slice(&mut applied, &slice),
+            Ok(())
+        );
+        let diff: Vec<String> =
+            engine::analysis::repetition_delta::repetition_state_diff(&applied, &capture.end)
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+        assert!(
+            !diff.iter().any(|field| field == "objects.*.damage_marked"),
+            "{diff:?}"
+        );
+    }
+
     let (mut free, free_sprout, free_fodder) = sprout_swarm_scenario(4);
     free.cast(free_sprout)
         .accept_optional()
@@ -13948,6 +13532,134 @@ fn object_growth_self_damage_recast_is_counted() {
         panic!("the drain-free loop is not offered");
     };
     assert!(!schema.is_bounded());
+}
+
+/// CR 732.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
+/// of the declined path counts the repetitions after Test Drain Engine's death without applying
+/// them, so no counted recast applies a stretch as long as the 9/9 engine's life, and a take of six
+/// from the first offer applies one and ends as performing every repetition does. No printed card
+/// forces a cast trigger's damage onto its own source; the nearest is Rockslide Sorcerer
+/// ("Whenever you cast an instant, sorcery, or Wizard spell, this creature deals 1 damage to any
+/// target."), aimed at itself.
+#[test]
+fn the_self_damage_recast_confirms_batch() {
+    use engine::game::perf_counters::period_batch_counters;
+    let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let before = period_batch_counters();
+    runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit()
+        .resolve();
+    let mut applied = vec![period_batch_counters().since(before).applied];
+    let offer = runner.state().clone();
+    assert!(
+        matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the first recast is offered"
+    );
+    for n in 2..=6 {
+        let before = period_batch_counters();
+        decline_and_recast_sprout(&mut runner);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),
+            "reach: recast {n} is offered"
+        );
+        applied.push(period_batch_counters().since(before).applied);
+    }
+    // CR 704.5g: one damage a cast kills the 9/9 within nine repetitions; past that the count
+    // closes.
+    assert!(applied.iter().all(|&a| a < 9), "{applied:?}");
+
+    let before = saproling_count(&offer);
+    let (taken, (), records) = taken_both_ways(&offer, |state| {
+        r6a_declare_and_accept_all(state, P0, 6);
+    });
+    assert_eq!(saproling_count(&taken), before + 6);
+    assert!(
+        records.iter().map(|take| take.applied).sum::<u32>() > 0,
+        "{records:?}"
+    );
+}
+
+/// A bought-back Sprout Swarm, cast with buyback and convoked by `fodder[0]`, with loop detection
+/// off. Returns `(runner, sprout, fodder)`.
+fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    let committed = runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit();
+    assert_eq!(
+        committed.state().objects[&sprout].convoked_creatures,
+        vec![fodder[0]],
+        "reach: the spell on the stack names its convoker"
+    );
+    committed.resolve();
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&sprout].zone,
+        Zone::Hand,
+        "reach: bought back"
+    );
+    assert!(
+        state.objects[&fodder[0]].tapped,
+        "reach: the convoker is tapped"
+    );
+    (runner, sprout, fodder)
+}
+
+/// CR 400.7 + CR 702.27a + CR 702.51c: buyback returns a new object to hand, which names no
+/// creature as having convoked it.
+#[test]
+fn a_bought_back_convoke_spell_carries_no_convoke_record() {
+    let (runner, sprout, _) = bought_back_convoked_sprout();
+    assert!(runner.state().objects[&sprout]
+        .convoked_creatures
+        .is_empty());
+}
+
+/// CR 733.1: cancelling an unconvoked recast of a bought-back Sprout Swarm at its mana payment
+/// returns it to hand and leaves the earlier, resolved cast's convoker tapped.
+#[test]
+fn cancelling_an_unconvoked_recast_leaves_the_earlier_convoker_tapped() {
+    let (mut runner, sprout, fodder) = bought_back_convoked_sprout();
+    let card_id = runner.state().objects[&sprout].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: sprout,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "reach: the buyback choice, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("buyback");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: the mana payment window, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.act(GameAction::CancelCast).expect("cancel");
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&sprout].zone,
+        Zone::Hand,
+        "the cancel reverses the cast"
+    );
+    assert!(state.objects[&fodder[0]].tapped);
 }
 
 fn r5_piecewise_pin_template(slot: DecisionSlot, p1_count: u32, p2_count: u32) -> DecisionTemplate {
@@ -14057,143 +13769,6 @@ fn proposal_shortening_range_and_zero_capacity_fallback() {
     // The full budget, stated explicitly, IS a proof.
     proposal.deliverable_capacity = Some(1_000);
     assert_eq!(proposal.effective_deliverable_capacity(), Some(1_000));
-}
-
-const BOON_REFLECTION: &str = "If you would gain life, you gain twice that much life instead.";
-
-/// CR 119.3 + CR 732.2a: a life total stops at the `i32` limit rather than refusing the change, so
-/// a parked collapse prompt near that limit keeps the count the players agreed to, restore leaves
-/// its maximum as it was, and the submitted count settles with life at the limit.
-#[test]
-fn a_life_stash_near_the_limit_keeps_the_agreed_count_and_saturates() {
-    let controller = P0;
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let mut runner = scenario.build();
-    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
-    runner.state_mut().pending_unbounded_materialization.insert(
-        controller,
-        vec![
-            engine::types::game_state::PersistentAxisMaterialization::Life {
-                player: controller,
-                per_cycle_delta: 1,
-            },
-        ],
-    );
-    runner
-        .state_mut()
-        .pending_materialization_count
-        .insert(controller, 5);
-    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
-        player: controller,
-        resource: engine::types::game_state::PayableResource::LoopCollapse {
-            axis: engine::types::game_state::LoopCollapseAxis::Life,
-        },
-        min: 0,
-        max: 5,
-        accumulated: 0,
-        source_id: ObjectId(0),
-        pending_mana_ability: None,
-    };
-
-    engine::types::game_state::normalize_parked_pay_amount_max(runner.state_mut());
-    let WaitingFor::PayAmountChoice { max, .. } = runner.state().waiting_for else {
-        panic!("expected PayAmountChoice");
-    };
-    assert_eq!(max, 5, "life saturates, so no live total narrows the count");
-
-    runner
-        .act(GameAction::SubmitPayAmount { amount: 5 })
-        .expect("the agreed count is admitted and life stops at the limit");
-    assert_eq!(runner.state().players[controller.0 as usize].life, i32::MAX);
-}
-
-/// CR 614.1 + CR 732.2a: a MIXED stash settles the axes the boundary accepts and leaves a
-/// declined axis ∞. Boon Reflection makes the life axis observed (so the boundary declines it),
-/// while the counter axis has no observer and applies; the prompt's maximum is sized from the
-/// boundary's own selection rather than from the declined growth.
-#[test]
-fn a_mixed_stash_settles_its_unobserved_axis_through_public_submit() {
-    use engine::analysis::resource::{CounterClass, ObjectClass, ResourceAxis};
-    use engine::types::counter::CounterType;
-    use engine::types::game_state::{CounterGrowth, PersistentAxisMaterialization};
-
-    let controller = P0;
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_enchantment_from_oracle(controller, "Boon Reflection", BOON_REFLECTION);
-    let bear = scenario
-        .add_creature_from_oracle(controller, "Test Bear", 2, 2, "")
-        .id();
-    let mut runner = scenario.build();
-    runner.state_mut().players[controller.0 as usize].life = i32::MAX - 2;
-    let life_before = runner.state().players[controller.0 as usize].life;
-
-    let axes = [
-        ResourceAxis::Counter(CounterClass::Plus1Plus1, ObjectClass::Creature),
-        ResourceAxis::Life(controller),
-    ];
-    runner
-        .state_mut()
-        .mark_unbounded_loop(controller, &axes, &axes);
-    runner.state_mut().register_pending_materialization(
-        controller,
-        PersistentAxisMaterialization::Counters(vec![CounterGrowth {
-            object: bear,
-            counter: CounterType::Plus1Plus1,
-            per_cycle_delta: 1,
-        }]),
-    );
-    runner.state_mut().register_pending_materialization(
-        controller,
-        PersistentAxisMaterialization::Life {
-            player: controller,
-            per_cycle_delta: 1,
-        },
-    );
-    runner
-        .state_mut()
-        .pending_materialization_count
-        .insert(controller, 2);
-    runner.state_mut().waiting_for = WaitingFor::PayAmountChoice {
-        player: controller,
-        resource: engine::types::game_state::PayableResource::LoopCollapse {
-            axis: engine::types::game_state::LoopCollapseAxis::Mixed,
-        },
-        min: 0,
-        max: 2,
-        accumulated: 0,
-        source_id: ObjectId(0),
-        pending_mana_ability: None,
-    };
-
-    let submitted = runner.act(GameAction::SubmitPayAmount { amount: 2 });
-    assert!(
-        submitted.is_ok(),
-        "the mixed stash's own maximum must be admitted, got {submitted:?}"
-    );
-    assert_eq!(
-        runner.state().players[controller.0 as usize].life,
-        life_before,
-        "the declined life axis applies nothing"
-    );
-    let counters = runner.state().objects[&bear]
-        .counters
-        .get(&CounterType::Plus1Plus1)
-        .copied()
-        .unwrap_or(0);
-    assert_eq!(
-        counters, 2,
-        "the unobserved counter axis settles its two repetitions"
-    );
-    assert!(
-        runner
-            .state()
-            .unbounded_resources
-            .get(&controller)
-            .is_some_and(|axes| axes.contains(&ResourceAxis::Life(controller))),
-        "the declined life axis stays ∞ for manual play"
-    );
 }
 
 // The poison half of `#10543` has NO offer-level fixture on this board shape, and that is a
@@ -14360,11 +13935,17 @@ fn a_departure_kefka_entry_order_does_not_move_its_count() {
             )
         );
         let library = library_len(&state, P0);
-        r6a_declare_and_accept_all(&mut state, P0, 8);
+        let (state, (), records) =
+            taken_both_ways(&state, |state| r6a_declare_and_accept_all(state, P0, 8));
         assert_eq!(
             (state.waiting_for.clone(), library_len(&state, P0)),
             (WaitingFor::GameOver { winner: Some(P0) }, library)
         );
+        // The first two windows refuse, so the one slide is spent and the take falls back.
+        let [take] = &records[..] else {
+            panic!("one take: {records:?}")
+        };
+        assert_eq!((take.count, take.delivered, take.applied), (8, 8, 0));
     }
 }
 
@@ -14652,13 +14233,15 @@ fn shorten_at(place: u32) -> GameAction {
     }
 }
 
-fn names_no_different_choice<T: std::fmt::Debug>(result: &Result<T, EngineError>) -> bool {
+pub(crate) fn names_no_different_choice<T: std::fmt::Debug>(
+    result: &Result<T, EngineError>,
+) -> bool {
     matches!(result, Err(EngineError::InvalidAction(message))
         if message.contains(ShortenRefusal::NoDifferentChoice.reason()))
 }
 
 /// What `f` returns and the play-trace probe entries it costs.
-fn with_entries<T>(f: impl FnOnce() -> T) -> (T, u64) {
+pub(crate) fn with_entries<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let before = engine::game::perf_counters::play_trace_counters();
     let out = f();
     (
@@ -14718,16 +14301,13 @@ fn submit_reply(
     .map_err(|error| error.code)
 }
 
-/// `seat`'s `action`, applied through the transport boundary inside P2's window, is refused with
-/// nothing written.
-fn refused_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
+/// `seat`'s `action`, applied through the transport boundary inside P2's window, is accepted and
+/// leaves the window open.
+fn accepted_in_window(state: &mut GameState, seat: PlayerId, action: GameAction) {
     let revision = state.state_revision;
-    let applied = apply(state, seat, action.clone());
-    assert!(
-        matches!(applied, Err(EngineError::ActionNotAllowed(_))),
-        "{seat:?} {action:?}: {applied:?}"
-    );
-    assert_eq!(state.state_revision, revision, "{seat:?} {action:?}");
+    apply(state, seat, action.clone())
+        .unwrap_or_else(|error| panic!("{seat:?} {action:?}: {error:?}"));
+    assert_ne!(state.state_revision, revision, "{seat:?} {action:?}");
     assert!(p2_answers(state), "{seat:?} {action:?}");
 }
 
@@ -14814,7 +14394,7 @@ fn a_shorten_receipt_dies_with_a_concession() {
 }
 
 /// CR 732.2b + CR 402.3: P2's hand order is no part of the position, so the refusal stands at no
-/// cost; stops are frozen while the window is open, so it stands through them too.
+/// cost; no performance reads the stops, so it stands through them too.
 #[test]
 fn a_shorten_receipt_survives_a_preference() {
     let refused_once = || {
@@ -14849,16 +14429,16 @@ fn a_shorten_receipt_survives_a_preference() {
     ] {
         let mut runner = refused_once();
         let state = runner.state_mut();
-        refused_in_window(state, seat, stops);
+        accepted_in_window(state, seat, stops);
         refusal_stands(state);
     }
 }
 
-/// CR 732.2b: frozen preferences toggled by the answering seat and the others write nothing, so
+/// CR 732.2b: preferences toggled by the answering seat and the others change no performance, so
 /// P2's refused place 7 stands at no cost through every toggle and P2's Accept still takes the
 /// shortcut.
 #[test]
-fn refused_shortens_between_frozen_preferences_perform_once() {
+fn refused_shortens_between_preferences_perform_once() {
     use engine::types::interaction::{InteractionReasonCode, InteractionShortcutReply};
     let mut state = cascade_at_p2_window().state().clone();
     bind(&mut state);
@@ -14883,7 +14463,7 @@ fn refused_shortens_between_frozen_preferences_perform_once() {
         ),
     ];
     for (seat, toggle) in toggles.iter().cycle().take(8) {
-        refused_in_window(&mut state, *seat, toggle.clone());
+        accepted_in_window(&mut state, *seat, toggle.clone());
         assert_eq!(
             with_entries(|| submit_shorten(&mut state, 7)),
             (refused, 0),
@@ -14897,12 +14477,73 @@ fn refused_shortens_between_frozen_preferences_perform_once() {
     assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
 }
 
-/// CR 732.2b: a tell writes only what the position compares, so P2's refused place 7 survives it;
-/// P2's Un-card opt-out is a frozen preference and is refused.
+/// CR 117.1 + CR 732.2b: P2's Shorten at 7 on a bound drain window where P2 holds nothing, whose
+/// probe entries are those of places 0 to 2, the run's measured repetitions, the rest counted;
+/// performing every repetition on a copy probes all eight places 0 to 7.
+fn bare_p2_refused_at_7(
+    state: &mut GameState,
+) -> Result<(), engine::types::interaction::InteractionReasonCode> {
+    let mut every = state.clone();
+    let (performed, entries) = {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        with_entries(|| submit_shorten(&mut every, 7))
+    };
+    assert_eq!(entries, 49);
+    let (refused, entries) = with_entries(|| submit_shorten(state, 7));
+    assert_eq!(entries, 14);
+    assert_eq!(refused, performed);
+    refused
+}
+
+/// CR 117.3d + CR 732.1 + CR 800.4a: a standing session is no game choice of the period, so the
+/// take withholds it and leaves the passes the game's own lifecycle gives: P1 leaves the game in
+/// the take, so it holds no session after it, as without the session. No game reaches a live
+/// session at this window; it is written in, so the row pins the take's contract.
+#[test]
+fn the_take_restores_no_pass_it_withheld() {
+    use engine::types::game_state::{AutoPassMode, TurnBoundary};
+    use engine::types::interaction::{InteractionReasonCode, InteractionShortcutReply};
+    for session in [true, false] {
+        let mut state = cascade_at_p2_window().state().clone();
+        if session {
+            state.auto_pass.insert(
+                P1,
+                AutoPassMode::UntilTurnBoundary {
+                    until: TurnBoundary::EndOfCurrentTurn,
+                },
+            );
+        }
+        bind(&mut state);
+        assert_eq!(
+            bare_p2_refused_at_7(&mut state),
+            Err(InteractionReasonCode::ReducerRejected),
+            "session={session}"
+        );
+        assert_eq!(state.auto_pass.contains_key(&P1), session);
+        assert_eq!(
+            submit_reply(&mut state, InteractionShortcutReply::Accept),
+            Ok(())
+        );
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+        assert_eq!(
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>(),
+            [40, 0, 0],
+            "session={session}"
+        );
+        assert!(!state.auto_pass.contains_key(&P1), "session={session}");
+    }
+}
+
+/// CR 732.2b: P2's Un-card opt-out writes a standing store no performance reads, and a tell writes
+/// only what the position compares, so P2's refused place 7 survives both. Beside Laughing Hyena
+/// ("Gotcha — If an opponent laughs, you may say "Gotcha!" ...") or Vile Bile ("Whenever a
+/// player's skin or fingernail touches this creature, that player loses 2 life."), P2's first
+/// opt-in or last opt-out rewrites the Un-actions menu or the touchable objects, and the refusal
+/// still stands.
 #[test]
 fn a_refused_shorten_survives_a_tell() {
     use engine::types::interaction::InteractionReasonCode;
-    use engine::types::un_actions::{UnAction, UnTell};
+    use engine::types::un_actions::{PhysicalTell, UnAction, UnTell, UnTellKind};
     let (mut runner, kickoff) = setup_3p_optional_cascade(LoopDetectionMode::Interactive);
     apply(
         runner.state_mut(),
@@ -14918,14 +14559,6 @@ fn a_refused_shorten_survives_a_tell() {
     let (first, cost) = with_entries(|| submit_shorten(&mut state, 7));
     assert_eq!(first, refused);
     assert!(cost > 0, "reach: the refusal performs the take");
-    refused_in_window(
-        &mut state,
-        P2,
-        GameAction::UnAction {
-            action: UnAction::SetEnabled { enabled: false },
-        },
-    );
-    assert_eq!(with_entries(|| submit_shorten(&mut state, 7)), (refused, 0));
     for i in 0..4 {
         let revision = state.state_revision;
         apply(
@@ -14951,6 +14584,72 @@ fn a_refused_shorten_survives_a_tell() {
             "tell {i}"
         );
     }
+    accepted_in_window(
+        &mut state,
+        P2,
+        GameAction::UnAction {
+            action: UnAction::SetEnabled { enabled: false },
+        },
+    );
+    assert!(state.un_actions.enabled_players.is_empty());
+    assert_eq!(with_entries(|| submit_shorten(&mut state, 7)), (refused, 0));
+
+    const VILE_BILE: &str =
+        "Whenever a player's skin or fingernail touches this creature, that player loses 2 life.";
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
+    let laugh = || vec![UnTellKind::Physical(PhysicalTell::Laugh)];
+    let un_card_reach = |state: &GameState| {
+        (
+            state.un_actions.menu.clone(),
+            state.un_actions.touchable.len(),
+        )
+    };
+    // (beside the drain: Laughing Hyena, else Vile Bile; P2 opted in before the window; the
+    // Un-card reach at the window; after P2's toggle)
+    for (hyena, opted_in, at_window, toggled) in [
+        (true, true, (laugh(), 0), (vec![], 0)),
+        (true, false, (vec![], 0), (laugh(), 0)),
+        (false, true, (vec![], 1), (vec![], 0)),
+    ] {
+        let leg = format!("hyena={hyena} opted_in={opted_in}");
+        let (mut scenario, wine, _priest) = priest_drain_scenario(&[20, 20, 20]);
+        scenario.add_basic_land(P1, ManaColor::Red);
+        scenario.add_bolt_to_hand(P1);
+        if hyena {
+            scenario.add_real_card(P1, "Laughing Hyena", Zone::Graveyard, db);
+        } else {
+            scenario.add_creature_from_oracle(P1, "Vile Bile", 2, 2, VILE_BILE);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        if opted_in {
+            apply(
+                runner.state_mut(),
+                P2,
+                GameAction::UnAction {
+                    action: UnAction::SetEnabled { enabled: true },
+                },
+            )
+            .expect("P2 opts in before the window");
+        }
+        let mut state = answered_to_p2(runner, wine).state().clone();
+        assert_eq!(un_card_reach(&state), at_window, "{leg}");
+        bind(&mut state);
+        assert_eq!(bare_p2_refused_at_7(&mut state), refused, "{leg}");
+        accepted_in_window(
+            &mut state,
+            P2,
+            GameAction::UnAction {
+                action: UnAction::SetEnabled { enabled: !opted_in },
+            },
+        );
+        assert_eq!(un_card_reach(&state), toggled, "{leg}");
+        assert_eq!(
+            with_entries(|| submit_shorten(&mut state, 7)),
+            (refused, 0),
+            "{leg}"
+        );
+    }
 }
 
 /// A refused Shorten submitted again through the ingress reads the receipt its first submission
@@ -14972,100 +14671,275 @@ fn a_refused_shorten_submitted_again_performs_nothing() {
 
 /// CR 732.2b + CR 732.2c: at P2's life 5 holding Gut Shot, the take refuses place 3 and admits
 /// place 4. The window performs the proposal once: a refused place submitted again costs nothing,
-/// and the refusal at 3 then the admitted 4 together cost what answering 4 directly costs, one
-/// run to decide it and one take to take it.
+/// and one take takes the admitted 4, performing it, as P2 leaves the game in its fourth
+/// repetition. Performing every repetition, the refusal at 3 then the admitted 4 together cost
+/// what answering 4 directly costs, one run to decide it and one take to take it.
 #[test]
 fn an_admitted_shorten_takes_its_place_once() {
+    use engine::game::period_batch::PerformEveryRepetition;
     use engine::types::interaction::InteractionReasonCode;
     let db = crate::support::shared_card_db().expect("the committed card fixture loads");
-    let (mut scenario, wine, _priest) = priest_drain_scenario(&[20, 20, 5]);
-    scenario.add_basic_land(P1, ManaColor::Red);
-    scenario.add_bolt_to_hand(P1);
-    scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let (runner, wine) = optional_drain(&[20, 20, 5], |scenario| {
+        scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
+    });
     let window = answered_to_p2(runner, wine).state().clone();
 
-    let mut direct = window.clone();
-    let before = take_cost_snapshot();
-    let (applied, direct_cost) = with_entries(|| apply(&mut direct, P2, shorten_at(4)));
-    applied.expect("place 4 is admitted");
-    assert!(direct_cost > 0);
-    assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
+    for every in [true, false] {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let mut direct = window.clone();
+        let before = take_cost_snapshot();
+        let (applied, direct_cost) = with_entries(|| apply(&mut direct, P2, shorten_at(4)));
+        applied.expect("place 4 is admitted");
+        assert!(direct_cost > 0, "every={every}");
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
 
-    let mut state = window;
-    bind(&mut state);
-    let (refused, refused_cost) = with_entries(|| submit_shorten(&mut state, 3));
-    assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
-    assert!(refused_cost > 0, "reach: the refusal performs the run");
-    let (refused, cost) = with_entries(|| submit_shorten(&mut state, 3));
-    assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
-    assert_eq!(cost, 0);
-    let before = take_cost_snapshot();
-    let (admitted, cost) = with_entries(|| submit_shorten(&mut state, 4));
+        let mut state = window.clone();
+        bind(&mut state);
+        let (refused, refused_cost) = with_entries(|| submit_shorten(&mut state, 3));
+        assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
+        assert!(refused_cost > 0, "reach: the refusal performs the run");
+        let (refused, cost) = with_entries(|| submit_shorten(&mut state, 3));
+        assert_eq!(refused, Err(InteractionReasonCode::ReducerRejected));
+        assert_eq!(cost, 0);
+        let before = take_cost_snapshot();
+        let from = take_cost_records().len();
+        let (admitted, cost) = with_entries(|| submit_shorten(&mut state, 4));
+        assert_eq!(admitted, Ok(()));
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
+        let [take] = &take_cost_records()[from..] else {
+            panic!("one take for the admitted place")
+        };
+        assert_eq!(
+            (take.count, take.cycles.len() + take.applied as usize),
+            (4, 4),
+            "every={every}: {take:?}"
+        );
+        if every {
+            assert_eq!(refused_cost + cost, direct_cost);
+        }
+    }
+    let (_, admitted, _) = taken_both_ways(&window, |state| {
+        bind(state);
+        assert!(submit_shorten(state, 3).is_err());
+        submit_shorten(state, 4)
+    });
     assert_eq!(admitted, Ok(()));
-    assert_eq!(refused_cost + cost, direct_cost);
-    assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 1);
 }
 
 /// CR 732.2b + CR 732.2c: a take to a place is the first repetitions of the take to any later
-/// place, so every Shorten P2 names in one window reads one performance. Distinct refused places
-/// cost together what the furthest costs alone, one place probe per place reached; a place the run
-/// passed is decided before it is named; a place behind it and each retry cost nothing; and P2's
-/// Accept still takes the shortcut.
+/// place, so every Shorten P2 names in one window reads one performance. P2 holds only a Forest,
+/// whose mana ability is no meaningful priority action, so every place is refused. Performing
+/// every repetition, distinct refused places cost together what the furthest costs alone, one
+/// place probe per place reached, and a place the run passed is decided before it is named.
+/// Normally the run to 7 from 2 measures 3 and 4, applies 5 and 6 and performs 7, so place 5 is
+/// decided only when named, by the one repetition after the stretch's start. A decided place and
+/// each retry cost nothing, and P2's Accept still takes the shortcut. On the Gut Shot window, place
+/// 5 inside the stretch the Shorten at 10 applied is performed from that stretch's start and
+/// admitted, as P2 can still pay Gut Shot's 2 life there.
 #[test]
 fn distinct_refused_shortens_share_one_performance() {
+    use engine::game::perf_counters::period_batch_counters;
+    use engine::game::period_batch::PerformEveryRepetition;
     let refused_shorten = |state: &mut GameState, place: u32| {
         let builds = engine::game::perf_counters::snapshot().priority_cast_probe_builds;
+        let counters = period_batch_counters();
         let (refused, entries) = with_entries(|| apply(state, P2, shorten_at(place)));
         assert!(
             names_no_different_choice(&refused),
             "place {place}: {refused:?}"
         );
         let builds = engine::game::perf_counters::snapshot().priority_cast_probe_builds - builds;
-        (entries, builds)
+        (
+            entries,
+            builds,
+            period_batch_counters().since(counters).performed,
+        )
     };
-    let window = cascade_at_p2_window().state().clone();
+    let measured = |state: &GameState, place: u32| {
+        let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for else {
+            panic!("P2 keeps the window: {:?}", state.waiting_for);
+        };
+        shorten_refusal(state, proposal, P2, place, ShortcutEvidence::Measured)
+    };
+    let accept_ends_the_game = |state: &mut GameState| {
+        apply(
+            state,
+            P2,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("P2 accepts");
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    };
+    let (runner, wine) = optional_drain(&[20, 20, 20], |scenario| {
+        scenario.add_basic_land(P2, ManaColor::Green);
+    });
+    let window = answered_to_p2(runner, wine).state().clone();
     let furthest = 7;
-    let (alone_entries, alone_builds) = refused_shorten(&mut window.clone(), furthest);
-    assert_eq!(alone_builds, 8, "one probe per place 0..=7");
+    let no_choice = Some(ShortenRefusal::NoDifferentChoice);
+
+    {
+        let _every = PerformEveryRepetition::enter();
+        let (alone_entries, alone_builds, _) = refused_shorten(&mut window.clone(), furthest);
+        assert_eq!(alone_builds, 8, "one probe per place 0..=7");
+        let mut state = window.clone();
+        let before = take_cost_snapshot();
+        let mut costs: Vec<(u64, u64, u64)> = [2, furthest]
+            .into_iter()
+            .map(|place| refused_shorten(&mut state, place))
+            .collect();
+        assert_eq!(
+            measured(&state, 4),
+            no_choice,
+            "the run passed place 4 on the way to 7"
+        );
+        costs.extend(
+            [4, 4, furthest]
+                .into_iter()
+                .map(|place| refused_shorten(&mut state, place)),
+        );
+        let entries: Vec<u64> = costs.iter().map(|cost| cost.0).collect();
+        let builds: Vec<u64> = costs.iter().map(|cost| cost.1).collect();
+        assert!(entries[0] > 0, "reach: the first refusal performs the run");
+        assert_eq!(entries[0] + entries[1], alone_entries);
+        assert_eq!(entries[2..], [0, 0, 0]);
+        assert_eq!(builds[0] + builds[1], alone_builds);
+        assert_eq!(builds[2..], [0, 0, 0]);
+        assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 0);
+        accept_ends_the_game(&mut state);
+    }
 
     let mut state = window;
     let before = take_cost_snapshot();
-    let mut costs: Vec<(u64, u64)> = [2, furthest]
-        .into_iter()
-        .map(|place| refused_shorten(&mut state, place))
-        .collect();
-    let WaitingFor::RespondToShortcut { proposal, .. } = state.waiting_for.clone() else {
-        panic!("P2 keeps the window: {:?}", state.waiting_for);
-    };
+    let first = refused_shorten(&mut state, 2);
+    assert!(first.0 > 0, "reach: the first refusal performs the run");
+    refused_shorten(&mut state, furthest);
+    assert_eq!(measured(&state, 5), None);
+    assert_eq!(measured(&state, 6), no_choice);
+    let (_, _, performed) = refused_shorten(&mut state, 5);
     assert_eq!(
-        shorten_refusal(&state, &proposal, P2, 4, ShortcutEvidence::Measured),
-        Some(ShortenRefusal::NoDifferentChoice),
-        "the run passed place 4 on the way to 7"
+        performed, 1,
+        "place 5 is performed from the stretch's start at 4"
     );
-    costs.extend(
-        [4, 4, furthest]
-            .into_iter()
-            .map(|place| refused_shorten(&mut state, place)),
-    );
-    let (entries, builds): (Vec<u64>, Vec<u64>) = costs.into_iter().unzip();
-    assert!(entries[0] > 0, "reach: the first refusal performs the run");
-    assert_eq!(entries[0] + entries[1], alone_entries);
-    assert_eq!(entries[2..], [0, 0, 0]);
-    assert_eq!(builds[0] + builds[1], alone_builds);
-    assert_eq!(builds[2..], [0, 0, 0]);
+    assert_eq!(measured(&state, 5), no_choice);
+    for place in [5, 2, furthest] {
+        assert_eq!(
+            refused_shorten(&mut state, place),
+            (0, 0, 0),
+            "place {place}"
+        );
+    }
     assert_eq!(take_cost_snapshot().since(before).drive_snapshots, 0);
+    accept_ends_the_game(&mut state);
 
-    apply(
-        &mut state,
-        P2,
-        GameAction::RespondToShortcut {
-            response: ShortcutResponse::Accept,
-        },
-    )
-    .expect("P2 accepts");
-    assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
+    let (runner, wine) = optional_drain(&[20, 20, 12], |scenario| {
+        scenario.add_real_card(P2, "Gut Shot", Zone::Hand, db);
+    });
+    let window = answered_to_p2(runner, wine).state().clone();
+    assert_eq!(
+        window.players[2].life, 11,
+        "reach: the drain ran once to the window"
+    );
+    for every in [false, true] {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let mut state = window.clone();
+        let counters = period_batch_counters();
+        let refused = apply(&mut state, P2, shorten_at(10));
+        assert!(
+            names_no_different_choice(&refused),
+            "every={every}: {refused:?}"
+        );
+        let ran = period_batch_counters().since(counters);
+        let WaitingFor::RespondToShortcut { proposal, .. } = &state.waiting_for else {
+            panic!("P2 keeps the window: {:?}", state.waiting_for);
+        };
+        let counters = period_batch_counters();
+        assert_eq!(
+            shorten_refusal(&state, proposal, P2, 5, ShortcutEvidence::Performed),
+            None,
+            "every={every}"
+        );
+        let inner = period_batch_counters().since(counters);
+        if !every {
+            assert_eq!((ran.performed, ran.applied), (3, 7));
+            assert_eq!(
+                inner.performed, 3,
+                "place 5 is performed from the stretch's start at 2"
+            );
+        }
+    }
+}
+
+/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 20 and 5, P2 holds nothing and
+/// loses in repetition 4, the departure the offer records. At place 3 P2 is in the game with no
+/// different choice, so its Shorten there is refused; at place 8 P2 has left, so the take latches
+/// no priority for it and the place is admitted, and the take is performed, as the run's
+/// performance saw P2 leave. Both ways: `taken_both_ways` repeats each leg inside
+/// `PerformEveryRepetition`.
+#[test]
+fn a_bare_responder_gone_by_the_place_is_admitted() {
+    let (runner, wine) = optional_drain(&[20, 20, 5], |_| {});
+    let window = answered_to_p2(runner, wine).state().clone();
+    let (_, refused, _) =
+        taken_both_ways(&window, |state| apply(state, P2, shorten_at(3)).map(drop));
+    assert!(names_no_different_choice(&refused), "{refused:?}");
+    let (taken, admitted, records) =
+        taken_both_ways(&window, |state| apply(state, P2, shorten_at(8)).map(drop));
+    admitted.expect("place 8 is admitted");
+    assert_eq!(eliminated_seats(&taken), vec![P2]);
+    let [take] = &records[..] else {
+        panic!("one take: {records:?}")
+    };
+    assert_eq!((take.count, take.delivered), (8, 8));
+    assert!(!take.cycles.is_empty(), "the take performs: {take:?}");
+    let (_, admitted, _) = taken_both_ways(&window, |state| {
+        assert!(names_no_different_choice(&apply(state, P2, shorten_at(3))));
+        apply(state, P2, shorten_at(8)).map(drop)
+    });
+    admitted.expect("place 8 is admitted after place 3 is refused");
+}
+
+/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 5 and 20, P1 loses in repetition 4.
+/// With the offer's record moved one repetition early, that departure is one the record does not
+/// name, so the take stops before it and never reaches place 8: P2's Shorten there is admitted, and
+/// P1 is still in the game after it. On the record as offered P1 leaves at 4 as named, and P2, in
+/// the game and holding nothing, has no different choice at 8. Both ways: `taken_both_ways`
+/// repeats each leg inside `PerformEveryRepetition`.
+#[test]
+fn a_bare_responder_past_an_unnamed_departure_is_admitted() {
+    let (mut runner, wine) = optional_drain(&[20, 5, 20], |_| {});
+    let _ = runner.cast(wine).resolve();
+    let (_events, wf) = drive_collect(&mut runner, 500);
+    assert!(
+        matches!(wf, WaitingFor::LoopShortcut { .. }),
+        "reach: the offer fires, got {wf:?}"
+    );
+    let unedited: fn(&mut Vec<serde_json::Value>) = |_| {};
+    for (edit, admitted) in [
+        (shift_departures_one_early as fn(&mut _), true),
+        (unedited, false),
+    ] {
+        let (_, mut window) = window_with_edited_departures(runner.state(), edit);
+        apply(
+            &mut window,
+            P1,
+            GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            },
+        )
+        .expect("P1 accepts");
+        assert!(p2_answers(&window));
+        let (taken, answered, _) =
+            taken_both_ways(&window, |state| apply(state, P2, shorten_at(8)).map(drop));
+        if admitted {
+            answered.expect("a place the take never reaches is admitted");
+            assert_eq!(eliminated_seats(&taken), Vec::<PlayerId>::new());
+        } else {
+            assert!(names_no_different_choice(&answered), "{answered:?}");
+        }
+    }
 }
 
 /// CR 732.2a: the drain offer carries no performance to measure a declaration against, so neither

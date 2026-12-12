@@ -4538,8 +4538,12 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
 /// `ResolvedAbility` field is a compile error here (missing binding) or a
 /// denied `unused_variables` warning (bound but not compared) rather than a
 /// silent equality hole.
+///
+/// Under `RenderingStrict` it compares every field its derived `Debug` renders: the raw pins,
+/// the legacy pin carrier, `announced_usage_key` and whole `cost_paid_objects` records.
 impl PartialEq for ResolvedAbility {
     fn eq(&self, other: &Self) -> bool {
+        let strict = crate::types::mana::rendering_strict();
         let Self {
             effect: a_effect,
             coin_branches: a_coin_branches,
@@ -4560,14 +4564,14 @@ impl PartialEq for ResolvedAbility {
             delayed_origin: a_delayed_origin,
             force_block_attacker: a_force_block_attacker,
             target_incarnations: a_target_incarnations,
-            target_pins: _,
-            legacy_selected_target_incarnations: _,
+            target_pins: a_target_pins,
+            legacy_selected_target_incarnations: a_legacy_selected_target_incarnations,
             chosen_target_slots: a_chosen_target_slots,
             activation_cost_reduction: a_activation_cost_reduction,
             activation_record: a_activation_record,
             // Transport only: the announcement's own key rides the ability
-            // to the placement journal and never participates in equality.
-            announced_usage_key: _,
+            // to the placement journal and is compared only under `RenderingStrict`.
+            announced_usage_key: a_announced_usage_key,
             illegal_target_slots: a_illegal_target_slots,
             unjudged_target_slots: a_unjudged_target_slots,
             illegal_local_target_slots: a_illegal_local_target_slots,
@@ -4649,13 +4653,13 @@ impl PartialEq for ResolvedAbility {
             delayed_origin: b_delayed_origin,
             force_block_attacker: b_force_block_attacker,
             target_incarnations: b_target_incarnations,
-            target_pins: _,
-            legacy_selected_target_incarnations: _,
+            target_pins: b_target_pins,
+            legacy_selected_target_incarnations: b_legacy_selected_target_incarnations,
             chosen_target_slots: b_chosen_target_slots,
             activation_cost_reduction: b_activation_cost_reduction,
             activation_record: b_activation_record,
-            // Transport only: never participates in equality.
-            announced_usage_key: _,
+            // Transport only: compared only under `RenderingStrict`.
+            announced_usage_key: b_announced_usage_key,
             illegal_target_slots: b_illegal_target_slots,
             unjudged_target_slots: b_unjudged_target_slots,
             illegal_local_target_slots: b_illegal_local_target_slots,
@@ -4739,7 +4743,14 @@ impl PartialEq for ResolvedAbility {
             && a_target_incarnations == b_target_incarnations
             // CR 400.7: occurrence pins compare in their normalized, aligned
             // form, so a legacy keyed decode equals its positional re-encode.
-            && self.aligned_target_pins() == other.aligned_target_pins()
+            && if strict {
+                a_target_pins == b_target_pins
+                    && a_legacy_selected_target_incarnations
+                        == b_legacy_selected_target_incarnations
+                    && a_announced_usage_key == b_announced_usage_key
+            } else {
+                self.aligned_target_pins() == other.aligned_target_pins()
+            }
             && a_chosen_target_slots == b_chosen_target_slots
             && a_activation_cost_reduction == b_activation_cost_reduction
             && a_activation_record == b_activation_record
@@ -4785,7 +4796,11 @@ impl PartialEq for ResolvedAbility {
             && a_cost_paid_object == b_cost_paid_object
             && a_noted_mana_payment == b_noted_mana_payment
             // CR 601.2h: id-sequence only — see the impl doc comment above.
-            && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
+            && if strict {
+                a_cost_paid_objects == b_cost_paid_objects
+            } else {
+                cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
+            }
             && a_effect_context_object == b_effect_context_object
             && a_amassed_army_object == b_amassed_army_object
             && a_ability_index == b_ability_index

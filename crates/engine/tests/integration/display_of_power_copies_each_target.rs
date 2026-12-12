@@ -1,3 +1,4 @@
+use engine::analysis::repetition_delta::slice_between;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -12,6 +13,7 @@ use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 
 const DISPLAY: &str = "This spell can't be copied.\nCopy any number of target instant and/or sorcery spells. You may choose new targets for the copies.";
@@ -292,6 +294,7 @@ fn copies_only_selected_spells_in_chosen_order_with_independent_retargets() {
         &[b.divination, b.bolt, b.shock],
         &[b.bolt, b.shock],
     );
+    let s0 = b.runner.state().clone();
     resolve_display(&mut b.runner, b.display);
     choose_copy(&mut b.runner, &[b.bolt, b.shock], b.shock);
     retarget(&mut b.runner, GameAction::KeepAllCopyTargets);
@@ -310,7 +313,47 @@ fn copies_only_selected_spells_in_chosen_order_with_independent_retargets() {
         ],
     );
     assert_eq!(b.runner.state().stack.len(), 5);
+    assert_copy_births_replay(&s0, b.runner.state());
     finish(&mut b.runner);
+}
+
+/// CR 707.10: each copy's birth is journaled once, and replaying the journal
+/// slice from `s0` rebuilds every copy body and the object-id high-water.
+fn assert_copy_births_replay(s0: &GameState, s1: &GameState) {
+    let copy_ids: Vec<ObjectId> = s1
+        .stack
+        .iter()
+        .map(|entry| entry.id)
+        .filter(|id| !s0.objects.contains_key(id))
+        .collect();
+    assert_eq!(copy_ids.len(), 2);
+    let slice = slice_between(s0, s1).expect("s1's journal extends s0's");
+    let mut births: Vec<ObjectId> = slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::CopyCreation(command)) => Some(command.body.id),
+            _ => None,
+        })
+        .collect();
+    births.sort();
+    let mut expected = copy_ids.clone();
+    expected.sort();
+    assert_eq!(births, expected);
+
+    let mut replayed = s0.clone();
+    for command in slice
+        .entries
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+    {
+        crate::support::try_apply_resolved_command(&mut replayed, command)
+            .unwrap_or_else(|error| panic!("replay refused {command:?}: {error}"));
+    }
+    for id in &copy_ids {
+        assert_eq!(replayed.objects.get(id), s1.objects.get(id), "copy {id:?}");
+    }
+    assert_eq!(replayed.next_object_id, s1.next_object_id);
 }
 
 #[test]

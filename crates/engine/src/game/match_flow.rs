@@ -288,7 +288,7 @@ pub fn handle_game_over_transition(state: &mut GameState) {
                 .or(Some(state.current_starting_player)),
         }
     };
-    state.waiting_for = between_games_sideboard_prompt(state, PlayerId(0));
+    state.set_waiting_for(between_games_sideboard_prompt(state, PlayerId(0)));
 }
 
 /// The game of the match whose position `state` holds: the game in progress,
@@ -350,9 +350,9 @@ pub fn apply_trusted_match_forfeit(
     });
     state.sideboard_submitted.clear();
     state.next_game_chooser = None;
-    state.waiting_for = WaitingFor::GameOver {
+    state.set_waiting_for(WaitingFor::GameOver {
         winner: Some(winner),
-    };
+    });
 
     // The admitted, recorded match forfeit is a terminal authority of its own.
     // Retire the abandoned resolution here, outside any active resolver, without
@@ -517,7 +517,7 @@ pub fn handle_submit_sideboard(
             next_unsubmitted_sideboard_player(state).unwrap_or_else(|| opponent(player)),
         )
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     Ok(waiting_for)
 }
 
@@ -631,7 +631,7 @@ fn restart_between_games_with_starting_player(
 
     let waiting_for = start.waiting_for.clone();
     *state = next_state;
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     if let Some(session) = interaction_session {
         // Same `debug_assert` discipline as `ensure_interaction_authority`: the only
         // failure is decimal-serial exhaustion, which must not fail a live match.

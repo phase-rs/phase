@@ -26,7 +26,7 @@ use crate::types::ability::TargetRef;
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::events::{GameEvent, PlayerActionKind};
-use crate::types::game_state::ActionResult;
+use crate::types::game_state::{ActionResult, GameState};
 use crate::types::zones::Zone;
 
 /// Fold one action's worth of game events into the **event-fed** axes of `acc`.
@@ -43,8 +43,10 @@ use crate::types::zones::Zone;
 ///
 /// The mapping is event-driven, not card-driven, so it covers a *class* of
 /// cards: any effect that emits `TokenCreated` feeds `tokens_created`, any
-/// `DamageDealt` to a player feeds `damage_dealt`, and so on.
-pub fn accumulate_events(acc: &mut ResourceVector, events: &[GameEvent]) {
+/// `DamageDealt` to a player feeds `damage_dealt`, and so on. `after` is the state
+/// following the events, read for each token's controller; a token no longer in it
+/// is not counted.
+pub fn accumulate_events(acc: &mut ResourceVector, after: &GameState, events: &[GameEvent]) {
     for event in events {
         match event {
             // CR 120.1: damage dealt to a player. Non-combat (burn, pings) and
@@ -68,9 +70,10 @@ pub fn accumulate_events(acc: &mut ResourceVector, events: &[GameEvent]) {
                 *acc.damage_dealt.entry(*player_id).or_insert(0) += *total_damage as i64;
             }
 
-            // CR 111.1: a token entered the battlefield (or another zone) as it
-            // was created.
-            GameEvent::TokenCreated { .. } => acc.tokens_created += 1,
+            // CR 111.1 + CR 111.2: a token was created, credited to its controller.
+            GameEvent::TokenCreated { object_id, .. } => {
+                acc.add_minted_by_controller(after, [*object_id])
+            }
 
             // CR 121.1: a single card was drawn (effect/turn-based draws emit one
             // `CardDrawn` per card).
@@ -185,7 +188,11 @@ impl<'r> LoopProbe<'r> {
     /// drive the loop manually (e.g. inspecting `waiting_for`).
     pub fn act(&mut self, action: GameAction) -> Result<ActionResult, EngineError> {
         let result = self.runner.act(action)?;
-        accumulate_events(&mut self.events_since_boundary, &result.events);
+        accumulate_events(
+            &mut self.events_since_boundary,
+            self.runner.state(),
+            &result.events,
+        );
         Ok(result)
     }
 
@@ -237,7 +244,7 @@ impl<'r> LoopProbe<'r> {
 /// result (the state-readable half is already a snapshot delta).
 fn splice_event_fed(target: &mut ResourceVector, events: &ResourceVector) {
     target.damage_dealt = events.damage_dealt.clone();
-    target.tokens_created = events.tokens_created;
+    target.tokens_created = events.tokens_created.clone();
     target.cards_drawn = events.cards_drawn;
     target.casts_this_step = events.casts_this_step;
     target.landfall_triggers = events.landfall_triggers;
@@ -276,6 +283,14 @@ mod tests {
     /// [`accumulate_events`] leaves that axis at 0 and flips its assertion.
     #[test]
     fn accumulate_events_feeds_every_axis() {
+        let mut after = GameState::new_two_player(0);
+        let servo = crate::game::zones::create_object(
+            &mut after,
+            CardId(20),
+            PlayerId(1),
+            "Servo".to_string(),
+            Zone::Battlefield,
+        );
         let events = vec![
             // damage to two distinct players (noncombat + combat paths).
             GameEvent::DamageDealt {
@@ -294,7 +309,7 @@ mod tests {
                 source_incarnations: vec![],
             },
             GameEvent::TokenCreated {
-                object_id: ObjectId(20),
+                object_id: servo,
                 name: "Servo".to_string(),
                 source_id: ObjectId(9),
             },
@@ -346,11 +361,14 @@ mod tests {
         ];
 
         let mut acc = ResourceVector::default();
-        accumulate_events(&mut acc, &events);
+        accumulate_events(&mut acc, &after, &events);
 
         // damage: 2 (noncombat) + 3 (combat) to player 1.
         assert_eq!(acc.damage_dealt.get(&PlayerId(1)).copied(), Some(5));
-        assert_eq!(acc.tokens_created, 1);
+        assert_eq!(
+            acc.tokens_created,
+            std::collections::BTreeMap::from([(PlayerId(1), 1)])
+        );
         // 1 (CardDrawn) + 2 (CardsDrawn batch) — disjoint emission paths.
         assert_eq!(acc.cards_drawn, 3);
         assert_eq!(acc.casts_this_step, 1);
@@ -378,7 +396,7 @@ mod tests {
     #[test]
     fn accumulate_events_no_events_is_noop() {
         let mut acc = ResourceVector::default();
-        accumulate_events(&mut acc, &[]);
+        accumulate_events(&mut acc, &GameState::new_two_player(0), &[]);
         assert_eq!(acc, ResourceVector::default());
     }
 
@@ -390,6 +408,7 @@ mod tests {
         let mut acc = ResourceVector::default();
         accumulate_events(
             &mut acc,
+            &GameState::new_two_player(0),
             &[zone_change(
                 Some(Zone::Battlefield),
                 Zone::Battlefield,
@@ -408,6 +427,7 @@ mod tests {
         let mut acc = ResourceVector::default();
         accumulate_events(
             &mut acc,
+            &GameState::new_two_player(0),
             &[GameEvent::PlayerPerformedAction {
                 player_id: PlayerId(0),
                 action: PlayerActionKind::Scry,
@@ -690,6 +710,7 @@ mod tests {
         let mut acc = ResourceVector::default();
         accumulate_events(
             &mut acc,
+            &GameState::new_two_player(0),
             &[
                 GameEvent::ExtraTurnCreated {
                     player_id: PlayerId(0),
@@ -709,6 +730,7 @@ mod tests {
         let mut completed_instruction = ResourceVector::default();
         accumulate_events(
             &mut completed_instruction,
+            &GameState::new_two_player(0),
             &[GameEvent::EffectResolved {
                 kind: EffectKind::ExtraTurn,
                 source_id: ObjectId(7),
@@ -723,6 +745,7 @@ mod tests {
         let mut unrelated = ResourceVector::default();
         accumulate_events(
             &mut unrelated,
+            &GameState::new_two_player(0),
             &[GameEvent::EffectResolved {
                 kind: EffectKind::DealDamage,
                 source_id: ObjectId(7),

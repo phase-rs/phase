@@ -31,7 +31,7 @@ fn trusted_json_at_priority(state: &GameState) -> (String, u128, u32) {
     );
     let mut exported = state.clone();
     exported.capture_rng_word_pos();
-    let rng_word_pos = exported.rng_word_pos;
+    let rng_word_pos = exported.rng.high_water();
     assert_ne!(
         rng_word_pos, 0,
         "checkpoint must carry a real nonzero RNG cursor"
@@ -68,9 +68,9 @@ fn advance_rng_with_public_library_shuffle(runner: &mut GameRunner) {
         !events.is_empty(),
         "the real shuffle publishes its action event"
     );
-    assert!(runner.state().rng_word_pos > 0);
+    assert!(runner.state().rng.high_water() > 0);
     assert_eq!(
-        runner.state().rng_word_pos,
+        runner.state().rng.high_water(),
         runner.state().rng.get_word_pos()
     );
 }
@@ -176,7 +176,8 @@ fn assert_precast_zones_and_pending_work(pre: &GameState, restored: &GameState) 
 
 fn assert_rng_restored(restored: &GameState, expected_pos: u128, expected_next: u32) {
     assert_eq!(
-        restored.rng_word_pos, expected_pos,
+        restored.rng.high_water(),
+        expected_pos,
         "the persisted RNG position is outside GameState equality"
     );
     let mut restored_rng = restored.rng.clone();

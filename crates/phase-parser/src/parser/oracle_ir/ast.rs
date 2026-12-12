@@ -560,6 +560,7 @@ pub(crate) enum ContinuationAst {
     ChoicePartitionDestinations {
         chosen_destination: Zone,
         rest_destination: Zone,
+        rest_enter_tapped: crate::types::zones::EtbTapState,
     },
     /// "Put those cards/the chosen cards on top ..." after a search/dig/choice
     /// producer.

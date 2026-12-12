@@ -4007,8 +4007,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             // Per the ⛔ INVARIANT on `scan_target_filter`'s `Typed` arm, this
             // board-AGGREGATE caller self-asserts `sibling: true` rather than
             // delegating: the `Typed` arm's `LoopFirewall` relaxation would otherwise
-            // erase the signal at `fire_time_conditions_read_growing_class`, which has
-            // no `projected` twin. The CR 603.3b ordering gate is unaffected (it scans
+            // erase the signal. The CR 603.3b ordering gate is unaffected (it scans
             // `Conservative`), and the `filter` census intent stays `SnapshotOrEvent`:
             // it is matched against a `BattlefieldEntryRecord`, never a live board.
             let mut acc = Axes {
@@ -5383,12 +5382,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
 /// `ContinuousModification::GrantTrigger`), and the firing condition of a DELAYED triggered
 /// ability created by an effect (CR 603.7, via `scan_delayed_trigger_condition`).
 ///
-/// FOR THE GRANTED CARRIER, the growing-class scan already reads an INSTALLED
-/// trigger's `condition` + `execute` on the same layer-flushed frame (`analysis::resource`
-/// `fire_time_conditions_read_growing_class`), so the blanket `Axes::CONSERVATIVE`
-/// this replaces was a redundant SECOND
-/// veto on content already read; a DELAYED trigger is attached to no object, is never reached
-/// by that scan, and the descent there is a FIRST read. Descending is what lets the firewall
+/// Descending is what lets the firewall
 /// NOT over-veto a granted trigger whose body reads nothing (Bello, Bard of the Brambles'
 /// "Whenever this creature deals combat damage to a player, draw a card") — the same reason the
 /// sibling `GrantAbility` arm descends.
@@ -7746,6 +7740,33 @@ pub(crate) fn ability_refers_to_its_player(ability: &ResolvedAbility) -> bool {
     resolved_ability_axes(ability, ScanMode::LoopFirewall).that_player
 }
 
+/// CR 120.3a: a fixed amount of damage to players is a fixed life loss per firing. The amount
+/// and the players of a mandatory, unconditional trigger whose whole resolution is that damage,
+/// dealt by its own source.
+pub(crate) fn departure_observer_player_loss(
+    def: &TriggerDefinition,
+) -> Option<(i64, &PlayerFilter)> {
+    let execute = def.execute.as_deref()?;
+    let Effect::DamageEachPlayer {
+        amount: QuantityExpr::Fixed { value },
+        player_filter,
+        damage_source: None,
+    } = &*execute.effect
+    else {
+        return None;
+    };
+    let mut bare = AbilityDefinition::new(execute.kind, (*execute.effect).clone());
+    bare.description = execute.description.clone();
+    (!def.optional
+        && !def.batched
+        && def.unless_pay.is_none()
+        && def.condition.is_none()
+        && def.constraint.is_none()
+        && *value > 0
+        && bare == *execute)
+        .then_some((i64::from(*value), player_filter))
+}
+
 /// Axis 3 on a bare trigger fire-time `condition` (CR 603.4 intervening-if) —
 /// the off-stack scan surface (`analysis::resource` item 5).
 pub(crate) fn trigger_condition_reads_projected_resource(condition: &TriggerCondition) -> bool {
@@ -7993,22 +8014,6 @@ pub(crate) fn trigger_condition_reads_sibling_mutable(condition: &TriggerConditi
         .is_read()
 }
 
-/// Axis 2 on a condition-gated static's `condition` (CR 604.1 / CR 613.1).
-pub(crate) fn static_condition_reads_sibling_mutable(condition: &StaticCondition) -> bool {
-    scan_static_condition(condition, ScanMode::Conservative)
-        .sibling
-        .is_read()
-}
-
-/// Axis 2 on a replacement effect's `condition` (CR 614.1).
-pub(crate) fn replacement_condition_reads_sibling_mutable(
-    condition: &ReplacementCondition,
-) -> bool {
-    scan_replacement_condition(condition, ScanMode::Conservative)
-        .sibling
-        .is_read()
-}
-
 /// Axis 1 on a replacement effect's `condition` (CR 614.1): the verdict varies by event, so
 /// it can't be settled once for a simultaneous batch (Divine Presence reads each proposal).
 ///
@@ -8059,13 +8064,6 @@ fn census_quantity_reads_event(quantity: &QuantityExpr) -> bool {
         } => typed_filter_axes(filter, ScanMode::Conservative).event,
         other => scan_quantity_expr(other, ScanMode::Conservative).event,
     }
-}
-
-/// Axis 2 on a transient `Duration::ForAsLongAs` condition (CR 604.1).
-pub(crate) fn duration_reads_sibling_mutable(duration: &Duration) -> bool {
-    scan_duration(duration, ScanMode::Conservative)
-        .sibling
-        .is_read()
 }
 
 /// Axis 2 on any cost surface: EXHAUSTIVE `AbilityCost` match,
@@ -9182,26 +9180,6 @@ pub(crate) fn delayed_trigger_sibling_reads(
         .sibling
 }
 
-/// CR 603.7 + CR 732.2a: does a stored delayed trigger's firing condition or body read the
-/// growing class?
-pub(crate) fn delayed_trigger_reads_growing_class_for_loop(
-    trigger: &crate::types::game_state::DelayedTrigger,
-) -> bool {
-    let crate::types::game_state::DelayedTrigger {
-        condition,
-        ability,
-        // A player, an object id, a flag, and an install identity.
-        controller: _,
-        source_id: _,
-        one_shot: _,
-        provenance: _,
-        kind: _,
-    } = trigger;
-    scan_delayed_trigger_condition(condition, ScanMode::LoopFirewall)
-        .or(resolved_ability_axes(ability, ScanMode::LoopFirewall))
-        .reads_growing_class()
-}
-
 // CR 732.2a: the history each live definition reads, for the history cover. Every entry point
 // scans in `LoopFirewall` mode over a destructure with no `..`, so an unscanned field is a
 // compile error.
@@ -9771,25 +9749,6 @@ pub(crate) fn transient_effect_history(
 /// [`Axes::reads_growing_class`].
 pub(crate) fn ability_definition_reads_growing_class_for_loop(def: &AbilityDefinition) -> bool {
     ability_definition_axes(def, ScanMode::LoopFirewall).reads_growing_class()
-}
-
-/// CR 613.1 + CR 732.2a: does a live continuous modification READ a mutable board
-/// aggregate (axis-2 `sibling`)? Consumed by
-/// `analysis::resource::fire_time_conditions_read_growing_class`'s live
-/// continuous-modification descent.
-pub(crate) fn continuous_modification_reads_sibling_mutable(m: &ContinuousModification) -> bool {
-    scan_continuous_modification(m, ScanMode::LoopFirewall)
-        .sibling
-        .is_read()
-}
-
-/// CR 106.1 / CR 119 / CR 122.1 + CR 732.2a: does a live continuous modification
-/// READ a projected player resource (axis-3 `projected`)? Load-bearing: the
-/// projected-resource firewall has NO modification scan, so that descent is
-/// the sole guard against a projected-reading modification (a
-/// `SetDynamicPower{Ref(LifeTotal)}` anthem).
-pub(crate) fn continuous_modification_reads_projected_resource(m: &ContinuousModification) -> bool {
-    scan_continuous_modification(m, ScanMode::LoopFirewall).projected
 }
 
 /// CR 732.2a: the census discipline for `scan_effect`'s effect-TARGET filter reads.
@@ -10607,6 +10566,771 @@ fn effect_census_role(e: &Effect) -> CensusRole {
     }
 }
 
+use crate::game::triggers::{
+    filter_binding_diverges, quantity_expr_binding_diverges, BindingReader,
+};
+use crate::types::ability::{
+    AggregateFunction, Comparator, DevotionColors, ReplacementDefinition, StaticDefinition,
+};
+use crate::types::counter::CounterMatch;
+use crate::types::player::PlayerCounterKind;
+
+/// Whose "you" a condition's comparison reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadScope {
+    /// CR 109.5: the source's controller.
+    Source,
+    /// CR 101.2 + CR 109.5: a per-player condition, read once for each player it can affect,
+    /// "you" staying the source's controller.
+    EachPlayer,
+}
+
+/// Like a delayed trigger's fire-time check, a frame has no resolving ability, so it binds no
+/// targets, cost referent or resolution-published ledger.
+const FRAME_READER: BindingReader = BindingReader::DelayedTriggerFireTime;
+
+/// The comparison a condition's evaluator computes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ConditionComparator {
+    pub(crate) lhs: QuantityExpr,
+    pub(crate) comparator: Comparator,
+    pub(crate) rhs: QuantityExpr,
+    pub(crate) scope: ReadScope,
+}
+
+/// One comparison a functioning condition reads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ComparatorRead {
+    Stated(ConditionComparator),
+    /// It reads a count no `QuantityRef` states, or a binding a frame lacks, so its margin is
+    /// unknown.
+    Unstated,
+}
+
+/// CR 608.2h / CR 603.4 / CR 109.5: a side needing a resolution referent, the triggering event or,
+/// on a source read, an unbound "that player" is `Unstated`, since a frame binds none of them.
+fn stated_triple(
+    out: &mut Vec<ComparatorRead>,
+    lhs: &QuantityExpr,
+    comparator: Comparator,
+    rhs: &QuantityExpr,
+    scope: ReadScope,
+) {
+    let unbound = |side: &QuantityExpr| {
+        let axes = scan_quantity_expr(side, ScanMode::LoopFirewall);
+        crate::game::quantity::quantity_expr_uses_resolution_only_object_scope(side)
+            || axes.event
+            || (scope == ReadScope::Source && axes.that_player)
+    };
+    if unbound(lhs) || unbound(rhs) {
+        return out.push(ComparatorRead::Unstated);
+    }
+    out.push(ComparatorRead::Stated(ConditionComparator {
+        lhs: lhs.clone(),
+        comparator,
+        rhs: rhs.clone(),
+        scope,
+    }));
+}
+
+fn stated(out: &mut Vec<ComparatorRead>, lhs: QuantityRef, comparator: Comparator, rhs: i64) {
+    let rhs = QuantityExpr::Fixed {
+        value: i32::try_from(rhs).unwrap_or(i32::MAX),
+    };
+    stated_triple(
+        out,
+        &QuantityExpr::Ref { qty: lhs },
+        comparator,
+        &rhs,
+        ReadScope::Source,
+    );
+}
+
+fn object_count(filter: TargetFilter) -> QuantityRef {
+    QuantityRef::ObjectCount { filter }
+}
+
+/// `filter` less the source, for an evaluator that skips the source.
+fn other_than_source(filter: &TargetFilter) -> TargetFilter {
+    TargetFilter::And {
+        filters: vec![
+            filter.clone(),
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::Another])),
+        ],
+    }
+}
+
+/// CR 122.1: the source's counters of the matched kind within `minimum..=maximum`.
+fn source_counters(
+    out: &mut Vec<ComparatorRead>,
+    counters: &CounterMatch,
+    minimum: u32,
+    maximum: Option<u32>,
+) {
+    let read = || QuantityRef::CountersOn {
+        scope: ObjectScope::Source,
+        counter_type: match counters {
+            CounterMatch::Any => None,
+            CounterMatch::OfType(kind) => Some(kind.clone()),
+        },
+    };
+    stated(out, read(), Comparator::GE, i64::from(minimum));
+    if let Some(maximum) = maximum {
+        stated(out, read(), Comparator::LE, i64::from(maximum));
+    }
+}
+
+/// CR 122.1f: a player is poisoned with one or more poison counters. An opponent maximum of at
+/// least 1 is an opponent sum of at least 1, since counts are non-negative.
+fn poisoned(out: &mut Vec<ComparatorRead>, player: &PlayerScope) {
+    let scope = match player {
+        PlayerScope::Controller => CountScope::Controller,
+        PlayerScope::Opponent {
+            aggregate: AggregateFunction::Max,
+        } => CountScope::Opponents,
+        PlayerScope::ScopedPlayer
+        | PlayerScope::Target
+        | PlayerScope::Opponent { .. }
+        | PlayerScope::AllPlayers { .. }
+        | PlayerScope::RecipientController
+        | PlayerScope::DefendingPlayer { .. }
+        | PlayerScope::ParentObjectTarget { .. }
+        | PlayerScope::SourceChosenPlayer
+        | PlayerScope::AnyTurn
+        | PlayerScope::SpecificPlayer { .. } => return out.push(ComparatorRead::Unstated),
+    };
+    stated(
+        out,
+        QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope,
+        },
+        Comparator::GE,
+        1,
+    );
+}
+
+/// CR 702.179e: a speed of 4 is max speed.
+fn max_speed(out: &mut Vec<ComparatorRead>) {
+    stated(out, controller_speed(), Comparator::GE, 4);
+}
+
+fn controller_speed() -> QuantityRef {
+    QuantityRef::Speed {
+        player: PlayerScope::Controller,
+    }
+}
+
+/// CR 603.4: the comparisons a trigger's intervening-if and its effect's conditions read.
+pub(crate) fn trigger_definition_comparators(
+    def: &TriggerDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &def.condition {
+        trigger_condition_comparators(condition, out);
+    }
+    if let Some(execute) = &def.execute {
+        ability_definition_comparators(execute, out);
+    }
+}
+
+/// CR 614.1a: the comparisons a replacement's condition and its effect read.
+pub(crate) fn replacement_definition_comparators(
+    def: &ReplacementDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &def.condition {
+        replacement_condition_comparators(condition, out);
+    }
+    if let Some(execute) = &def.execute {
+        ability_definition_comparators(execute, out);
+    }
+}
+
+/// CR 604.1: the comparisons a static's condition reads, and its per-player condition once for
+/// each player (CR 101.2 + CR 109.5).
+pub(crate) fn static_definition_comparators(def: &StaticDefinition, out: &mut Vec<ComparatorRead>) {
+    if let Some(condition) = &def.condition {
+        static_condition_comparators(condition, out);
+    }
+    if let Some(condition) = &def.per_player_condition {
+        parsed_condition_comparators(condition, ReadScope::EachPlayer, out);
+    }
+}
+
+/// CR 608.2c: the comparisons a resolving ability's conditions read, through its linked parts.
+pub(crate) fn resolved_ability_comparators(
+    ability: &ResolvedAbility,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &ability.condition {
+        ability_condition_comparators(condition, out);
+    }
+    for (_, child) in ability.child_links() {
+        resolved_ability_comparators(child, out);
+    }
+}
+
+/// CR 608.2c: the comparisons an ability definition's conditions read, through its linked parts
+/// and modes.
+pub(crate) fn ability_definition_comparators(
+    ability: &AbilityDefinition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    if let Some(condition) = &ability.condition {
+        ability_condition_comparators(condition, out);
+    }
+    for linked in [&ability.sub_ability, &ability.else_ability]
+        .into_iter()
+        .flatten()
+    {
+        ability_definition_comparators(linked, out);
+    }
+    for mode in &ability.mode_abilities {
+        ability_definition_comparators(mode, out);
+    }
+}
+
+/// CR 604.1 / CR 611.2b: the comparisons a static condition reads. Choices, latched booleans
+/// and combat-, event- or instance-relative reads push nothing; those are the firewall's.
+pub(crate) fn static_condition_comparators(
+    condition: &StaticCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        // CR 603.4: a read whose binding diverges is unknown at a frame.
+        StaticCondition::QuantityComparison { lhs, rhs, .. }
+            if quantity_expr_binding_diverges(lhs, FRAME_READER)
+                || quantity_expr_binding_diverges(rhs, FRAME_READER) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
+        StaticCondition::IsPresent {
+            filter: Some(filter),
+        } if filter_binding_diverges(filter, FRAME_READER) => out.push(ComparatorRead::Unstated),
+        StaticCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        StaticCondition::DevotionGE { colors, threshold } => stated(
+            out,
+            QuantityRef::Devotion {
+                colors: DevotionColors::Fixed(colors.clone()),
+            },
+            Comparator::GE,
+            i64::from(*threshold),
+        ),
+        StaticCondition::IsPresent {
+            filter: Some(filter),
+        } => stated(out, object_count(filter.clone()), Comparator::GE, 1),
+        StaticCondition::SpeedGE { threshold } => stated(
+            out,
+            controller_speed(),
+            Comparator::GE,
+            i64::from(*threshold),
+        ),
+        StaticCondition::HasMaxSpeed => max_speed(out),
+        StaticCondition::HasCounters {
+            counters,
+            minimum,
+            maximum,
+        } => source_counters(out, counters, *minimum, *maximum),
+        StaticCondition::PlayerIsPoisoned { player } => poisoned(out, player),
+        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
+            for condition in conditions {
+                static_condition_comparators(condition, out);
+            }
+        }
+        StaticCondition::Not { condition } => static_condition_comparators(condition, out),
+        // The record carries no recipient, and the others compare what no `QuantityRef` states.
+        StaticCondition::QuantityQuality { .. }
+        | StaticCondition::RecipientHasCounters { .. }
+        | StaticCondition::RecipientMatchesFilter { .. }
+        | StaticCondition::OpponentPoisonAtLeast { .. }
+        | StaticCondition::ControlsCommander { .. }
+        | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
+        | StaticCondition::TopOfLibraryMatches { .. } => out.push(ComparatorRead::Unstated),
+        // CR 508.1h: an attack tax is read when attackers are declared.
+        StaticCondition::UnlessPay { .. } => {}
+        StaticCondition::IsPresent { filter: None }
+        | StaticCondition::ChosenColorIs { .. }
+        | StaticCondition::ChosenLabelIs { .. }
+        | StaticCondition::DayNightIs { .. }
+        | StaticCondition::CastVariantPaid { .. }
+        | StaticCondition::ClassLevelGE { .. }
+        | StaticCondition::DefendingPlayerControls { .. }
+        | StaticCondition::IsDefendingPlayer { .. }
+        | StaticCondition::SourceAttackingAlone
+        | StaticCondition::SourceIsAttacking
+        | StaticCondition::SourceIsBlocking
+        | StaticCondition::SourceIsBlocked
+        | StaticCondition::IsMonarch { .. }
+        | StaticCondition::HasBoon { .. }
+        | StaticCondition::IsInitiative
+        | StaticCondition::NoMonarch
+        | StaticCondition::HasCityBlessing
+        | StaticCondition::HasEnduringStory
+        | StaticCondition::CompletedADungeon
+        | StaticCondition::WasStartingPlayer { .. }
+        | StaticCondition::SpellCastWithVariantThisTurn { .. }
+        | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+        | StaticCondition::PlayerAttackedPlayer { .. }
+        | StaticCondition::Unrecognized { .. }
+        | StaticCondition::DuringYourTurn
+        | StaticCondition::FirstCombatPhaseOfTurn
+        | StaticCondition::DuringOpponentsTurn
+        | StaticCondition::SourceEnteredThisTurn
+        | StaticCondition::SourceHasDealtDamage { .. }
+        | StaticCondition::SourceExertedThisTurn
+        | StaticCondition::WasCast { .. }
+        | StaticCondition::IsRingBearer
+        | StaticCondition::RingLevelAtLeast { .. }
+        | StaticCondition::SourceIsTapped
+        | StaticCondition::IsTapped { .. }
+        | StaticCondition::SourceIsFaceUp
+        | StaticCondition::SourceIsSaddled
+        | StaticCondition::SourceControllerEquals { .. }
+        | StaticCondition::SourceIsEquipped
+        | StaticCondition::SourceIsEnchanted
+        | StaticCondition::SourceIsMonstrous
+        | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceAttachedToCreature
+        | StaticCondition::SourceMatchesFilter { .. }
+        | StaticCondition::RecipientAttackingOwnerTarget { .. }
+        | StaticCondition::SourceIsPaired
+        | StaticCondition::SourceInZone { .. }
+        | StaticCondition::EnchantedIsFaceDown
+        | StaticCondition::AdditionalCostPaid
+        | StaticCondition::CastingAsVariant { .. }
+        | StaticCondition::None => {}
+    }
+}
+
+/// CR 603.4: the comparisons an intervening-if reads.
+pub(crate) fn trigger_condition_comparators(
+    condition: &TriggerCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        TriggerCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        TriggerCondition::LifeTotalGE { minimum } => stated(
+            out,
+            QuantityRef::LifeTotal {
+                player: PlayerScope::Controller,
+            },
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        TriggerCondition::ControlCount { minimum, filter } => stated(
+            out,
+            object_count(filter.clone()),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        TriggerCondition::ControlsType { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::GE, 1)
+        }
+        TriggerCondition::ControlsNone { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::LE, 0)
+        }
+        TriggerCondition::HasCounters {
+            counters,
+            minimum,
+            maximum,
+        } => source_counters(out, counters, *minimum, *maximum),
+        // CR 506.2: the defending player is combat-relative.
+        TriggerCondition::IsPoisoned {
+            player: PlayerScope::DefendingPlayer { .. },
+        } => {}
+        TriggerCondition::IsPoisoned { player } => poisoned(out, player),
+        TriggerCondition::HasMaxSpeed => max_speed(out),
+        TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
+            for condition in conditions {
+                trigger_condition_comparators(condition, out);
+            }
+        }
+        TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
+            trigger_condition_comparators(condition, out)
+        }
+        TriggerCondition::QuantityQuality { .. } | TriggerCondition::ControlsCommander { .. } => {
+            out.push(ComparatorRead::Unstated)
+        }
+        TriggerCondition::GainedLife { .. }
+        | TriggerCondition::LostLife
+        | TriggerCondition::Descended
+        | TriggerCondition::NoSpellsCastLastTurn
+        | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+        | TriggerCondition::DuringPlayersTurn { .. }
+        | TriggerCondition::SourceEnteredThisTurn
+        | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::ChoseOtherRingBearer
+        | TriggerCondition::ChoseRingBearer
+        | TriggerCondition::EchoDue
+        | TriggerCondition::MinCoAttackers { .. }
+        | TriggerCondition::SolveConditionMet
+        | TriggerCondition::ClassLevelGE { .. }
+        | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::AttractionVisitRoll { .. }
+        | TriggerCondition::WasCast { .. }
+        | TriggerCondition::WasPlayed
+        | TriggerCondition::AdditionalCostPaid { .. }
+        | TriggerCondition::SourceIsAttacking { .. }
+        | TriggerCondition::CastVariantPaid { .. }
+        | TriggerCondition::CastVariantPaidPersistent { .. }
+        | TriggerCondition::ActivatedAbilityIsNonMana
+        | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+        | TriggerCondition::DealtDamageBySourceThisTurn
+        | TriggerCondition::DealtDamageThisTurnBySource { .. }
+        | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+        | TriggerCondition::WasType { .. }
+        | TriggerCondition::AttackedThisTurn
+        | TriggerCondition::FirstCombatPhaseOfTurn
+        | TriggerCondition::CastSpellThisTurn { .. }
+        | TriggerCondition::IsMonarch { .. }
+        | TriggerCondition::HasBoon { .. }
+        | TriggerCondition::IsInitiative
+        | TriggerCondition::NoMonarch
+        | TriggerCondition::WasStartingPlayer { .. }
+        | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+        | TriggerCondition::HasCityBlessing
+        | TriggerCondition::HasEnduringStory
+        | TriggerCondition::CompletedDungeon { .. }
+        | TriggerCondition::SourceIsTapped
+        | TriggerCondition::SourceIsTransformed
+        | TriggerCondition::SourceIsFaceUp
+        | TriggerCondition::SourceIsFaceDown
+        | TriggerCondition::SourceInZone { .. }
+        | TriggerCondition::CounterAddedThisTurn
+        | TriggerCondition::LostLifeLastTurn
+        | TriggerCondition::DefendingPlayerControlsNone { .. }
+        | TriggerCondition::IsDefendingPlayer { .. }
+        | TriggerCondition::TributeNotPaid
+        | TriggerCondition::CastDuringPhase { .. }
+        | TriggerCondition::CurrentPhaseIs { .. }
+        | TriggerCondition::CastTimingPermission { .. }
+        | TriggerCondition::ManaColorSpent { .. }
+        | TriggerCondition::ManaSpentCondition { .. }
+        | TriggerCondition::HadCounters { .. }
+        | TriggerCondition::IsRenowned { .. }
+        | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+        | TriggerCondition::ZoneChangeObjectIsTapped
+        | TriggerCondition::SourceMatchesFilter { .. }
+        | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+        | TriggerCondition::EventObjectMatchesFilter { .. }
+        | TriggerCondition::DamagedPlayerIsEventSourceOwner
+        | TriggerCondition::ChosenLabelIs { .. }
+        | TriggerCondition::AttackersDeclaredCount { .. }
+        | TriggerCondition::ExceptFirstDrawInDrawStep
+        | TriggerCondition::PlacedByAbilitySource
+        | TriggerCondition::AddedManaWithThisAbilityThisTurn
+        | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+        | TriggerCondition::TriggeringSpellMatchesFilter { .. } => {}
+    }
+}
+
+/// CR 608.2c + CR 614.15: the comparisons a resolving ability's condition reads, a
+/// self-replacement's included.
+fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<ComparatorRead>) {
+    match condition {
+        // CR 608.2c + CR 603.4: a read whose binding diverges is unknown at a frame.
+        AbilityCondition::QuantityCheck { lhs, rhs, .. }
+            if quantity_expr_binding_diverges(lhs, FRAME_READER)
+                || quantity_expr_binding_diverges(rhs, FRAME_READER) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
+        AbilityCondition::ControllerControlsMatching { filter }
+            if filter_binding_diverges(filter, FRAME_READER) =>
+        {
+            out.push(ComparatorRead::Unstated)
+        }
+        AbilityCondition::QuantityCheck {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        AbilityCondition::ControllerControlsMatching { filter } => {
+            stated(out, object_count(filter.clone()), Comparator::GE, 1)
+        }
+        AbilityCondition::HasMaxSpeed => max_speed(out),
+        AbilityCondition::ConditionInstead { inner }
+        | AbilityCondition::Not { condition: inner } => ability_condition_comparators(inner, out),
+        AbilityCondition::And { conditions } | AbilityCondition::Or { conditions } => {
+            for condition in conditions {
+                ability_condition_comparators(condition, out);
+            }
+        }
+        AbilityCondition::QuantityQuality { .. }
+        | AbilityCondition::ControlsCommander { .. }
+        | AbilityCondition::AbilityUseCountThisTurn { .. } => out.push(ComparatorRead::Unstated),
+        AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
+        | AbilityCondition::TriggerEventTargetExploitedBySource
+        | AbilityCondition::AdditionalCostPaid { .. }
+        | AbilityCondition::AdditionalCostPaidInstead
+        | AbilityCondition::AlternativeManaCostPaid
+        | AbilityCondition::EffectOutcome { .. }
+        | AbilityCondition::EventOutcomeWon
+        | AbilityCondition::CoinFlipOutcome { .. }
+        | AbilityCondition::ChosenLabelIs { .. }
+        | AbilityCondition::WhenYouDo
+        | AbilityCondition::WasCast { .. }
+        | AbilityCondition::CastDuringPhase { .. }
+        | AbilityCondition::CurrentPhaseIs { .. }
+        | AbilityCondition::CastTimingPermission { .. }
+        | AbilityCondition::ManaColorSpent { .. }
+        | AbilityCondition::RevealedHasCardType { .. }
+        | AbilityCondition::ObjectsShareQuality { .. }
+        | AbilityCondition::TargetSharesNameWithOtherExiledThisWay { .. }
+        | AbilityCondition::SourceEnteredThisTurn
+        | AbilityCondition::CastVariantPaid { .. }
+        | AbilityCondition::CastVariantPaidInstead { .. }
+        | AbilityCondition::PreviousEffectAmount { .. }
+        | AbilityCondition::IsMonarch
+        | AbilityCondition::IsInitiative
+        | AbilityCondition::HasCityBlessing
+        | AbilityCondition::HasEnduringStory
+        | AbilityCondition::DiscardedCardMatchesFilter { .. }
+        | AbilityCondition::IsRingBearer
+        | AbilityCondition::CompletedDungeon { .. }
+        | AbilityCondition::TargetHasKeywordInstead { .. }
+        | AbilityCondition::TargetMatchesFilter { .. }
+        | AbilityCondition::HasObjectTarget
+        | AbilityCondition::TriggeringSpellTargetsFilter { .. }
+        | AbilityCondition::SourceMatchesFilter { .. }
+        | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
+        | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
+        | AbilityCondition::ControllerControlledMatchingAsCast { .. }
+        | AbilityCondition::IsYourTurn
+        | AbilityCondition::WasStartingPlayer { .. }
+        | AbilityCondition::SpellCastWithVariantThisTurn { .. }
+        | AbilityCondition::PlayerAttackedPlayer { .. }
+        | AbilityCondition::FirstCombatPhaseOfTurn
+        | AbilityCondition::FirstEndStepOfTurn
+        | AbilityCondition::ZoneChangedThisWay { .. }
+        | AbilityCondition::CostPaidObjectMatchesFilter { .. }
+        | AbilityCondition::SourceIsTapped
+        | AbilityCondition::SourceAttachedToCreature
+        | AbilityCondition::DayNightIsNeither
+        | AbilityCondition::DayNightIs { .. }
+        | AbilityCondition::SourceLacksKeyword { .. }
+        | AbilityCondition::ScopedPlayerMatches { .. } => {}
+    }
+}
+
+/// CR 614.1a: the comparisons a replacement's condition reads, each threshold built as its
+/// evaluator counts.
+fn replacement_condition_comparators(
+    condition: &ReplacementCondition,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        ReplacementCondition::UnlessQuantity {
+            lhs,
+            comparator,
+            rhs,
+            active_player_req: _,
+        }
+        | ReplacementCondition::OnlyIfQuantity {
+            lhs,
+            comparator,
+            rhs,
+            active_player_req: _,
+        } => stated_triple(out, lhs, *comparator, rhs, ReadScope::Source),
+        ReplacementCondition::UnlessControlsSubtype { subtypes } => {
+            let filter = TargetFilter::Or {
+                filters: subtypes
+                    .iter()
+                    .map(|subtype| {
+                        TargetFilter::Typed(
+                            TypedFilter::default()
+                                .subtype(subtype.clone())
+                                .controller(ControllerRef::You),
+                        )
+                    })
+                    .collect(),
+            };
+            stated(
+                out,
+                object_count(other_than_source(&filter)),
+                Comparator::GE,
+                1,
+            );
+        }
+        ReplacementCondition::UnlessControlsOtherLeq { count, filter } => stated(
+            out,
+            object_count(TargetFilter::Typed(filter.clone())),
+            Comparator::LE,
+            i64::from(*count),
+        ),
+        ReplacementCondition::UnlessControlsMatching { filter } => stated(
+            out,
+            object_count(other_than_source(filter)),
+            Comparator::GE,
+            1,
+        ),
+        ReplacementCondition::UnlessControlsCountMatching { minimum, filter } => stated(
+            out,
+            object_count(other_than_source(filter)),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        ReplacementCondition::IfControlsMatching { minimum, filter } => stated(
+            out,
+            object_count(filter.clone()),
+            Comparator::GE,
+            i64::from(*minimum),
+        ),
+        // CR 614.1d: "unless a player has N or less life" holds when the lowest total is.
+        ReplacementCondition::UnlessPlayerLifeAtMost { amount } => stated(
+            out,
+            QuantityRef::LifeTotal {
+                player: PlayerScope::AllPlayers {
+                    aggregate: AggregateFunction::Min,
+                    exclude: None,
+                },
+            },
+            Comparator::LE,
+            i64::from(*amount),
+        ),
+        ReplacementCondition::HasMaxSpeed => max_speed(out),
+        ReplacementCondition::OnlyIfStatic { condition } => {
+            static_condition_comparators(condition, out)
+        }
+        ReplacementCondition::And { conditions } => {
+            for condition in conditions {
+                replacement_condition_comparators(condition, out);
+            }
+        }
+        ReplacementCondition::Not { condition } => {
+            replacement_condition_comparators(condition, out)
+        }
+        // A player count changes only when a player leaves, which already ends a segment.
+        ReplacementCondition::UnlessMultipleOpponents
+        | ReplacementCondition::UnlessYourTurn
+        | ReplacementCondition::CastViaEscape
+        | ReplacementCondition::CastVariantPaid { .. }
+        | ReplacementCondition::TurnUpCostSourcePaid { .. }
+        | ReplacementCondition::CastFromZone { .. }
+        | ReplacementCondition::EnteredFromZone { .. }
+        | ReplacementCondition::YouAttackedThisTurn
+        | ReplacementCondition::OpponentDamagedThisTurn
+        | ReplacementCondition::CastViaKicker { .. }
+        | ReplacementCondition::SourceTappedState { .. }
+        | ReplacementCondition::DealtDamageThisTurnBySource { .. }
+        | ReplacementCondition::EventSourceControlledBy { .. }
+        | ReplacementCondition::EffectCausedDiscard
+        | ReplacementCondition::EffectCausedPlacement
+        | ReplacementCondition::OnlyExtraTurn
+        | ReplacementCondition::TokenSubtypeMatches { .. }
+        | ReplacementCondition::TokenCoreTypeMatches { .. }
+        | ReplacementCondition::FirstTokenCreationEachTurn { .. }
+        | ReplacementCondition::ExceptFirstDrawInDrawStep
+        | ReplacementCondition::ClassLevelGE { .. }
+        | ReplacementCondition::DuringUntapStep { .. }
+        | ReplacementCondition::DuringDrawStep { .. }
+        | ReplacementCondition::ControllerControlsSource { .. }
+        | ReplacementCondition::Unrecognized { .. } => {}
+    }
+}
+
+/// CR 101.2 + CR 109.5: the comparisons a parsed condition reads, at `scope`. Every variant but
+/// the explicit comparison reads no stated quantity.
+fn parsed_condition_comparators(
+    condition: &ParsedCondition,
+    scope: ReadScope,
+    out: &mut Vec<ComparatorRead>,
+) {
+    match condition {
+        ParsedCondition::QuantityComparison {
+            lhs,
+            comparator,
+            rhs,
+        } => stated_triple(out, lhs, *comparator, rhs, scope),
+        ParsedCondition::And { conditions } | ParsedCondition::Or { conditions } => {
+            for condition in conditions {
+                parsed_condition_comparators(condition, scope, out);
+            }
+        }
+        ParsedCondition::Not { condition } => parsed_condition_comparators(condition, scope, out),
+        ParsedCondition::SourceMatchesFilter { .. }
+        | ParsedCondition::SourceInZone { .. }
+        | ParsedCondition::SourceIsAttacking
+        | ParsedCondition::SourceIsAttackingOrBlocking
+        | ParsedCondition::SourceIsBlocked
+        | ParsedCondition::SourcePowerAtLeast { .. }
+        | ParsedCondition::SourceHasCounterAtLeast { .. }
+        | ParsedCondition::SourceHasNoCounter { .. }
+        | ParsedCondition::SourceEnteredThisTurn
+        | ParsedCondition::SourceAttackedThisTurn
+        | ParsedCondition::SourceIsCreature
+        | ParsedCondition::SourceAttachedTo { .. }
+        | ParsedCondition::SourceUntappedAttachedTo { .. }
+        | ParsedCondition::SourceLacksKeyword { .. }
+        | ParsedCondition::SourceIsColor { .. }
+        | ParsedCondition::FirstSpellThisGame
+        | ParsedCondition::OpponentSearchedLibraryThisTurn
+        | ParsedCondition::BeenAttackedThisStep
+        | ParsedCondition::ZoneCardCountAtLeast { .. }
+        | ParsedCondition::ZoneCardTypeCountAtLeast { .. }
+        | ParsedCondition::ZoneCoreTypeCardCountAtLeast { .. }
+        | ParsedCondition::ZoneSubtypeCardCountAtLeast { .. }
+        | ParsedCondition::OpponentPoisonAtLeast { .. }
+        | ParsedCondition::HandSizeExact { .. }
+        | ParsedCondition::HandSizeOneOf { .. }
+        | ParsedCondition::QuantityVsEachOpponent { .. }
+        | ParsedCondition::CreaturesYouControlTotalPowerAtLeast { .. }
+        | ParsedCondition::YouControlLandSubtypeAny { .. }
+        | ParsedCondition::YouControlSubtypeCountAtLeast { .. }
+        | ParsedCondition::YouControlCoreTypeCountAtLeast { .. }
+        | ParsedCondition::YouControlColorPermanentCountAtLeast { .. }
+        | ParsedCondition::YouControlSubtypeOrGraveyardCardSubtype { .. }
+        | ParsedCondition::YouControlLegendaryCreature
+        | ParsedCondition::YouControlNamedPlaneswalker { .. }
+        | ParsedCondition::ControlsCreatureWithKeyword { .. }
+        | ParsedCondition::YouControlCreatureWithPowerAtLeast { .. }
+        | ParsedCondition::YouControlCreatureWithPt { .. }
+        | ParsedCondition::YouControlAnotherColorlessCreature
+        | ParsedCondition::YouControlSnowPermanentCountAtLeast { .. }
+        | ParsedCondition::YouControlDifferentPowerCreatureCountAtLeast { .. }
+        | ParsedCondition::YouControlLandsWithSameNameAtLeast { .. }
+        | ParsedCondition::YouControlNoCreatures
+        | ParsedCondition::YouAttackedThisTurn
+        | ParsedCondition::YouAttackedSourceControllerThisTurn
+        | ParsedCondition::YouAttackedWithAtLeast { .. }
+        | ParsedCondition::YouPlayedLandThisTurn
+        | ParsedCondition::YouCastSpellThisTurn { .. }
+        | ParsedCondition::YouCastNoncreatureSpellThisTurn
+        | ParsedCondition::YouCastSpellCountAtLeast { .. }
+        | ParsedCondition::YouGainedLifeThisTurn
+        | ParsedCondition::YouCreatedTokenThisTurn
+        | ParsedCondition::YouDiscardedCardThisTurn
+        | ParsedCondition::YouSacrificedArtifactThisTurn
+        | ParsedCondition::CreatureDiedThisTurn
+        | ParsedCondition::YouHadCreatureEnterThisTurn
+        | ParsedCondition::YouHadAngelOrBerserkerEnterThisTurn
+        | ParsedCondition::YouHadArtifactEnterThisTurn
+        | ParsedCondition::BattlefieldEntriesThisTurn { .. }
+        | ParsedCondition::CardsLeftYourGraveyardThisTurnAtLeast { .. }
+        | ParsedCondition::PlayerCountAtLeast { .. }
+        | ParsedCondition::HasCityBlessing
+        | ParsedCondition::HasEnduringStory
+        | ParsedCondition::CompletedDungeon { .. }
+        | ParsedCondition::HasMaxSpeed
+        | ParsedCondition::IsYourTurn
+        | ParsedCondition::IsOpponentsTurn
+        | ParsedCondition::IsMonarch
+        | ParsedCondition::CurrentPhaseIs { .. }
+        | ParsedCondition::SpellTargetsFilter { .. }
+        | ParsedCondition::ControlsCommander { .. } => out.push(ComparatorRead::Unstated),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10628,6 +11352,31 @@ mod tests {
     use crate::types::statics::StaticMode;
     use crate::types::triggers::TriggerMode;
     use crate::types::zones::Zone;
+
+    /// CR 120.3a: Syr Konrad, the Grim's trigger ("... Syr Konrad deals 1 damage to each
+    /// opponent.") is a fixed loss per firing; an optional trigger (Narcomoeba: "you may put it
+    /// onto the battlefield"; Creeping Chill: "you may exile it") or a reordering one (Emrakul, the
+    /// Aeons Torn: "its owner shuffles their graveyard into their library") is not.
+    #[test]
+    fn departure_observer_player_loss_admits_only_a_fixed_mandatory_player_damage() {
+        let db = crate::test_support::shared_card_db();
+        let triggers = |name: &str| db.get_face_by_name(name).expect(name).triggers.clone();
+        let konrad = triggers("Syr Konrad, the Grim");
+        assert!(!konrad.is_empty(), "reach: Konrad's trigger");
+        for def in &konrad {
+            assert_eq!(
+                departure_observer_player_loss(def),
+                Some((1, &PlayerFilter::Opponent))
+            );
+        }
+        for name in ["Narcomoeba", "Creeping Chill", "Emrakul, the Aeons Torn"] {
+            let refused = triggers(name);
+            assert!(!refused.is_empty(), "reach: {name}'s trigger");
+            for def in &refused {
+                assert_eq!(departure_observer_player_loss(def), None, "{name}");
+            }
+        }
+    }
 
     /// CR 701.21a: a sacrifice prohibition reads history only through its
     /// permanent filter, judged through the production reader the draw-loop
@@ -12253,12 +13002,8 @@ mod tests {
 
     /// A `Pump` whose magnitude reads a PROJECTED player resource keeps its veto, in a
     /// form the consuming firewall can see. `scan_quantity_ref` classifies
-    /// `QuantityRef::LifeTotal` as `{event: false, sibling: false, projected: true}`,
-    /// and that precision is a veto only because block (2) of
-    /// `analysis::resource`'s `fire_time_conditions_read_growing_class` consults
-    /// [`ability_definition_reads_growing_class_for_loop`], whose `projected` half sees
-    /// it (CR 608.2h: the answer is "determined only once, when the effect is
-    /// applied"). The fixture is Loxodon Lifechanter's shipped `abilities[0]` body,
+    /// `QuantityRef::LifeTotal` as `{event: false, sibling: false, projected: true}`.
+    /// The fixture is Loxodon Lifechanter's shipped `abilities[0]` body,
     /// verbatim, with `Ref(LifeTotal{Controller})` on BOTH load-bearing `PtValue`
     /// halves; axis isolation is asserted first and two paired controls keep it narrow.
     ///
@@ -13031,8 +13776,9 @@ mod tests {
     /// CR 614.1d + CR 732.2a: the `UnlessControlsSubtype` arm reports the census its
     /// evaluator runs — the live-board `sibling` axis and nothing else, so the verdict is the
     /// narrow literal and not `Axes::CONSERVATIVE`. Asserted on the raw axes in both scan
-    /// modes and through the two production accessors the firewall consults; the `event`
-    /// conjunct goes direct because neither accessor exposes that axis.
+    /// modes and through the production accessor the firewall consults
+    /// (`replacement_condition_reads_projected_resource`, read by `resource.rs`); the `event`
+    /// conjunct goes direct because that accessor does not expose it.
     ///
     /// REVERT / MUTATION PROBE: restore `=> Axes::NONE` ⇒ the `sibling` assertions FAIL;
     /// replace the arm with `=> Axes::CONSERVATIVE` ⇒ the `projected` and `event` assertions
@@ -13065,33 +13811,11 @@ mod tests {
         }
 
         assert!(
-            replacement_condition_reads_sibling_mutable(&dragonskull),
-            "the accessor block (3) actually consults must carry the census verdict, not only \
-             the private walk"
-        );
-        assert!(
             !replacement_condition_reads_projected_resource(&dragonskull),
             "the projected accessor must stay false — a board census is not a player-resource \
              read"
         );
 
-        // Each axis owes a fixture that moves it, and the sibling axis one that leaves it
-        // false; without them these conjuncts are satisfied by a scanner that answers the
-        // same way for every condition.
-        assert!(
-            replacement_condition_reads_sibling_mutable(
-                &ReplacementCondition::UnlessControlsMatching {
-                    filter: TargetFilter::Typed(TypedFilter::creature())
-                }
-            ),
-            "positive control: the cluster sibling that delegates its census reports the \
-             sibling axis"
-        );
-        assert!(
-            !replacement_condition_reads_sibling_mutable(&ReplacementCondition::UnlessYourTurn),
-            "negative control: a turn-order condition censuses nothing, so this accessor can \
-             still answer false"
-        );
         assert!(
             replacement_condition_reads_projected_resource(
                 &ReplacementCondition::UnlessPlayerLifeAtMost { amount: 5 }
@@ -13111,11 +13835,6 @@ mod tests {
              and not a dead axis"
         );
 
-        assert!(
-            replacement_condition_reads_sibling_mutable(&subtype(&[])),
-            "an empty subtype list makes the census ANSWER vacuously false while the walk still \
-             happens, so relaxing the axis by inspecting the payload is wrong"
-        );
         let leq = scan_replacement_condition(
             &ReplacementCondition::UnlessControlsOtherLeq {
                 count: 2,
@@ -13128,14 +13847,6 @@ mod tests {
             leq.sibling.is_read() && leq.projected && leq.event,
             "untouched cluster sibling: a red here says the edit reached this arm too, i.e. the \
              whole `UnlessControls*` cluster was retuned rather than the one arm this row pins"
-        );
-        assert!(
-            replacement_condition_reads_sibling_mutable(&ReplacementCondition::And {
-                conditions: vec![dragonskull, ReplacementCondition::UnlessYourTurn],
-            }),
-            "the And recursion ors the axes, so a compound inherits the subtype arm's census \
-             verdict; paired with the UnlessYourTurn negative control above, the true here is \
-             attributable to that arm"
         );
     }
 
@@ -14328,8 +15039,7 @@ mod tests {
     ///
     /// VACUITY TRAP: assertion (1) is `ScanMode::Conservative`, where the
     /// `TargetFilter::Typed` arm already forces `sibling: true`, so it is NOT the
-    /// discriminator. Assertion (2) is `ScanMode::LoopFirewall` — the mode
-    /// `analysis::resource::fire_time_conditions_read_growing_class` uses — and asks
+    /// discriminator. Assertion (2) is `ScanMode::LoopFirewall` and asks
     /// the `sibling` axis ALONE. `Axes::reads_growing_class` cannot discriminate here:
     /// this arm's `projected: true` keeps the disjunction green either way.
     ///
@@ -14398,10 +15108,8 @@ mod tests {
         );
     }
 
-    /// The non-vacuity instrument for the row above. Proves the SHIPPED
-    /// Park Heights Pegasus face is what
-    /// `analysis::resource::fire_time_conditions_read_growing_class`
-    /// visits, and that the flip lands on the trigger `execute` scan rather than
+    /// The non-vacuity instrument for the row above. Proves
+    /// that the flip lands on the trigger `execute` scan rather than
     /// on the Conservative trigger-`condition` path that already forces
     /// `sibling: true` (the Gargoyle Flock trap: `true → true`, non-discriminating).
     ///
@@ -15495,90 +16203,6 @@ mod tests {
         );
     }
 
-    /// The arm is reached through the SECOND carrier — a granted trigger whose `execute`
-    /// carries the delayed node — and a PROJECTED-ONLY verdict survives to the entry point
-    /// that can see it.
-    ///
-    /// The two continuous-modification entry points read ONE axis each and the disjunction
-    /// is their caller's, so a `{sibling: false, projected: true}` verdict is invisible to
-    /// one of them by construction. The condition is the inert `AtNextPhase`, which makes
-    /// the whole verdict the body leg's.
-    ///
-    /// REVERT-PROBE: restore `Effect::CreateDelayedTrigger { .. } => Axes::CONSERVATIVE` ⇒
-    /// the `sibling == false` assertion **FAILS**, because the blanket sets all three axes;
-    /// delete `acc = acc.or(ability_definition_axes(effect, mode))` (drop the body leg) ⇒
-    /// the `projected == true` assertion **FAILS**.
-    #[test]
-    fn grant_trigger_carrying_a_delayed_body_is_descended_per_axis() {
-        use crate::types::phase::Phase;
-
-        let projected_half = PtValue::Quantity(QuantityExpr::Ref {
-            qty: QuantityRef::LifeTotal {
-                player: PlayerScope::Controller,
-            },
-        });
-        let projected_body = AbilityDefinition::new(
-            AbilityKind::Spell,
-            Effect::Pump {
-                power: projected_half.clone(),
-                toughness: projected_half,
-                target: TargetFilter::SelfRef,
-            },
-        );
-
-        // AXIS ISOLATION, as a reach-guard: if the body stops being projected-ONLY the split
-        // this row is about stops being under test.
-        let body_axes = ability_definition_axes(&projected_body, ScanMode::LoopFirewall);
-        assert_eq!(
-            (
-                body_axes.event,
-                body_axes.sibling.is_read(),
-                body_axes.projected
-            ),
-            (false, false, true),
-            "AXIS ISOLATION: the delayed body must be projected-ONLY. The `sibling: false` \
-             half is what makes it invisible to a `.sibling.is_read()`-only consult"
-        );
-
-        let carrier = |body: AbilityDefinition| {
-            grant_trigger(TriggerDefinition {
-                execute: Some(Box::new(AbilityDefinition::new(
-                    AbilityKind::Spell,
-                    delayed_node(
-                        DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
-                        body,
-                    ),
-                ))),
-                ..bello_granted_trigger()
-            })
-        };
-
-        let m = carrier(projected_body);
-        assert!(
-            !continuous_modification_reads_sibling_mutable(&m),
-            "CR 732.2a: the delayed body reads a projected player resource and no board \
-             aggregate, so the `.sibling.is_read()` entry point must report the relief this descent \
-             delivers on the granted-trigger carrier"
-        );
-        assert!(
-            continuous_modification_reads_projected_resource(&m),
-            "CR 608.2h + CR 732.2a: the veto is still reachable, through the OTHER \
-             single-axis entry point. Without this half, the assertion above would be \
-             satisfied by an arm that classified everything inert"
-        );
-
-        // NON-DEGENERACY CONTROL: the same carrier with a read-free delayed body must relieve
-        // BOTH entry points, so the `projected` verdict above is the body's and not the
-        // carrier's or the trigger's.
-        let inert = carrier(inert_delayed_body());
-        assert!(
-            !continuous_modification_reads_sibling_mutable(&inert)
-                && !continuous_modification_reads_projected_resource(&inert),
-            "control: with a read-free delayed body the identical carrier reads neither \
-             axis, so the `projected` reading above is attributable to the body"
-        );
-    }
-
     // ── B-1b (POSITIVE ×3) — the two NON-MATCHER paths are FAIL-CLOSED ────────
     // These paths are scanned, not read-free: no firewall surface reads them
     // (`analysis::resource` reads only `condition` and `execute`), and
@@ -16322,6 +16946,223 @@ mod poison_condition_scan_tests {
                 "the static sibling arm reads no other axis ({player:?})"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod comparator_query_tests {
+    use super::*;
+
+    /// Every comparison a printed card's triggers, replacements, statics and abilities read, from
+    /// the card database's parse of its Oracle text.
+    fn card_comparators(name: &str) -> Vec<ComparatorRead> {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("the card database carries {name}"));
+        let mut out = Vec::new();
+        for def in &face.triggers {
+            trigger_definition_comparators(def, &mut out);
+        }
+        for def in &face.replacements {
+            replacement_definition_comparators(def, &mut out);
+        }
+        for def in &face.static_abilities {
+            static_definition_comparators(def, &mut out);
+        }
+        for def in &face.abilities {
+            ability_definition_comparators(def, &mut out);
+        }
+        out
+    }
+
+    /// The `(lhs, comparator, rhs, scope)` of each stated read, rendered for comparison.
+    fn stated_reads(reads: &[ComparatorRead]) -> Vec<(String, Comparator, String, ReadScope)> {
+        reads
+            .iter()
+            .filter_map(|read| match read {
+                ComparatorRead::Stated(c) => Some((
+                    format!("{:?}", c.lhs),
+                    c.comparator,
+                    format!("{:?}", c.rhs),
+                    c.scope,
+                )),
+                ComparatorRead::Unstated => None,
+            })
+            .collect()
+    }
+
+    fn fixed(value: i32) -> String {
+        format!("{:?}", QuantityExpr::Fixed { value })
+    }
+
+    #[test]
+    fn the_query_states_each_carriers_comparison() {
+        // Phial of Galadriel's two `OnlyIfQuantity` replacements.
+        let phial = stated_reads(&card_comparators("Phial of Galadriel"));
+        assert_eq!(phial.len(), 2, "{phial:?}");
+        assert!(phial[0].0.contains("HandSize") && phial[0].0.contains("Controller"));
+        assert_eq!((phial[0].1, &phial[0].2), (Comparator::EQ, &fixed(0)));
+        assert!(phial[1].0.contains("LifeTotal") && phial[1].0.contains("Controller"));
+        assert_eq!((phial[1].1, &phial[1].2), (Comparator::LE, &fixed(5)));
+        // CR 614.15: Scute Swarm's self-replacement through `ConditionInstead`.
+        let scute = stated_reads(&card_comparators("Scute Swarm"));
+        assert_eq!(scute.len(), 1, "{scute:?}");
+        assert!(scute[0].0.contains("ObjectCount") && scute[0].0.contains("Land"));
+        assert_eq!((scute[0].1, &scute[0].2), (Comparator::GE, &fixed(6)));
+        // CR 603.2d: Sanctum of All's additional-trigger static.
+        let sanctum = stated_reads(&card_comparators("Sanctum of All"));
+        assert_eq!(sanctum.len(), 1, "{sanctum:?}");
+        assert!(sanctum[0].0.contains("ObjectCount") && sanctum[0].0.contains("Shrine"));
+        assert_eq!((sanctum[0].1, &sanctum[0].2), (Comparator::GE, &fixed(6)));
+        let shimmer = stated_reads(&card_comparators("Shimmer Dragon"));
+        assert_eq!(shimmer.len(), 1, "{shimmer:?}");
+        assert!(shimmer[0].0.contains("ObjectCount") && shimmer[0].0.contains("Artifact"));
+        assert_eq!((shimmer[0].1, &shimmer[0].2), (Comparator::GE, &fixed(4)));
+        // CR 122.1f: Viridian Betrayers' "an opponent is poisoned".
+        let betrayers = stated_reads(&card_comparators("Viridian Betrayers"));
+        let poison = QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope: CountScope::Opponents,
+        };
+        assert_eq!(
+            betrayers,
+            vec![(
+                format!("{:?}", QuantityExpr::Ref { qty: poison }),
+                Comparator::GE,
+                fixed(1),
+                ReadScope::Source
+            )]
+        );
+    }
+
+    /// CR 101.2 + CR 109.5: Ward of Bones' four prohibitions each compare a count of the affected
+    /// player's permanents with its controller's, read per player.
+    #[test]
+    fn a_per_player_condition_is_stated_for_each_player() {
+        let ward = stated_reads(&card_comparators("Ward of Bones"));
+        assert_eq!(ward.len(), 4, "{ward:?}");
+        for (kind, read) in ["Creature", "Artifact", "Enchantment", "Land"]
+            .iter()
+            .zip(&ward)
+        {
+            assert!(
+                read.0.contains("ScopedPlayer") && read.0.contains(kind),
+                "{read:?}"
+            );
+            assert!(read.2.contains("You") && read.2.contains(kind), "{read:?}");
+            assert_eq!((read.1, read.3), (Comparator::GT, ReadScope::EachPlayer));
+        }
+    }
+
+    #[test]
+    fn unstated_and_unread_conditions_push_what_they_read() {
+        // A positive control: each card parses with the abilities the rows read.
+        let face = |name| {
+            crate::test_support::shared_card_db()
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("the card database carries {name}"))
+        };
+        assert!(face("Storied Veteran")
+            .static_abilities
+            .iter()
+            .any(|d| matches!(d.mode, StaticMode::GraveyardCastPermission { .. })));
+        assert!(face("Septic Rats")
+            .triggers
+            .iter()
+            .any(|d| d.condition.is_some()));
+        assert_eq!(face("Angelic Arbiter").static_abilities.len(), 2);
+        // Storied Veteran's "You may cast this card from your graveyard." states no condition.
+        assert_eq!(card_comparators("Storied Veteran"), Vec::new());
+        // CR 506.2: "defending player is poisoned" is combat-relative.
+        assert_eq!(card_comparators("Septic Rats"), Vec::new());
+        assert_eq!(
+            card_comparators("Angelic Arbiter"),
+            vec![ComparatorRead::Unstated, ComparatorRead::Unstated]
+        );
+    }
+
+    /// Gravecrawler's "You may cast this card from your graveyard as long as you control a
+    /// Zombie." compares a count of Zombies you control with one.
+    #[test]
+    fn a_graveyard_permissions_presence_condition_is_stated() {
+        let gravecrawler = stated_reads(&card_comparators("Gravecrawler"));
+        assert_eq!(gravecrawler.len(), 1, "{gravecrawler:?}");
+        let (lhs, comparator, rhs, scope) = &gravecrawler[0];
+        for part in [
+            "ObjectCount",
+            "Zombie",
+            "You",
+            "InZone { zone: Battlefield }",
+        ] {
+            assert!(lhs.contains(part), "{lhs}");
+        }
+        assert_eq!(
+            (*comparator, rhs, *scope),
+            (Comparator::GE, &fixed(1), ReadScope::Source)
+        );
+    }
+
+    /// CR 608.2h + CR 603.4 + CR 109.5: a read a frame cannot bind is `Unstated`, never dropped —
+    /// Hellfire Mongrel's "if that player has two or fewer cards in hand", Alms Collector's "If an
+    /// opponent would draw two or more cards", Thought-Stalker Warlock's "If they lost life this
+    /// turn" of its target opponent, Expand the Sphere's "If you put fewer than two lands onto the
+    /// battlefield this way", Brass Knuckles' "as long as two or more Equipment are attached to
+    /// it", Bolg's Company's printed "another Goblin", and Search the City's "Then if there are no
+    /// cards exiled with this enchantment", which its own resolution changes before reading.
+    /// Frame-readable reads stay `Stated`.
+    #[test]
+    fn a_read_a_frame_cannot_bind_is_unstated() {
+        use ComparatorRead::Unstated;
+        let cards = [
+            "Hellfire Mongrel",
+            "Alms Collector",
+            "Thought-Stalker Warlock",
+            "Expand the Sphere",
+            "Brass Knuckles",
+            "Bolg's Company",
+            "Search the City",
+        ];
+        assert_eq!(
+            cards.map(card_comparators),
+            [
+                vec![Unstated],
+                vec![Unstated],
+                vec![Unstated, Unstated],
+                vec![Unstated],
+                vec![Unstated],
+                vec![Unstated],
+                vec![Unstated],
+            ]
+        );
+        for name in ["Hinterland Harbor", "Mystic Sanctuary"] {
+            let reads = card_comparators(name);
+            assert_eq!(stated_reads(&reads).len(), 1, "{name}: {reads:?}");
+            assert_eq!(reads.len(), 1, "{name}: {reads:?}");
+        }
+    }
+
+    /// CR 603.4 + CR 606.4: Way of the Mind Sculptor's "if you removed two or more loyalty
+    /// counters to activate it" reads the triggering activation, an event-relative read.
+    #[test]
+    fn a_triggering_activations_loyalty_count_pushes_no_read() {
+        let oracle = "When Way of the Mind Sculptor enters, empower Jace 5. (Put five loyalty counters on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[−1]: Surveil 1\" and \"[−3]: Draw a card.\")\nWhenever you activate a loyalty ability, if you removed two or more loyalty counters to activate it, draw a card.";
+        let parsed = crate::parser::parse_oracle_text(
+            oracle,
+            "Way of the Mind Sculptor",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        let trigger = parsed
+            .triggers
+            .iter()
+            .find(|t| {
+                t.condition == Some(TriggerCondition::LoyaltyCountersRemovedAtLeast { minimum: 2 })
+            })
+            .unwrap_or_else(|| panic!("{:?}", parsed.triggers));
+        let mut reads = Vec::new();
+        trigger_definition_comparators(trigger, &mut reads);
+        assert_eq!(reads, Vec::new());
     }
 }
 

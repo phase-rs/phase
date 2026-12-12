@@ -768,7 +768,10 @@ fn walk_wire(value: &mut serde_json::Value) -> &mut serde_json::Map<String, serd
                 if map.contains_key("target_slots") && map.contains_key("copy_id") {
                     return Some(map);
                 }
-                map.values_mut().find_map(find)
+                // A legacy journal held no prompt commands, so its copies have no legacy shape.
+                map.iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                    .find_map(|(_, child)| find(child))
             }
             serde_json::Value::Array(values) => values.iter_mut().find_map(find),
             _ => None,
@@ -1311,7 +1314,7 @@ fn elementals(r: &GameRunner) -> usize {
 }
 
 /// P0's cast history: (spells cast this turn, P0's turn records, P0's game count).
-fn cast_history(r: &GameRunner) -> (u8, usize, u32) {
+fn cast_history(r: &GameRunner) -> (u32, usize, u32) {
     let s = r.state();
     (
         s.spells_cast_this_turn,
@@ -1425,7 +1428,7 @@ fn an_aborted_copy_is_never_cast() {
         assert_eq!(
             cast_history(&r),
             (
-                baseline.0 + casts,
+                baseline.0 + u32::from(casts),
                 baseline.1 + usize::from(casts),
                 baseline.2 + u32::from(casts)
             ),

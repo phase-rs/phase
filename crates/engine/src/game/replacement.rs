@@ -756,9 +756,9 @@ fn apply_compleated_replacement(
             mut applied,
         } if object_id == rid.source => {
             applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
-            if let Some(obj) = state.objects.get_mut(&rid.source) {
-                obj.phyrexian_life_paid = 0;
-            }
+            crate::game::zones::stamp_cast(state, rid.source, |stamp| {
+                stamp.phyrexian_life_paid = 0;
+            });
             events.push(GameEvent::ReplacementApplied {
                 source_id: rid.source,
                 event_type: ReplacementEvent::AddCounter.to_string(),
@@ -1912,7 +1912,7 @@ pub fn park_waiting_for(state: &mut GameState, player: PlayerId) {
     {
         return;
     }
-    state.waiting_for = replacement_choice_waiting_for(player, state);
+    state.set_waiting_for(replacement_choice_waiting_for(player, state));
 }
 
 /// Labels the two outcomes of an optional replacement choice.
@@ -4750,46 +4750,44 @@ fn record_damage_batch_application(
     }
 }
 
+/// Edits the replacement `rid` names in place: an object's definition, or a shield in the
+/// game-state registry, whose edit is journaled.
+fn edit_replacement(
+    state: &mut GameState,
+    rid: ReplacementId,
+    edit: impl FnOnce(&mut ReplacementDefinition),
+) {
+    if rid.source == ObjectId(0) {
+        if let Some(index) = rid.index_as_usize() {
+            state.rewrite_shield(index, edit);
+        }
+    } else if let Some(repl) = state
+        .objects
+        .get_mut(&rid.source)
+        .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
+    {
+        edit(repl);
+    }
+}
+
 /// CR 614.5: Mark a one-shot replacement as consumed after it successfully applies.
 fn mark_replacement_consumed(state: &mut GameState, rid: ReplacementId) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-    if let Some(repl) = repl {
-        repl.is_consumed = true;
-    }
+    edit_replacement(state, rid, |repl| repl.is_consumed = true);
 }
 
 /// Consume or update a prevention shield on either an object or the game-state registry.
 /// If `new_amount` is `None`, marks the shield as consumed.
 /// If `new_amount` is `Some(amount)`, updates the remaining shield capacity.
+/// CR 615.7: a shield is used up as it prevents.
 fn consume_prevention_shield(
     state: &mut GameState,
     rid: ReplacementId,
     new_amount: Option<PreventionAmount>,
 ) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-
-    if let Some(repl) = repl {
-        match new_amount {
-            None => repl.is_consumed = true,
-            Some(amt) => repl.shield_kind = ShieldKind::Prevention { amount: amt },
-        }
-    }
+    edit_replacement(state, rid, |repl| match new_amount {
+        None => repl.is_consumed = true,
+        Some(amt) => repl.shield_kind = ShieldKind::Prevention { amount: amt },
+    });
 }
 
 /// CR 615.7: Deplete a `Next(n)` redirection shield's remaining amount in place.
@@ -4803,23 +4801,13 @@ fn update_redirection_shield(
     amount: PreventionAmount,
     lifetime: RedirectionLifetime,
 ) {
-    let repl = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get_mut(i))
-    } else {
-        state
-            .objects
-            .get_mut(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_mut_by_rid(rid))
-    };
-
-    if let Some(repl) = repl {
+    edit_replacement(state, rid, |repl| {
         repl.shield_kind = ShieldKind::Redirection {
             recipient,
             amount,
             lifetime,
         };
-    }
+    });
 }
 
 // --- 3. Destroy ---
@@ -4899,14 +4887,19 @@ fn destroy_applier(
     let oid = *object_id;
 
     // CR 701.19a: Remove all damage marked on it.
-    if let Some(obj) = state.objects.get_mut(&oid) {
-        obj.damage_marked = 0;
-        obj.dealt_deathtouch_damage = false;
-        // CR 701.19b: Tap it.
-        obj.tapped = true;
+    if state.objects.contains_key(&oid) {
+        super::effects::remove_all_damage::heal_marked_damage(state, oid);
+        // CR 701.19a: Tap it.
+        super::object_state::resolve_and_apply_object_edit(
+            state,
+            oid,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            true,
+        )
+        .expect("a present permanent accepts its regeneration tap");
     }
 
-    // CR 701.19c: Remove it from combat if it's attacking or blocking.
+    // CR 701.19a: Remove it from combat if it's attacking or blocking.
     super::effects::remove_from_combat::remove_object_from_combat(state, oid);
 
     // Mark the shield as consumed (one-shot).
@@ -5182,10 +5175,9 @@ fn apply_umbra_armor_replacement(
     }
 
     // CR 702.89a: remove all damage marked on the enchanted permanent. (No tap and
-    // no combat removal — that is regeneration, CR 701.19b/c, not umbra armor.)
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.damage_marked = 0;
-        obj.dealt_deathtouch_damage = false;
+    // no combat removal — that is regeneration, CR 701.19a, not umbra armor.)
+    if state.objects.contains_key(&object_id) {
+        crate::game::effects::remove_all_damage::heal_marked_damage(state, object_id);
     }
 
     // CR 702.89a + CR 614.4 + CR 701.8c: consult the Aura's own outer
@@ -5217,7 +5209,8 @@ fn apply_umbra_armor_replacement(
             }
             ReplacementResult::Prevented => {}
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement_choice_waiting_for(player, state);
+                let waiting_for = replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(waiting_for);
             }
         }
     }
@@ -7911,10 +7904,8 @@ fn dealt_damage_applier(
                 && matches!(*execute.effect, Effect::RemoveAllDamage { .. })
         });
 
-    if heals {
-        if let Some(obj) = state.objects.get_mut(&rid.source) {
-            crate::game::effects::remove_all_damage::heal_marked_damage(obj);
-        }
+    if heals && state.objects.contains_key(&rid.source) {
+        crate::game::effects::remove_all_damage::heal_marked_damage(state, rid.source);
     }
 
     ApplyResult::Modified(event)
@@ -17675,7 +17666,7 @@ fn park_entry_controller_choice(
         unrepresentable_life_change: state.ingress_life_policy(),
         token_substitute: None,
     });
-    state.waiting_for = WaitingFor::EntryControllerChoice { player, candidates };
+    state.set_waiting_for(WaitingFor::EntryControllerChoice { player, candidates });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -17819,7 +17810,7 @@ fn raise_as_enters_named_choice(
         source_id: object_id,
         subject: None,
     });
-    state.waiting_for = WaitingFor::NamedChoice {
+    state.set_waiting_for(WaitingFor::NamedChoice {
         decision_subject_id: None,
         player,
         free_entry: choice_type.free_entry(),
@@ -17827,7 +17818,7 @@ fn raise_as_enters_named_choice(
         options,
         source,
         persist_player: None,
-    };
+    });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -18166,7 +18157,7 @@ fn raise_as_enters_pay_choice(
         source_id: object_id,
         subject: None,
     });
-    state.waiting_for = WaitingFor::PayAmountChoice {
+    state.set_waiting_for(WaitingFor::PayAmountChoice {
         player,
         resource: PayableResource::Life,
         min: 0,
@@ -18174,7 +18165,7 @@ fn raise_as_enters_pay_choice(
         accumulated: 0,
         source_id: object_id,
         pending_mana_ability: None,
-    };
+    });
     ReplacementResult::NeedsChoice(player)
 }
 
@@ -18561,6 +18552,7 @@ fn choosable_replacement_candidates(
         .into_iter()
         .map(|rid| (rid, replacement_precedence(state, rid, proposed)))
         .collect();
+    #[expect(clippy::disallowed_methods, reason = "replacement tier order")]
     let Some(first) = tiered.iter().map(|(_, tier)| *tier).min() else {
         return Vec::new();
     };
@@ -19627,6 +19619,7 @@ pub(crate) fn replace_combat_damage_batch(
         // seat's own legs in assignment order.
         let apnap = super::players::apnap_order(state);
         let rank = |player: PlayerId| apnap.iter().position(|seat| *seat == player);
+        #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
         let waiting_leg = pass
             .resolved
             .iter()
@@ -19920,15 +19913,14 @@ fn first_chooser_of_unstarted_combat_leg(
         );
     }
     let order = super::players::apnap_order(state);
-    choosers
-        .into_iter()
-        .min_by_key(|chooser| {
-            order
-                .iter()
-                .position(|seat| seat == chooser)
-                .unwrap_or(usize::MAX)
-        })
-        .or_else(|| super::combat_damage::combat_damage_affected_seat(state, event))
+    #[expect(clippy::disallowed_methods, reason = "APNAP rank")]
+    let earliest = choosers.into_iter().min_by_key(|chooser| {
+        order
+            .iter()
+            .position(|seat| seat == chooser)
+            .unwrap_or(usize::MAX)
+    });
+    earliest.or_else(|| super::combat_damage::combat_damage_affected_seat(state, event))
 }
 
 fn take_combat_split_portions(state: &mut GameState) -> Vec<SplitDamagePortion> {
@@ -20428,13 +20420,13 @@ fn accept_token_substitute(
                     payer,
                     TokenSubstituteChoice::CopySource,
                 );
-                state.waiting_for = WaitingFor::CopyTargetChoice {
+                state.set_waiting_for(WaitingFor::CopyTargetChoice {
                     player: controller,
                     source_id: rid.source,
                     valid_targets: valid,
                     max_mana_value: None,
                     purpose: CopyTargetPurpose::CopyTokenSource,
-                };
+                });
                 ReplacementResult::NeedsChoice(payer)
             }
         }
@@ -20734,10 +20726,10 @@ fn continue_replacement_impl(
                 pending.candidates = vec![rid];
                 pending.is_optional = false;
                 state.pending_replacement = Some(pending);
-                state.waiting_for = WaitingFor::EntryControllerChoice {
+                state.set_waiting_for(WaitingFor::EntryControllerChoice {
                     player,
                     candidates: entry_candidates,
-                };
+                });
                 return ReplacementResult::NeedsChoice(player);
             }
         }
@@ -21275,10 +21267,10 @@ fn apply_chosen_mandatory_replacement(
         pending.candidates = vec![rid];
         pending.is_optional = false;
         state.pending_replacement = Some(pending);
-        state.waiting_for = WaitingFor::EntryControllerChoice {
+        state.set_waiting_for(WaitingFor::EntryControllerChoice {
             player,
             candidates: entry_candidates,
-        };
+        });
         return ReplacementResult::NeedsChoice(player);
     }
     // CR 614.12a + CR 616.1e: choosing an as-enters choice's turn to apply

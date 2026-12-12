@@ -118551,6 +118551,313 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
     );
 }
 
+/// The chain under `root`, following `sub_ability` only.
+fn p4b_spine(root: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(root), |def| def.sub_ability.as_deref()).collect()
+}
+
+fn p4b_trigger_execute(name: &str, text: &str) -> AbilityDefinition {
+    let parsed = parse_oracle_text(text, name, &[], &["Enchantment".to_string()], &[]);
+    *parsed.triggers[0]
+        .execute
+        .clone()
+        .unwrap_or_else(|| panic!("{name} has a trigger body"))
+}
+
+/// CR 608.2c + CR 614.15: a mission's override replaces the instruction it restates, and the
+/// quest counter before it is put regardless.
+#[test]
+fn a_mission_override_binds_the_instruction_it_restates() {
+    let vengeance = p4b_trigger_execute(
+        "Vengeance Mission",
+        "Whenever a creature dies, put a quest counter on this enchantment. Target opponent loses 1 life. That player loses 2 life instead if there are seven or more quest counters on this enchantment.",
+    );
+    let spine = p4b_spine(&vengeance);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::PutCounter { counter_type: crate::types::counter::CounterType::Generic(kind), .. } if kind == "quest")
+            && spine[0].condition.is_none(),
+        "{vengeance:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: Some(TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    ..
+                }))
+            }
+        ),
+        "{vengeance:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ) && matches!(
+            spine[2].effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: Some(TargetFilter::ParentTarget)
+            }
+        ),
+        "{vengeance:?}"
+    );
+
+    let support = p4b_trigger_execute(
+        "Support Mission",
+        "Whenever a creature you control enters, put a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment has five or more quest counters on it, instead put two +1/+1 counters on that creature.",
+    );
+    let spine = p4b_spine(&support);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::PutCounter { counter_type: crate::types::counter::CounterType::Generic(kind), .. } if kind == "quest")
+            && spine[0].condition.is_none(),
+        "{support:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::TriggeringSource
+            }
+        ),
+        "{support:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ) && matches!(
+            spine[2].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{support:?}"
+    );
+}
+
+/// CR 608.2c: an override whose first instruction restates it, or that no instruction restates,
+/// still replaces the first instruction.
+#[test]
+fn an_override_restating_the_first_instruction_or_none_binds_the_first() {
+    for (name, text, types) in [
+        (
+            "Dark Temper",
+            "Dark Temper deals 2 damage to target creature. If you control a black permanent, destroy the creature instead.",
+            "Instant",
+        ),
+        (
+            "Festering Newt",
+            "When this creature dies, target creature an opponent controls gets -1/-1 until end of turn. That creature gets -4/-4 instead if you control a creature named Bogbrew Witch.",
+            "Creature",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+        let root = parsed
+            .abilities
+            .first()
+            .cloned()
+            .or_else(|| parsed.triggers[0].execute.as_deref().cloned())
+            .unwrap();
+        let spine = p4b_spine(&root);
+        assert_eq!(spine.len(), 2, "{name}: {root:?}");
+        assert!(
+            matches!(spine[0].effect.as_ref(), Effect::DealDamage { .. } | Effect::Pump { .. })
+                && matches!(spine[1].condition, Some(AbilityCondition::ConditionInstead { .. })),
+            "{name}: {root:?}"
+        );
+    }
+}
+
+fn p4b_spell_spine(name: &str, text: &str, types: &str) -> AbilityDefinition {
+    parse_oracle_text(text, name, &[], &[types.to_string()], &[]).abilities[0].clone()
+}
+
+fn p4b_put_step(root: &AbilityDefinition) -> (Option<Zone>, Zone) {
+    let spine = p4b_spine(root);
+    let search = spine
+        .iter()
+        .position(|def| matches!(def.effect.as_ref(), Effect::SearchLibrary { .. }))
+        .unwrap_or_else(|| panic!("a search: {root:?}"));
+    match spine[search + 1].effect.as_ref() {
+        Effect::ChangeZone {
+            origin,
+            destination,
+            ..
+        } => (*origin, *destination),
+        other => panic!("the search's put-step: {other:?}"),
+    }
+}
+
+/// CR 701.23a + CR 608.2c: a search puts its card where its own text first says after the
+/// search; a destination before the search or in a later override is not its put-step.
+#[test]
+fn a_search_put_step_is_the_first_destination_after_the_search() {
+    let father = p4b_spell_spine(
+        "From Father to Son",
+        "Search your library for a Vehicle card, reveal it, and put it into your hand. If this spell was cast from a graveyard, put that card onto the battlefield instead. Then shuffle.\nFlashback {4}{W}{W}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+        "Sorcery",
+    );
+    let spine = p4b_spine(&father);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::SearchLibrary { .. }),
+        "{father:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                ..
+            }
+        ) && spine[1].condition.is_none(),
+        "{father:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ) && matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "{father:?}"
+    );
+    assert!(
+        matches!(spine[3].effect.as_ref(), Effect::Shuffle { .. }),
+        "{father:?}"
+    );
+
+    let doctors = p4b_spell_spine(
+        "The Five Doctors",
+        "Kicker {5} (You may pay an additional {5} as you cast this spell.)\nSearch your library and/or graveyard for up to five Doctor cards, reveal them, and put them into your hand. If you search your library this way, shuffle. If this spell was kicked, put those cards onto the battlefield instead of putting them into your hand.",
+        "Sorcery",
+    );
+    assert_eq!(p4b_put_step(&doctors).1, Zone::Hand, "{doctors:?}");
+
+    let dismissal = p4b_spell_spine(
+        "Dovin's Dismissal",
+        "Put up to one target tapped creature on top of its owner's library. You may search your library and/or graveyard for a card named Dovin, Architect of Law, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+        "Instant",
+    );
+    assert_eq!(p4b_put_step(&dismissal).1, Zone::Hand, "{dismissal:?}");
+
+    let gift = p4b_spell_spine(
+        "Steelshaper's Gift",
+        "Search your library for an Equipment card, reveal that card, put it into your hand, then shuffle.",
+        "Sorcery",
+    );
+    assert_eq!(
+        p4b_put_step(&gift),
+        (Some(Zone::Library), Zone::Hand),
+        "{gift:?}"
+    );
+
+    let rector = parse_oracle_text(
+        "When this creature dies, you may exile it. If you do, search your library for an enchantment card, put that card onto the battlefield, then shuffle.",
+        "Academy Rector",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let rector = rector.triggers[0].execute.as_deref().unwrap();
+    assert_eq!(
+        p4b_put_step(rector),
+        (Some(Zone::Library), Zone::Battlefield),
+        "{rector:?}"
+    );
+}
+
+/// CR 608.2c: a choice partition's rest may enter the battlefield tapped, and the
+/// partition owns where the found cards go.
+#[test]
+fn a_choice_partition_rest_enters_the_battlefield_tapped() {
+    let teachings = p4b_spell_spine(
+        "Elemental Teachings",
+        "Search your library for up to four land cards with different names and reveal them. An opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest onto the battlefield tapped, then shuffle.",
+        "Instant",
+    );
+    let spine = p4b_spine(&teachings);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| match def.effect.as_ref() {
+            Effect::ChangeZone {
+                destination,
+                enter_tapped,
+                ..
+            } => format!("ChangeZone {destination:?} {enter_tapped:?}"),
+            other => format!("{:?}", std::mem::discriminant(other)),
+        })
+        .collect();
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::SearchLibrary { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                enter_tapped: crate::types::zones::EtbTapState::Tapped,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[4].effect.as_ref(), Effect::Shuffle { .. }),
+        "{shape:?}"
+    );
+    assert_eq!(spine.len(), 5, "{shape:?}");
+
+    let realms = p4b_spell_spine(
+        "Realms Uncharted",
+        "Search your library for up to four land cards with different names and reveal them. An opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.",
+        "Instant",
+    );
+    let spine = p4b_spine(&realms);
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{realms:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                ..
+            }
+        ),
+        "{realms:?}"
+    );
+}
+
 /// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
 /// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
 /// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and

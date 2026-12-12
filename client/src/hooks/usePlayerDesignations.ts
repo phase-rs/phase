@@ -40,9 +40,8 @@ export interface PlayerDesignations {
   /** CR 732.2a: engine-attributed unbounded-resource (`∞`) rows for this player.
    *  Shared empty array when none, so the memoized result stays stable. */
   unboundedResources: UnboundedResourceView[];
-  /** CR 732.2a: the engine's per-display-family collapse state for this player's `∞` badges.
-   *  Shared empty array when none. The FE never re-derives these — the engine resolves them on
-   *  the producing controller key, which does not survive onto the wire. */
+  /** CR 732.2a: the engine's per-display-family `∞` badges for this player.
+   *  Shared empty array when none. The FE never re-derives these. */
   unboundedFamilies: UnboundedFamilyView[];
   hasAny: boolean;
 }
@@ -122,8 +121,6 @@ export function usePlayerDesignations(playerId: PlayerId): PlayerDesignations {
       NO_UNBOUNDED,
     );
     const unboundedFamilies = forPlayer(gs.derived?.unbounded_families, playerId, NO_FAMILIES);
-    // The collapse question is answered per (seat, family) by the engine, on the producing
-    // controller key before attribution rewrites `player`. Nothing here derives or joins it.
     const hasAny =
       isMonarch
       || hasInitiative

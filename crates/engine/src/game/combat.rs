@@ -447,26 +447,53 @@ pub struct CombatState {
     pub regular_damage_done: bool,
 }
 
+/// Under `RenderingStrict` it also compares the damage-step working state its `Debug` renders.
 impl PartialEq for CombatState {
     fn eq(&self, other: &Self) -> bool {
-        self.attackers == other.attackers
-            && self.attacked_permanents == other.attacked_permanents
-            && self.attacked_permanent_kinds == other.attacked_permanent_kinds
-            && self.blocker_assignments == other.blocker_assignments
-            && self.blocker_to_attacker == other.blocker_to_attacker
-            && self.blockers_declared_by == other.blockers_declared_by
-            && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
-            && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
-            && self.creature_attacked_defenders_this_combat
-                == other.creature_attacked_defenders_this_combat
-            && self.attacking_incarnations_this_combat == other.attacking_incarnations_this_combat
-            && self.creature_blocked_attackers_this_combat
-                == other.creature_blocked_attackers_this_combat
-            && self.removed_attackers_this_combat == other.removed_attackers_this_combat
+        let CombatState {
+            attackers,
+            attacked_permanents,
+            attacked_permanent_kinds,
+            blocker_assignments,
+            blocker_to_attacker,
+            blockers_declared_by,
+            pending_blocker_declaration_events,
+            attacked_defenders_this_combat,
+            creature_attacked_defenders_this_combat,
+            attacking_incarnations_this_combat,
+            creature_blocked_attackers_this_combat,
+            removed_attackers_this_combat,
+            removed_attacker_defenders,
+            damage_assignments,
+            first_strike_done,
+            first_strike_participants,
+            damage_step_index,
+            pending_damage,
+            regular_damage_done,
+        } = self;
+        attackers == &other.attackers
+            && attacked_permanents == &other.attacked_permanents
+            && attacked_permanent_kinds == &other.attacked_permanent_kinds
+            && blocker_assignments == &other.blocker_assignments
+            && blocker_to_attacker == &other.blocker_to_attacker
+            && blockers_declared_by == &other.blockers_declared_by
+            && pending_blocker_declaration_events == &other.pending_blocker_declaration_events
+            && attacked_defenders_this_combat == &other.attacked_defenders_this_combat
+            && creature_attacked_defenders_this_combat
+                == &other.creature_attacked_defenders_this_combat
+            && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && creature_blocked_attackers_this_combat
+                == &other.creature_blocked_attackers_this_combat
+            && removed_attackers_this_combat == &other.removed_attackers_this_combat
             // CR 104.4b: compared on loop frames (ranked by canonicalize_lki_incarnations_for_loop).
-            && self.removed_attacker_defenders == other.removed_attacker_defenders
-            && self.first_strike_done == other.first_strike_done
-            && self.first_strike_participants == other.first_strike_participants
+            && removed_attacker_defenders == &other.removed_attacker_defenders
+            && first_strike_done == &other.first_strike_done
+            && first_strike_participants == &other.first_strike_participants
+            && (!crate::types::mana::rendering_strict()
+                || (damage_assignments == &other.damage_assignments
+                    && damage_step_index == &other.damage_step_index
+                    && pending_damage == &other.pending_damage
+                    && regular_damage_done == &other.regular_damage_done))
     }
 }
 
@@ -1529,12 +1556,14 @@ pub fn choose_entry_attack_target_or_enter(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: controller,
-                object_id,
-                valid_targets,
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: controller,
+                    object_id,
+                    valid_targets,
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                },
+            );
             Some(controller)
         }
     }
@@ -1696,12 +1725,14 @@ pub fn choose_reselected_attack_target_or_apply(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: chooser,
-                object_id: attacker,
-                valid_targets,
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: chooser,
+                    object_id: attacker,
+                    valid_targets,
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
+                },
+            );
             Some(chooser)
         }
     }
@@ -2411,6 +2442,7 @@ pub fn passes_combat_attacker_restriction(state: &GameState, obj_id: ObjectId) -
 /// (`defender: None`). Defender-scoped caps ("...attack you each combat") are
 /// enforced separately by `validate_per_defender_attacker_caps_with` because they
 /// restrict only attacks against a specific player.
+#[expect(clippy::disallowed_methods, reason = "printed attack cap")]
 fn max_attackers_each_combat(state: &GameState) -> Option<u32> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_attack_cap_static_sweep();
@@ -3921,6 +3953,7 @@ fn blocker_assignment_choices(
 
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare
 /// under the player-scoped and combat-wide caps. Uncapped returns `usize::MAX`.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize {
     max_blockers_for_player(state, player)
         .map(|max| max as usize)
@@ -6875,6 +6908,7 @@ impl AttackDeclarationConstraints {
             .candidates
             .iter()
             .map(|&cid| {
+                #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
                 let best = self
                     .legal_targets
                     .get(&cid)
@@ -7136,6 +7170,7 @@ fn max_no_payment(constraints: &AttackDeclarationConstraints, state: &GameState)
     // `AttackDeclarationConstraints::is_coupled` for why each disjunct is one,
     // including why `per_permanent_defender_caps` (The Eternal Wanderer) counts.
     if !constraints.is_coupled() {
+        #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
         return constraints
             .candidates
             .iter()
@@ -7730,16 +7765,26 @@ fn validate_declaration_core(
 }
 
 pub(super) fn next_attack_declaration_ordinal(state: &GameState, attacker: &GameObject) -> u32 {
-    let previous_declarations = state
+    u32::try_from(attack_declarations_this_turn(
+        state,
+        attacker.id,
+        attacker.incarnation,
+    ))
+    .unwrap_or(u32::MAX)
+    .saturating_add(1)
+}
+
+/// CR 508.3a + CR 400.7: how many times this turn this incarnation was declared as an attacker.
+pub(crate) fn attack_declarations_this_turn(
+    state: &GameState,
+    object_id: ObjectId,
+    incarnation: u64,
+) -> usize {
+    state
         .attacker_declarations_this_turn
         .iter()
-        .filter(|record| {
-            record.object_id == attacker.id && record.incarnation == Some(attacker.incarnation)
-        })
-        .count();
-    u32::try_from(previous_declarations)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1)
+        .filter(|record| record.object_id == object_id && record.incarnation == Some(incarnation))
+        .count()
 }
 
 pub fn declare_attackers_with_bands(
@@ -7775,17 +7820,27 @@ pub(super) fn commit_attack_declaration(
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
-        if let Some(obj) = state.objects.get_mut(&id) {
-            // CR 702.20a: Vigilance prevents tapping on attack.
-            if !obj.has_keyword(&Keyword::Vigilance) {
-                obj.tapped = true;
-                events.push(GameEvent::PermanentTapped {
-                    object_id: id,
-                    caused_by: None,
-                    incarnation: Some(obj.incarnation),
-                });
-            }
-        }
+        // CR 702.20a: Vigilance prevents tapping on attack.
+        let Some(incarnation) = state
+            .objects
+            .get(&id)
+            .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
+            .map(|obj| obj.incarnation)
+        else {
+            continue;
+        };
+        crate::game::object_state::resolve_and_apply_object_edit(
+            state,
+            id,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            true,
+        )
+        .expect("a present attacker accepts its attack tap");
+        events.push(GameEvent::PermanentTapped {
+            object_id: id,
+            caused_by: None,
+            incarnation: Some(incarnation),
+        });
     }
 
     // Populate CombatState with per-creature defending players and attack targets
@@ -8368,6 +8423,7 @@ fn declared_blocker_count(state: &GameState) -> usize {
 }
 
 /// CR 509.1b + CR 611.2a: Use the tightest in-force cap affecting this defender.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
     state
         .restrictions
@@ -8398,6 +8454,7 @@ fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
         .min()
 }
 
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_each_combat(state: &GameState) -> Option<u32> {
     super::functioning_abilities::battlefield_active_statics(state)
         .filter_map(|(_, def)| match def.mode {
@@ -8805,7 +8862,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // existing binding), so it must route through the shared builder or the
             // new field would silently stay unpopulated.
             let rebuilt = build_declare_attackers_waiting_for(state);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
             // Copy `player` out before the immutable-borrowing queries below.
@@ -8814,7 +8871,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // builder so this in-place writer (the one `E0063` cannot flag)
             // cannot silently leave a field unpopulated.
             let rebuilt = build_declare_blockers_waiting_for(state, player);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         _ => {}
     }
@@ -9273,6 +9330,7 @@ pub fn max_blockers_allowed(state: &GameState, attacker_id: ObjectId) -> Option<
 /// CR 509.1b: Maximum blockers allowed (`CantBeBlockedByMoreThan` restriction).
 /// Precomputed-slice variant of [`max_blockers_allowed`]. Hoist
 /// [`BlockRestrictions::from_statics`] once before any attacker loop that only reads statics.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn max_blockers_allowed_from_precomputed(
     state: &GameState,
     attacker_id: ObjectId,

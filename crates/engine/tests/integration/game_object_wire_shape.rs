@@ -134,20 +134,20 @@ const DERIVED_NOT_DESERIALIZED: &[&str] = &[
     "unimplemented_mechanics",
 ];
 
-fn gunzip(bytes: &[u8]) -> String {
+fn gunzip(bytes: &[u8]) -> serde_json::Value {
     let mut json = String::new();
     flate2::read::GzDecoder::new(bytes)
         .read_to_string(&mut json)
         .expect("fixture .json.gz inflates to UTF-8 JSON");
+    let mut document = serde_json::from_str(&json).expect("fixture parses as JSON");
     // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
-    engine::types::game_state::record_captured_onsets_json(&json)
+    engine::types::game_state::record_captured_onsets(&mut document);
+    document
 }
 
 fn seat_zero_projection() -> GameState {
-    let json = gunzip(include_bytes!("../fixtures/dina_conqueror_4p.json.gz"));
-    let envelope: serde_json::Value =
-        serde_json::from_str(&json).expect("dump envelope parses as JSON");
-    let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
+    let mut envelope = gunzip(include_bytes!("../fixtures/dina_conqueror_4p.json.gz"));
+    let state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].take())
         .expect("gameState deserializes through the production decoder")
         .into_game_state()
         .expect("persisted snapshot satisfies the checked restore contract");
@@ -344,15 +344,16 @@ fn wire_round_trip_is_a_fixpoint() {
     files.sort();
     let (mut wrapped, mut bare, mut objects) = (0, 0, 0);
     for path in &files {
-        let json = gunzip(&std::fs::read(path).expect("fixture reads"));
-        let envelope: serde_json::Value =
-            serde_json::from_str(&json).expect("fixture parses as JSON");
-        let persisted = if let Some(state) = envelope.get("gameState") {
+        let mut envelope = gunzip(&std::fs::read(path).expect("fixture reads"));
+        let persisted = if let Some(state) = envelope
+            .as_object_mut()
+            .and_then(|fields| fields.remove("gameState"))
+        {
             wrapped += 1;
-            state.clone()
+            state
         } else if envelope.get("objects").is_some() && envelope.get("turn_number").is_some() {
             bare += 1;
-            envelope.clone()
+            envelope
         } else {
             // A dump whose shape drifted must panic with its path rather than be
             // silently skipped into an absence-shaped pass.

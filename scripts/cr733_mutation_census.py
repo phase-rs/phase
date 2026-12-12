@@ -58,6 +58,7 @@ Usage:
     scripts/cr733_mutation_census.py --list        # human summary + population
     scripts/cr733_mutation_census.py --json PATH    # full machine-readable JSON
     scripts/cr733_mutation_census.py --hash         # stable content hash + counts
+    scripts/cr733_mutation_census.py --prompt-exclusions  # non-live prompt-field write ids
 """
 
 from __future__ import annotations
@@ -196,8 +197,11 @@ MUT_METHODS = (
     "first_mut",
     "entry",
     "set",
+    "clone_from",
 )
-_MUT_METHOD_ALT = "|".join(MUT_METHODS)
+# Any `&mut self` accessor named `*_mut` (`pending_cast_mut()`, `as_mut()`) lends out the field.
+MUT_ACCESSOR = r"\w+_mut"
+_MUT_METHOD_ALT = "|".join(MUT_METHODS + (MUT_ACCESSOR,))
 
 # `let GameState { ... } = <expr>` destructure -- binds fields by move or `&mut`,
 # a write surface for every bound field. The opener may or may not close on the
@@ -414,14 +418,15 @@ def parse_gamestate_fields(lines: list[str]) -> list[str]:
 
     The declaration is either the literal `pub struct GameState { .. }` or the
     `declare_game_state! { .. }` invocation that emits both the runtime struct
-    and its serde mirror. Keys on `^\\s+pub NAME:` at brace depth 1, so doc
-    comments, `#[serde(..)]` / `#[cfg(..)]` attrs, and nested generic field types
+    and its serde mirror. Keys on `^\\s+[pub[(..)]] NAME:` (any visibility, never
+    `NAME::`) at brace depth 1, so doc comments, `#[serde(..)]` / `#[cfg(..)]`
+    attrs, path continuation lines and nested generic field types
     (`Vec<Foo<Bar>>`) never register as fields. The span ends when the owning
     brace closes, tracked by depth rather than a fixed line so it survives field
     churn. No minimum is enforced here -- callers that census the REAL field
     list apply `MIN_GAMESTATE_FIELDS`; the parser stays pure for tests.
     """
-    field = re.compile(r"^\s+pub\s+(\w+)\s*:")
+    field = re.compile(r"^\s+(?:pub(?:\([^)]*\))?\s+)?(\w+)\s*:(?!:)")
     start = next(
         (
             i
@@ -479,14 +484,16 @@ def build_write_regexes(fields: list[str]) -> dict[str, re.Pattern]:
     return {
         # `recv.field =` / compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`,
         # `&=`, `|=`, `^=`, `<<=`, `>>=`), including an indexed element
-        # `recv.field[i] = ...` (and multi-index `[i][j]`). The `(?![=>])` rejects
+        # `recv.field[i] = ...` (and multi-index `[i][j]`) and a sub-field path
+        # `recv.field.sub[i].leaf = ...`, which writes `field`. The `(?![=>])` rejects
         # both `==` (comparison) and `=>` (match-arm fat arrow); the op capture
         # accepts the whole compound-assignment class, longest first so `<<=`/`>>=`
         # are not shadowed by a shorter alternative, and contains no bare `<`/`>`/
         # `!`, so `<=`, `>=`, `!=` never match (a `<`/`>`/`!` sits where the op
         # alternation requires `=`/a compound operator).
         "assign": re.compile(
-            rf"\b(?P<recv>\w+)\.(?P<field>{field_alt})(?:\[[^\]]*\])*\s*"
+            rf"\b(?P<recv>\w+)\.(?P<field>{field_alt})(?:\[[^\]]*\])*"
+            rf"(?:\.\w+(?:\[[^\]]*\])*)*\s*"
             rf"(?P<op><<=|>>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|=)(?![=>])"
         ),
         # `recv.field.<mut-method>(`.
@@ -752,6 +759,48 @@ def content_hash(census: dict) -> str:
     return hashlib.sha256(canonical_json(census).encode("utf-8")).hexdigest()
 
 
+# The prompt-transition fields' matrix rows exclude a write site by its receiver alone: a
+# receiver that is neither the live state nor a clone committed as the live state.
+PROMPT_FIELDS = (
+    "waiting_for",
+    "last_effect_amount",
+    "last_effect_excess_amount",
+    "player_actions_this_way",
+    "extra_phase_resume",
+)
+LIVE_RECEIVERS = frozenset({"state", "self"})
+COMMITTED_CLONES = frozenset(
+    {
+        ("crates/engine/src/game/payment_transaction.rs", "replay", "shadow"),
+        ("crates/engine/src/game/payment_transaction.rs", "settle_replay_outcome", "restored"),
+        ("crates/engine/src/game/payment_transaction.rs", "settle_replay_outcome", "projected"),
+        ("crates/engine/src/game/engine_casting.rs", "restore_legacy_cast_timing_routes", "next"),
+    }
+)
+# A `state` binding that only ever holds a copy: the castability probe's owned clone, and the
+# client and viewer projections, whose callers hold the live state behind `&GameState`.
+NON_LIVE_STATE_BINDINGS = frozenset(
+    {
+        ("crates/engine/src/game/casting.rs", "exact_cast_payment_mana_successors", "state"),
+        ("crates/engine/src/game/visibility.rs", "redact_mana_recipient_prompt_authority", "state"),
+    }
+)
+
+
+def prompt_field_exclusions(census: dict) -> dict[str, list[str]]:
+    """`file:line:fn:receiver:pattern` ids of each prompt field's non-live write sites."""
+    out: dict[str, list[str]] = {field: [] for field in PROMPT_FIELDS}
+    for s in census["sites"]:
+        if s["family"] != "write" or s.get("field") not in out:
+            continue
+        receiver = s.get("receiver", "")
+        key = (s["file"], s["fn"], receiver)
+        if (receiver in LIVE_RECEIVERS and key not in NON_LIVE_STATE_BINDINGS) or key in COMMITTED_CLONES:
+            continue
+        out[s["field"]].append(f'{s["file"]}:{s["line"]}:{s["fn"]}:{receiver}:{s["pattern"]}')
+    return {field: sorted(ids) for field, ids in out.items()}
+
+
 # ---------------------------------------------------------------------------
 # CLI.
 # ---------------------------------------------------------------------------
@@ -790,6 +839,11 @@ def main() -> int:
     g.add_argument("--list", action="store_true", help="human summary + scanned population")
     g.add_argument("--json", metavar="PATH", help="write the full machine-readable census JSON to PATH")
     g.add_argument("--hash", action="store_true", help="print a stable content hash + per-family counts")
+    g.add_argument(
+        "--prompt-exclusions",
+        action="store_true",
+        help="print the prompt fields' excluded_non_gamestate_site_ids as JSON",
+    )
     args = ap.parse_args()
 
     try:
@@ -800,6 +854,10 @@ def main() -> int:
 
     if args.list:
         sys.stdout.write(render_list(census))
+        return 0
+
+    if args.prompt_exclusions:
+        print(json.dumps(prompt_field_exclusions(census), indent=1))
         return 0
 
     if args.json:

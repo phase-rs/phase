@@ -35,7 +35,7 @@ use engine::types::interaction::{
 use engine::types::phase::Phase;
 use engine::types::PlayerId;
 
-use crate::loop_shortcut::{gunzip_dump, restore_dump};
+use crate::loop_shortcut::{gunzip_dump, restore_dump, taken_both_ways};
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -497,6 +497,7 @@ const ROWS: &[Row] = &[
 /// and the suggestion, the candidate-order declaration and the AI candidate each end the game.
 #[test]
 fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opponent() {
+    let mut takes = Vec::new();
     for row in ROWS {
         let label = row.label;
         let state = drive_to_offer(load_s(), row.answers, row.min_answers);
@@ -546,14 +547,16 @@ fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opp
             "{label}: projected window"
         );
 
-        assert_game_over(
-            &accept_suggested(&state),
-            &format!("{label} AcceptSuggested"),
-        );
+        let (taken, (), records) = taken_both_ways(&state, |s| *s = accept_suggested(s));
+        assert_game_over(&taken, &format!("{label} AcceptSuggested"));
+        takes.extend(records);
 
         let order = candidate_order(&state);
-        let taken = declare_fixed(&state, &order).expect("the candidate-order count is admitted");
+        let (taken, (), records) = taken_both_ways(&state, |s| {
+            *s = declare_fixed(s, &order).expect("the candidate-order count is admitted")
+        });
         assert_game_over(&taken, &format!("{label} candidate order"));
+        takes.extend(records);
 
         let mut over = order.clone();
         over[0].1 += 1;
@@ -578,10 +581,17 @@ fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opp
             },
             "{label}: the AI declares the suggestion"
         );
-        let mut by_ai = state.clone();
-        assert!(take(&mut by_ai, candidate.clone(), accept) > 0);
+        let (by_ai, (), records) = taken_both_ways(&state, |s| {
+            assert!(take(s, candidate.clone(), accept) > 0);
+        });
         assert_game_over(&by_ai, &format!("{label} AI"));
+        takes.extend(records);
     }
+    // Reach: a count-8 take applies a stretch, so a both-ways leg compares a batched take.
+    assert!(
+        takes.iter().any(|take| take.count == 8 && take.applied > 0),
+        "{takes:?}"
+    );
 }
 
 /// R0's offer, with the alternating history, publishes the observed answer at its own count and

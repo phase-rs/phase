@@ -30,6 +30,7 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::TargetRef;
 use serde_json::{Map, Value};
 
@@ -194,6 +195,118 @@ pub fn advance_until_stack_empty_and_collect_events(runner: &mut GameRunner) -> 
         events.extend(result.events);
     }
     events
+}
+
+/// Applies one recorded command through its owning authority's applier, the
+/// replay a journal slice is checked by. The error is the applier's, rendered.
+pub fn try_apply_resolved_command(
+    state: &mut GameState,
+    command: &ResolvedRulesCommand,
+) -> Result<(), String> {
+    engine::game::period_batch::apply_command(state, command).map_err(|error| format!("{error:?}"))
+}
+
+/// The serialized state without the prompt-transition journal entries, the node markers left
+/// alone by their removal, and the ordinal gaps both leave: command and settlement-node ordinals
+/// are renumbered to the count of kept ones below them, wherever the state holds one.
+pub fn state_modulo_journal_ordinals(state: &GameState) -> Value {
+    let mut value = serde_json::to_value(state).expect("state serializes");
+    let journal = &mut value["resolved_rules_journal"];
+    let ordinal = |entry: &Value, key: &str| entry[key].as_u64().expect("ordinals are integers");
+    let entries = journal["entries"].as_array_mut().expect("journal entries");
+    let mut removed: std::collections::BTreeSet<u64> = entries
+        .iter()
+        .filter(|entry| entry["command"].get("PromptTransition").is_some())
+        .map(|entry| ordinal(entry, "ordinal"))
+        .collect();
+    let markers: Vec<(u64, Value)> = entries
+        .iter()
+        .filter(|entry| entry.get("command").is_none_or(Value::is_null))
+        .map(|entry| (ordinal(entry, "ordinal"), entry["node"].clone()))
+        .collect();
+    let mut removed_nodes = Vec::new();
+    for node in journal["nodes"].as_array_mut().expect("journal nodes") {
+        let identity = node["identity"].clone();
+        let Some(ordinals) = node
+            .get_mut("journal_ordinals")
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        let before = ordinals.len();
+        ordinals.retain(|o| !removed.contains(&o.as_u64().expect("ordinals are integers")));
+        let marker_only = ordinals.len() == 1
+            && markers.iter().any(|(marker, marked)| {
+                Some(*marker) == ordinals[0].as_u64() && *marked == identity
+            });
+        if ordinals.len() < before && marker_only {
+            removed.insert(ordinals[0].as_u64().expect("ordinals are integers"));
+            removed_nodes.push(ordinal(node, "ordinal"));
+        }
+    }
+    let entries = journal["entries"].as_array_mut().expect("journal entries");
+    entries.retain(|entry| !removed.contains(&ordinal(entry, "ordinal")));
+    let kept_commands: Vec<u64> = entries.iter().map(|e| ordinal(e, "ordinal")).collect();
+    let nodes = journal["nodes"].as_array_mut().expect("journal nodes");
+    nodes.retain(|node| !removed_nodes.contains(&ordinal(node, "ordinal")));
+    let kept_nodes: Vec<u64> = nodes.iter().map(|n| ordinal(n, "ordinal")).collect();
+    let rank = |kept: &[u64], o: u64| Value::from(kept.iter().filter(|k| **k < o).count());
+
+    fn renumber(value: &mut Value, command: &dyn Fn(u64) -> Value, node: &dyn Fn(u64) -> Value) {
+        match value {
+            Value::Object(map) => {
+                if map.len() == 1 {
+                    let (key, inner) = map.iter_mut().next().expect("one key");
+                    if let Some(o) = inner.as_u64() {
+                        match key.as_str() {
+                            "Proposal" | "PlayerLeave" => return *inner = command(o),
+                            "ActivatedMana" | "TriggeredMana" | "Payment" => {
+                                return *inner = node(o)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                map.values_mut()
+                    .for_each(|inner| renumber(inner, command, node));
+            }
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|inner| renumber(inner, command, node)),
+            _ => {}
+        }
+    }
+    let command = |o: u64| rank(&kept_commands, o);
+    let node = |o: u64| rank(&kept_nodes, o);
+    renumber(&mut value, &command, &node);
+    let journal = &mut value["resolved_rules_journal"];
+    journal["next_command_ordinal"] =
+        command(journal["next_command_ordinal"].as_u64().expect("allocator"));
+    journal["next_settlement_node_ordinal"] = node(
+        journal["next_settlement_node_ordinal"]
+            .as_u64()
+            .expect("allocator"),
+    );
+    for entry in journal["entries"].as_array_mut().expect("journal entries") {
+        entry["ordinal"] = command(ordinal(entry, "ordinal"));
+    }
+    for node_value in journal["nodes"].as_array_mut().expect("journal nodes") {
+        node_value["ordinal"] = node(ordinal(node_value, "ordinal"));
+        if let Some(ordinals) = node_value
+            .get_mut("journal_ordinals")
+            .and_then(Value::as_array_mut)
+        {
+            for o in ordinals.iter_mut() {
+                *o = command(o.as_u64().expect("ordinals are integers"));
+            }
+        }
+    }
+    if let Some(settles) = journal.get_mut("settles").and_then(Value::as_array_mut) {
+        for o in settles.iter_mut() {
+            *o = command(o.as_u64().expect("ordinals are integers"));
+        }
+    }
+    value
 }
 
 /// CR 615.13: what one parked two-phase damage batch has prevented so far — its

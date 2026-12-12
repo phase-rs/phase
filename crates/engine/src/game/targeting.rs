@@ -1,5 +1,8 @@
 use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt};
 use crate::game::keywords::ProtectionSourceRef;
+use crate::game::static_abilities::{
+    cant_be_targeted_grants, transient_cant_be_targeted_prohibits, CantBeTargetedGrant,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
@@ -689,7 +692,7 @@ fn find_legal_targets_with_context(
                             Zone::Exile,
                             zone_card_ids(state, Zone::Exile),
                             filter,
-                            source_controller,
+                            &source,
                             scan_ctx,
                             &mut targets,
                         )
@@ -702,7 +705,7 @@ fn find_legal_targets_with_context(
                             Zone::Graveyard,
                             player.graveyard.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -715,7 +718,7 @@ fn find_legal_targets_with_context(
                             Zone::Hand,
                             player.hand.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -728,7 +731,7 @@ fn find_legal_targets_with_context(
                             Zone::Library,
                             player.library.iter().copied(),
                             filter,
-                            source_controller,
+                            &source,
                             target_ctx,
                             &mut targets,
                         );
@@ -749,7 +752,12 @@ fn find_legal_targets_with_context(
                                 Some(o) => o,
                                 None => continue,
                             };
-                            if can_target_off_battlefield(obj, source_controller, state) {
+                            if can_target_off_battlefield(
+                                obj,
+                                source_controller,
+                                &source.cant_be_targeted,
+                                state,
+                            ) {
                                 targets.push(TargetRef::Object(obj_id));
                             }
                         }
@@ -766,6 +774,7 @@ fn find_legal_targets_with_context(
                 filter,
                 source_id,
                 source_controller,
+                &source.cant_be_targeted,
                 target_ctx,
                 &mut targets,
             );
@@ -1000,6 +1009,7 @@ pub(crate) fn triggering_spell_for_event<'a>(
     let records = state.departed_stack_spells.get(&object_id);
     let key = match pin {
         Some(pin) => Some(pin.incarnation),
+        #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
         None => records.and_then(|records| records.keys().max().copied()),
     };
     match key.and_then(|key| records.and_then(|records| records.get(&key))) {
@@ -4795,7 +4805,7 @@ fn add_zone_targets(
     zone: Zone,
     object_ids: impl IntoIterator<Item = ObjectId>,
     filter: &TargetFilter,
-    source_controller: PlayerId,
+    source: &BattlefieldTargetingSource<'_>,
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
@@ -4805,7 +4815,7 @@ fn add_zone_targets(
                 Some(o) => o,
                 None => continue,
             };
-            if can_target_off_battlefield(obj, source_controller, state) {
+            if can_target_off_battlefield(obj, source.controller, &source.cant_be_targeted, state) {
                 targets.push(TargetRef::Object(obj_id));
             }
         }
@@ -4817,6 +4827,7 @@ fn add_stack_spells(
     filter: &TargetFilter,
     source_id: ObjectId,
     source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
     target_ctx: &super::filter::FilterContext,
     targets: &mut Vec<TargetRef>,
 ) {
@@ -4829,7 +4840,7 @@ fn add_stack_spells(
             Some(o) => o,
             None => continue,
         };
-        if can_target_off_battlefield(obj, source_controller, state) {
+        if can_target_off_battlefield(obj, source_controller, grants, state) {
             targets.push(TargetRef::Object(entry.id));
         }
     }
@@ -4884,9 +4895,10 @@ fn targeting_stack_entry_id(
 fn can_target_off_battlefield(
     obj: &crate::game::game_object::GameObject,
     source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
     state: &GameState,
 ) -> bool {
-    !own_cant_be_targeted_prohibits(obj, source_controller, state)
+    !own_cant_be_targeted_prohibits_within(obj, source_controller, grants, state)
         && !functioning_static_cant_be_targeted_prohibits(obj, source_controller, state)
 }
 
@@ -4909,9 +4921,24 @@ pub fn own_cant_be_targeted_prohibits(
     source_controller: PlayerId,
     state: &GameState,
 ) -> bool {
+    own_cant_be_targeted_prohibits_within(
+        obj,
+        source_controller,
+        &cant_be_targeted_grants(state),
+        state,
+    )
+}
+
+/// [`own_cant_be_targeted_prohibits`] over the transient grants its enumeration collected.
+fn own_cant_be_targeted_prohibits_within(
+    obj: &crate::game::game_object::GameObject,
+    source_controller: PlayerId,
+    grants: &[CantBeTargetedGrant<'_>],
+    state: &GameState,
+) -> bool {
     // CR 611.2c + CR 613.11: a resolution-created prohibition is read straight off
     // its transient effect, never from `obj`'s abilities.
-    super::static_abilities::transient_cant_be_targeted_prohibits(state, obj, source_controller)
+    transient_cant_be_targeted_prohibits(state, grants, obj, source_controller)
         || super::functioning_abilities::active_static_definitions(state, obj).any(|def| {
             let crate::types::statics::StaticMode::CantBeTargeted { ref who } = def.mode else {
                 return false;
@@ -5120,6 +5147,7 @@ impl<'a> TargetingProtectionSource<'a> {
 
         let read_unpinned = || {
             let live = state.targeting_source_object(id);
+            #[expect(clippy::disallowed_methods, reason = "latest incarnation")]
             let name = if live.is_none() {
                 state.lki_by_incarnation.get(&id).and_then(|history| {
                     history
@@ -5201,11 +5229,12 @@ struct BattlefieldTargetingSource<'a> {
     controller: PlayerId,
     protection: TargetingProtectionSource<'a>,
     ignores_hexproof: bool,
+    cant_be_targeted: Vec<CantBeTargetedGrant<'a>>,
 }
 
 impl<'a> BattlefieldTargetingSource<'a> {
     fn new(
-        state: &GameState,
+        state: &'a GameState,
         controller: PlayerId,
         protection: TargetingProtectionSource<'a>,
     ) -> Self {
@@ -5215,6 +5244,7 @@ impl<'a> BattlefieldTargetingSource<'a> {
             ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
                 state, controller,
             ),
+            cant_be_targeted: cant_be_targeted_grants(state),
         }
     }
 }
@@ -5289,6 +5319,7 @@ fn can_target(
         ignores_hexproof: source_ignores_hexproof,
         controller: source_controller,
         protection,
+        cant_be_targeted: cant_be_targeted_grants(state),
     };
     can_target_from(obj, &source, state)
 }
@@ -5426,7 +5457,12 @@ fn can_target_from(
     // [your opponents control]" is modeled as `StaticMode::CantBeTargeted { who }`.
     // 1. Direct on `obj` (self-referential or granted). Per-object (reads
     // `obj`'s own static definitions) — correctly NOT hoisted.
-    if own_cant_be_targeted_prohibits(obj, source_controller, state) {
+    if own_cant_be_targeted_prohibits_within(
+        obj,
+        source_controller,
+        &source.cant_be_targeted,
+        state,
+    ) {
         return false;
     }
 
@@ -5547,6 +5583,7 @@ pub(crate) fn extract_explicit_zones(filter: &TargetFilter) -> Vec<Zone> {
 ///
 /// Empty sets are skipped because a continuation can only meaningfully refer to
 /// a set that still has members. Returns `None` when no non-empty set exists.
+#[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
 pub(crate) fn latest_tracked_set_id(state: &GameState) -> Option<TrackedSetId> {
     state
         .tracked_object_sets

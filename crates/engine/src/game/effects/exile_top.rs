@@ -136,8 +136,9 @@ pub fn resolve(
         }
         let result = zone_pipeline::move_object(state, request, events);
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
         // CR 406.3: The face-down mark stays in this caller's per-card epilogue —

@@ -20148,6 +20148,12 @@ impl StaticCondition {
         })
     }
 
+    /// CR 120.2a + CR 120.2b: true when some leaf of this condition reads whether its source has
+    /// dealt damage, of any kind (`SourceHasDealtDamage`).
+    pub fn reads_dealt_damage(&self) -> bool {
+        self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
+    }
+
     /// True when any LEAF of this condition tree satisfies `predicate`.
     /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
     /// are never passed to `predicate`.

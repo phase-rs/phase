@@ -67,11 +67,11 @@ pub fn resolve(
             state.revealed_cards.insert(card_id);
         }
 
-        state.waiting_for = WaitingFor::ManifestDreadChoice {
+        state.set_waiting_for(WaitingFor::ManifestDreadChoice {
             player,
             cards,
             source_id: ability.source_id,
-        };
+        });
     }
 
     events.push(GameEvent::EffectResolved {

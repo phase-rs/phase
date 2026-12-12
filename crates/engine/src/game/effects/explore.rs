@@ -155,9 +155,7 @@ fn continuation_for_remaining(
         return None;
     }
 
-    let tracked_set_id = crate::types::identifiers::TrackedSetId(state.next_tracked_set_id);
-    state.next_tracked_set_id += 1;
-    state.tracked_object_sets.insert(tracked_set_id, remaining);
+    let tracked_set_id = super::publish_new_tracked_set(state, remaining, None);
 
     Some(
         ResolvedAbility::new(
@@ -222,13 +220,13 @@ fn advance_explore_all(
         return resolve_single_explorer(state, ability, chosen, remaining, events);
     }
 
-    state.waiting_for = WaitingFor::ExploreChoice {
+    state.set_waiting_for(WaitingFor::ExploreChoice {
         player,
         source_id: ability.source_id,
         choosable,
         remaining,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
         source_id: ability.source_id,
@@ -304,7 +302,7 @@ pub fn resolve(
             return Ok(());
         }
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
@@ -439,7 +437,7 @@ pub(crate) fn resolve_explore_effect(
         //   - keep 1 -> kept_destination (top of library, "put it back")
         //   - keep 0 -> rest_destination (graveyard)
         // The card must NEVER go to hand for a nonland explore.
-        state.waiting_for = WaitingFor::DigChoice {
+        state.set_waiting_for(WaitingFor::DigChoice {
             player: controller,
             library_owner: controller,
             selectable_cards: vec![top_card_id],
@@ -466,7 +464,7 @@ pub(crate) fn resolve_explore_effect(
             second_keep: None,
             prior_kept: vec![],
             constraint: None,
-        };
+        });
 
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
@@ -531,9 +529,9 @@ pub fn handle_choice(
     // internal neutral sentinel here, not a mid-resolution priority grant; the
     // resolving ability grants the active player priority only after it finishes.
     priority::reset_priority(state);
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
 
     let remaining: Vec<ObjectId> = remaining
         .iter()

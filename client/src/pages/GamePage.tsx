@@ -69,7 +69,7 @@ import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
 import { UnActionsHost } from "../components/unactions/UnActionsHost.tsx";
 import { ScryOutcomeOverlay } from "../components/animation/ScryOutcomeOverlay.tsx";
 import { flashStartingPlayerContest } from "../game/diceContest.ts";
-import { loopDetectionModeFromQuery } from "../game/loopDetectionMode.ts";
+import { loopDetectionModeFromQuery, loopDetectionModeToQuery } from "../game/loopDetectionMode.ts";
 import { BattlefieldBackground } from "../components/board/BattlefieldBackground.tsx";
 import { BoardContextMenu } from "../components/board/BoardContextMenu.tsx";
 import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.tsx";
@@ -3668,7 +3668,7 @@ export function GameOverScreen({
 
   const handleRematch = () => {
     const newId = crypto.randomUUID();
-    // Preserve the original launch configuration (format, players, match,
+    // Preserve the original launch configuration (format, players,
     // first, source, draftId, …) by copying the current URL's searchParams.
     // Only drop params that are bound to this specific game instance — the
     // P2P join code and per-room name don't apply to a fresh game.
@@ -3677,6 +3677,15 @@ export function GameOverScreen({
     params.delete("roomName");
     if (mode) params.set("mode", mode);
     params.set("difficulty", difficulty);
+    // A resumed game's URL carries no `match` or `loop`; the engine's config is
+    // what this game ran with.
+    const matchConfig = gameState?.match_config;
+    if (matchConfig) {
+      params.set("match", matchConfig.match_type.toLowerCase());
+      const loop = loopDetectionModeToQuery(matchConfig.loop_detection ?? { type: "Off" });
+      if (loop) params.set("loop", loop);
+      else params.delete("loop");
+    }
     // `format` names the format but carries none of its edited knobs, and the
     // saved active-game record is keyed to the game id we are leaving — so a
     // custom starting life would revert to the format default here. Hand over

@@ -296,8 +296,9 @@ pub(crate) fn place_counter_addition(
         }
         ReplacementResult::Prevented => CounterAdditionOutcome::Prevented,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             CounterAdditionOutcome::Paused
         }
     }
@@ -1772,6 +1773,7 @@ pub fn resolve_counter_match_for_removal(
 ) -> Option<CounterType> {
     match counter_type {
         crate::types::counter::CounterMatch::OfType(t) => Some(t.clone()),
+        #[expect(clippy::disallowed_methods, reason = "the payer's counter choice")]
         crate::types::counter::CounterMatch::Any => state
             .objects
             .get(&object_id)?
@@ -1927,8 +1929,9 @@ fn remove_counter_with_replacement_inner(
         // CR 614.6: a prevented removal never happens, so nothing was removed.
         ReplacementResult::Prevented => CounterRemovalOutcome::Removed(0),
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             CounterRemovalOutcome::AwaitingReplacementChoice
         }
     }
@@ -2021,8 +2024,9 @@ pub(crate) fn apply_move_counter_after_replacement(
                 }
                 ReplacementResult::Prevented => true,
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     false
                 }
             }
@@ -2096,8 +2100,9 @@ fn move_counter_with_replacement_entry(
         }
         ReplacementResult::Prevented => true,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             false
         }
     }
@@ -2475,6 +2480,7 @@ pub fn resolve_add_all(
     // affected no objects).
     let target_filter =
         match crate::game::effects::resolved_object_filter(state, ability, &target_filter) {
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             } => state
@@ -2491,6 +2497,7 @@ pub fn resolve_add_all(
                 .unwrap_or(TargetFilter::TrackedSet {
                     id: crate::types::identifiers::TrackedSetId(0),
                 }),
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             TargetFilter::TrackedSetFiltered {
                 id: crate::types::identifiers::TrackedSetId(0),
                 filter,
@@ -3306,14 +3313,14 @@ fn resolve_move_distribution(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::MoveCountersDistribution {
+    state.set_waiting_for(WaitingFor::MoveCountersDistribution {
         player: ability.controller,
         source_id,
         counter_type: counter_type_filter.cloned(),
         available,
         destinations,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 
@@ -3355,14 +3362,14 @@ fn resolve_stack_target_move_distribution(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::MoveCountersDistribution {
+    state.set_waiting_for(WaitingFor::MoveCountersDistribution {
         player: ability.controller,
         source_id,
         counter_type: counter_type_filter.cloned(),
         available,
         destinations,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 
@@ -3982,7 +3989,7 @@ fn remove_counter_choice_cap(
 fn publish_counter_removal_total(state: &mut GameState, total: u32) {
     let total = crate::game::arithmetic::u32_to_i32_saturating(total);
     state.last_effect_count = Some(total);
-    state.last_effect_amount = Some(total);
+    super::set_last_effect_amount(state, Some(total));
 }
 
 /// CR 107.1c + CR 608.2d: Resolve "remove any number of counters from [source]"
@@ -4058,14 +4065,14 @@ fn resolve_remove_interactive(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::RemoveCountersChoice {
+    state.set_waiting_for(WaitingFor::RemoveCountersChoice {
         player: ability.controller,
         source_id,
         counter_type,
         available,
         max_total,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 

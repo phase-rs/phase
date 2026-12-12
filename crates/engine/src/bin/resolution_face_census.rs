@@ -1608,7 +1608,7 @@ fn hand_fuse_section(
         place_candidate(&mut state, identity, Origin::Hand, db, false, P0)?;
         state.stack.clear();
         state.resolving_stack_entry = None;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
         state.priority_player = P0;
         if public_hand_cast_eligible(&mut state)? {
             eligible.push((identity.oracle_id.clone(), identity.canonical_name.clone()));

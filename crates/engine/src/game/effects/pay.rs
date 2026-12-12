@@ -152,7 +152,7 @@ pub fn resolve(
         // was already chosen by an earlier instruction and stays on the direct path below.
         if times.contains_x() {
             let max = resolution_mana_per_unit_max(state, payer, ability.source_id, base);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Mana {
                     base_cost: base.clone(),
@@ -163,7 +163,7 @@ pub fn resolve(
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
             return Ok(());
         }
         let times = resolve_quantity_with_targets(state, times, &payment_ability).max(0);
@@ -192,7 +192,7 @@ pub fn resolve(
                 Some(max) => {
                     let max = trigger_event_amount_for_x_payment(state)
                         .map_or(max, |amount| max.min(amount));
-                    state.waiting_for = WaitingFor::PayAmountChoice {
+                    state.set_waiting_for(WaitingFor::PayAmountChoice {
                         player: payer,
                         resource: PayableResource::Mana {
                             base_cost: mana_cost.clone(),
@@ -203,7 +203,7 @@ pub fn resolve(
                         accumulated: 0,
                         source_id: ability.source_id,
                         pending_mana_ability: None,
-                    };
+                    });
                 }
                 // CR 608.2d + CR 118.12: not even X=0 is payable — the
                 // cost's fixed portion (colored/generic pips alongside X,
@@ -238,7 +238,7 @@ pub fn resolve(
                 .find(|p| p.id == payer)
                 .map(crate::game::effects::life::max_representable_energy_spend)
                 .unwrap_or(0);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Energy,
                 min: 0,
@@ -246,7 +246,7 @@ pub fn resolve(
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
         }
         // CR 119.4 + CR 118.3 + CR 119.8: "pay any amount of life" — suspend the
         // chain and surface a `PayAmountChoice` prompt (mirrors the energy "any
@@ -259,7 +259,7 @@ pub fn resolve(
             // CR 119.4a + CR 810.9a: max payable is the TEAM total (see
             // `max_pay_any_life_amount`); the pre-entry prompt shares it.
             let max = max_pay_any_life_amount(state, payer);
-            state.waiting_for = WaitingFor::PayAmountChoice {
+            state.set_waiting_for(WaitingFor::PayAmountChoice {
                 player: payer,
                 resource: PayableResource::Life,
                 min: 0,
@@ -267,7 +267,7 @@ pub fn resolve(
                 accumulated: 0,
                 source_id: ability.source_id,
                 pending_mana_ability: None,
-            };
+            });
         }
         // CR 107.1c + CR 107.14: A fixed-amount energy payment routes through the
         // authority, then stamps `last_effect_count` so downstream chain steps

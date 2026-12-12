@@ -12,7 +12,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, DebugCardEntrySource, GameState, LiminalEntry, PendingDebugCardEntries,
-    WaitingFor,
+    SettleWitness, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::{PlayerCounterKind, PlayerId};
@@ -164,8 +164,9 @@ pub fn apply_debug_action(
                     ));
                 }
                 super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(player) => {
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -624,9 +625,9 @@ pub fn apply_debug_action(
             // CR 701.20a: every reveal lease is bound to a stack entry that
             // this jump just removed.
             state.release_all_stack_bound_reveals();
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: active_player,
-            };
+            });
         }
 
         DebugAction::RunStateBasedActions => {
@@ -763,8 +764,9 @@ pub fn apply_debug_action(
                 }
                 super::replacement::ReplacementResult::Prevented => {}
                 super::replacement::ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -869,7 +871,7 @@ fn apply_debug_life_change(
                 false,
                 false,
             )?;
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
         }
         // CR 616.1: the authority installed the replacement-order prompt; its
         // resume path owns the event's triggers and SBAs.
@@ -972,7 +974,7 @@ fn apply_debug_counter_gain(
         false,
         false,
     )?;
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
     Ok(())
 }
 
@@ -1219,7 +1221,7 @@ fn enter_battlefield_with_etb(
         }
         ReplacementResult::Prevented => {}
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
         }
     }
 }
@@ -1346,7 +1348,9 @@ fn route_debug_token_to_battlefield(
                     state.liminal_entries.remove(&object_id);
                 }
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -1499,6 +1503,8 @@ pub fn create_debug_cards(
         );
         ActionResult::applied(events, state.waiting_for.clone())
     };
+    // CR 117.5: the created cards may change what the last settle found.
+    state.settle_witness = SettleWitness::default();
     result.events.push(GameEvent::DebugActionUsed {
         player_id: actor,
         description,
@@ -1575,7 +1581,7 @@ fn drain_debug_card_entries(
         pending.remaining -= 1;
         let entry = route_debug_create_to_battlefield(state, object_id, true, pending.attach_to);
         events.extend(entry.events);
-        state.waiting_for = entry.waiting_for;
+        state.set_waiting_for(entry.waiting_for);
 
         if !matches!(state.waiting_for, WaitingFor::Priority { .. })
             || state.resolution_stack.capture_child_boundary() > child_stack_start

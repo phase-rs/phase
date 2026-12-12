@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use crate::game::arithmetic::{
     i64_to_i32_saturating, sum_saturating_i32, u32_to_i32_saturating, usize_to_i32_saturating,
 };
+use crate::game::extremum::{greatest, least};
 use crate::game::filter::{
     matches_target_filter, matches_target_filter_on_attack_declaration_record,
     matches_target_filter_on_counter_added_record, matches_target_filter_on_damage_record_source,
@@ -779,18 +780,21 @@ fn visit_characteristic_leaf<'s>(
             {
                 return;
             }
-            let tracked: Vec<(Option<crate::types::identifiers::TrackedSetId>, ObjectId)> =
-                match set {
-                    TrackedAnaphorSource::ChainSet => state
-                        .tracked_object_sets
-                        .iter()
-                        .max_by_key(|(id, _)| id.0)
-                        .map(|(set_id, ids)| ids.iter().map(|&id| (Some(*set_id), id)).collect())
-                        .unwrap_or_default(),
-                    TrackedAnaphorSource::TriggeringBatch => unreachable!(
-                        "TriggeringBatch is handled above so declaration LKI is preserved"
-                    ),
-                };
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
+            let tracked: Vec<(
+                Option<crate::types::identifiers::TrackedSetId>,
+                ObjectId,
+            )> = match set {
+                TrackedAnaphorSource::ChainSet => state
+                    .tracked_object_sets
+                    .iter()
+                    .max_by_key(|(id, _)| id.0)
+                    .map(|(set_id, ids)| ids.iter().map(|&id| (Some(*set_id), id)).collect())
+                    .unwrap_or_default(),
+                TrackedAnaphorSource::TriggeringBatch => {
+                    unreachable!("TriggeringBatch is handled above so declaration LKI is preserved")
+                }
+            };
             for (set_id, oid) in tracked {
                 let cause_ok = match caused_by {
                     None => true,
@@ -3783,7 +3787,7 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         // amounts" precedent for taking a maximum over multiple computed
         // values; "whichever is greater" itself has no dedicated CR number.
         // CR 107.2: an empty operand list (undeterminable) resolves to 0.
-        QuantityExpr::Max { exprs } => exprs.iter().map(&recurse).max().unwrap_or(0),
+        QuantityExpr::Max { exprs } => greatest(exprs.iter().map(&recurse)).unwrap_or(0),
         QuantityExpr::Fixed { .. } | QuantityExpr::Ref { .. } => {
             unreachable!("fold_compose called on leaf variant — caller must dispatch leaves first")
         }
@@ -4920,8 +4924,8 @@ fn object_property_value(state: &GameState, id: ObjectId, property: ObjectProper
 
 fn reduce_property_values(values: impl Iterator<Item = i32>, function: AggregateFunction) -> i32 {
     match function {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
         AggregateFunction::Sum => values.sum(),
     }
 }
@@ -6016,16 +6020,12 @@ fn resolve_ref(
             }
 
             match aggregate {
-                AggregateFunction::Max => buckets
-                    .values()
-                    .map(HashSet::len)
-                    .max()
-                    .map_or(0, usize_to_i32_saturating),
-                AggregateFunction::Min => buckets
-                    .values()
-                    .map(HashSet::len)
-                    .min()
-                    .map_or(0, usize_to_i32_saturating),
+                AggregateFunction::Max => {
+                    greatest(buckets.values().map(HashSet::len)).map_or(0, usize_to_i32_saturating)
+                }
+                AggregateFunction::Min => {
+                    least(buckets.values().map(HashSet::len)).map_or(0, usize_to_i32_saturating)
+                }
                 AggregateFunction::Sum => {
                     let unique_objects: HashSet<ObjectId> = buckets
                         .values()
@@ -6784,8 +6784,8 @@ fn resolve_ref(
                         // consumer in the IMMEDIATELY following link, so no B can
                         // interpose; and `Sum` is unaffected either way because it
                         // reads `last_effect_amount`, exactly as before this change.
-                        AggregateFunction::Max => per_player.max().unwrap_or(total),
-                        AggregateFunction::Min => per_player.min().unwrap_or(total),
+                        AggregateFunction::Max => greatest(per_player).unwrap_or(total),
+                        AggregateFunction::Min => least(per_player).unwrap_or(total),
                     }
                 }
                 // CR 120.10: only the damage dealt BEYOND lethal — "the amount of
@@ -6805,6 +6805,7 @@ fn resolve_ref(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         QuantityRef::TrackedSetSize => {
             // CR 608.2c + CR 109.5: a player-scoped reveal fan-out publishes
             // one clause-wide tracked set, but each seat's later continuation
@@ -6874,6 +6875,7 @@ fn resolve_ref(
             } else {
                 None
             };
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             let Some((set_id, members)) =
                 state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0)
             else {
@@ -7464,8 +7466,8 @@ fn resolve_ref(
                     ObjectProperty::ManaSymbolCount(_) => None,
                 });
             match function {
-                AggregateFunction::Max => vals.max().unwrap_or(0),
-                AggregateFunction::Min => vals.min().unwrap_or(0),
+                AggregateFunction::Max => greatest(vals).unwrap_or(0),
+                AggregateFunction::Min => least(vals).unwrap_or(0),
                 AggregateFunction::Sum => vals.sum(),
             }
         }
@@ -8323,8 +8325,8 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
             .or_insert(record.amount);
     }
     let aggregated: Option<u32> = match aggregate {
-        AggregateFunction::Max => totals.values().copied().max(),
-        AggregateFunction::Min => totals.values().copied().min(),
+        AggregateFunction::Max => greatest(totals.values().copied()),
+        AggregateFunction::Min => least(totals.values().copied()),
         AggregateFunction::Sum => Some(totals.values().copied().sum()),
     };
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
@@ -10919,8 +10921,8 @@ where
 {
     let values = players.into_iter().filter_map(&mut extract);
     match aggregate {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
         AggregateFunction::Sum => values.sum(),
     }
 }
@@ -11027,8 +11029,8 @@ where
 {
     let values = players.into_iter().map(&mut extract);
     match aggregate {
-        AggregateFunction::Max => values.max().unwrap_or(0),
-        AggregateFunction::Min => values.min().unwrap_or(0),
+        AggregateFunction::Max => greatest(values).unwrap_or(0),
+        AggregateFunction::Min => least(values).unwrap_or(0),
         // CR 107.1: Individually representable tallies can overflow when summed.
         AggregateFunction::Sum => sum_saturating_i32(values),
     }
@@ -11083,7 +11085,7 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
 
     // CR 700.8b: try every permutation of the 4 slot indices and assign each
     // creature to the first slot in the permutation it satisfies. Take the
-    // maximum across all permutations.
+    // greatest count across all permutations.
     let permutations: [[u8; 4]; 24] = [
         [0, 1, 2, 3],
         [0, 1, 3, 2],
@@ -11110,10 +11112,9 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
         [3, 2, 0, 1],
         [3, 2, 1, 0],
     ];
-    let mut best: u32 = 0;
-    for perm in &permutations {
+    let count_under = |perm: &[u8; 4]| {
         let mut filled: u8 = 0;
-        let mut count: u32 = 0;
+        let mut count: i32 = 0;
         for &m in &masks {
             for &slot in perm {
                 let bit = 1u8 << slot;
@@ -11127,14 +11128,9 @@ pub(crate) fn compute_party_size(state: &GameState, player: PlayerId) -> i32 {
                 break;
             }
         }
-        if count > best {
-            best = count;
-            if best == 4 {
-                break;
-            }
-        }
-    }
-    best as i32
+        count
+    };
+    greatest(permutations.iter().map(count_under)).unwrap_or(0)
 }
 
 /// CR 120.1 + CR 510.1 + CR 120.9 + CR 608.2i + CR 120.2a/120.2b: Single
@@ -11249,6 +11245,7 @@ pub(crate) fn possessed_tracked_set_member(
     // `effects::publish_tracked_set`. Deliberately not routed through
     // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
     // under mode scoping not skipping is the correct semantics here.
+    #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
     let Some((set_id, ids)) = state.tracked_object_sets.iter().max_by_key(|(id, _)| id.0) else {
         return false;
     };
@@ -11470,13 +11467,7 @@ pub(crate) fn player_count_matching_ids(
                         state, p.id, filter, controller, source_id,
                     ),
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .map(|player| effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        effective_speed(state, p.id) == highest_speed
+                        effective_speed(state, p.id) == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -15020,6 +15011,28 @@ mod tests {
             assert_eq!(values, [2, 2],
                 "A and B meet the source-relative threshold; a leaked artifact recipient would leave only B: {outer:?}");
         }
+    }
+
+    /// CR 700.8b: the party size is the highest count over the slot assignments, an extremum read.
+    #[test]
+    fn compute_party_size_is_an_extremum_read() {
+        let mut state = GameState::new_two_player(42);
+        for subtype in ["Cleric", "Wizard"] {
+            let id = create_object(
+                &mut state,
+                CardId(100),
+                PlayerId(0),
+                "Test Creature".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = vec![CoreType::Creature];
+            obj.card_types.subtypes = vec![subtype.to_string()];
+        }
+        let (size, read) = crate::game::extremum::record_extremum_reads(|| {
+            compute_party_size(&state, PlayerId(0))
+        });
+        assert_eq!((size, read), (2, true));
     }
 
     /// CR 700.8 + CR 700.8b: party size — building-block test exercising

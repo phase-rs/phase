@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29
-- **Distinct cards implicated:** 4358
-- **Total card appearances across root causes:** 4389 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4349
+- **Total card appearances across root causes:** 4380 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -77,7 +77,7 @@ per-player target announcement.
 | 4 | Conjoined / chained second effect clause dropped | 369 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 312 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 220 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
-| 7 | Wrong / dropped zone parameters on zone-change effect | 200 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
+| 7 | Wrong / dropped zone parameters on zone-change effect | 197 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 204 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 172 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
 | 10 | Trigger event/mode unrecognized → Unknown | 160 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2320/4389 ≈ 52.9% of all misparse appearances; the top 10 cover 3277/4389 ≈ 74.7%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The top **5** root causes cover 2315/4380 ≈ 52.9% of all misparse appearances; the top 10 cover 3268/4380 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -2708,7 +2708,7 @@ per-player target announcement.
 
 </details>
 
-### 7. Wrong / dropped zone parameters on zone-change effect  (200 cards)
+### 7. Wrong / dropped zone parameters on zone-change effect  (197 cards)
 
 **Signature.** ChangeZone/ChangeZoneAll/Dig uses the wrong origin/destination zone, drops a count, inverts hand↔library, defaults origin to Exile, or omits a graveyard/owner-library routing.
 
@@ -2761,7 +2761,6 @@ per-player target announcement.
 - Dwarven Armory
 - Dwarven Strike Force
 - Echo of Eons
-- Elemental Teachings
 - Encroaching Mycosynth
 - Endless Detour
 - Enlistment Officer
@@ -2779,7 +2778,6 @@ per-player target announcement.
 - Foresight
 - Fortune Teller's Talent
 - Fortune's Favor
-- From Father to Son
 - Frontier Explorer
 - Gadget Technician
 - Gale, Waterdeep Prodigy
@@ -2900,7 +2898,6 @@ per-player target announcement.
 - Vampire Charmseeker
 - Vault 101: Birthday Party
 - Vaultborn Tyrant
-- Verdant Crescendo
 - Verdant Mastery
 - Verdant Rejuvenation
 - Viewpoint Synchronization
@@ -4042,7 +4039,7 @@ per-player target announcement.
 
 </details>
 
-### 15. Multi-target / 'up to N' optionality or count dropped  (75 cards)
+### 15. Multi-target / 'up to N' optionality or count dropped  (74 cards)
 
 **Signature.** MultiTargetSpec / 'up to one/two target' optionality dropped to a mandatory single Typed target (or collapsed into DamageAll), losing the multi_target / up_to slot and per-target distinctness.
 

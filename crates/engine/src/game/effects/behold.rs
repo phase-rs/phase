@@ -100,7 +100,7 @@ pub(crate) fn begin_behold(
             BeholdStart::Selected
         }
         _ => {
-            state.waiting_for = WaitingFor::BeholdChoice { player, choices };
+            state.set_waiting_for(WaitingFor::BeholdChoice { player, choices });
             BeholdStart::Parked
         }
     }

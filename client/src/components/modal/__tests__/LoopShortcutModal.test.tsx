@@ -1391,6 +1391,41 @@ describe("LoopShortcutModal", () => {
     expect(dispatchMock).not.toHaveBeenCalled();
   });
 
+  // CR 508.1b: a defender point is allocated like a targets point, under a title naming the
+  // shortcut's attack declarations; a targets point keeps its own title.
+  it.each([
+    ["defender", "Split the shortcut's attack declarations across defenders:"],
+    ["targets", "Split the repetitions across targets:"],
+  ] as const)("titles a %s allocation by its point kind", (kind, title) => {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      {},
+      shortcutInteraction(
+        {
+          count: fixedCount(1, 5, 5),
+          points: [targetsPoint(2, ["k4", "k5", "k6"], { kind })],
+          preview: [element(5, [amt("k4", 4), amt("k5", 1)])],
+        },
+        "session.0.1",
+        [seatCandidate("k4", 1), seatCandidate("k5", 2), seatCandidate("k6", 3)],
+      ),
+    );
+    render(<DeclareShortcutModal />);
+
+    expect(screen.getByText(title)).toBeTruthy();
+    fireEvent.click(confirmButton());
+    expect(submittedPins()).toEqual([
+      {
+        group: 2,
+        choiceIds: ["k4", "k5"],
+        amounts: [
+          { choiceId: "k4", amount: 4 },
+          { choiceId: "k5", amount: 1 },
+        ],
+      },
+    ]);
+  });
+
   // P5-2: an authored distribution dispatches as authored, the per-seat LIFE lines go with it,
   // and the invariant families stay. Leg A is legs B/C's paired positive — a state change, not a
   // missing element — and the even-split button proves the gate two-way.

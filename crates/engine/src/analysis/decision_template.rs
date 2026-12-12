@@ -186,7 +186,8 @@ impl DecisionTemplate {
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
                 | PinnedDecision::ManaColor { .. }
-                | PinnedDecision::ConvokeTaps { .. } => {}
+                | PinnedDecision::ConvokeTaps { .. }
+                | PinnedDecision::CleanupDiscard { .. } => {}
             }
         }
         Some(points)
@@ -230,8 +231,8 @@ pub enum ChoicePoint {
     /// CR 701.34a: the permanents and/or players a proliferate chooses — a merely CHOSEN
     /// set, not a targeted one.
     ProliferateSet,
-    /// CR 608.2d: a set of objects an effect instructs a player to choose as the spell or
-    /// ability RESOLVES — a choice other than one already made as part of casting.
+    /// CR 608.2d: the objects or the option an effect instructs a player to choose as the spell
+    /// or ability resolves — a choice other than one already made as part of casting.
     ResolutionSet,
     /// CR 608.2d + CR 605.3b: the color an "add one mana of any color" mana ability
     /// produces. CR 605.3b is why that choice never reaches the stack.
@@ -244,6 +245,10 @@ pub enum ChoicePoint {
     UnlessBreak,
     /// CR 616.1: which applicable replacement or prevention effect the affected player applies next.
     ReplacementOrder,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks.
+    AttackTarget,
+    /// CR 514.1: which cards the active player discards to their maximum hand size.
+    CleanupDiscard,
 }
 
 /// Identifies one free choice within a group, on three axes answering three different
@@ -326,8 +331,8 @@ pub enum PinnedDecision {
     /// CR 601.2h + CR 702.51a/b: pay a convoke `ManaPayment` by tapping the minimal
     /// deterministic set of untapped creatures matching the live post-affinity color
     /// requirement. State-independent: the concrete creatures are re-bound LIVE each
-    /// iteration (fodder-first order — reproduced tokens preferred, then lowest ObjectId
-    /// within each class) via `select_convoke_taps`, a pure function of (live legal untapped
+    /// iteration (fodder-first order — reproduced tokens preferred, newest first; lowest
+    /// ObjectId among nontokens) via `select_convoke_taps`, a pure function of (live legal untapped
     /// set, locked cost) per CR 732.2a — so no per-iteration creature is latched here.
     ConvokeTaps { slot: DecisionSlot },
     /// CR 608.2d + CR 605.3b: a fixed mana-color choice for an "add one mana of any color"
@@ -344,6 +349,9 @@ pub enum PinnedDecision {
         slot: DecisionSlot,
         color: ManaColor,
     },
+    /// CR 514.1 + CR 401.2: discard to maximum hand size with the cards one selection authority
+    /// chooses live each repetition, so the pin names no card, which may be face down at the offer.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
 /// CR 732.2a: whether an offer's producer measured a repetition threshold.
@@ -557,6 +565,8 @@ pub enum DecisionPointKind {
     /// CR 616.1: the place `pos` among `positions` replacement effects at which the affected
     /// player applies this slot's effect.
     Order { pos: u8, positions: u8 },
+    /// CR 514.1: the cleanup discard, stated read-only; its cards are chosen live.
+    CleanupDiscard,
 }
 
 /// CR 115.2 + CR 601.2c: WHO one announcement names, stored in re-bindable form. The
@@ -564,12 +574,13 @@ pub enum DecisionPointKind {
 /// the RESOLVED end of the same pipeline — so this adds no categorical boundary, it gives
 /// the existing one a pre-resolution spelling.
 ///
-/// PROVENANCE, and it is the whole point of the type: a `Seat` here is a TARGET
-/// (CR 601.2c), judged by `game::targeting::player_is_legal_target` — existence PLUS
-/// CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection. A merely CHOSEN player
-/// (CR 115.10a — e.g. a CR 701.34a proliferate choice) is NOT this type; it stays
-/// [`TargetPin::Player`] and keeps its existence-only authority. Two questions, two
-/// spellings.
+/// PROVENANCE, and it is the whole point of the type: a `Seat` here is judged by the point
+/// its slot answers. At a target point it is a TARGET (CR 601.2c), judged by
+/// `game::targeting::player_is_legal_target` — existence PLUS CR 702.11c hexproof /
+/// CR 702.18a shroud / CR 702.16b protection. At a [`ChoicePoint::AttackTarget`] point it is
+/// a defender the attacking player chose (CR 508.1b), not a target (CR 115.1), judged by
+/// existence alone. Any other merely CHOSEN player (e.g. a CR 701.34a proliferate choice)
+/// is NOT this type; it stays [`TargetPin::Player`] and keeps its existence-only authority.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AnnouncementSubject {
     Object(DecisionSource),
@@ -689,8 +700,9 @@ pub enum TargetPin {
     /// TARGET-class producers emit that spelling —
     /// `game::engine::announced_target_pins` (the engine's own CR 601.2c
     /// announcement) and `game::interaction::materialize_loop_shortcut_response`
-    /// (the human ingress of the same point kind). The spelling IS the provenance, so the
-    /// authority is selected by what the answer IS, never by who submitted it.
+    /// (the human ingress of the same point kind). The spelling and the slot's point ARE the
+    /// provenance, so the authority is selected by what the answer IS, never by who submitted
+    /// it.
     Player(PlayerId),
     Scheduled(TargetSchedule),
 }
@@ -754,6 +766,24 @@ pub enum TargetSchedule {
     // `filter.rs` dependency in Phase 1.
 }
 
+impl TargetSchedule {
+    /// CR 732.2a: the ranking this schedule selects at `iter`, a pure function of the index;
+    /// `None` when no step covers it.
+    pub(crate) fn ranking_at(&self, iter: IterationIndex) -> Option<&Ranking> {
+        match self {
+            TargetSchedule::Constant(ranking) => Some(ranking),
+            TargetSchedule::RoundRobin(schedule) => {
+                (!schedule.is_empty()).then(|| &schedule[iter as usize % schedule.len()])
+            }
+            TargetSchedule::Piecewise(schedule) => schedule
+                .iter()
+                .filter(|(start, _)| *start <= iter)
+                .max_by_key(|(start, _)| *start)
+                .map(|(_, ranking)| ranking),
+        }
+    }
+}
+
 /// A pin resolved to concrete live values for one iteration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConcreteDecision {
@@ -790,6 +820,8 @@ pub enum ConcreteDecision {
         slot: DecisionSlot,
         creatures: Vec<(ObjectId, ManaType)>,
     },
+    /// CR 514.1: the cleanup discard, whose cards the replay chooses at the prompt.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -953,6 +985,10 @@ fn resolve_pin(
                 None => Err(ReplayFailure::UnpayableConvoke { slot: slot.clone() }),
             }
         }
+        // CR 514.1: no card is latched; the replay's selection chooses them at the prompt.
+        PinnedDecision::CleanupDiscard { slot } => {
+            Ok(ConcreteDecision::CleanupDiscard { slot: slot.clone() })
+        }
     }
 }
 
@@ -988,11 +1024,11 @@ fn resolve_target(
         // does not need to be.
         //
         // THE RESIDUAL'S DEFERRED FIX SHAPE HAS LANDED FOR THE IN-PROCESS SURFACE: the two
-        // classes now have TWO SPELLINGS, so they are distinguishable AT THIS SEAM by the
-        // variant alone. `TargetPin::Player` is the CHOICE class (this arm, existence only);
-        // a CR 601.2c TARGET-class seat is `AnnouncementSubject::Seat` inside a `Ranking`
-        // inside `TargetPin::Scheduled`, resolved by the arm below through
-        // `targeting::player_is_legal_target`. The engine's announcement producer
+        // classes are distinguishable AT THIS SEAM by (spelling, point). `TargetPin::Player`
+        // is the CHOICE class (this arm, existence only); `AnnouncementSubject::Seat` inside a
+        // `Ranking` inside `TargetPin::Scheduled` is resolved by the arm below, through
+        // `targeting::player_is_legal_target` at a CR 601.2c target point and through
+        // existence at a CR 508.1b `ChoicePoint::AttackTarget` point. The engine's announcement producer
         // (`game::engine::announced_target_pins`) and the human ingress of the same point kind
         // (`game::interaction::materialize_loop_shortcut_response`) emit the ranked
         // spelling. So no IN-PROCESS producer can reach this arm with a target any more, and
@@ -1133,7 +1169,7 @@ pub(crate) fn resolve_ability_instance(
         .map(|o| o.id)
 }
 
-/// CR 732.2a predictability firewall: EXHAUSTIVE `match` over [`TargetSchedule`] with NO
+/// CR 732.2a predictability firewall: [`TargetSchedule::ranking_at`]'s EXHAUSTIVE `match` with NO
 /// wildcard arm — a future outcome-carrying variant breaks this build (mirrored by the
 /// `target_schedule_predictability_firewall_is_exhaustive` test). Every variant is a
 /// pure fn of (iteration index, live set); each selects a [`Ranking`], whose HEAD is then
@@ -1149,46 +1185,52 @@ fn evaluate_schedule(
     iter: IterationIndex,
     state: &GameState,
 ) -> Result<ConcreteTarget, ReplayFailure> {
-    let ranking: &Ranking = match sched {
-        TargetSchedule::Constant(ranking) => ranking,
-        TargetSchedule::RoundRobin(schedule) => {
-            if schedule.is_empty() {
-                return Err(ReplayFailure::ScheduleExhausted { slot: slot.clone() });
-            }
-            &schedule[iter as usize % schedule.len()]
-        }
-        TargetSchedule::Piecewise(schedule) => schedule
-            .iter()
-            .filter(|(start, _)| *start <= iter)
-            .max_by_key(|(start, _)| *start)
-            .map(|(_, ranking)| ranking)
-            .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?,
-    };
+    let ranking = sched
+        .ranking_at(iter)
+        .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?;
     match ranking.head() {
         // CR 608.2b: a pinned TARGET object must still be a live battlefield object.
         AnnouncementSubject::Object(src) => resolve_source(src, state).map(ConcreteTarget::Object),
-        // CR 601.2c + CR 115.1: a ranked seat is a TARGET, so it is judged by
-        // `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
-        // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
-        // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
-        // target object — hence `resolve_ability_instance` (which admits the command zone —
-        // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
-        //
-        // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
-        // live ability instance the engine cannot certify that the object it would ask the
-        // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
-        // CR 732.1 + CR 732.2a make refusing a shortcut free — "the player with priority MAY
-        // suggest a shortcut" is a permission, not an obligation, so no declaration published
-        // just means the table plays the loop out manually. (CR 732.2b is the RESPONDER rule
-        // — each OTHER player accepting or shortening a proposal that already exists — so it
-        // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
-        // certify is not free.
-        AnnouncementSubject::Seat(p) => resolve_ability_instance(&slot.source, state)
-            .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
-            .filter(|(src_id, ctrl)| {
-                crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
-            })
-            .map(|_| ConcreteTarget::Player(*p)),
+        // The point the slot answers selects the seat's authority.
+        AnnouncementSubject::Seat(p) => match slot.point {
+            // CR 508.1b + CR 115.1: a defender the attacking player CHOSE is not a target, so
+            // existence alone judges it.
+            ChoicePoint::AttackTarget => crate::game::players::player_exists_for_choice(state, *p)
+                .then_some(ConcreteTarget::Player(*p)),
+            // CR 601.2c + CR 115.1: at every other point a ranked seat is a TARGET, so it is
+            // judged by `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
+            // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
+            // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
+            // target object — hence `resolve_ability_instance` (which admits the command zone —
+            // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
+            //
+            // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
+            // live ability instance the engine cannot certify that the object it would ask the
+            // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
+            // CR 732.1 + CR 732.2a make refusing a shortcut free — "the player with priority MAY
+            // suggest a shortcut" is a permission, not an obligation, so no declaration published
+            // just means the table plays the loop out manually. (CR 732.2b is the RESPONDER rule
+            // — each OTHER player accepting or shortening a proposal that already exists — so it
+            // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
+            // certify is not free.
+            ChoicePoint::AnnouncedTarget
+            | ChoicePoint::MayGate
+            | ChoicePoint::TriggerOrder
+            | ChoicePoint::TapCost
+            | ChoicePoint::ProliferateSet
+            | ChoicePoint::ResolutionSet
+            | ChoicePoint::ManaColor
+            | ChoicePoint::ConvokeTaps
+            | ChoicePoint::Mode
+            | ChoicePoint::UnlessBreak
+            | ChoicePoint::ReplacementOrder
+            | ChoicePoint::CleanupDiscard => resolve_ability_instance(&slot.source, state)
+                .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
+                .filter(|(src_id, ctrl)| {
+                    crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
+                })
+                .map(|_| ConcreteTarget::Player(*p)),
+        },
     }
     .ok_or_else(|| ReplayFailure::IllegalTarget {
         slot: slot.clone(),
@@ -1288,7 +1330,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         }
     }
 
@@ -1304,7 +1347,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. } => None,
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. } => None,
         }
     }
 
@@ -1319,7 +1363,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         };
         let occurrence = earlier
             .iter()
@@ -1346,6 +1391,7 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
         | (PinnedDecision::UnlessBreak { .. }, DecisionPointKind::UnlessBreak)
         | (PinnedDecision::ManaColor { .. }, DecisionPointKind::ManaColor { .. })
         | (PinnedDecision::ConvokeTaps { .. }, DecisionPointKind::ConvokeTaps { .. })
+        | (PinnedDecision::CleanupDiscard { .. }, DecisionPointKind::CleanupDiscard)
         | (PinnedDecision::Order { .. }, DecisionPointKind::Order { .. }) => true,
         // A right-slot pin of the wrong kind answers a different question than the point
         // asks. A trigger-order pin is refused by the slot test above, because no published
@@ -1357,13 +1403,15 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. },
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. },
             DecisionPointKind::Targets { .. }
             | DecisionPointKind::Mode { .. }
             | DecisionPointKind::MayChoice
             | DecisionPointKind::UnlessBreak
             | DecisionPointKind::ManaColor { .. }
             | DecisionPointKind::ConvokeTaps { .. }
+            | DecisionPointKind::CleanupDiscard
             | DecisionPointKind::Order { .. },
         ) => false,
     }
@@ -1585,6 +1633,18 @@ pub fn validate_pins(
                     return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
                 }
             }
+            // CR 514.1: the discarded cards are chosen live, but the pin must name the exposed
+            // cleanup point.
+            PinnedDecision::CleanupDiscard { slot } => {
+                let point = schema
+                    .points
+                    .iter()
+                    .find(|point| point.slot == *slot)
+                    .ok_or_else(|| PinValidation::UnexposedSlot { slot: slot.clone() })?;
+                if !matches!(point.kind, DecisionPointKind::CleanupDiscard) {
+                    return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
+                }
+            }
             // CR 616.1: a replacement order addresses its exposed point at that point's place.
             PinnedDecision::Order { slot, pos } if slot.point == ChoicePoint::ReplacementOrder => {
                 let point = schema
@@ -1627,7 +1687,7 @@ pub(crate) fn recorded_answer<'a>(
 ///
 /// Under an every-repetition signature a `Targets` pin at one of its charged slots is the
 /// declaration's own aim, which CR 601.2c lets it choose each repetition (via CR 603.3d), so it
-/// is not compared.
+/// is not compared; neither is a defender pin.
 pub fn validate_recorded_answers(
     template: &DecisionTemplate,
     recorded: &[PinnedDecision],
@@ -1643,8 +1703,10 @@ pub fn validate_recorded_answers(
     };
     for pin in &template.decisions {
         let slot = pin.slot();
-        if matches!(pin, PinnedDecision::Targets { .. })
-            && charged.iter().any(|(aimed, _)| aimed == slot)
+        // CR 508.1b: a defender is the declarer's own choice at each repetition.
+        if slot.point == ChoicePoint::AttackTarget
+            || matches!(pin, PinnedDecision::Targets { .. })
+                && charged.iter().any(|(aimed, _)| aimed == slot)
         {
             continue;
         }
@@ -3000,7 +3062,7 @@ mod tests {
     }
 
     /// T9 (G3, compile-enforced): this exhaustive, wildcard-free `match` mirrors
-    /// `evaluate_schedule`'s. Adding an outcome-carrying `TargetSchedule` variant fails
+    /// `TargetSchedule::ranking_at`'s. Adding an outcome-carrying `TargetSchedule` variant fails
     /// to compile in BOTH, forcing re-review of the CR 732.2a predictability firewall.
     #[test]
     fn target_schedule_predictability_firewall_is_exhaustive() {
@@ -3849,6 +3911,71 @@ mod tests {
             &state,
         );
         assert!(matching.is_ok());
+    }
+
+    /// CR 514.1: the cleanup point serializes externally tagged, and a cleanup pin answers only
+    /// an exposed cleanup point.
+    #[test]
+    fn a_cleanup_discard_pin_answers_only_its_exposed_cleanup_point() {
+        assert_eq!(
+            serde_json::to_value(DecisionPointKind::CleanupDiscard).expect("serialize"),
+            serde_json::json!("CleanupDiscard")
+        );
+        let source = all_copies(7);
+        let cleanup = DecisionSlot::first(source.clone(), ChoicePoint::CleanupDiscard);
+        let schema = |kind: DecisionPointKind| ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(1),
+            repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
+            deliverable_capacity: 1,
+            headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
+            convoke_tappable_count: 0,
+            points: vec![DecisionPoint {
+                slot: cleanup.clone(),
+                kind,
+            }],
+        };
+        let declared = |slot: DecisionSlot| DecisionTemplate {
+            owner: PlayerId(0),
+            decisions: vec![PinnedDecision::CleanupDiscard { slot }],
+            replay: ReplayMode::Scheduled {
+                count: IterationCount::Fixed(1),
+            },
+            key: DecisionGroupKey::from_sources(
+                std::slice::from_ref(&source),
+                DecisionKind::LoopChoice,
+            ),
+        };
+        let state = GameState::new_two_player(1);
+        assert!(validate_pins(
+            &schema(DecisionPointKind::CleanupDiscard),
+            &declared(cleanup.clone()),
+            1,
+            &state
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::MayChoice),
+                &declared(cleanup.clone()),
+                1,
+                &state
+            ),
+            Err(PinValidation::IllegalPinValue { .. })
+        ));
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::CleanupDiscard),
+                &declared(DecisionSlot::first(
+                    all_copies(8),
+                    ChoicePoint::CleanupDiscard
+                )),
+                1,
+                &state
+            ),
+            Err(PinValidation::UnexposedSlot { .. })
+        ));
     }
 
     /// **R9 leg 5 — repetition is ANSWERED under a declared identity, not refused.**

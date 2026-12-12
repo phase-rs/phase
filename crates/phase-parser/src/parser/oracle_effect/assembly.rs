@@ -6140,8 +6140,10 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
 /// amount ("deals double that damage instead") — names the DAMAGE instruction
 /// it restates, so it binds to the nearest preceding `DamageDealer` instead.
 /// An override whose anaphor names an earlier clause ("create two of those
-/// tokens instead") binds to the clause the parser declared for it. Other
-/// overrides, and a declared clause that is gone, fall back to the first def.
+/// tokens instead") binds to the clause the parser declared for it, and a
+/// declared clause that is gone falls back to the first def. Any other override
+/// binds to the first def when that def restates it (same effect, and for a
+/// counter the same kind), else to the last def that does, else to the first.
 fn instead_antecedent_index(
     env: &AssemblyEnv,
     defs: &[AbilityDefinition],
@@ -6172,7 +6174,24 @@ fn instead_antecedent_index(
         )
     );
     if !restates_damage {
-        return 0;
+        // CR 608.2c + CR 614.15: the override replaces the instruction it restates; the
+        // instructions before that one are performed regardless.
+        let restates =
+            |def: &AbilityDefinition| match (def.effect.as_ref(), instead_def.effect.as_ref()) {
+                (
+                    Effect::PutCounter {
+                        counter_type: a, ..
+                    },
+                    Effect::PutCounter {
+                        counter_type: b, ..
+                    },
+                ) => a == b,
+                (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+            };
+        if defs.first().is_some_and(restates) {
+            return 0;
+        }
+        return defs.iter().rposition(restates).unwrap_or(0);
     }
     env.resolve(
         defs,

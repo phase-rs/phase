@@ -12746,35 +12746,78 @@ fn fodder_multiset_frames(
     (before, after)
 }
 
-/// CR 732.2a / CR 111.3 / CR 707.2: `derived_fodder_class` is the ONE-CLASS gate that gives the
-/// boundary `Tokens` mint its per-cycle fodder count k. It returns `Some((class, k))` for a period
-/// whose new battlefield objects are all one homogeneous class, and `None` otherwise (a
-/// heterogeneous multi-fodder shape ⇒ no `Tokens` stash ⇒ no mint from an unrepresentative profile).
+/// The per-class member counts `derived_fodder_classes` reports for a pair.
+fn class_counts(before: &GameState, after: &GameState) -> Option<Vec<u32>> {
+    derived_fodder_classes(before, after)
+        .map(|classes| classes.into_iter().map(|(_, k)| k).collect())
+}
+
+/// One token copy of `profile` for `owner`, through the production copy-token batch.
+fn mint_copy(
+    state: &mut GameState,
+    owner: PlayerId,
+    profile: &crate::types::ability::CopiableValues,
+) {
+    let batch = crate::types::game_state::PendingCopyTokenBatch {
+        owner,
+        count: 1,
+        copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
+            blocking_attacker: None,
+            values: Box::new(profile.clone()),
+            display: crate::game::game_object::DisplayIdentity {
+                display_source: crate::game::game_object::DisplaySource::Token,
+                ..Default::default()
+            },
+            extra_keywords: vec![],
+            additional_modifications: vec![],
+            tapped: false,
+            enters_attacking: false,
+            attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
+            sacrifice_at: None,
+            source_id: ObjectId(0),
+            controller: owner,
+            donor: None,
+            double_faced: None,
+        }),
+    };
+    let mut events = Vec::new();
+    crate::game::effects::token_copy::drive_copy_token_batches(
+        state,
+        std::collections::VecDeque::from([batch]),
+        crate::types::ability::EffectKind::CopyTokenOf,
+        ObjectId(0),
+        &mut events,
+    );
+}
+
+/// CR 732.2a / CR 111.3 / CR 707.2: `derived_fodder_classes` groups a period's new battlefield
+/// objects into homogeneous classes, each with its member count k.
 ///
 /// HOMOGENEITY IS A CONJUNCTION and each conjunct has its own row: `fodder_content_eq` (A-2) and
 /// `intrinsic_copiable_values` (A-2b). A-1 is the positive; A-2c is the fail-closed reconciliation.
 ///
-/// REVERT-FAILING assertions: **A-1** restore `if new_ids.next().is_some() { return None }` ⇒ k=2
-/// returns `None`; **A-2** delete the `fodder_content_eq` conjunct ⇒ the counter-differing pair
-/// returns `Some((class, 2))` (`CopiableValues` carries no counters field, so the other conjunct
-/// cannot red it); **A-2b** delete the `intrinsic_copiable_values` conjunct ⇒ the
-/// `base_card_types`-differing pair returns `Some((class, 2))`; **A-2c** delete the `.then_some`
-/// reconciliation ⇒ the torn frame returns `Some((class, 1))`. Each ⇒ FAILS.
+/// REVERT-FAILING assertions: **A-2** delete the `fodder_content_eq` conjunct ⇒ the
+/// counter-differing pair is one class of 2 (`CopiableValues` carries no counters field, so the
+/// other conjunct cannot red it); **A-2b** delete the `intrinsic_copiable_values` conjunct ⇒ the
+/// `base_card_types`-differing pair is one class of 2; **A-2c** skip a torn id ⇒ the torn frame
+/// reports one class of 1. Each ⇒ FAILS.
 ///
 /// The double-faced conjunct's rows: A-1b here, and A-2d / A-2e / A-2f in the sibling tests
 /// below. **A-2d/A-2e/A-2f** delete the double-faced conjunct ⇒ `Some((class, 2))`; **A-2f**
 /// checking only the representative ⇒ the second-member order returns `Some`; **A-1b** a raw
 /// `back_face.is_some()` conjunct ⇒ `None`.
 #[test]
-fn derived_fodder_class_is_one_class_multiset_gate() {
+fn derived_fodder_classes_group_a_multiset_by_class() {
     // A-1 (positive) — a homogeneous k=2 period classifies AND reports k.
     let (before, after) = fodder_multiset_frames(|_, _, _| {});
-    let derived = derived_fodder_class(&before, &after);
+    let derived = derived_fodder_classes(&before, &after);
     assert!(
-        derived.is_some(),
-        "A-1: a homogeneous two-object period is a certifiable fodder multiset; got {derived:?}"
+        derived.as_ref().is_some_and(|classes| classes.len() == 1),
+        "A-1: a homogeneous two-object period is one fodder class; got {derived:?}"
     );
-    let (class, k) = derived.expect("asserted Some above");
+    let (class, k) = derived
+        .and_then(|classes| classes.into_iter().next())
+        .expect("asserted one class above");
     assert_eq!(
         k, 2,
         "A-1: the reported per-cycle count IS the member count"
@@ -12795,8 +12838,8 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
         Zone::Battlefield,
     );
     assert!(
-        derived_fodder_class(&single_before, &single_after)
-            .is_some_and(|(o, k)| o.id == lone && k == 1),
+        derived_fodder_classes(&single_before, &single_after)
+            .is_some_and(|classes| matches!(classes.as_slice(), [(o, 1)] if o.id == lone)),
         "A-1 reach-guard: one new battlefield object ⇒ that class with k == 1"
     );
 
@@ -12815,10 +12858,11 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
             .counters
             .insert(CounterType::Stun, 1);
     });
-    assert!(
-        derived_fodder_class(&before, &after).is_none(),
-        "A-2: a counter-differing pair is NOT one fodder class (delete the `fodder_content_eq` \
-         conjunct and this flips to Some)"
+    assert_eq!(
+        class_counts(&before, &after),
+        Some(vec![1, 1]),
+        "A-2: a counter-differing pair is two fodder classes (delete the `fodder_content_eq` \
+         conjunct and this is one class of 2)"
     );
 
     // A-2b (matched negative, COPIABLE axis) — the pair the OLD, content-only predicate would
@@ -12853,10 +12897,11 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
              so only the `CopiableValues` conjunct can refuse them"
         );
     }
-    assert!(
-        derived_fodder_class(&before, &after).is_none(),
-        "A-2b: members differing on what the MINT copies are not one class (delete the \
-         `intrinsic_copiable_values` conjunct and this flips to Some)"
+    assert_eq!(
+        class_counts(&before, &after),
+        Some(vec![1, 1]),
+        "A-2b: members differing in copiable values are two classes (delete the \
+         `intrinsic_copiable_values` conjunct and this is one class of 2)"
     );
 
     // A-2c (fail-closed reconciliation) — a torn frame: a battlefield id with no `objects` entry
@@ -12876,9 +12921,8 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
         "A-2c reach-guard: the torn id must genuinely have no `objects` entry"
     );
     assert!(
-        derived_fodder_class(&torn_before, &torn_after).is_none(),
-        "A-2c: a torn frame is refused, not under-counted (delete the `.then_some` \
-         reconciliation and this returns Some((class, 1)))"
+        derived_fodder_classes(&torn_before, &torn_after).is_none(),
+        "A-2c: a torn frame is refused, not under-counted"
     );
 
     // A-1b (positive, stored-face axis) — token copies of a Room and of a preparation creature
@@ -12951,8 +12995,7 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
         let profile =
             crate::game::printed_cards::intrinsic_copiable_values(&after.objects[&source]);
         for _ in 0..2 {
-            let mut result = ActionResult::applied(vec![], after.waiting_for.clone());
-            seed_representative_fodder(&mut after, &mut result, PlayerId(0), &profile, false);
+            mint_copy(&mut after, PlayerId(0), &profile);
         }
         let minted = minted_battlefield_ids(&stored_face_before, &after);
         assert_eq!(
@@ -12972,11 +13015,11 @@ fn derived_fodder_class_is_one_class_multiset_gate() {
                 "A-1b reach-guard: the stored face is not an other face"
             );
         }
-        derived_fodder_class(&stored_face_before, &after).map(|(_, k)| k)
+        class_counts(&stored_face_before, &after)
     };
     let (room_class, prepare_class) = (copies_of(room), copies_of(prepare));
     assert!(
-        room_class == Some(2) && prepare_class == Some(2),
+        room_class == Some(vec![2]) && prepare_class == Some(vec![2]),
         "A-1b: Room-copy and prepare-copy classes are admitted with k == 2 (a raw \
          `back_face.is_some()` conjunct refuses both; dropping the Room gate refuses the Room \
          class); got Room {room_class:?}, prepare {prepare_class:?}"
@@ -13072,7 +13115,7 @@ fn assert_only_the_double_faced_conjunct_can_refuse(
 ///
 /// Revert-failing: delete the double-faced conjunct ⇒ `Some((class, 2))`.
 #[test]
-fn derived_fodder_class_refuses_transformed_incubator_tokens() {
+fn derived_fodder_classes_refuse_transformed_incubator_tokens() {
     let (before, after) = incubator_fodder_frames(2, transform_incubator);
     for id in minted_battlefield_ids(&before, &after) {
         let member = &after.objects[&id];
@@ -13091,7 +13134,7 @@ fn derived_fodder_class_refuses_transformed_incubator_tokens() {
         );
     }
     assert_only_the_double_faced_conjunct_can_refuse("A-2d", &before, &after);
-    let derived = derived_fodder_class(&before, &after).map(|(_, k)| k);
+    let derived = class_counts(&before, &after);
     assert!(
         derived.is_none(),
         "A-2d: transformed Incubator tokens are not a fodder class the mint can reproduce; got \
@@ -13099,7 +13142,7 @@ fn derived_fodder_class_refuses_transformed_incubator_tokens() {
     );
 }
 
-/// A-2e, the deliberate over-refusal recorded in `derived_fodder_class`'s doc: a class of
+/// A-2e, the deliberate over-refusal recorded in `derived_fodder_classes`'s doc: a class of
 /// front-face-up Incubator tokens is refused too, although the predefined-token payload gives
 /// each minted Incubator the same Phyrexian back face. The gate does not ask which mint source
 /// supplies a face; refusing only leaves the loop to be played out (CR 732.2a). Nearest printed
@@ -13107,7 +13150,7 @@ fn derived_fodder_class_refuses_transformed_incubator_tokens() {
 ///
 /// Revert-failing: delete the double-faced conjunct ⇒ `Some((class, 2))`.
 #[test]
-fn derived_fodder_class_refuses_front_face_up_incubator_tokens() {
+fn derived_fodder_classes_refuse_front_face_up_incubator_tokens() {
     let (before, after) = incubator_fodder_frames(2, |_, _| {});
     for id in minted_battlefield_ids(&before, &after) {
         let member = &after.objects[&id];
@@ -13126,7 +13169,7 @@ fn derived_fodder_class_refuses_front_face_up_incubator_tokens() {
         );
     }
     assert_only_the_double_faced_conjunct_can_refuse("A-2e", &before, &after);
-    let derived = derived_fodder_class(&before, &after).map(|(_, k)| k);
+    let derived = class_counts(&before, &after);
     assert!(
         derived.is_none(),
         "A-2e: a front-face-up Incubator class is refused (the documented fail-closed choice); \
@@ -13144,7 +13187,7 @@ fn derived_fodder_class_refuses_front_face_up_incubator_tokens() {
 /// Revert-failing: check only the representative ⇒ the second-member order returns
 /// `Some((class, 2))`; delete the double-faced conjunct ⇒ both orders return `Some`.
 #[test]
-fn derived_fodder_class_refuses_a_double_faced_member_in_either_position() {
+fn derived_fodder_classes_refuse_a_double_faced_member_in_either_position() {
     let verdict_with_face_on = |on_representative: bool| {
         let (before, after) = fodder_multiset_frames(|state, a, b| {
             let target = if on_representative { a } else { b };
@@ -13178,7 +13221,7 @@ fn derived_fodder_class_refuses_a_double_faced_member_in_either_position() {
             "{row} reach-guard: the face is on the intended member"
         );
         assert_only_the_double_faced_conjunct_can_refuse(row, &before, &after);
-        derived_fodder_class(&before, &after).map(|(_, k)| k)
+        class_counts(&before, &after)
     };
     let (on_representative, on_second) = (verdict_with_face_on(true), verdict_with_face_on(false));
     assert!(
@@ -13259,7 +13302,7 @@ fn object_growth_offer_refuses_counterless_transformed_incubator_tokens() {
     );
     // V5: the one-member (k == 1) class is refused, which is what routes the period away from
     // the fodder-growth cover.
-    let one_member = derived_fodder_class(&s0, &s1).map(|(_, k)| k);
+    let one_member = class_counts(&s0, &s1);
     assert!(
         one_member.is_none(),
         "V5: a lone transformed Incubator token is not a fodder class; got {one_member:?}"

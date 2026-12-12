@@ -539,7 +539,6 @@ fn record_departed_linked_exile(
     let Some(snapshot) = exiled_card_snapshot(state, exiled_id, supplier) else {
         return false;
     };
-    let entries = state.linked_exile_lki.entry(source_id).or_default();
     // CR 400.7 + CR 607.2a: a printed producer writes to its own departure
     // even when a previous departure record also admits it as a successor.
     let exact = matches!(
@@ -549,36 +548,38 @@ fn record_departed_linked_exile(
             ..
         }))
     );
-    match entries.iter_mut().find(|lki| {
-        if exact {
-            lki.departed == creator
-        } else {
-            lki.admits(creator)
+    crate::game::triggers::rewrite_linked_exile_lki(state, source_id, |entries| {
+        match entries.iter_mut().find(|lki| {
+            if exact {
+                lki.departed == creator
+            } else {
+                lki.admits(creator)
+            }
+        }) {
+            // CR 400.7: a card exiled again is a new object, so it is recorded even
+            // when an earlier incarnation of it is already in the pile (readers drop
+            // that stale entry).
+            Some(lki)
+                if lki.snapshot.iter().any(|snap| {
+                    snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
+                }) =>
+            {
+                false
+            }
+            Some(lki) => {
+                lki.snapshot.push(snapshot);
+                true
+            }
+            None => {
+                entries.push(LinkedExileLki {
+                    departed: creator,
+                    successor: creator,
+                    snapshot: vec![snapshot],
+                });
+                true
+            }
         }
-    }) {
-        // CR 400.7: a card exiled again is a new object, so it is recorded even
-        // when an earlier incarnation of it is already in the pile (readers drop
-        // that stale entry).
-        Some(lki)
-            if lki.snapshot.iter().any(|snap| {
-                snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
-            }) =>
-        {
-            false
-        }
-        Some(lki) => {
-            lki.snapshot.push(snapshot);
-            true
-        }
-        None => {
-            entries.push(LinkedExileLki {
-                departed: creator,
-                successor: creator,
-                snapshot: vec![snapshot],
-            });
-            true
-        }
-    }
+    })
 }
 
 /// The dedupe/upgrade body of [`push_with_kind`]. Returns `true` only when a
@@ -861,14 +862,9 @@ pub(crate) fn record_exiling_player(state: &mut GameState, exiled_id: ObjectId, 
 fn expire_until_source_exiles_another_card_durations(state: &mut GameState, source_id: ObjectId) {
     expire_source_exile_linked_casting_permissions(state, source_id);
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|effect| {
-        !(effect.duration == Duration::UntilSourceExilesAnotherCard
-            && effect.source_id == source_id)
+    state.retire_and_journal_continuous_effects(|_, effect| {
+        effect.duration == Duration::UntilSourceExilesAnotherCard && effect.source_id == source_id
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// Removes every casting permission whose duration lasts until `source_id`
@@ -2621,7 +2617,15 @@ mod tests {
             4,
             Some(ExileSupplier::Paired(supplier))
         ));
-        assert!(state.linked_exile_lki[&source][0].snapshot.is_empty());
+        // CR 607.2a + CR 400.7: the predecessor's empty record holds no card still in exile, so
+        // the rewrite drops it; the card is kept only under its exact producer.
+        assert_eq!(
+            state.linked_exile_lki[&source]
+                .iter()
+                .map(|lki| (lki.departed, lki.snapshot.len()))
+                .collect::<Vec<_>>(),
+            [(4, 1)]
+        );
         let pile = crate::game::players::linked_exile_cards_for_supplier(&state, supplier);
         assert_eq!(pile.len(), 1);
         assert_eq!(pile[0].exiled_id, card);

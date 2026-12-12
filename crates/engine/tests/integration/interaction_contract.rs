@@ -3783,7 +3783,7 @@ fn preview_period_delta() -> engine::analysis::resource::ResourceVector {
     delta.mana[0] = 1;
     delta.mana[1] = 2;
     delta.life.insert(P1, -2);
-    delta.tokens_created = 4;
+    delta.tokens_created.insert(P0, 4);
     delta
 }
 
@@ -7508,6 +7508,110 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
     );
 }
 
+/// CR 514.1: the cleanup discard is published read-only, and the human ingress states its pin
+/// without a submitted answer.
+#[test]
+fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
+    use engine::analysis::decision_template::PinnedDecision;
+
+    let mut scenario = GameScenario::new();
+    let source = scenario.add_creature(P0, "Cleanup Source", 1, 1).id();
+    let mut runner = scenario.build();
+    let incarnation = runner.state().objects[&source].incarnation;
+    let slot = DecisionSlot {
+        source: engine::types::game_state::YieldTarget::ThisObject {
+            source_id: source,
+            incarnation: Some(incarnation),
+            trigger_description: None,
+        },
+        point: ChoicePoint::CleanupDiscard,
+        index: 0,
+    };
+    runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
+        proposer: P0,
+        predicted_winner: Some(P0),
+        certificate: engine::analysis::loop_check::LoopCertificate {
+            unbounded: Vec::new(),
+            rising: Vec::new(),
+            win_kind: Some(engine::analysis::loop_check::WinKind::Advantage),
+            win_kind_at: None,
+            mandatory: false,
+            residual_board_delta: engine::analysis::resource::BoardDelta::default(),
+            per_cycle: None,
+        },
+        schema: ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(2),
+            repetition_bound: engine::analysis::decision_template::RepetitionBound::Unmeasured,
+            deliverable_capacity: ShortcutDecisionSchema::default().deliverable_capacity,
+            headroom: engine::analysis::decision_template::RepresentableHeadroom::Measured,
+            points: vec![DecisionPoint {
+                slot: slot.clone(),
+                kind: DecisionPointKind::CleanupDiscard,
+            }],
+            convoke_tappable_count: 0,
+        },
+        declaration: None,
+        counted_take: Default::default(),
+        period: Default::default(),
+    };
+    bind(runner.state_mut(), "cleanup-discard-read-only");
+
+    let view = priority_view(runner.state());
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+    } = &view.opportunities[0].response
+    else {
+        panic!("the loop shortcut offer uses a shortcut schema");
+    };
+    assert_eq!(
+        points
+            .iter()
+            .map(|point| (point.kind, point.read_only, point.candidate_ids.len()))
+            .collect::<Vec<_>>(),
+        vec![(InteractionShortcutPointKind::CleanupDiscard, true, 0)]
+    );
+    assert!(candidates.is_empty());
+
+    let decode = |pins: Vec<InteractionShortcutPin>| {
+        resolve_interaction_response(
+            runner.state(),
+            P0,
+            &InteractionSubmission {
+                interaction_id: view.opportunities[0].interaction_id.clone(),
+                response: InteractionResponse::Shortcut {
+                    decision: InteractionShortcutDecision::AcceptSuggested,
+                    pins,
+                },
+            },
+        )
+    };
+    let GameAction::DeclareShortcut {
+        template: Some(template),
+        ..
+    } = decode(Vec::new()).expect("the read-only point needs no submitted answer")
+    else {
+        panic!("a shortcut acceptance over a published point materializes a template");
+    };
+    assert_eq!(
+        template.decisions,
+        vec![PinnedDecision::CleanupDiscard { slot }]
+    );
+    assert_eq!(
+        decode(vec![InteractionShortcutPin {
+            group: 0,
+            choice_ids: Vec::new(),
+            amounts: Vec::new(),
+        }])
+        .err()
+        .map(|error| error.code),
+        Some(InteractionReasonCode::ConstraintUnsatisfied),
+        "a read-only point refuses a submitted answer"
+    );
+}
+
 #[test]
 fn coin_flip_sequence_supports_multi_keep_and_rejects_duplicates() {
     let mut state = GameState::new_two_player(42);
@@ -8679,6 +8783,7 @@ fn point_of_published_kind(kind: &DecisionPointKind) -> ChoicePoint {
         DecisionPointKind::UnlessBreak => ChoicePoint::UnlessBreak,
         DecisionPointKind::ManaColor { .. } => ChoicePoint::ManaColor,
         DecisionPointKind::Order { .. } => ChoicePoint::ReplacementOrder,
+        DecisionPointKind::CleanupDiscard => ChoicePoint::CleanupDiscard,
     }
 }
 
@@ -11486,6 +11591,60 @@ fn p10_row_7_a_restored_multi_entry_ranking_still_loads_and_still_drives_head_on
         "SAME-CALL POSITIVE: that declaration truncated to its head. It is what tells this \
          refusal from the others this ingress can produce. got {truncated:?}"
     );
+}
+
+/// CR 508.1b + CR 115.1: the four-seat Hellkite Charger offer projects its defender point as a
+/// `Defender` point, not a `Targets` one, whose choices name the three seats the Charger may
+/// attack.
+#[test]
+fn a_charger_offers_defender_point_projects_as_a_defender_point() {
+    let db = load_db().expect("card db");
+    let (runner, _) = crate::period_confirm_rows::charger_moraug_offer(4, db);
+    let (_, view) = crate::period_confirm_rows::published_to_p0(runner.state());
+    let opportunity = view
+        .opportunities
+        .iter()
+        .find(|opportunity| {
+            matches!(
+                opportunity.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Shortcut { .. },
+                    ..
+                }
+            )
+        })
+        .expect("a shortcut schema");
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { points, .. },
+        candidates,
+        ..
+    } = &opportunity.response
+    else {
+        unreachable!("found above");
+    };
+    assert_eq!(
+        points.iter().map(|point| point.kind).collect::<Vec<_>>(),
+        [
+            InteractionShortcutPointKind::MayChoice,
+            InteractionShortcutPointKind::Defender
+        ]
+    );
+    let seats: Vec<Option<u8>> = points[1]
+        .candidate_ids
+        .iter()
+        .map(|id| {
+            candidates
+                .iter()
+                .find(|choice| choice.id == *id)?
+                .surfaces
+                .iter()
+                .find_map(|surface| match surface {
+                    InteractionPresentationSurface::Player { seat, .. } => Some(*seat),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(seats, [Some(1), Some(2), Some(3)]);
 }
 
 #[test]

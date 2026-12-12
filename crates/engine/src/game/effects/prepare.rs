@@ -320,7 +320,7 @@ pub(crate) fn open_copy_target_selection(
     };
     match super::copy_choice::walk_step(state, &walk, Vec::new()).map_err(|e| format!("{e:?}"))? {
         Some(super::copy_choice::CopyWalkStep::Prompt(prompt)) => {
-            state.waiting_for = *prompt;
+            state.set_waiting_for(*prompt);
             Ok(true)
         }
         Some(super::copy_choice::CopyWalkStep::Complete(picks)) if picks.is_empty() => Ok(false),
@@ -330,12 +330,9 @@ pub(crate) fn open_copy_target_selection(
             let post = super::copy_choice::finalized_copy_targets(state, &walk, picks)
                 .map_err(|e| format!("{e:?}"))?;
             if let Some(post) = post {
-                let entry = state
-                    .stack
-                    .iter_mut()
-                    .find(|entry| entry.id == copy_id)
-                    .expect("the copy is still on the stack");
-                post.write_to(entry).map_err(|e| format!("{e:?}"))?;
+                crate::game::stack::edit_stack_entry(state, copy_id, |entry| post.write_to(entry))
+                    .expect("the copy is still on the stack")
+                    .map_err(|e| format!("{e:?}"))?;
             }
             Ok(false)
         }
@@ -647,9 +644,7 @@ fn synthesize_prepared_copy_object(
             single_use_group: None,
             alt_ability_cost: None,
         });
-    state.objects.insert(copy_id, copy_obj);
-    // allow-raw-zone: registers CR 722.3c copy birth in exile; there is no source-zone move.
-    crate::game::zones::add_to_zone(state, copy_id, Zone::Exile, controller);
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy_obj);
 
     Ok((copy_id, card_id))
 }

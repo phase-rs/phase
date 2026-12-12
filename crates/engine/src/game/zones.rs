@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{EffectKind, InstructionJoin, StaticDefinition};
 use crate::types::card_type::CoreType;
@@ -7,17 +8,22 @@ use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext,
-    ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation, GameState,
-    InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot, OpenInstruction,
-    ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus, ZoneChangeRecord,
+    BattlefieldEntryRecord, ClosedInstruction, DepartureCombatSnapshot, DepartureCopyObservation,
+    GameState, InstructionLead, InstructionWatch, LinkedExileLki, LinkedExileSnapshot,
+    OpenInstruction, ResolutionSourceRelatch, StackEntry, StackEntryKind, ZoneChangeCombatStatus,
+    ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
-    ResolvedControllerOverrideCommand, ResolvedControllerOverrideReplayInvariantError,
-    ResolvedEntryProvenanceCommand, ResolvedEntryProvenanceReplayInvariantError,
-    ResolvedObjectCeaseCommand, ResolvedObjectCeaseReplayInvariantError, ResolvedZoneChangeCommand,
-    ResolvedZoneChangeReplayInvariantError, RetainedStickerTimestamp,
+    CastStamp, ObjectProvenanceEdit, ResolvedControllerOverrideCommand,
+    ResolvedControllerOverrideReplayInvariantError, ResolvedCopyCreationCommand,
+    ResolvedCopyCreationReplayInvariantError, ResolvedLibraryArrangementCommand,
+    ResolvedLibraryArrangementReplayInvariantError, ResolvedObjectCeaseCommand,
+    ResolvedObjectCeaseReplayInvariantError, ResolvedObjectProvenanceCommand,
+    ResolvedObjectProvenanceReplayInvariantError, ResolvedRowRewrite, ResolvedTriggerCollection,
+    ResolvedZoneChangeCommand, ResolvedZoneChangeReplayInvariantError, ResolvedZoneRecordCommand,
+    ResolvedZoneRecordEdit, ResolvedZoneRecordReplayInvariantError, RetainedStickerTimestamp,
 };
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -197,10 +203,8 @@ fn clear_exert_history_on_zone_change(
 /// retired on a battlefield departure (death/bounce/exile/flicker); otherwise
 /// a flickered "has hexproof as long as it hasn't dealt damage yet" creature
 /// would re-enter still treated as having dealt damage and never regain
-/// hexproof. Shared by `apply_zone_exit_cleanup` and
-/// `apply_resolved_zone_change`, so a replayed departure retires exactly what
-/// the live one did; on the live path the replay applier runs after the
-/// cleanup and this call is an idempotent no-op. The latch half delegates to
+/// hexproof. Called from `reset_departing_object`, which live and replayed
+/// departures share. The latch half delegates to
 /// `GameObject::retire_dealt_damage_kinds`, the single latch-reset definition.
 /// State only: no event, trigger, timestamp or incarnation allocation. Marks a
 /// full layer pass iff either store changed, since a layer condition reads them.
@@ -226,10 +230,11 @@ fn retire_damage_history_on_zone_change(
 /// CR 608.2h: preserve the departing incarnation before its characteristics
 /// are reset. A caller outside zone cleanup supplies the pre-move attachments.
 /// Which last-known-information records an exit snapshot writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExitLkiScope {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ExitLkiScope {
     /// The object-keyed record that readers take as its most recent
     /// departure, plus the record for the departing incarnation.
+    #[default]
     Latest,
     /// Only the departing incarnation's record. The object-keyed record keeps
     /// an earlier departure's snapshot (a creature's death, read after the
@@ -246,7 +251,7 @@ pub(super) fn capture_exit_lki(
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
-    let incarnation = obj.incarnation;
+    let occurrence = ObjectIncarnationRef::from_object(obj);
     let lki_copiable_values =
         crate::game::layers::compute_current_copiable_values(state, object_id);
     let lki = crate::types::game_state::LKISnapshot {
@@ -284,40 +289,155 @@ pub(super) fn capture_exit_lki(
         attachments,
         produceable_mana_types: Vec::new(),
     };
-    if scope == ExitLkiScope::Latest {
-        state.lki_cache.insert(object_id, lki.clone());
+    crate::game::triggers::resolve_and_apply_trigger_collection(
+        state,
+        ResolvedTriggerCollection::CaptureLki {
+            object: occurrence,
+            lki: Box::new(lki),
+            copiable: lki_copiable_values.map(Box::new),
+            scope,
+        },
+    )
+    .expect("a last-known-information capture has no replay precondition");
+}
+
+/// CR 400.7: the whole exit cleanup, for the raw paths that move an object
+/// without the resolved core (`route_component` and
+/// `augment::combine_card_with_host`): [`apply_zone_exit_cleanup`],
+/// then [`zone_exit_bookkeeping`].
+pub(crate) fn apply_raw_zone_exit_cleanup(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+    attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
+) {
+    let occurrence = state
+        .objects
+        .get(&object_id)
+        .map(ObjectIncarnationRef::from_object)
+        .expect("zone-exit cleanup must reference a live object");
+    apply_zone_exit_cleanup(state, object_id, from, to, attachments);
+    zone_exit_bookkeeping(state, occurrence, from, to);
+}
+
+/// CR 400.7: the departure writes below carry no journal command, so the
+/// resolved core ([`apply_resolved_zone_change`]) makes them for live and
+/// applied moves alike; the raw paths reach them through
+/// [`apply_raw_zone_exit_cleanup`].
+fn zone_exit_bookkeeping(
+    state: &mut GameState,
+    occurrence: ObjectIncarnationRef,
+    from: Zone,
+    to: Zone,
+) {
+    let object_id = occurrence.object_id;
+    // CR 400.7: An object that changes zones becomes a new object with no
+    // memory of its previous existence, so the pre-move occurrence's reveal
+    // state ends without ever exposing the new incarnation through the old
+    // reveal lease. `to` is passed too: CR 701.20a keeps a PUBLIC reveal alive
+    // when the card lands in a hand (the table already saw it), while CR 401.2
+    // retires it on a move into a library — see
+    // `clear_revealed_information_on_zone_exit`.
+    state.clear_revealed_information_on_zone_exit(occurrence, to);
+    // CR 607.2q + CR 400.7 + CR 400.7d + CR 608.3a: a cast-cost link follows the spell
+    // onto the stack and onto the battlefield as the permanent it becomes; any other
+    // move makes a new object the cost was not paid for.
+    if !(to == Zone::Stack || (from == Zone::Stack && to == Zone::Battlefield)) {
+        crate::game::exile_links::end_cast_cost_links(state, object_id);
     }
-    state
-        .lki_by_incarnation
-        .entry(object_id)
-        .or_default()
-        .insert(incarnation, lki);
-    if let Some(values) = lki_copiable_values {
-        state
-            .lki_copiable_values_by_incarnation
-            .entry(object_id)
-            .or_default()
-            .insert(incarnation, values.clone());
-        if scope == ExitLkiScope::Latest {
-            state.lki_copiable_values.insert(object_id, values);
+    if from == Zone::Exile {
+        state.exile_links.retain(|link| link.exiled_id != object_id);
+    }
+    if from == Zone::Battlefield {
+        // CR 730.2d + CR 400.7: restore the surviving card's token identity
+        // before the object is reset.
+        super::merge::restore_pre_merge_tokenness_for_leave(state, object_id);
+        // CR 701.54e: A player's Ring-bearer designation applies only while
+        // that permanent remains on the battlefield under that player's control.
+        super::effects::ring::clear_ring_bearer_if_object(state, object_id);
+        // CR 702.95e: a paired creature that leaves the battlefield becomes unpaired.
+        super::pairing::break_pair(state, object_id);
+        // CR 611.2a + CR 400.7: `prune_host_left_effects` covers only
+        // `transient_continuous_effects`. A play/cast permission whose duration
+        // `ends_when_host_leaves_play` — the event deadline and both state
+        // readings — lives on the exiled object instead, so it is revoked at
+        // the same departure; otherwise a card exiled by "you may play that
+        // card for as long as [this permanent] remains on the battlefield"
+        // stays playable after its host is gone.
+        super::layers::prune_host_left_casting_permissions(state, object_id);
+        for tapped in state.lands_tapped_for_mana.values_mut() {
+            tapped.retain(|&id| id != object_id);
         }
+        // CR 400.7 + CR 610.3: Drop `TrackedBySource` exile links keyed to a
+        // source that has now left the battlefield. Object identity resets, so
+        // a re-entering (e.g. blinked) permanent must not inherit the previous
+        // object's "exiled with" linkage (Pit of Offerings, Bojuka Bog, etc.).
+        // `UntilSourceLeaves` links are intentionally preserved here because
+        // `check_exile_returns` runs later in the priority loop and consumes
+        // them to return the exiled cards (CR 610.3).
+        // CR 702.55b + CR 702.55c: `Haunt` links are likewise preserved — the haunted
+        // creature leaving the battlefield (its death) is exactly when the
+        // card's haunt-payoff trigger reads the link to fire from exile. The
+        // link is pruned later, when the haunting card itself leaves exile.
+        // CR 702.167a/c: `CraftMaterial` links are preserved too — the craft
+        // source self-exiles mid-activation and returns with the same ObjectId,
+        // so the material links must survive its battlefield exit for the
+        // returned permanent to still read what it was crafted with.
+        // CR 406.3: `HideawayLookable` links are preserved because a look outlives
+        // its source; their live rule stops admitting once the source is gone.
+        // CR 607.2q + CR 400.7: `CastCost` links are already gone on any
+        // battlefield exit (the exit prune above).
+        // CR 607.2a + CR 400.7: `TrackedBySource` links are preserved when the
+        // source leaves the battlefield TO EXILE. A source that self-exiles
+        // (typically as its own activation cost — Mechtitan Core: "Exile this
+        // Vehicle and four other …: … return all cards exiled with this Vehicle
+        // …") keeps a stable ObjectId in exile and remains the linked-ability
+        // referent (CR 607.2a: the second ability refers to the cards put in exile
+        // by the first). Preserve its links so a deferred `ExiledBySource` return
+        // still finds the pile turns later — the blink-identity reset instead
+        // happens if that source RE-ENTERS the battlefield (the paired entry
+        // prune in `apply_resolved_zone_change`). Narrowed to the exile-exit so
+        // ordinary death/bounce (to graveyard/hand) still prunes.
+        let source_exits_to_exile = to == Zone::Exile;
+        state.exile_links.retain(|link| {
+            link.source_id != object_id
+                || matches!(
+                    link.kind,
+                    crate::types::game_state::ExileLinkKind::UntilSourceLeaves { .. }
+                        | crate::types::game_state::ExileLinkKind::UntilOpponentBecomesMonarch { .. }
+                        | crate::types::game_state::ExileLinkKind::Haunt
+                        | crate::types::game_state::ExileLinkKind::CraftMaterial
+                        | crate::types::game_state::ExileLinkKind::HideawayLookable { .. }
+                )
+                || (source_exits_to_exile
+                    && matches!(
+                        link.kind,
+                        crate::types::game_state::ExileLinkKind::TrackedBySource
+                    ))
+        });
+        // CR 400.7 + CR 607.2a: the cards exiled with this object this turn are the
+        // departed object's; a later object under the same id starts with none. Both
+        // leaves-the-battlefield records (`move_to_zone_with_entry_flags`,
+        // `move_to_library_at_index`) have already synced this list
+        // (`sync_trigger_source_exiled_cards`), so their readers keep it.
+        state.cards_exiled_with_source_this_turn.remove(&object_id);
     }
 }
 
-/// CR 400.7: Snapshot LKI and apply all cleanup side effects when an object
-/// leaves its current zone. Shared by `move_to_zone` and `move_to_library_at_index`.
+/// CR 400.7: Snapshot LKI and apply the exit cleanup a live move runs before its
+/// resolved core. Shared by `move_to_zone` and `move_to_library_at_index`.
 ///
-/// Handles: LKI snapshot (CR 400.7), activation-use clearing, transform
-/// revert (CR 712.14), exile permission clearing (CR 113.6e), monstrous reset
-/// (CR 701.37b), counter clearing (CR 122.2), layer pruning, and mana-tap
-/// cleanup.
+/// Handles: LKI snapshot (CR 400.7) and layer pruning. The departing object's
+/// own reset and its printed-values revert are [`finish_object_departure`],
+/// which every move runs once after this.
 /// `attachments` MUST be captured by the caller BEFORE
 /// `sever_battlefield_attachment_graph_on_exit` runs. This function cannot capture it
 /// itself: in `move_to_zone` the sever happens first, so by the time we get here the
 /// live object's attachment list is already empty. CR 608.2h needs the pre-sever set
 /// (see the `LKISnapshot::attachments` doc comment), so the caller — which is the only
 /// code that still has it — supplies it.
-pub(crate) fn apply_zone_exit_cleanup(
+fn apply_zone_exit_cleanup(
     state: &mut GameState,
     object_id: ObjectId,
     from: Zone,
@@ -338,54 +458,117 @@ pub(crate) fn apply_zone_exit_cleanup(
             super::stack::record_departed_stack_spell(state, &entry);
         }
     }
-    // CR 400.7: An object that changes zones becomes a new object with no
-    // memory of its previous existence. The information authority receives the
-    // pre-move occurrence so the future Zone command can apply this same clear
-    // without ever exposing the new incarnation through the old reveal lease.
-    // `to` is passed too: CR 701.20a keeps a PUBLIC reveal alive when the card
-    // lands in a hand (the table already saw it), while CR 401.2 retires it on a
-    // move into a library — see `clear_revealed_information_on_zone_exit`.
     let occurrence = state
         .objects
         .get(&object_id)
         .map(ObjectIncarnationRef::from_object)
         .expect("zone-exit cleanup must reference a live object");
-    state.clear_revealed_information_on_zone_exit(occurrence, to);
-    // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
-    // belongs to the old object. Clear it on any zone change so a card that
-    // leaves the graveyard and returns is not treated as still discarded; the
-    // discard pipeline re-stamps it after the move-to-graveyard completes.
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.discarded_turn = None;
-        // CR 400.7 + CR 601.2i: A cast occurrence belongs to the spell object
-        // represented on the stack, never to the new object after it leaves.
-        if from == Zone::Stack && to != Zone::Stack {
-            super::casting_costs::retire_spell_graveyard_replacement_rider(obj);
-            obj.cast_occurrence = None;
-            obj.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
-            obj.prepared_copy_source = None;
-            // CR 400.7: the spell's identity ends with the spell.
-            obj.spell_announcement = None;
+    clear_exert_history_on_zone_change(state, object_id, from, to);
+
+    // CR 608.2h + CR 109.4: record characteristics (including controller)
+    // before normal exit cleanup. If a counter or fizzle had to restore the
+    // normal face before zone delivery, it already captured this incarnation
+    // while it still had its stack face. Do not replace that data.
+    if matches!(from, Zone::Battlefield | Zone::Exile)
+        || (from == Zone::Stack
+            && !state
+                .lki_by_incarnation
+                .get(&object_id)
+                .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
+    {
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
+    } else if from == Zone::Graveyard {
+        // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
+        // graveyard, and a relational restriction is then compared against
+        // that card as it last existed there, so the departing incarnation
+        // keeps its own record.
+        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
+    }
+
+    // CR 722.3c: the prepare-face copy remains in exile only while its linked
+    // permanent remains on the battlefield with the prepared designation.
+    if from == Zone::Battlefield {
+        // CR 730.2a + CR 400.7: the departure event and LKI have both
+        // captured the merged permanent. Retire its copy effect.
+        super::merge::remove_merge_layer_effect(state, object_id);
+        crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
+    }
+
+    prune_object_bound_effects_on_exit(state, object_id, from, to);
+
+    // Prune host-bound transient effects when a permanent leaves the battlefield.
+    if from == Zone::Battlefield {
+        // CR 506.4: A permanent is removed from combat when it leaves the
+        // battlefield. Combat role is snapshotted into the zone-change record
+        // (capture_combat_status) before this cleanup runs so look-back
+        // triggers still read attacking/blocking status (CR 603.10a).
+        super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
+        crate::game::layers::mark_layers_full(state);
+        super::layers::prune_host_left_effects(state, object_id);
+        release_once_per_turn_permissions(state, object_id);
+    }
+}
+
+/// CR 400.7: a permission source's "once each turn" belongs to the departed
+/// object; a later object under the same id has its own.
+pub(crate) fn release_once_per_turn_permissions(state: &mut GameState, object_id: ObjectId) {
+    state.graveyard_cast_permissions_used.remove(&object_id);
+    state
+        .graveyard_cast_permissions_used_per_type
+        .retain(|(source, _)| *source != object_id);
+    state.hand_cast_free_permissions_used.remove(&object_id);
+    state.alt_cost_grant_permissions_used.remove(&object_id);
+    state.exile_play_permissions_used.remove(&object_id);
+    state.exile_cast_permissions_used.remove(&object_id);
+    state
+        .top_of_library_cast_permissions_used
+        .remove(&object_id);
+}
+
+/// CR 400.7: the departing object's own reset, then, on a battlefield exit, the
+/// end of its controller-bound riders and its printed-values revert.
+pub(crate) fn finish_object_departure(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+) {
+    reset_departing_object(state, object_id, from, to);
+    if from == Zone::Battlefield && to != Zone::Battlefield {
+        // CR 611.2b + CR 400.7: the source leaving, or the host leaving and
+        // re-entering under the same storage id, ends a "for as long as you
+        // control [source]" rider; drop it from base and live before the object
+        // is restored from base so it cannot return with a later occurrence.
+        super::layers::prune_controller_controls_source_on_leave(state, object_id);
+        // CR 400.7 + CR 613.1: restore the printed baseline after the departing
+        // reset, so a graveyard or exile object keeps no copied identity (Vesuva
+        // legend-rule sacrifice) and no resolution-installed rider.
+        if let Some(object) = state.objects.get_mut(&object_id) {
+            object.revert_layered_characteristics_to_base();
         }
+        state.layers_dirty.mark_full();
     }
-    // CR 607.2q + CR 400.7 + CR 400.7d + CR 608.3a: a cast-cost link follows the spell
-    // onto the stack and onto the battlefield as the permanent it becomes; any other
-    // move makes a new object the cost was not paid for.
-    if !(to == Zone::Stack || (from == Zone::Stack && to == Zone::Battlefield)) {
-        crate::game::exile_links::end_cast_cost_links(state, object_id);
-    }
+}
+
+/// CR 400.7: the departing object's own state, and the per-object tables keyed
+/// by its storage id, that end with its zone change. Runs before any
+/// printed-values revert, so it reads the characteristics the object left with.
+fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone, to: Zone) {
+    // CR 903.9a: A fresh zone change resets the "declined zone return" flag
+    // so the owner gets a new choice opportunity if the commander moves again.
+    state.commander_declined_zone_return.remove(&object_id);
     // CR 400.7 + CR 403.4: Activation-use history belongs to the old
     // object. `ObjectId` is storage identity here, so clear per-object counts
     // at the zone-change boundary before the same id can represent a new object.
     //
     // CR 400.7 + CR 608.2h: the erased entries migrate (not copied) into the
-    // departed-side tables tagged with the departing incarnation
-    // (`occurrence`, captured pre-move above): an ability the old object
+    // departed-side tables tagged with the departing incarnation, read
+    // before the move: an ability the old object
     // announced keeps reading its count through the announced carrier, while
     // the returned object's live journals start at zero. The blink keeps the
     // `ObjectId` and bumps the incarnation, so the tag — not the id — is what
     // keeps the two histories independent.
-    let departed_incarnation = occurrence.incarnation;
+    let departed_incarnation = state.objects[&object_id].incarnation;
     let departed_turn: Vec<_> = state
         .activated_abilities_this_turn
         .iter()
@@ -414,45 +597,34 @@ pub(crate) fn apply_zone_exit_cleanup(
             .departed_activated_abilities_this_game
             .insert((key, departed_incarnation), count);
     }
-    clear_exert_history_on_zone_change(state, object_id, from, to);
-
-    // CR 608.2h + CR 109.4: record characteristics (including controller)
-    // before normal exit cleanup. If a counter or fizzle had to restore the
-    // normal face before zone delivery, it already captured this incarnation
-    // while it still had its stack face. Do not replace that data.
-    if matches!(from, Zone::Battlefield | Zone::Exile)
-        || (from == Zone::Stack
-            && !state
-                .lki_by_incarnation
-                .get(&object_id)
-                .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
-    {
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::Latest);
-    } else if from == Zone::Graveyard {
-        // CR 115.7d + CR 608.2h: a target may be kept after it leaves the
-        // graveyard, and a relational restriction is then compared against
-        // that card as it last existed there, so the departing incarnation
-        // keeps its own record.
-        capture_exit_lki(state, object_id, attachments, ExitLkiScope::IncarnationOnly);
+    retire_damage_history_on_zone_change(state, object_id, from, to);
+    // CR 400.7 + CR 702.187b: The "discarded this turn" mark (Mayhem's gate)
+    // belongs to the old object. Clear it on any zone change so a card that
+    // leaves the graveyard and returns is not treated as still discarded; the
+    // discard pipeline re-stamps it after the move-to-graveyard completes.
+    if let Some(obj) = state.objects.get_mut(&object_id) {
+        obj.discarded_turn = None;
+        // CR 400.7 + CR 601.2i: A cast occurrence belongs to the spell object
+        // represented on the stack, never to the new object after it leaves.
+        if from == Zone::Stack && to != Zone::Stack {
+            super::casting_costs::retire_spell_graveyard_replacement_rider(obj);
+            obj.cast_occurrence = None;
+            obj.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+            obj.prepared_copy_source = None;
+            // CR 400.7: the spell's identity ends with the spell.
+            obj.spell_announcement = None;
+            // CR 400.7 + CR 702.51c: "convoked" names the creatures tapped while casting that
+            // spell; the card that leaves the stack is a new object. CR 400.7d's permanent keeps
+            // them through the cast link.
+            obj.convoked_creatures.clear();
+        }
     }
-
     // CR 122.2 + CR 113.6b: Decide counter persistence using the still-current
     // from-zone object state, BEFORE taking the mutable borrow below (the helper
     // needs `&state` to read the object's functioning statics). Me, the
     // Immortal / Skullbriar keep their counters on a move to any zone outside
     // their `excluded_zones`; every other object follows the CR 122.2 default.
     let preserve_counters = counters_persist_on_move(state, object_id, to);
-
-    // CR 722.3c: the prepare-face copy remains in exile only while its linked
-    // permanent remains on the battlefield with the prepared designation.
-    if from == Zone::Battlefield {
-        // CR 730.2a + CR 400.7: the departure event and LKI have both
-        // captured the merged permanent. Retire its copy effect and restore
-        // the surviving card's token identity before resetting the object.
-        super::merge::remove_merge_layer_effect(state, object_id);
-        super::merge::restore_pre_merge_tokenness_for_leave(state, object_id);
-        crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
-    }
 
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
@@ -575,7 +747,6 @@ pub(crate) fn apply_zone_exit_cleanup(
                         | crate::types::ability::CastingPermission::Foretold { .. }
                 )
             });
-            state.exile_links.retain(|link| link.exiled_id != object_id);
         }
 
         // CR 400.7 + CR 601.2a + CR 118.9 + CR 701.17d: An object-tagged cast/play
@@ -761,123 +932,10 @@ pub(crate) fn apply_zone_exit_cleanup(
         if !preserve_counters {
             obj_mut.counters.clear();
         }
-        clear_stickers_for_hidden_destination(obj_mut, to);
-    }
-
-    if let Some(object) = state.objects.get_mut(&object_id) {
-        retire_cast_counterprohibition_on_stack_exit(object, from, to);
-    }
-
-    if from == Zone::Battlefield {
-        // CR 701.54e: A player's Ring-bearer designation applies only while
-        // that permanent remains on the battlefield under that player's control.
-        super::effects::ring::clear_ring_bearer_if_object(state, object_id);
-    }
-
-    prune_object_bound_effects_on_exit(state, object_id, from, to);
-    retire_damage_history_on_zone_change(state, object_id, from, to);
-
-    // Prune host-bound transient effects and clean up mana-tap tracking
-    // when a permanent leaves the battlefield.
-    if from == Zone::Battlefield {
-        // CR 506.4: A permanent is removed from combat when it leaves the
-        // battlefield. Combat role is snapshotted into the zone-change record
-        // (capture_combat_status) before this cleanup runs so look-back
-        // triggers still read attacking/blocking status (CR 603.10a).
-        super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
-        super::pairing::break_pair(state, object_id);
-        crate::game::layers::mark_layers_full(state);
-        super::layers::prune_host_left_effects(state, object_id);
-        // CR 611.2a + CR 400.7: `prune_host_left_effects` above covers only
-        // `transient_continuous_effects`. A play/cast permission whose duration
-        // `ends_when_host_leaves_play` — the event deadline and both state
-        // readings — lives on the exiled object instead, so it is revoked here
-        // at the same lifecycle point; otherwise a card exiled by "you may play
-        // that card for as long as [this permanent] remains on the battlefield"
-        // stays playable after its host is gone.
-        super::layers::prune_host_left_casting_permissions(state, object_id);
-        // CR 611.2b + CR 400.7: the captured source leaving play, OR the host
-        // leaving and re-entering as a new object (same storage ObjectId), ends
-        // the "can't become untapped for as long as you control [source]"
-        // continuous effect permanently — drop the gated def from base+live so
-        // it cannot revive on a same-ObjectId re-entry.
-        super::layers::prune_controller_controls_source_on_leave(state, object_id);
-        // CR 613.1 + CR 400.7: Copy effects are pruned above, but layer-derived
-        // characteristics (name, types, abilities) persist on the object until
-        // explicitly reset. Revert to printed baseline so graveyard/exile objects
-        // do not retain copied identity (Vesuva legend-rule sacrifice).
-        if let Some(obj) = state.objects.get_mut(&object_id) {
-            obj.revert_layered_characteristics_to_base();
+        if clear_stickers_for_hidden_destination(obj_mut, to) {
+            state.layers_dirty.mark_full();
         }
-        for tapped in state.lands_tapped_for_mana.values_mut() {
-            tapped.retain(|&id| id != object_id);
-        }
-        // CR 400.7 + CR 610.3: Drop `TrackedBySource` exile links keyed to a
-        // source that has now left the battlefield. Object identity resets, so
-        // a re-entering (e.g. blinked) permanent must not inherit the previous
-        // object's "exiled with" linkage (Pit of Offerings, Bojuka Bog, etc.).
-        // `UntilSourceLeaves` links are intentionally preserved here because
-        // `check_exile_returns` runs later in the priority loop and consumes
-        // them to return the exiled cards (CR 610.3).
-        // CR 702.55b + CR 702.55c: `Haunt` links are likewise preserved — the haunted
-        // creature leaving the battlefield (its death) is exactly when the
-        // card's haunt-payoff trigger reads the link to fire from exile. The
-        // link is pruned later, when the haunting card itself leaves exile.
-        // CR 702.167a/c: `CraftMaterial` links are preserved too — the craft
-        // source self-exiles mid-activation and returns with the same ObjectId,
-        // so the material links must survive its battlefield exit for the
-        // returned permanent to still read what it was crafted with.
-        // CR 406.3: `HideawayLookable` links are preserved because a look outlives
-        // its source; their live rule stops admitting once the source is gone.
-        // CR 607.2q + CR 400.7: `CastCost` links are already gone on any
-        // battlefield exit (the exit prune above).
-        // CR 607.2a + CR 400.7: `TrackedBySource` links are preserved when the
-        // source leaves the battlefield TO EXILE. A source that self-exiles
-        // (typically as its own activation cost — Mechtitan Core: "Exile this
-        // Vehicle and four other …: … return all cards exiled with this Vehicle
-        // …") keeps a stable ObjectId in exile and remains the linked-ability
-        // referent (CR 607.2a: the second ability refers to the cards put in exile
-        // by the first). Preserve its links so a deferred `ExiledBySource` return
-        // still finds the pile turns later — the blink-identity reset instead
-        // happens if that source RE-ENTERS the battlefield (paired entry prune
-        // below). Narrowed to the exile-exit so ordinary death/bounce (to
-        // graveyard/hand) still prunes.
-        let source_exits_to_exile = to == Zone::Exile;
-        state.exile_links.retain(|link| {
-            link.source_id != object_id
-                || matches!(
-                    link.kind,
-                    crate::types::game_state::ExileLinkKind::UntilSourceLeaves { .. }
-                        | crate::types::game_state::ExileLinkKind::UntilOpponentBecomesMonarch { .. }
-                        | crate::types::game_state::ExileLinkKind::Haunt
-                        | crate::types::game_state::ExileLinkKind::CraftMaterial
-                        | crate::types::game_state::ExileLinkKind::HideawayLookable { .. }
-                )
-                || (source_exits_to_exile
-                    && matches!(
-                        link.kind,
-                        crate::types::game_state::ExileLinkKind::TrackedBySource
-                    ))
-        });
-        // CR 400.7 + CR 607.2a: the cards exiled with this object this turn are the
-        // departed object's; a later object under the same id starts with none. Both
-        // leaves-the-battlefield records (`move_to_zone_with_entry_flags`,
-        // `move_to_library_at_index`) have already synced this list
-        // (`sync_trigger_source_exiled_cards`), so their readers keep it.
-        state.cards_exiled_with_source_this_turn.remove(&object_id);
-        // CR 400.7: a permission source's "once each turn" belongs to the
-        // departed object; a later object under the same id has its own.
-        state.graveyard_cast_permissions_used.remove(&object_id);
-        state
-            .graveyard_cast_permissions_used_per_type
-            .retain(|(source, _)| *source != object_id);
-        state.hand_cast_free_permissions_used.remove(&object_id);
-        state.alt_cost_grant_permissions_used.remove(&object_id);
-        state.exile_play_permissions_used.remove(&object_id);
-        state.exile_cast_permissions_used.remove(&object_id);
-        state
-            .top_of_library_cast_permissions_used
-            .remove(&object_id);
+        retire_cast_counterprohibition_on_stack_exit(obj_mut, from, to);
     }
 }
 
@@ -933,9 +991,10 @@ pub fn create_object(
 
 /// CR 700.11: A player has "descended this turn" when a permanent card has
 /// been put into their graveyard from anywhere this turn. Single authority for
-/// the descend bookkeeping, shared by `move_to_zone` and the merge-split
-/// component delivery (`merge::put_component_into_zone`). Tokens are not cards
-/// and do not count.
+/// the descend bookkeeping, shared by the resolved zone-change core
+/// ([`apply_resolved_zone_change`]), the merge-split component delivery
+/// (`merge::put_component_into_zone`) and the outside-game card entry. Tokens
+/// are not cards and do not count.
 pub(crate) fn record_descend_on_graveyard_arrival(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1021,12 +1080,7 @@ pub(crate) fn record_resolution_source_relatch(
     }
 }
 
-fn zone_container_len(
-    state: &GameState,
-    zone: Zone,
-    owner: PlayerId,
-    object_id: ObjectId,
-) -> usize {
+pub(crate) fn zone_container_len(state: &GameState, zone: Zone, owner: PlayerId) -> usize {
     match zone {
         // CR 400.1 + CR 400.3: a shared pile is measured in its holder's container.
         Zone::Library => state.library_of(owner).len(),
@@ -1041,24 +1095,9 @@ fn zone_container_len(
         Zone::Battlefield => state.battlefield.len(),
         Zone::Stack => state.stack.len(),
         Zone::Exile => state.exile.len(),
-        Zone::Command => {
-            let object = state
-                .objects
-                .get(&object_id)
-                .expect("zone command object exists");
-            let player = state
-                .players
-                .iter()
-                .find(|player| player.id == owner)
-                .expect("zone command owner exists");
-            if object.in_attraction_deck {
-                player.attraction_deck.len()
-            } else if object.in_contraption_deck {
-                player.contraption_deck.len()
-            } else {
-                state.command_zone.len()
-            }
-        }
+        // CR 717.6a: an Attraction put into the command zone joins its owner's junkyard, apart
+        // from its deck; no move enters a supplementary deck.
+        Zone::Command => state.command_zone.len(),
     }
 }
 
@@ -1069,8 +1108,18 @@ fn destination_position_after_removal(
     to: Zone,
     owner: PlayerId,
 ) -> usize {
-    let destination_len = zone_container_len(state, to, owner, object_id);
-    if from == to {
+    let destination_len = zone_container_len(state, to, owner);
+    let leaves_destination = from == to
+        && match to {
+            Zone::Command => state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| !object.in_attraction_deck && !object.in_contraption_deck),
+            // The stack container is its entries, which a stack object may lack.
+            Zone::Stack => state.stack.iter().any(|entry| entry.id == object_id),
+            Zone::Library | Zone::Hand | Zone::Battlefield | Zone::Graveyard | Zone::Exile => true,
+        };
+    if leaves_destination {
         destination_len
             .checked_sub(1)
             .expect("moving object must occupy its source container")
@@ -1165,8 +1214,8 @@ fn rebuild_retained_stickers_after_battlefield_exit(
 }
 
 /// CR 613.7d + CR 613.7k: replay installs the recorded stamps and only adopts
-/// the allocator past them. The single installer for the ordinary path, its
-/// replay and the special Stack/Command branch; it never draws a timestamp.
+/// the allocator past them. The single installer for the ordinary path and
+/// its replay; it never draws a timestamp.
 fn install_zone_timestamps(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1191,7 +1240,9 @@ fn install_zone_timestamps(
     if let Some(entry) = timestamps.entry {
         state.adopt_replayed_timestamp(entry);
     }
-    if let Some(last) = rows.iter().map(|row| row.timestamp).max() {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
+    let last = rows.iter().map(|row| row.timestamp).max();
+    if let Some(last) = last {
         state.adopt_replayed_timestamp(last);
         // CR 613.7k: renewed sticker timestamps reorder layer-7b setters.
         state.layers_dirty.mark_full();
@@ -1239,6 +1290,7 @@ fn retained_rows_required(object: &GameObject, command: &ResolvedZoneChangeComma
 ///
 /// `owner` is the object's owner before the move; `receiver` is `Some` only when
 /// the move rebinds ownership, and then names the new owner.
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve_and_apply_zone_change(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1246,7 +1298,32 @@ pub fn resolve_and_apply_zone_change(
     to: Zone,
     owner: PlayerId,
     receiver: Option<PlayerId>,
+    zone_change_record: crate::types::game_state::ZoneChangeRecord,
+) -> Result<ResolvedZoneChangeCommand, ResolvedZoneChangeReplayInvariantError> {
+    resolve_and_apply_positioned_zone_change(
+        state,
+        object_id,
+        from,
+        to,
+        owner,
+        receiver,
+        zone_change_record,
+        None,
+    )
+}
+
+/// `resolve_and_apply_zone_change` with `library_index`, the slot from the top a move into a
+/// library takes (`None`: the bottom).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_and_apply_positioned_zone_change(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+    owner: PlayerId,
+    receiver: Option<PlayerId>,
     mut zone_change_record: crate::types::game_state::ZoneChangeRecord,
+    library_index: Option<usize>,
 ) -> Result<ResolvedZoneChangeCommand, ResolvedZoneChangeReplayInvariantError> {
     let object = state.objects.get(&object_id).ok_or(
         ResolvedZoneChangeReplayInvariantError::UnknownObject(object_id),
@@ -1273,8 +1350,18 @@ pub fn resolve_and_apply_zone_change(
     };
     let installed_owner = receiver.unwrap_or(owner);
     let rebound_from = (installed_owner != owner).then_some(owner);
-    let destination_position =
+    let end_position =
         destination_position_after_removal(state, object_id, from, to, installed_owner);
+    // CR 401.7: a slot past a short library's end is its bottom.
+    let destination_position = match (to, library_index) {
+        (_, None) => end_position,
+        (Zone::Library, Some(index)) => index.min(end_position),
+        (zone, Some(_)) => {
+            return Err(
+                ResolvedZoneChangeReplayInvariantError::PositionedNonLibraryDestination(zone),
+            )
+        }
+    };
     let turn_zone_change_index = state.zone_changes_this_turn.len();
     zone_change_record.entered_incarnation =
         (to == Zone::Battlefield).then_some(resulting_incarnation);
@@ -1513,7 +1600,14 @@ pub fn apply_resolved_zone_change(
             .checked_sub(1)
             .expect("the linked prepared copy occupies the replay exile container");
     }
-    if destination_position != command.destination_position {
+    // CR 401.7: a library move takes any slot down to its bottom; every other
+    // destination appends.
+    let position_holds = if command.to == Zone::Library {
+        command.destination_position <= destination_position
+    } else {
+        command.destination_position == destination_position
+    };
+    if !position_holds {
         return Err(
             ResolvedZoneChangeReplayInvariantError::DestinationPositionMismatch {
                 expected: command.destination_position,
@@ -1537,59 +1631,42 @@ pub fn apply_resolved_zone_change(
     // double-applied; the returned ids are dropped because replay reproduces
     // state, not events (the live transition already emitted them).
     let _ = sever_battlefield_attachment_graph_on_exit(state, command.object.object_id);
-    // CR 400.7 + CR 701.20a: replay bypasses `apply_zone_exit_cleanup`, so it
-    // must reproduce that cleanup's stack-bound reveal drop for the departing
-    // occurrence (validated above), or a lease the live move ended survives as a
-    // stale row in replay. A same-zone reorder is not a new object and keeps it.
-    if command.from != command.to {
-        state.drop_stack_bound_reveals_for_occurrence(command.object);
-    }
+    // CR 400.7: `zone_exit_bookkeeping`'s writes carry no command, so an
+    // applied zone change makes them here as the live move does.
+    zone_exit_bookkeeping(state, command.object, command.from, command.to);
+    finish_object_departure(state, command.object.object_id, command.from, command.to);
     remove_from_zone(state, command.object.object_id, command.from, command.owner);
-    add_to_zone(state, command.object.object_id, command.to, command.owner);
+    let object = state
+        .objects
+        .get_mut(&command.object.object_id)
+        .expect("validated zone command object remains live");
+    // CR 717.2 + CR 717.6a: a card that leaves its Attraction or Contraption
+    // deck is no longer in it, and an Attraction sent to the command zone joins
+    // the junkyard pile, apart from its deck.
+    object.in_attraction_deck = false;
+    object.in_contraption_deck = false;
+    if command.to == Zone::Library {
+        // The library's front is its top.
+        state
+            .library_of_mut(command.owner)
+            .insert(command.destination_position, command.object.object_id);
+    } else {
+        add_to_zone(state, command.object.object_id, command.to, command.owner);
+    }
 
     let object = state
         .objects
         .get_mut(&command.object.object_id)
         .expect("validated zone command object remains live");
-    // CR 400.7: replay bypasses the live exit cleanup, so clear battlefield-only
-    // state on the same real departure. A same-zone ordering change is not a new
-    // battlefield object and keeps its state.
-    if command.from == Zone::Battlefield && command.to != Zone::Battlefield {
-        object.reset_for_battlefield_exit();
-    }
     object.zone = command.to;
     if command.rebound_from.is_some() {
         install_rebound_owner(object, command.owner);
     }
-    clear_hand_or_graveyard_casting_permissions_on_exit(object, command.from, command.to);
-    // CR 400.7 + CR 601.2i: replay bypasses `apply_zone_exit_cleanup`, so it
-    // must reproduce the live Stack-exit carrier clear from the recorded move.
-    if command.from == Zone::Stack && command.to != Zone::Stack {
-        object.cast_occurrence = None;
-        object.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
-        object.prepared_copy_source = None;
-        object.spell_announcement = None;
-    }
     // CR 400.7: the same object-bound grant lifetime as the live cleanup
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
-    // CR 400.7: replay bypasses `apply_zone_exit_cleanup`, so it must retire
-    // the departed incarnation's damage history through the same shared
-    // authority, or a replayed blink leaves a stale latch and Any-set entry.
-    retire_damage_history_on_zone_change(state, command.object.object_id, command.from, command.to);
-    if command.from == Zone::Battlefield && command.to != Zone::Battlefield {
-        // CR 400.7 + CR 611.2a: replay bypasses the live battlefield host-left
-        // replacement prune. Run the same authority before the object is
-        // restored from base, or legacy base-resident turn-bound riders can
-        // return with the new battlefield occurrence.
-        super::layers::prune_controller_controls_source_on_leave(state, command.object.object_id);
-        // CR 400.7 + CR 613.1: the live move restores the printed baseline after
-        // pruning battlefield-bound effects. This also ends resolution-installed
-        // riders from the departing object before a later re-entry.
-        if let Some(object) = state.objects.get_mut(&command.object.object_id) {
-            object.revert_layered_characteristics_to_base();
-        }
-        state.layers_dirty.mark_full();
+    if command.from == Zone::Battlefield {
+        release_once_per_turn_permissions(state, command.object.object_id);
     }
     let object = state
         .objects
@@ -1604,8 +1681,6 @@ pub fn apply_resolved_zone_change(
         );
     } else {
         object.incarnation = command.resulting_incarnation;
-        // CR 400.7: same cast-origin lifetime as the live transition cleanup.
-        clear_cast_origin_off_provenance_zones(object, command.to);
     }
     if object.incarnation != command.resulting_incarnation {
         return Err(
@@ -1614,24 +1689,6 @@ pub fn apply_resolved_zone_change(
                 found: object.incarnation,
             },
         );
-    }
-
-    retire_cast_counterprohibition_on_stack_exit(object, command.from, command.to);
-    // CR 718.4 + CR 400.7: replay bypasses `apply_zone_exit_cleanup`, so it
-    // ends a departing prototype form through the same lifetime authority; a
-    // replayed Battlefield -> Hand/Graveyard move leaves only printed values.
-    if retire_prototype_form_on_zone_change(object, command.from, command.to) {
-        state.layers_dirty.mark_full();
-    }
-    // CR 123.5: replay bypasses `apply_zone_exit_cleanup`, so it reproduces
-    // that cleanup's hidden-destination sticker clear through the same helper.
-    // A no-op on the live path, whose cleanup already ran.
-    let object = state
-        .objects
-        .get_mut(&command.object.object_id)
-        .expect("validated zone command object remains live");
-    if clear_stickers_for_hidden_destination(object, command.to) {
-        state.layers_dirty.mark_full();
     }
 
     // CR 613.7d + CR 613.7k: the original execution drew the entry and
@@ -1666,6 +1723,30 @@ pub fn apply_resolved_zone_change(
                 found: turn_zone_change_index,
             },
         );
+    }
+    // CR 700.11: a permanent card was put into its owner's graveyard.
+    if command.to == Zone::Graveyard {
+        record_descend_on_graveyard_arrival(state, command.object.object_id, expected_owner);
+    }
+    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
+    // relation to its previous existence, so it sheds the "exiled with it"
+    // associations of its prior incarnation. The battlefield-exit prune in
+    // `zone_exit_bookkeeping` preserves a source's `TrackedBySource` links when it
+    // leaves TO EXILE (so a self-exiled source's pending linked return still finds
+    // its pile — Mechtitan Core); this paired entry prune is the blink-back reset
+    // that drops those stale links if that same source is later returned to the
+    // battlefield, preventing `ExiledBySource` from reading a prior incarnation's
+    // pile. Scoped to `TrackedBySource`: `CraftMaterial` links must survive re-entry
+    // (the craft source returns transformed and must still read its materials).
+    if command.to == Zone::Battlefield {
+        let object_id = command.object.object_id;
+        state.exile_links.retain(|link| {
+            link.source_id != object_id
+                || !matches!(
+                    link.kind,
+                    crate::types::game_state::ExileLinkKind::TrackedBySource
+                )
+        });
     }
     Ok(())
 }
@@ -1750,9 +1831,9 @@ pub fn move_to_zone(
 /// is the SINGLE authoritative post-move face swap and already runs on `to == Zone::Battlefield`, so the
 /// guard here only gates eligibility — it never mutates the face.
 ///
-/// `receiver` (see `zone_pipeline::entry_receiver`) takes effect in the
-/// ordinary-container branch and on a Stack arrival, so a CR 717.6 redirect to
-/// Command never rebinds ownership.
+/// `receiver` (see `zone_pipeline::entry_receiver`) takes effect on every
+/// destination but the command zone, so a CR 717.6 redirect never rebinds
+/// ownership.
 pub(crate) fn move_to_zone_with_entry_flags(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1811,10 +1892,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
                 })
         })
         .flatten();
-
-    // CR 903.9a: A fresh zone change resets the "declined zone return" flag
-    // so the owner gets a new choice opportunity if the commander moves again.
-    state.commander_declined_zone_return.remove(&object_id);
 
     // CR 614.1d: Check CantEnterBattlefieldFrom statics before allowing the move.
     // e.g., Grafdigger's Cage: "Creature cards in graveyards and libraries can't enter the battlefield."
@@ -1919,8 +1996,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     //   to the Horde's 'hand' and is owned by the Horde, it goes on top of
     //   the library" — redirect to the TOP of that Horde's library
     //   (generalizing "permanent" to any card, since the Horde can never
-    //   hold a card in hand). The top-of-library placement is applied after
-    //   the move completes below.
+    //   hold a card in hand). The move itself takes the top slot.
     // - Boss-stage Horde (Turtle Team-Up product booklet, printed p. 7):
     //   Boss-owned cards bound for hand are "put into their graveyard
     //   instead" (Villain Scheme! reshuffles Boss Ninjas from there; the
@@ -2018,75 +2094,22 @@ pub(crate) fn move_to_zone_with_entry_flags(
         zone_change_record.departure = leaving.departure;
     }
 
-    // Command-zone routes select between the ordinary command container and
-    // the owner-specific Attraction/Contraption containers. Stack routes have
-    // their `StackEntry` insertion/removal owned by the casting and resolution
-    // paths, not by `add_to_zone`. Those special containers are outside this
-    // first cut, so preserve their existing raw transition rather than encoding
-    // a partial container identity in this generic command.
-    let (pre_bump_incarnation, new_incarnation, transition_recorded) =
-        if matches!(from, Zone::Command | Zone::Stack) || matches!(to, Zone::Command | Zone::Stack)
-        {
-            // CR 613.7d + CR 613.7k: the same allocator and installer as the
-            // ordinary branch, drawn on this occurrence before the containers move.
-            let timestamps = resolve_zone_timestamps(state, object_id, from, to);
-            remove_from_zone(state, object_id, from, owner);
-            if redirect_attraction_to_command {
-                // CR 717.6a: Cards redirected this way are kept in the command-zone
-                // junkyard pile, separate from the Attraction deck.
-                state
-                    .objects
-                    .get_mut(&object_id)
-                    .expect("object exists")
-                    .in_attraction_deck = false;
-            }
-            add_to_zone(state, object_id, to, owner);
-
-            let obj_mut = state.objects.get_mut(&object_id).expect("object exists");
-            let pre_bump_incarnation = obj_mut.incarnation;
-            obj_mut.zone = to;
-            if to == Zone::Battlefield {
-                obj_mut.reset_for_battlefield_entry(
-                    state.turn_number,
-                    timestamps
-                        .entry
-                        .expect("battlefield entry draws a timestamp"),
-                );
-                zone_change_record.entered_incarnation = Some(obj_mut.incarnation);
-            } else if from != to {
-                // CR 400.7: a move between zones creates a new object.
-                obj_mut.bump_incarnation();
-            }
-            // CR 601.2a: the caster's ownership is installed as the spell arrives on
-            // the stack, with the same record fields the journaled branch rebinds.
-            if let Some(new_owner) = receiver.filter(|_| to == Zone::Stack) {
-                install_rebound_owner(obj_mut, new_owner);
-                zone_change_record.install_rebound_arrival(new_owner);
-            }
-            let new_incarnation = obj_mut.incarnation;
-            install_zone_timestamps(state, object_id, &timestamps);
-            // CR 123.5 + CR 400.7m: the raw Command/Stack route bypasses the
-            // resolved applier, so use the same post-reset rebuild authority.
-            rebuild_retained_stickers_after_battlefield_exit(state, object_id, from, to);
-            (pre_bump_incarnation, new_incarnation, false)
-        } else {
-            let resolved_zone_change = resolve_and_apply_zone_change(
-                state,
-                object_id,
-                from,
-                to,
-                owner,
-                receiver,
-                zone_change_record,
-            )
-            .expect("ordinary zone transition must install its resolved core");
-            zone_change_record = resolved_zone_change.zone_change_record;
-            (
-                resolved_zone_change.object.incarnation,
-                resolved_zone_change.resulting_incarnation,
-                true,
-            )
-        };
+    // CR 717.6: a redirect to the command zone never rebinds ownership.
+    let receiver = receiver.filter(|_| to != Zone::Command);
+    let resolved_zone_change = resolve_and_apply_positioned_zone_change(
+        state,
+        object_id,
+        from,
+        to,
+        owner,
+        receiver,
+        zone_change_record,
+        horde_hand_to_top.then_some(0),
+    )
+    .expect("zone transition must install its resolved core");
+    zone_change_record = resolved_zone_change.zone_change_record;
+    let pre_bump_incarnation = resolved_zone_change.object.incarnation;
+    let new_incarnation = resolved_zone_change.resulting_incarnation;
     record_linked_exile_departure(
         state,
         object_id,
@@ -2095,15 +2118,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
         &zone_change_record.linked_exile_snapshot,
         &cast_cost_pile,
     );
-
-    // Horde hand→library redirect (above): `add_to_zone` appended to the BOTTOM of
-    // the library, but the rule puts the card on TOP, so move it to the front.
-    if horde_hand_to_top {
-        if let Some(player) = state.players.iter_mut().find(|p| p.id == owner) {
-            player.library.retain(|&id| id != object_id);
-            player.library.push_front(object_id);
-        }
-    }
 
     // CR 603.6c: Drop the leaving permanent from the TriggerIndex. The
     // leaves-battlefield last-known-information scan in
@@ -2123,31 +2137,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
             pre_bump_incarnation,
             new_incarnation,
         );
-    }
-
-    // CR 700.11: a permanent card was put into its owner's graveyard.
-    if to == Zone::Graveyard {
-        record_descend_on_graveyard_arrival(state, object_id, owner);
-    }
-
-    // CR 400.7: A permanent that re-enters the battlefield is a new object with no
-    // relation to its previous existence, so it sheds the "exiled with it"
-    // associations of its prior incarnation. The battlefield-EXIT cleanup above
-    // now preserves a source's `TrackedBySource` links when it leaves TO EXILE
-    // (so a self-exiled source's pending linked return still finds its pile —
-    // Mechtitan Core); this paired entry prune is the blink-back reset that drops
-    // those stale links if that same source is later returned to the battlefield,
-    // preventing `ExiledBySource` from reading a prior incarnation's pile. Scoped
-    // to `TrackedBySource`: `CraftMaterial` links must survive re-entry (the craft
-    // source returns transformed and must still read its materials).
-    if to == Zone::Battlefield {
-        state.exile_links.retain(|link| {
-            link.source_id != object_id
-                || !matches!(
-                    link.kind,
-                    crate::types::game_state::ExileLinkKind::TrackedBySource
-                )
-        });
     }
 
     let static_dependency_after = crate::game::layers::static_layer_dependency_for_zone_transition(
@@ -2265,10 +2254,6 @@ pub(crate) fn move_to_zone_with_entry_flags(
     // `collect_pending_triggers` consult.
     if to == Zone::Battlefield {
         super::trigger_index::reindex_object_triggers(state, object_id);
-    }
-
-    if !transition_recorded {
-        super::restrictions::record_zone_change(state, &mut zone_change_record);
     }
 
     if let Some(old_target) = unattached_from {
@@ -2483,20 +2468,31 @@ pub(crate) fn settle_battlefield_entry_observations<'a>(
         if let Some(observation) = observation {
             // CR 611.3c: the ledger's type filters see the same entry-time
             // characteristics as the trigger observation.
-            let entry_index = state
+            let entry_rewrite = state
                 .battlefield_entry_zone_changes()
-                .position(|record| record.turn_zone_change_index == index);
-            if let Some(entry) = entry_index
-                .and_then(|index| state.battlefield_entries_this_turn.get_mut(index))
-                .filter(|entry| entry.object_id == object_id)
-            {
-                entry.core_types.clone_from(&observation.lki.card_types);
-                entry.subtypes.clone_from(&observation.lki.subtypes);
-                entry.supertypes.clone_from(&observation.lki.supertypes);
-            }
-            state
-                .battlefield_entry_observations
-                .insert(index, observation);
+                .position(|record| record.turn_zone_change_index == index)
+                .filter(|&entry_index| {
+                    state
+                        .battlefield_entries_this_turn
+                        .get(entry_index)
+                        .is_some_and(|entry| entry.object_id == object_id)
+                })
+                .and_then(|entry_index| {
+                    row_rewrite(&state.battlefield_entries_this_turn, entry_index, |entry| {
+                        entry.core_types.clone_from(&observation.lki.card_types);
+                        entry.subtypes.clone_from(&observation.lki.subtypes);
+                        entry.supertypes.clone_from(&observation.lki.supertypes);
+                    })
+                });
+            rewrite_zone_rows(state, None, entry_rewrite);
+            resolve_and_apply_zone_record_edit(
+                state,
+                ResolvedZoneRecordEdit::ObservationSettled {
+                    position: index,
+                    observation: Box::new(observation),
+                },
+            )
+            .expect("an unobserved entry row settles its observation");
         }
     }
 }
@@ -2943,14 +2939,17 @@ fn stamp_departure_instruction_lead(
     if record.recorded_turn_number != state.turn_number {
         return;
     }
-    if let Some(row) = state
-        .zone_changes_this_turn
-        .get_mut(record.turn_zone_change_index)
-    {
-        if row.object_id == record.object_id && row.from_zone == Some(Zone::Battlefield) {
-            row.instruction_lead = Some(lead);
-        }
-    }
+    let object_id = record.object_id;
+    let rewrite = row_rewrite(
+        &state.zone_changes_this_turn,
+        record.turn_zone_change_index,
+        |row| {
+            if row.object_id == object_id && row.from_zone == Some(Zone::Battlefield) {
+                row.instruction_lead = Some(lead);
+            }
+        },
+    );
+    rewrite_zone_rows(state, rewrite, None);
 }
 
 /// CR 603.10a: Record that every member of `group` left the battlefield in the
@@ -3006,16 +3005,16 @@ pub fn mark_simultaneous_departure_records(
         return;
     }
     for &index in record_indices {
-        let Some(record) = state.zone_changes_this_turn.get_mut(index) else {
-            continue;
-        };
-        if record.from_zone == Some(Zone::Battlefield) && group.contains(&record.object_id) {
-            record.co_departed = group
-                .iter()
-                .copied()
-                .filter(|&member| member != record.object_id)
-                .collect();
-        }
+        let rewrite = row_rewrite(&state.zone_changes_this_turn, index, |record| {
+            if record.from_zone == Some(Zone::Battlefield) && group.contains(&record.object_id) {
+                record.co_departed = group
+                    .iter()
+                    .copied()
+                    .filter(|&member| member != record.object_id)
+                    .collect();
+            }
+        });
+        rewrite_zone_rows(state, rewrite, None);
     }
 }
 
@@ -3063,13 +3062,14 @@ pub(crate) fn mark_face_down_in_exile(
     // repeated Exile entries for one object are distinct incarnations.
     if let Some((index, recorded_turn)) = exact_ledger_entry {
         if recorded_turn == state.turn_number {
-            if let Some(record) = state.zone_changes_this_turn.get_mut(index) {
+            let rewrite = row_rewrite(&state.zone_changes_this_turn, index, |record| {
                 if record.object_id == object_id && record.to_zone == Zone::Exile {
                     if let Some(context) = record.trigger_source_context.as_mut() {
                         context.face_down = true;
                     }
                 }
-            }
+            });
+            rewrite_zone_rows(state, rewrite, None);
         }
     }
 }
@@ -3243,16 +3243,17 @@ fn record_linked_exile_departure(
         .iter()
         .cloned()
         .partition(|snap| cast_cost_pile.contains(&snap.exiled_id));
-    let entries = state.linked_exile_lki.entry(object_id).or_default();
-    for (admitted, pile) in [(successor, rest), (departed, cast_cost)] {
-        if !pile.is_empty() {
-            entries.push(LinkedExileLki {
-                departed,
-                successor: admitted,
-                snapshot: pile,
-            });
+    crate::game::triggers::rewrite_linked_exile_lki(state, object_id, |entries| {
+        for (admitted, pile) in [(successor, rest), (departed, cast_cost)] {
+            if !pile.is_empty() {
+                entries.push(LinkedExileLki {
+                    departed,
+                    successor: admitted,
+                    snapshot: pile,
+                });
+            }
         }
-    }
+    });
 }
 
 /// After leave-time snapshots are captured on the zone-change record, sever
@@ -3651,7 +3652,8 @@ impl LibraryReorderOperation {
             // if it actually moved), so an in-place singleton placement keeps
             // any independent stack-bound reveal lease on it.
             if reordered.len() > 1 {
-                retire_reordered_library_reveals(state, &reordered);
+                resolve_and_apply_library_arrangement(state, player, after, &reordered)
+                    .expect("the live library satisfies its own arrangement");
             }
         }
     }
@@ -3696,8 +3698,7 @@ pub(crate) fn settle_library_arrangement(
         placed.iter().all(|id| arrangement.contains(id)),
         "every placed card occupies a slot in the settled arrangement"
     );
-    *state.library_of_mut(player) = arrangement.iter().copied().collect();
-    state.advance_library_knowledge_epoch(player);
+    let mut reordered_cards: Vec<ObjectId> = Vec::new();
 
     // CR 701.20d: An effect that reveals multiple cards may state that the cards
     // are to be reordered; any revealed cards that are reordered stop being
@@ -3724,7 +3725,7 @@ pub(crate) fn settle_library_arrangement(
         // leaves one of them in place; a lone card is reordered only when it
         // actually moved (Calibrated Blast bottoming the only card of a 1-card
         // library leaves it exactly where it already was).
-        let mut reordered_cards: Vec<ObjectId> = if placed.len() > 1 {
+        reordered_cards = if placed.len() > 1 {
             placed.to_vec()
         } else {
             placed
@@ -3762,18 +3763,10 @@ pub(crate) fn settle_library_arrangement(
                 reordered_cards.push(object_id);
             }
         }
-        if !reordered_cards.is_empty() {
-            retire_reordered_library_reveals(state, &reordered_cards);
-        }
     }
-
-    // CR 401.5 + CR 611.3a: A library reorder can change its top card without
-    // creating a ZoneChanged event, so invalidate the dependent static directly
-    // (self-gated).
-    crate::game::layers::mark_layers_full_if_dimension_read_live(
-        state,
-        crate::game::layers::LayerInvalidationDimension::TopOfLibrary,
-    );
+    state.advance_library_knowledge_epoch(player);
+    resolve_and_apply_library_arrangement(state, player, arrangement.to_vec(), &reordered_cards)
+        .expect("the live library satisfies its own arrangement");
 }
 
 /// CR 401.4 + CR 401.7: the insertion index for one member of a private
@@ -3884,8 +3877,6 @@ pub fn move_to_library_at_index(
         return;
     }
 
-    // CR 903.9a: A fresh zone change resets the "declined zone return" flag.
-    state.commander_declined_zone_return.remove(&object_id);
     let unattached_from = state.objects.get(&object_id).and_then(|obj| {
         obj.attached_to
             .map(super::effects::attach::target_ref_from_attach_target)
@@ -3956,7 +3947,18 @@ pub fn move_to_library_at_index(
         zone_change_record.attachments.clone(),
     );
 
-    remove_from_zone(state, object_id, from, owner);
+    let resolved_zone_change = resolve_and_apply_positioned_zone_change(
+        state,
+        object_id,
+        from,
+        Zone::Library,
+        owner,
+        None,
+        zone_change_record,
+        index,
+    )
+    .expect("positioned library move must install its resolved core");
+    let mut zone_change_record = resolved_zone_change.zone_change_record;
 
     // CR 603.6c: Drop the leaving permanent from the TriggerIndex when this
     // path is used to move a battlefield permanent into the library
@@ -3964,43 +3966,21 @@ pub fn move_to_library_at_index(
     if from == Zone::Battlefield {
         state.trigger_index.remove(object_id);
     }
-
-    // Place at specified index or push to end (bottom)
-    let library = state.library_of_mut(owner);
-    match index {
-        Some(i) => {
-            let clamped = i.min(library.len());
-            library.insert(clamped, object_id);
-        }
-        None => library.push_back(object_id),
-    }
     state.advance_library_knowledge_epoch(owner);
 
-    let mut bump: Option<(u64, u64)> = None;
-    if let Some(obj_mut) = state.objects.get_mut(&object_id) {
-        let pre_bump_incarnation = obj_mut.incarnation;
-        obj_mut.zone = Zone::Library;
-        // CR 400.7: a move INTO the library from any other zone makes a new object.
-        // A within-Library reposition (reveal / scry bottom placement / look-at-top-N,
-        // CR 701.20b) is zero moves — `from == Library` here — and must NOT bump.
-        if from != Zone::Library {
-            obj_mut.bump_incarnation();
-            bump = Some((pre_bump_incarnation, obj_mut.incarnation));
-        }
-    }
-    if let Some((pre, new)) = bump {
-        record_resolution_source_relatch(state, object_id, from, pre, new);
-        record_linked_exile_departure(
-            state,
-            object_id,
-            pre,
-            new,
-            &zone_change_record.linked_exile_snapshot,
-            &cast_cost_pile,
-        );
-    }
-
-    super::restrictions::record_zone_change(state, &mut zone_change_record);
+    let (pre, new) = (
+        resolved_zone_change.object.incarnation,
+        resolved_zone_change.resulting_incarnation,
+    );
+    record_resolution_source_relatch(state, object_id, from, pre, new);
+    record_linked_exile_departure(
+        state,
+        object_id,
+        pre,
+        new,
+        &zone_change_record.linked_exile_snapshot,
+        &cast_cost_pile,
+    );
 
     if let Some(old_target) = unattached_from {
         events.push(GameEvent::Unattached {
@@ -4244,7 +4224,8 @@ pub(crate) fn route_component(state: &mut GameState, component_id: ObjectId, to:
         .get(&component_id)
         .map(|obj| capture_attachment_snapshot(state, obj))
         .unwrap_or_default();
-    apply_zone_exit_cleanup(state, component_id, Zone::Battlefield, to, attachments);
+    apply_raw_zone_exit_cleanup(state, component_id, Zone::Battlefield, to, attachments);
+    finish_object_departure(state, component_id, Zone::Battlefield, to);
     // CR 730.2: the component is absorbed into the survivor and is not an
     // independent member of the battlefield list; defensively ensure it is not
     // left there (a no-op under the runtime invariant) before adding it to its
@@ -4372,16 +4353,17 @@ fn retag_battlefield_entry_snapshots(
     battlefield_entry_index: Option<usize>,
     controller: PlayerId,
 ) {
-    if let Some(record) =
-        zone_change_index.and_then(|index| state.zone_changes_this_turn.get_mut(index))
-    {
-        record.arrival.controller = controller;
-    }
-    if let Some(record) =
-        battlefield_entry_index.and_then(|index| state.battlefield_entries_this_turn.get_mut(index))
-    {
-        record.controller = controller;
-    }
+    let zone_change = zone_change_index.and_then(|index| {
+        row_rewrite(&state.zone_changes_this_turn, index, |record| {
+            record.arrival.controller = controller;
+        })
+    });
+    let battlefield_entry = battlefield_entry_index.and_then(|index| {
+        row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+            record.controller = controller;
+        })
+    });
+    rewrite_zone_rows(state, zone_change, battlefield_entry);
 }
 
 /// Installs one already-resolved CR 110.2a controller override verbatim.
@@ -4473,56 +4455,446 @@ pub(crate) fn stamp_battlefield_entry_provenance(
     let Some(object) = state.objects.get(&object_id) else {
         return;
     };
-    let reference = ObjectIncarnationRef::from_object(object);
-    let expected_old_source = object.entered_via_ability_source;
-    // CR 603.6a: re-stamping the source already recorded changes nothing.
-    if expected_old_source == Some(source_id) {
+    let edit = ObjectProvenanceEdit::EntrySource {
+        old: object.entered_via_ability_source,
+        new: source_id,
+    };
+    resolve_and_apply_object_provenance(state, object_id, edit);
+}
+
+/// CR 601.2a–i: records-then-applies one edit of the cast fields on `object_id`'s
+/// current occurrence; an edit that changes nothing records nothing.
+pub(crate) fn stamp_cast(
+    state: &mut GameState,
+    object_id: ObjectId,
+    edit: impl FnOnce(&mut CastStamp),
+) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    let old = CastStamp::of(object);
+    let mut new = old.clone();
+    edit(&mut new);
+    resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        ObjectProvenanceEdit::Cast {
+            old: Box::new(old),
+            new: Box::new(new),
+        },
+    );
+}
+
+/// Records-then-applies `edit` on `object_id`'s current occurrence, unless it
+/// changes nothing.
+pub(crate) fn resolve_and_apply_object_provenance(
+    state: &mut GameState,
+    object_id: ObjectId,
+    edit: ObjectProvenanceEdit,
+) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    if edit.changes_nothing() {
         return;
     }
-
-    let command = ResolvedEntryProvenanceCommand {
-        object: reference,
-        expected_old_source,
-        resulting_source: source_id,
+    let command = ResolvedObjectProvenanceCommand {
+        object: ObjectIncarnationRef::from_object(object),
+        edit,
         cause: state.current_or_begin_rules_execution_node(),
     };
-    apply_resolved_entry_provenance(state, &command)
+    apply_resolved_object_provenance(state, &command)
         .expect("the freshly read object must satisfy its own provenance precondition");
     state
         .resolved_rules_journal
-        .record_entry_provenance(command)
-        .expect("resolved entry provenance must have a live journal cause");
+        .record_object_provenance(command)
+        .expect("resolved object provenance must have a live journal cause");
 }
 
-/// Installs one already-resolved CR 603.6a provenance stamp verbatim.
-pub fn apply_resolved_entry_provenance(
+/// Installs one already-resolved provenance stamp verbatim.
+pub fn apply_resolved_object_provenance(
     state: &mut GameState,
-    command: &ResolvedEntryProvenanceCommand,
-) -> Result<(), ResolvedEntryProvenanceReplayInvariantError> {
+    command: &ResolvedObjectProvenanceCommand,
+) -> Result<(), ResolvedObjectProvenanceReplayInvariantError> {
     let object_id = command.object.object_id;
-    let object = state.objects.get(&object_id).ok_or(
-        ResolvedEntryProvenanceReplayInvariantError::UnknownObject(object_id),
+    let object = state.objects.get_mut(&object_id).ok_or(
+        ResolvedObjectProvenanceReplayInvariantError::UnknownObject(object_id),
     )?;
     let found = ObjectIncarnationRef::from_object(object);
     if found != command.object {
-        return Err(ResolvedEntryProvenanceReplayInvariantError::StaleObject {
+        return Err(ResolvedObjectProvenanceReplayInvariantError::StaleObject {
             expected: command.object,
             found,
         });
     }
-    if object.entered_via_ability_source != command.expected_old_source {
-        return Err(
-            ResolvedEntryProvenanceReplayInvariantError::SourcePreconditionMismatch {
-                expected: command.expected_old_source,
-                found: object.entered_via_ability_source,
-            },
-        );
+    let mismatch = || ResolvedObjectProvenanceReplayInvariantError::PreconditionMismatch(found);
+    match &command.edit {
+        ObjectProvenanceEdit::EntrySource { old, new } => {
+            if object.entered_via_ability_source != *old {
+                return Err(mismatch());
+            }
+            object.entered_via_ability_source = Some(*new);
+        }
+        ObjectProvenanceEdit::Cast { old, new } => {
+            if CastStamp::of(object) != **old {
+                return Err(mismatch());
+            }
+            new.as_ref().clone().install(object);
+        }
+        ObjectProvenanceEdit::PlayedFrom { old, new } => {
+            if object.played_from_zone != *old {
+                return Err(mismatch());
+            }
+            object.played_from_zone = *new;
+        }
+        ObjectProvenanceEdit::Discarded { old, new } => {
+            if object.discarded_turn != *old {
+                return Err(mismatch());
+            }
+            object.discarded_turn = *new;
+        }
+        ObjectProvenanceEdit::EntryGroup { old, new } => {
+            if object.entry_group != *old {
+                return Err(mismatch());
+            }
+            object.entry_group = *new;
+        }
     }
+    Ok(())
+}
+
+/// Records-then-applies one zone-ledger edit.
+pub fn resolve_and_apply_zone_record_edit(
+    state: &mut GameState,
+    edit: ResolvedZoneRecordEdit,
+) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
+    let command = ResolvedZoneRecordCommand {
+        edit,
+        cause: state.current_or_begin_rules_execution_node(),
+    };
+    apply_resolved_zone_record_edit(state, &command)?;
     state
-        .objects
-        .get_mut(&object_id)
-        .expect("the validated object must remain present")
-        .entered_via_ability_source = Some(command.resulting_source);
+        .resolved_rules_journal
+        .record_zone_record(command)
+        .expect("resolved zone record must have a live journal cause");
+    Ok(())
+}
+
+/// Row `index` of `rows` and the row `edit` makes of it; `None` when there is no
+/// such row or `edit` changes nothing.
+pub(crate) fn row_rewrite<T: Clone + PositionEq>(
+    rows: &im::Vector<T>,
+    index: usize,
+    edit: impl FnOnce(&mut T),
+) -> Option<Box<ResolvedRowRewrite<T>>> {
+    let expected_old = rows.get(index)?.clone();
+    let mut resulting = expected_old.clone();
+    edit(&mut resulting);
+    (!position_eq(&resulting, &expected_old)).then(|| {
+        Box::new(ResolvedRowRewrite {
+            index,
+            expected_old,
+            resulting,
+        })
+    })
+}
+
+/// Records-then-applies one zone-ledger row rewrite; one that changes no row
+/// records nothing.
+pub(crate) fn rewrite_zone_rows(
+    state: &mut GameState,
+    zone_change: Option<Box<ResolvedRowRewrite<ZoneChangeRecord>>>,
+    battlefield_entry: Option<Box<ResolvedRowRewrite<BattlefieldEntryRecord>>>,
+) {
+    if zone_change.is_none() && battlefield_entry.is_none() {
+        return;
+    }
+    resolve_and_apply_zone_record_edit(
+        state,
+        ResolvedZoneRecordEdit::Rewrite {
+            zone_change,
+            battlefield_entry,
+        },
+    )
+    .expect("a freshly read row satisfies its own rewrite");
+}
+
+/// Installs one already-resolved zone-ledger edit; no edit raises an event.
+pub fn apply_resolved_zone_record_edit(
+    state: &mut GameState,
+    command: &ResolvedZoneRecordCommand,
+) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
+    use ResolvedZoneRecordReplayInvariantError as E;
+    match &command.edit {
+        ResolvedZoneRecordEdit::Append {
+            record,
+            battlefield_entry,
+            expected_index,
+        } => {
+            let found = state.zone_changes_this_turn.len();
+            if found != *expected_index || record.turn_zone_change_index != found {
+                return Err(E::IndexMismatch {
+                    expected: *expected_index,
+                    found,
+                });
+            }
+            if record.recorded_turn_number != state.turn_number {
+                return Err(E::RecordedTurnMismatch {
+                    expected: record.recorded_turn_number,
+                    found: state.turn_number,
+                });
+            }
+            state
+                .zone_changes_this_turn
+                .push_back(record.as_ref().clone());
+            state.record_zone_change_library_knowledge_stamp(record);
+            if let Some(entry) = battlefield_entry {
+                state
+                    .battlefield_entries_this_turn
+                    .push_back(entry.as_ref().clone());
+            }
+        }
+        ResolvedZoneRecordEdit::Sacrificed {
+            record,
+            player,
+            expected_len,
+        } => {
+            let found =
+                u32::try_from(state.sacrificed_permanents_this_turn.len()).unwrap_or(u32::MAX);
+            if found != *expected_len {
+                return Err(E::LengthMismatch {
+                    expected: *expected_len,
+                    found,
+                });
+            }
+            state
+                .sacrificed_permanents_this_turn
+                .push_back(record.as_ref().clone());
+            if record.core_types.contains(&CoreType::Artifact) {
+                state
+                    .players_who_sacrificed_artifact_this_turn
+                    .insert(*player);
+            }
+        }
+        ResolvedZoneRecordEdit::ObservationSettled {
+            position,
+            observation,
+        } => {
+            if !state
+                .zone_changes_this_turn
+                .get(*position)
+                .is_some_and(|row| row.to_zone == Zone::Battlefield)
+            {
+                return Err(E::NotAnEntryRow(*position));
+            }
+            if state.battlefield_entry_observations.get(position).is_some() {
+                return Err(E::AlreadyObserved(*position));
+            }
+            state
+                .battlefield_entry_observations
+                .insert(*position, observation.as_ref().clone());
+        }
+        ResolvedZoneRecordEdit::IncarnationAdvanced { object, step } => {
+            let live = state
+                .objects
+                .get_mut(&object.object_id)
+                .ok_or(E::UnknownObject(object.object_id))?;
+            let found = ObjectIncarnationRef::from_object(live);
+            if found != *object {
+                return Err(E::StaleObject {
+                    expected: *object,
+                    found,
+                });
+            }
+            live.incarnation = live
+                .incarnation
+                .checked_add(*step)
+                .ok_or(E::IncarnationOverflow)?;
+        }
+        ResolvedZoneRecordEdit::Rewrite {
+            zone_change,
+            battlefield_entry,
+        } => {
+            fn holds<T: PositionEq + Clone>(
+                rows: &im::Vector<T>,
+                rewrite: &ResolvedRowRewrite<T>,
+            ) -> Result<(), ResolvedZoneRecordReplayInvariantError> {
+                match rows.get(rewrite.index) {
+                    Some(row) if position_eq(row, &rewrite.expected_old) => Ok(()),
+                    _ => Err(ResolvedZoneRecordReplayInvariantError::RowMismatch(
+                        rewrite.index,
+                    )),
+                }
+            }
+            if let Some(rewrite) = zone_change {
+                holds(&state.zone_changes_this_turn, rewrite)?;
+            }
+            if let Some(rewrite) = battlefield_entry {
+                holds(&state.battlefield_entries_this_turn, rewrite)?;
+            }
+            if let Some(rewrite) = zone_change {
+                state
+                    .zone_changes_this_turn
+                    .set(rewrite.index, rewrite.resulting.clone());
+            }
+            if let Some(rewrite) = battlefield_entry {
+                state
+                    .battlefield_entries_this_turn
+                    .set(rewrite.index, rewrite.resulting.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// CR 707.10 + CR 707.12 + CR 722.3c: records-then-applies the birth of `body`,
+/// a copy its writer built on the stack or in exile with a freshly drawn id.
+pub(crate) fn resolve_and_apply_copy_creation(state: &mut GameState, body: GameObject) {
+    let command = ResolvedCopyCreationCommand {
+        resulting_next_object_id: body.id.0 + 1,
+        body: Box::new(body),
+        cause: state.current_or_begin_rules_execution_node(),
+    };
+    apply_resolved_copy_creation(state, &command)
+        .expect("a freshly drawn copy satisfies its own birth precondition");
+    state
+        .resolved_rules_journal
+        .record_copy_creation(command)
+        .expect("resolved copy creation must have a live journal cause");
+}
+
+/// Installs one already-resolved copy birth. Stack membership belongs to the
+/// copy's `StackPush`; an exiled copy joins the exile container. No event.
+pub fn apply_resolved_copy_creation(
+    state: &mut GameState,
+    command: &ResolvedCopyCreationCommand,
+) -> Result<(), ResolvedCopyCreationReplayInvariantError> {
+    use ResolvedCopyCreationReplayInvariantError as E;
+    let ResolvedCopyCreationCommand {
+        body,
+        resulting_next_object_id,
+        cause: _,
+    } = command;
+    let (id, owner, zone) = (body.id, body.owner, body.zone);
+    if state.objects.contains_key(&id) {
+        return Err(E::ObjectAlreadyExists(id));
+    }
+    if !state.players.iter().any(|player| player.id == owner) {
+        return Err(E::UnknownOwner(owner));
+    }
+    if id.0 >= *resulting_next_object_id {
+        return Err(E::IdAboveHighWater {
+            id,
+            high_water: *resulting_next_object_id,
+        });
+    }
+    match zone {
+        Zone::Stack | Zone::Exile => {}
+        Zone::Library | Zone::Hand | Zone::Battlefield | Zone::Graveyard | Zone::Command => {
+            return Err(E::UnsupportedZone(zone));
+        }
+    }
+    state.objects.insert(id, body.as_ref().clone());
+    if zone == Zone::Exile {
+        add_to_zone(state, id, Zone::Exile, owner);
+    }
+    // CR 707.10: replay must not hand the copy's id out again.
+    state.next_object_id = state.next_object_id.max(*resulting_next_object_id);
+    Ok(())
+}
+
+/// CR 401.4 + CR 701.20d: records-then-applies `player`'s library becoming
+/// `resulting_order`, retiring the reveals of `reordered`; an arrangement that
+/// changes no order and names no card records nothing.
+///
+/// The arrangement keeps every card in the library: `resulting_order` is a
+/// permutation of the library as it stands, and a card leaving the library does
+/// so afterwards through its own zone change. Any other order is refused before
+/// the library changes.
+pub(crate) fn resolve_and_apply_library_arrangement(
+    state: &mut GameState,
+    player: PlayerId,
+    resulting_order: Vec<ObjectId>,
+    reordered: &[ObjectId],
+) -> Result<(), ResolvedLibraryArrangementReplayInvariantError> {
+    let precondition_order: Vec<ObjectId> = state.library_of(player).iter().copied().collect();
+    let retired_reveals: Vec<ObjectIncarnationRef> = reordered
+        .iter()
+        .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    if precondition_order == resulting_order && retired_reveals.is_empty() {
+        return Ok(());
+    }
+    let command = ResolvedLibraryArrangementCommand {
+        player,
+        precondition_order,
+        resulting_order,
+        retired_reveals,
+        cause: state.current_or_begin_rules_execution_node(),
+    };
+    apply_resolved_library_arrangement(state, &command)?;
+    state
+        .resolved_rules_journal
+        .record_library_arrangement(command)
+        .expect("resolved library arrangement must have a live journal cause");
+    Ok(())
+}
+
+/// Installs one already-resolved library arrangement. No event.
+pub fn apply_resolved_library_arrangement(
+    state: &mut GameState,
+    command: &ResolvedLibraryArrangementCommand,
+) -> Result<(), ResolvedLibraryArrangementReplayInvariantError> {
+    use ResolvedLibraryArrangementReplayInvariantError as E;
+    let ResolvedLibraryArrangementCommand {
+        player,
+        precondition_order,
+        resulting_order,
+        retired_reveals,
+        cause: _,
+    } = command;
+    if !state
+        .players
+        .iter()
+        .any(|candidate| candidate.id == *player)
+    {
+        return Err(E::UnknownPlayer(*player));
+    }
+    if !state
+        .library_of(*player)
+        .iter()
+        .eq(precondition_order.iter())
+    {
+        return Err(E::OrderMismatch);
+    }
+    let mut old = precondition_order.clone();
+    let mut new = resulting_order.clone();
+    old.sort();
+    new.sort();
+    if old != new {
+        return Err(E::NotAPermutation);
+    }
+    for occurrence in retired_reveals {
+        let live = state
+            .objects
+            .get(&occurrence.object_id)
+            .map(ObjectIncarnationRef::from_object);
+        if live != Some(*occurrence) || !precondition_order.contains(&occurrence.object_id) {
+            return Err(E::StaleReveal(*occurrence));
+        }
+    }
+    // allow-raw-zone: an arrangement keeps every card in its library (CR 401.4).
+    *state.library_of_mut(*player) = resulting_order.iter().copied().collect();
+    let retired: Vec<ObjectId> = retired_reveals
+        .iter()
+        .map(|occurrence| occurrence.object_id)
+        .collect();
+    retire_reordered_library_reveals(state, &retired);
+    // CR 401.5 + CR 611.3a: the changed top card can alter a live static.
+    crate::game::layers::mark_layers_full_if_dimension_read_live(
+        state,
+        crate::game::layers::LayerInvalidationDimension::TopOfLibrary,
+    );
     Ok(())
 }
 
@@ -4686,9 +5058,7 @@ mod tests {
                     allocator + u64::from(destination == Zone::Battlefield)
                 );
                 assert!(events.iter().any(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to, .. } if *object_id == id && *to == destination)));
-                if destination != Zone::Library {
-                    assert!(state.resolved_rules_journal.entries().iter().all(|entry| !matches!(entry.command.as_ref(), Some(crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(command)) if command.object.object_id == id)), "ordinary Stack/Command generic recording exclusion remains intact");
-                }
+                assert!(state.resolved_rules_journal.entries().iter().any(|entry| matches!(entry.command.as_ref(), Some(crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(command)) if command.object.object_id == id)), "a move off the stack is a journaled zone change");
             }
         }
         for (from, to) in [(Zone::Hand, Zone::Stack), (Zone::Stack, Zone::Stack)] {
@@ -9543,19 +9913,14 @@ mod hand_entry_rebind_tests {
             "a rebind out of a zone no format shares"
         );
 
-        for from in [Zone::Library, Zone::Graveyard, Zone::Exile] {
+        // CR 305.1: a land play rebinds from wherever it is played, an opponent's hand included.
+        for from in [Zone::Library, Zone::Graveyard, Zone::Exile, Zone::Hand] {
             let (_, played, _, _) = rebound_move(from, Zone::Battlefield);
             assert!(
                 journal_is_accepted(journal_wire(&played)),
                 "a land-play rebind out of {from:?}"
             );
         }
-
-        let (_, from_hand, _, _) = rebound_move(Zone::Hand, Zone::Battlefield);
-        assert!(
-            !journal_is_accepted(journal_wire(&from_hand)),
-            "a Battlefield rebind out of Hand"
-        );
     }
 
     fn accepts_with_record_edit(state: &GameState, path: &[&str], value: PlayerId) -> bool {
@@ -10326,6 +10691,250 @@ mod instruction_scope_tests {
             departure_record(&events, third).instruction_lead,
             Some(InstructionLead(at(&events, third))),
             "a slot after a watched slot continues the list from its start"
+        );
+    }
+}
+
+#[cfg(test)]
+mod resolved_placement_tests {
+    use super::*;
+    use crate::analysis::repetition_delta::slice_between;
+    use crate::game::period_batch::apply_slice;
+    use crate::types::format::{ChallengeDeck, FormatConfig};
+    use crate::types::resolved_commands::{
+        ResolvedCopyCreationReplayInvariantError as CopyError,
+        ResolvedLibraryArrangementReplayInvariantError as ArrangementError, ResolvedRulesCommand,
+    };
+
+    fn library(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+        state.library_of(player).iter().copied().collect()
+    }
+
+    fn card(state: &mut GameState, owner: PlayerId, zone: Zone) -> ObjectId {
+        let n = state.next_object_id;
+        create_object(state, CardId(9000 + n), owner, format!("Card {n}"), zone)
+    }
+
+    fn commands(before: &GameState, after: &GameState) -> Vec<ResolvedRulesCommand> {
+        slice_between(before, after)
+            .expect("one turn")
+            .entries
+            .iter()
+            .filter_map(|entry| entry.command.clone())
+            .collect()
+    }
+
+    fn library_moves(before: &GameState, after: &GameState) -> Vec<ResolvedZoneChangeCommand> {
+        commands(before, after)
+            .into_iter()
+            .filter_map(|command| match command {
+                ResolvedRulesCommand::ZoneChange(change) if change.to == Zone::Library => {
+                    Some(*change)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn reapplied(before: &GameState, after: &GameState) -> GameState {
+        let slice = slice_between(before, after).expect("one turn");
+        let mut state = before.clone();
+        assert_eq!(apply_slice(&mut state, &slice), Ok(()));
+        state
+    }
+
+    /// CR 401.7: a slot past a short library's end is its bottom.
+    #[test]
+    fn a_slot_past_the_library_end_journals_the_bottom() {
+        let mut state = GameState::new_two_player(42);
+        let [a, b] = [(); 2].map(|()| card(&mut state, PlayerId(0), Zone::Library));
+        let moved = card(&mut state, PlayerId(0), Zone::Hand);
+        let before = state.clone();
+        move_to_library_at_index(&mut state, moved, Some(9), &mut Vec::new());
+        assert_eq!(library(&state, PlayerId(0)), [a, b, moved]);
+        let [change] = library_moves(&before, &state).try_into().expect("one move");
+        assert_eq!(change.destination_position, 2);
+        let replay = reapplied(&before, &state);
+        assert_eq!(library(&replay, PlayerId(0)), [a, b, moved]);
+        assert_eq!(replay.objects[&moved].zone, Zone::Library);
+    }
+
+    #[test]
+    fn a_positioned_move_names_only_a_library() {
+        let mut state = GameState::new_two_player(42);
+        let moved = card(&mut state, PlayerId(0), Zone::Hand);
+        let record = state.objects[&moved].snapshot_for_zone_change(
+            moved,
+            Some(Zone::Hand),
+            Zone::Graveyard,
+        );
+        assert_eq!(
+            resolve_and_apply_positioned_zone_change(
+                &mut state,
+                moved,
+                Zone::Hand,
+                Zone::Graveyard,
+                PlayerId(0),
+                None,
+                record,
+                Some(0),
+            ),
+            Err(
+                ResolvedZoneChangeReplayInvariantError::PositionedNonLibraryDestination(
+                    Zone::Graveyard
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn a_library_slot_past_the_bottom_refuses() {
+        let mut state = GameState::new_two_player(42);
+        card(&mut state, PlayerId(0), Zone::Library);
+        let moved = card(&mut state, PlayerId(0), Zone::Hand);
+        let before = state.clone();
+        move_to_library_at_index(&mut state, moved, Some(0), &mut Vec::new());
+        let [mut change] = library_moves(&before, &state).try_into().expect("one move");
+        change.destination_position = 2;
+        let mut replay = before.clone();
+        assert_eq!(
+            apply_resolved_zone_change(&mut replay, &change),
+            Err(
+                ResolvedZoneChangeReplayInvariantError::DestinationPositionMismatch {
+                    expected: 2,
+                    found: 1,
+                }
+            )
+        );
+    }
+
+    /// The Horde has no hand: its card bound there goes on top of its library.
+    #[test]
+    fn a_horde_card_bound_for_hand_journals_the_top_slot() {
+        let mut state = GameState::new(
+            FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset()),
+            2,
+            42,
+        );
+        let horde = crate::game::horde::horde_seat(&state).expect("horde seat");
+        let existing = card(&mut state, horde, Zone::Library);
+        let moved = card(&mut state, horde, Zone::Battlefield);
+        let before = state.clone();
+        move_to_zone(&mut state, moved, Zone::Hand, &mut Vec::new());
+        assert_eq!(library(&state, horde)[..2], [moved, existing]);
+        let [change] = library_moves(&before, &state).try_into().expect("one move");
+        assert_eq!(change.destination_position, 0);
+        assert_eq!(
+            library(&reapplied(&before, &state), horde),
+            library(&state, horde)
+        );
+    }
+
+    /// A body cloned from `source` under the next id, in `zone`, with its command.
+    fn copy_command(
+        state: &mut GameState,
+        source: ObjectId,
+        zone: Zone,
+    ) -> ResolvedCopyCreationCommand {
+        let mut body = state.objects[&source].clone();
+        body.id = ObjectId(state.next_object_id);
+        body.zone = zone;
+        ResolvedCopyCreationCommand {
+            resulting_next_object_id: body.id.0 + 1,
+            body: Box::new(body),
+            cause: state.current_or_begin_rules_execution_node(),
+        }
+    }
+
+    #[test]
+    fn a_copy_birth_refuses_a_live_id_an_id_at_the_high_water_and_a_battlefield_body() {
+        let mut state = GameState::new_two_player(42);
+        let source = card(&mut state, PlayerId(0), Zone::Exile);
+        let mut live = copy_command(&mut state, source, Zone::Exile);
+        live.body.id = source;
+        assert_eq!(
+            apply_resolved_copy_creation(&mut state, &live),
+            Err(CopyError::ObjectAlreadyExists(source))
+        );
+        let mut high = copy_command(&mut state, source, Zone::Exile);
+        high.resulting_next_object_id = high.body.id.0;
+        assert_eq!(
+            apply_resolved_copy_creation(&mut state, &high),
+            Err(CopyError::IdAboveHighWater {
+                id: high.body.id,
+                high_water: high.body.id.0,
+            })
+        );
+        let field = copy_command(&mut state, source, Zone::Battlefield);
+        assert_eq!(
+            apply_resolved_copy_creation(&mut state, &field),
+            Err(CopyError::UnsupportedZone(Zone::Battlefield))
+        );
+    }
+
+    #[test]
+    fn a_stack_copy_birth_joins_no_container() {
+        let mut state = GameState::new_two_player(42);
+        let source = card(&mut state, PlayerId(0), Zone::Exile);
+        let (stack, exile) = (state.stack.clone(), state.exile.clone());
+        let command = copy_command(&mut state, source, Zone::Stack);
+        assert_eq!(apply_resolved_copy_creation(&mut state, &command), Ok(()));
+        assert!(state.objects.contains_key(&command.body.id));
+        assert_eq!((state.stack.clone(), state.exile.clone()), (stack, exile));
+        assert_eq!(state.next_object_id, command.resulting_next_object_id);
+    }
+
+    fn arrangement(before: &GameState, after: &GameState) -> ResolvedLibraryArrangementCommand {
+        let [command] = commands(before, after)
+            .into_iter()
+            .filter_map(|command| match command {
+                ResolvedRulesCommand::LibraryArrangement(command) => Some(command),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("one arrangement");
+        command
+    }
+
+    /// CR 701.20d: a reordered revealed card stops being revealed and becomes a new object.
+    #[test]
+    fn a_settled_arrangement_journals_the_reveals_it_retires() {
+        let mut state = GameState::new_two_player(42);
+        let [a, b, c] = [(); 3].map(|()| card(&mut state, PlayerId(0), Zone::Library));
+        state.revealed_cards.insert(c);
+        let before = state.clone();
+        settle_library_arrangement(&mut state, PlayerId(0), &[c, a, b], &[c]);
+        assert_eq!(library(&state, PlayerId(0)), [c, a, b]);
+        let command = arrangement(&before, &state);
+        assert_eq!(command.precondition_order, [a, b, c]);
+        assert_eq!(
+            command.retired_reveals,
+            [ObjectIncarnationRef::from_object(&before.objects[&c])]
+        );
+        let replay = reapplied(&before, &state);
+        assert_eq!(library(&replay, PlayerId(0)), [c, a, b]);
+        assert!(!replay.revealed_cards.contains(&c));
+        assert_eq!(
+            replay.objects[&c].incarnation,
+            before.objects[&c].incarnation + 1
+        );
+        assert_eq!(
+            replay.objects[&c].incarnation,
+            state.objects[&c].incarnation
+        );
+
+        let mut stale = before.clone();
+        settle_library_arrangement(&mut stale, PlayerId(0), &[b, a, c], &[b]);
+        assert_eq!(
+            apply_resolved_library_arrangement(&mut stale, &command),
+            Err(ArrangementError::OrderMismatch)
+        );
+        let mut retired = before.clone();
+        retired.objects.get_mut(&c).unwrap().bump_incarnation();
+        assert_eq!(
+            apply_resolved_library_arrangement(&mut retired, &command),
+            Err(ArrangementError::StaleReveal(command.retired_reveals[0]))
         );
     }
 }

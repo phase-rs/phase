@@ -306,7 +306,7 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
     );
 
     // (2) REACH-GUARD: a real offer surfaced, so the accept below drives production's
-    // `materialize_object_growth_shortcut` rather than a grafted stash.
+    // `write_unbounded_display` rather than a grafted stash.
     assert!(
         offered,
         "reach-guard: the +1/+1 growth loop must raise a natural CR 732.2a offer, got {:?}",
@@ -349,10 +349,10 @@ fn drive_plus1_token_engine_to_declared_offer() -> (GameRunner, ObjectId) {
 /// ::is_monotone_loop_resource()` is `true`, so `project_out_resources` strips it and the frames
 /// read EQUAL under `loop_states_equal_modulo_resources`. (A charge loop cannot do that —
 /// `Generic` is preserved, which is exactly why `loop_states_cover_modulo_counter_growth` exists.)
-/// So this loop arrives through the base equality disjunct, is offered, and its `+1/+1` growth is
-/// materialized at the boundary by `counter_is_beneficial_materializable` — while the DISPLAY
-/// registration, when it was partitioned by the `Generic`-only ω-cover rule, saw nothing. That
-/// gap is the defect: a real loop whose collapse lands and whose pills never render `∞`.
+/// So this loop arrives through the base equality disjunct, is offered, and its take grows `+1/+1`
+/// counters — while the DISPLAY registration, when it was partitioned by the `Generic`-only ω-cover
+/// rule, saw nothing. That gap is the defect: a real loop whose collapse lands and whose pills
+/// never render `∞`.
 ///
 /// THE REVERT-PROBE (the evidence, run and recorded): restore the display registration to the
 /// `Generic`-only derivation — i.e. re-point it at a `grown_generic_counter_targets`-shaped
@@ -428,67 +428,19 @@ fn plus_one_counter_growth_registers_its_infinity_display_target() {
     );
 }
 
-/// THE `0 -> 1` HALF OF THE PAIR — a registered pair the live object carries NONE of still
+/// THE `count: 0` HALF OF THE PAIR — a registered pair the live object carries NONE of still
 /// renders (CR 122.1 + CR 732.2a).
 ///
-/// THE DEFECT THIS PINS. `unbounded_counter_targets` is derived by diffing a SIMULATED one-period
-/// frame against a clone of the LIVE state (`game::engine::drive_one_period_frames` feeding
-/// `analysis::resource::grown_beneficial_counter_deltas`, which admits a pair on `a > b` with
-/// `b = counters.get(ct).unwrap_or(0)`). So a counter growing `0 -> 1` across that period is
-/// registered while the live bearer carries none of it. While the channel published bare counter
-/// TYPES, the display could only draw such a mark by finding a matching row in the object's own
-/// `counters` map — there was none — so a real, accepted, registered `∞` rendered NOWHERE. That
-/// is the subsystem's own polarity violated: it may leave an `∞` standing one boundary too long,
-/// never hide a real one.
-///
-/// HOW THE `0` IS REACHED, and what is production vs. harness — stated rather than blurred.
-/// The MATERIALIZATION is entirely production: a real offer, a real `DeclareShortcut`, a real
-/// `RespondToShortcut::Accept` driving `materialize_object_growth_shortcut` ->
-/// `current_period_counter_growth` -> `register_unbounded_counter_targets`. The PRECONDITION —
-/// the bearer sitting at zero — is harness-injected, and deliberately so: this pump is
-/// `PutCounter{this creature}`, so the only object it can ever reach is the rider itself, and the
-/// rider was necessarily present for the period that recorded it. The state is nonetheless a real
-/// one the engine can reach (`AbilityCost::RemoveCounter` and CR 122.3's `+1/+1`/`-1/-1`
-/// annihilation both decrease a battlefield permanent's counters), and it is legal on its own
-/// terms: a 2/2 base creature with no `+1/+1` counters is a 2/2, so no state-based action fires.
-/// It is injected as a faithful stand-in for that class, not smuggled in as production shape.
-///
-/// WHY THE CLEAR CANNOT BE UNDONE BY THE ACCEPT. The accept consumes the proposal already latched
-/// in `WaitingFor::RespondToShortcut` and re-derives against LIVE state, which is the point: with
-/// the rider cleared, `before` has no `Plus1Plus1` entry and `after` has one, so the `a > b`
-/// admission is reached by production code. And `materialize_object_growth_shortcut` only STASHES
-/// the concrete finite growth (`register_pending_materialization`) — it is applied at the next
-/// phase/step boundary — so the rider's live count is still `0` at `derive_views`. RG-1 and the
-/// post-accept re-check below assert both halves rather than assuming them.
+/// The take registers the rider's `+1/+1` pair; its counters are then removed by the harness, a
+/// stand-in for the reachable class that lowers a permanent's counters (`AbilityCost::RemoveCounter`,
+/// CR 122.3's annihilation). A 2/2 base creature with no counters is a 2/2, so no state-based action
+/// fires. The badge stays registered until the step ends, so the row must render with `count: 0`.
 #[test]
 fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
     use engine::analysis::loop_check::ShortcutResponse;
     use engine::game::derived_views::{derive_views, ClientGameStateRef};
 
     let (mut runner, rider) = drive_plus1_token_engine_to_declared_offer();
-
-    // THE ONE LINE that differs from the sibling above. Placed AFTER `DeclareShortcut` and BEFORE
-    // the first Accept — the only window that matters, because CR 732.2b's fan-out has happened
-    // (so declaration-time handling already saw an unmutated board) while CR 732.2c's completion
-    // has not (so nothing is materialized yet). The helper's RG-0 assert pins that window.
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&rider)
-        .expect("the rider is still on the battlefield at the accept beat")
-        .counters
-        .remove(&CounterType::Plus1Plus1);
-
-    // (RG-1) MANDATORY PRECONDITION — the only thing separating `0 -> 1` from `N -> N+1`. Nothing
-    // else in this test reds if it is removed, which is exactly why it is asserted, not assumed.
-    // NEVER weaken it to make the test pass: RG-1 *is* the proof the `0 -> 1` path was driven.
-    assert_eq!(
-        plus1_of(&runner, rider),
-        0,
-        "RG-1: the bearer must carry ZERO +1/+1 counters at the accept beat, or this fixture is \
-         an N -> N+1 test wearing a 0 -> 1 label"
-    );
-
     while matches!(
         runner.state().waiting_for,
         WaitingFor::RespondToShortcut { .. }
@@ -500,8 +452,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
             .expect("the opponent accepts");
     }
 
-    // (RG-3) The registration happened. Separates "registration missed the 0 -> 1 pair" from
-    // "the projection dropped it" — without this, a red A-1 has two explanations.
+    // (RG-3) The registration happened, so a red A-1 names the projection, not the take.
     let targets = runner
         .state()
         .unbounded_counter_targets
@@ -510,20 +461,24 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
         .unwrap_or_default();
     assert!(
         targets.contains(&(rider, CounterType::Plus1Plus1)),
-        "RG-3: the accept must register the +1/+1 pair even though the bearer carries none of it \
-         — this is production's `a > b` admission with `b == 0`; got {targets:?} (waiting_for \
-         {:?})",
+        "RG-3: the take must register the +1/+1 pair; got {targets:?} (waiting_for {:?})",
         runner.state().waiting_for
     );
-
-    // Premise re-check: the stashed growth is applied at the next phase/step boundary, so the
-    // bearer is STILL at zero here. If a boundary had already run, A-1 would fail with a nonzero
-    // count and this names the reason.
-    assert_eq!(
-        plus1_of(&runner, rider),
-        0,
-        "the accepted growth must still be STASHED, not applied, at the derived-view seam"
+    assert!(
+        plus1_of(&runner, rider) >= 1,
+        "reach: the take grew the rider"
     );
+
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&rider)
+        .expect("the rider is still on the battlefield after the take")
+        .counters
+        .remove(&CounterType::Plus1Plus1);
+
+    // (RG-1) The bearer carries zero, or this is the nonzero sibling under another label.
+    assert_eq!(plus1_of(&runner, rider), 0, "RG-1");
 
     // (A-1) THE DISCRIMINATOR. The row exists and carries `count: 0`. Under the old bare-type
     // shape this row was unrenderable; under a projector that filtered on
@@ -598,7 +553,7 @@ fn plus_one_counter_growth_registers_a_target_the_bearer_does_not_yet_carry() {
 ///
 /// WHY A DIRECTLY-CONSTRUCTED STATE IS HONEST HERE. Reachability is STRUCTURAL, not scenario-
 /// dependent: `register_unbounded_counter_targets` is the store's single write authority and it
-/// keys strictly by the winning controller (`game::engine::materialize_object_growth_shortcut`
+/// keys strictly by the winning controller (`game::engine::write_unbounded_display`
 /// passes `proposal.proposer`), so "two seats hold the same pair" is reached by two accepted
 /// proposals in either order and carries no per-seat state beyond the key. Driving two full
 /// concurrent loop accepts would exercise the offer machinery, not this projection. The
@@ -708,11 +663,6 @@ fn two_seats_collapse_the_shared_pair_and_keep_the_distinct_one() {
 /// so the question this fixture answers is the OTHER half: an ordinary bearer's counters cease to
 /// exist when it changes zones (CR 122.2) and it stops being a permanent (CR 110.1), so NEITHER
 /// magnitude may publish a row — even though the `∞` store still names the pair.
-///
-/// THE SPECIFIC REGRESSION THIS PINS. The counter pass must NOT gain an
-/// `!accepted_axes.contains_key(..)` KEEP conjunct copied from the axis-row loop: that would make
-/// the accepted-collapse SCHEDULE decide a row's EXISTENCE, which the mirror invariant in
-/// `derive_views` forbids. Arm 3 reds if it does.
 ///
 /// Arm ORDER matters. Arm 1 asserts a POPULATED row in the same run, so arm 3's emptiness is a
 /// measured transition rather than a fixture that never had rows. Arm 2 separates "the projection

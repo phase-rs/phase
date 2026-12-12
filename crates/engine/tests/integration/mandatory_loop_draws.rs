@@ -10,19 +10,28 @@ use std::collections::BTreeMap;
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::analysis::decision_template::IterationCount;
 use engine::analysis::loop_check::{CountedTake, ShortcutResponse, UnperformableCause, WinKind};
+use engine::analysis::repetition_delta::{
+    arm_group_refusal, condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between,
+    take_forced_group_refusal, RepetitionSlice,
+};
 use engine::analysis::resource::{ObjectGrowthVerdict, PeriodSignature, ResourceAxis};
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
 };
-use engine::game::perf_counters::play_trace_counters;
-use engine::game::period_confirm::{confirm_for_tests, mandatory_reading_for_tests, OfferRefusal};
+use engine::game::perf_counters::{
+    self, arm_repetition_capture, play_trace_counters, take_repetition_captures, RepetitionCapture,
+};
+use engine::game::period_batch::BatchRefusal;
+use engine::game::period_confirm::{
+    confirm_for_tests, mandatory_offered_count_for_tests, mandatory_reading_for_tests, OfferRefusal,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::game::NamingCause;
-use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -40,6 +49,7 @@ use engine::types::interaction::{
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
+use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneRecordEdit};
 use engine::types::zones::Zone;
 use rand::Rng;
 
@@ -161,8 +171,10 @@ struct Board {
     tremors: bool,
     /// The affected player remembers the first replacement order asked, in prompt order.
     remember_order: bool,
-    /// Dee Kay, Finder of the Lost on P0's battlefield.
-    dee_kay: bool,
+    /// Dee Kay, Finder of the Lost on this player's battlefield.
+    dee_kay: Option<PlayerId>,
+    /// Earth-Cult Elemental on P0's battlefield.
+    earth_cult: bool,
     /// The game's random seed, in place of the scenario's.
     seed: Option<u64>,
     /// Poison counters P0 starts with.
@@ -276,7 +288,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         ];
         pool.extend((0..6).map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![])));
         scenario.with_mana_pool(P0, pool);
-        (polyraptor, None)
+        (polyraptor, false)
     } else {
         let target_name = if board.bears || board.opponents_turn {
             "Grizzly Bears"
@@ -284,14 +296,13 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
             "Worldgorger Dragon"
         };
         let target = scenario.add_real_card(P0, target_name, Zone::Graveyard, db);
-        let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
         scenario.with_mana_pool(
             P0,
             (0..2)
                 .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
                 .collect(),
         );
-        (target, Some(animate))
+        (target, true)
     };
     if board.maggots > 0 {
         for _ in 0..board.maggots {
@@ -348,8 +359,11 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     if let Some(seat) = board.soul_warden {
         scenario.add_real_card(seat, "Soul Warden", Zone::Battlefield, db);
     }
-    if board.dee_kay {
-        scenario.add_creature_from_oracle(P0, "Dee Kay, Finder of the Lost", 1, 4, DEE_KAY);
+    if let Some(seat) = board.dee_kay {
+        scenario.add_creature_from_oracle(seat, "Dee Kay, Finder of the Lost", 1, 4, DEE_KAY);
+    }
+    if board.earth_cult {
+        scenario.add_creature_from_oracle(P0, "Earth-Cult Elemental", 6, 6, EARTH_CULT);
     }
     let opponents_turn = board.opponents_turn.then(|| {
         let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Hand, db);
@@ -402,6 +416,10 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
     for &name in p1_names.iter().cycle().take(p1_cards) {
         scenario.add_real_card(P1, name, Zone::Library, db);
     }
+    // Created after the board's cards, so a return lists Animate Dead's enters trigger last.
+    let animate = kickoff
+        .1
+        .then(|| scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db));
     let shocks: Vec<ObjectId> = (0..if board.shocks { 2 } else { 0 })
         .map(|_| scenario.add_real_card(P0, "Shock", Zone::Hand, db))
         .collect();
@@ -448,7 +466,7 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         drop(runner.cast(blessing).target_player(P1).commit());
         settle(&mut runner, |state| holds_priority(state, P0));
     }
-    let (mut watched, animate) = kickoff;
+    let mut watched = kickoff.0;
     match animate {
         Some(animate) => drop(runner.cast(animate).target_object(watched).commit()),
         None => drop(runner.cast(watched).commit()),
@@ -804,7 +822,8 @@ const PLAIN: Board = Board {
     wood_elves: None,
     tremors: false,
     remember_order: false,
-    dee_kay: false,
+    dee_kay: None,
+    earth_cult: false,
     seed: None,
     p0_poison: 0,
     p1_library: (10, &["Swamp"]),
@@ -2304,6 +2323,13 @@ fn winning_choice_loop_is_offered(board: Board, drive: Drive) {
     let Some(played) = run(board, LoopDetectionMode::Interactive, drive, 400) else {
         return;
     };
+    // CR 603.3b: a drive that takes every priority frame is offered at the one between a
+    // repetition's two Tremors damages, which `UntilStackEmpty` passes through.
+    let (count, life) = if matches!(drive, Drive::UntilStackEmpty) {
+        (9, 18)
+    } else {
+        (10, 19)
+    };
     assert_eq!(
         (
             &played.terminal,
@@ -2315,8 +2341,8 @@ fn winning_choice_loop_is_offered(board: Board, drive: Drive) {
                 predicted_winner: Some(P0),
                 mandatory: false
             },
-            IterationCount::Fixed(9),
-            18
+            IterationCount::Fixed(count),
+            life
         ),
         "{leg}: CR 120.3a: each repetition's Dragon and Banisher Priest entries deal P1 2"
     );
@@ -2794,13 +2820,13 @@ fn the_every_order_proof_is_replayed_once_per_span_start() {
 
 /// CR 603.3b + CR 104.4b: an ordering point of Animate Dead's, Rest in Peace's and three Brain
 /// Maggots' triggers, past the every-order proof's budget, stays a decision, so the loop that
-/// orders Animate Dead's first is no draw.
+/// orders a Brain Maggot's trigger first is no draw.
 #[test]
 fn an_ordering_point_past_the_proof_budget_is_not_a_draw() {
     let board = Board {
         rest_in_peace: true,
         maggots: 3,
-        first: Some("Animate Dead"),
+        first: Some("Brain Maggot"),
         ..PLAIN
     };
     let before = play_trace_counters();
@@ -4298,11 +4324,17 @@ const GOBLINS: Board = Board {
     ..PLAIN
 };
 
-/// Dee Kay, Finder of the Lost's Oracle text; the curated card fixture lacks the card.
+/// Dee Kay, Finder of the Lost's Oracle text.
 const DEE_KAY: &str = "When Dee Kay enters, open an Attraction.\nWhenever you roll a 2, each \
                        opponent loses 1 life and you gain 1 life.\nWhenever you roll a 4, you may \
                        tap or untap target artifact or creature.\nWhenever you roll a 6, return \
                        target creature card from your graveyard to your hand.";
+
+/// Earth-Cult Elemental's Oracle text.
+const EARTH_CULT: &str = "Siege Monster — When this creature enters, roll a d20.\n1—9 | Each \
+                          player sacrifices a permanent of their choice.\n10—19 | Each opponent \
+                          sacrifices a permanent of their choice.\n20 | Each opponent sacrifices \
+                          two permanents of their choice.";
 
 /// Asserts every drive at `board`, whose loop flips a coin or rolls a die each cycle, is a draw
 /// after the trigger drew an outcome, and that Off runs on.
@@ -4402,7 +4434,7 @@ fn a_die_roll_another_players_trigger_reads_is_offered() {
 #[test]
 fn a_die_roll_a_trigger_keyed_on_the_roll_reads_is_not_certified() {
     let board = Board {
-        dee_kay: true,
+        dee_kay: Some(P0),
         seed: Some(1),
         ..GOBLINS
     };
@@ -5189,14 +5221,19 @@ pub(crate) fn two_targets_without_end_window() -> Option<GameState> {
     )
 }
 
-/// Three players in P0's main phase, P0 at `p0_life` casting Animate Dead on its Worldgorger
-/// Dragon, P1 controlling Poison-Tip Archer: each Dragon death drains P0 and P2 by 1.
+/// `seats` players in P0's main phase, P0 at `p0_life` casting Animate Dead on its Worldgorger
+/// Dragon, P1 controlling Poison-Tip Archer: each Dragon death drains every opponent of P1 by 1.
+/// With `beneath`, P2 is at its life and first casts its instant with one blue mana, every other
+/// seat passing until P0 holds priority, and P0 casts Animate Dead over it through Leyline of
+/// Anticipation ("You may cast spells as though they had flash.").
 fn archer_drain(
     db: &'static engine::database::card_db::CardDatabase,
     p0_life: i32,
+    seats: u8,
+    beneath: Option<(i32, &str)>,
 ) -> (GameRunner, ObjectId) {
     let p2 = PlayerId(2);
-    let mut scenario = GameScenario::new_n_player(3, 7);
+    let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P0, p0_life);
     let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
@@ -5208,13 +5245,40 @@ fn archer_drain(
             .collect(),
     );
     scenario.add_real_card(P1, "Poison-Tip Archer", Zone::Battlefield, db);
-    for seat in [P0, P1, p2] {
+    let instant = beneath.map(|(life, instant)| {
+        scenario.with_life(p2, life);
+        scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+        scenario.with_mana_pool(
+            p2,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        scenario.add_real_card(p2, instant, Zone::Hand, db)
+    });
+    for seat in (0..seats).map(PlayerId) {
         for _ in 0..10 {
             scenario.add_real_card(seat, "Swamp", Zone::Library, db);
         }
     }
     let mut runner = scenario.build();
     runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    if let Some(instant) = instant {
+        while runner.state().waiting_for != (WaitingFor::Priority { player: p2 }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the seat passes");
+        }
+        drop(runner.cast(instant).commit());
+        while runner.state().waiting_for != (WaitingFor::Priority { player: P0 }) {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("the seat passes");
+        }
+        assert_eq!(
+            runner.state().stack.len(),
+            1,
+            "reach: the instant is beneath"
+        );
+    }
     drop(runner.cast(animate).target_object(dragon).commit());
     (runner, animate)
 }
@@ -5279,7 +5343,7 @@ fn archer_take(state: &GameState, proposer: PlayerId, count: u32) -> GameState {
 #[test]
 fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, animate) = archer_drain(db, 6);
+    let (mut runner, animate) = archer_drain(db, 6, 3, None);
     let mut offers = Vec::new();
     let mut p1_offer = None;
     for beat in 0..600 {
@@ -5348,7 +5412,7 @@ fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
 #[test]
 fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
     let Some(db) = shared_card_db() else { return };
-    let (mut runner, animate) = archer_drain(db, 3);
+    let (mut runner, animate) = archer_drain(db, 3, 3, None);
     let mut taken = None;
     for beat in 0..600 {
         let state = runner.state().clone();
@@ -5394,6 +5458,98 @@ fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
         runner.state().waiting_for,
         WaitingFor::GameOver { .. }
     ));
+}
+
+/// Whether P2 has left the game and no spell, Opt included, is on the stack (Animate Dead resolved
+/// before any drain).
+fn opt_left_with_p2(state: &GameState) -> bool {
+    state.players[2].is_eliminated
+        && !state
+            .stack
+            .iter()
+            .any(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))
+}
+
+/// CR 704.5a + CR 800.4a: P2, at 1 life, cast Opt ("Scry 1. (Look at the top card of your
+/// library. You may put that card on the bottom.) / Draw a card.") before Animate Dead, so Opt
+/// sits beneath the loop. Poison-Tip Archer's first drain takes P2 out of
+/// the game and Opt leaves the stack with it; from then on each repetition drains only P0, so the
+/// mandatory loop is won by P1 when it is first named after the departure, with P0 at 19.
+#[test]
+fn a_seat_leaving_beneath_a_drain_keeps_its_period_named() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, animate) = archer_drain(db, 20, 3, Some((1, "Opt")));
+    let mut departed = false;
+    for beat in 0..600 {
+        let state = runner.state().clone();
+        departed |= opt_left_with_p2(&state);
+        if let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for {
+            let mut declined = state.clone();
+            apply(&mut declined, proposer, GameAction::DeclineShortcut).expect("decline");
+            *runner.state_mut() = declined;
+            continue;
+        }
+        let Some(action) = archer_beat(&state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("the drain plays on");
+    }
+    assert!(departed, "reach: P2 left and Opt is gone from the stack");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    );
+    assert_eq!(
+        archer_lives(runner.state()),
+        [(19, false), (20, false), (0, true)]
+    );
+}
+
+/// CR 800.4a + CR 732.2a: the board above with a fourth seat at 20 and P0 at 6, every offer
+/// declined by its proposer. A decline drops the proposer's plays from the window's trace, and
+/// the period started before P2 left stays named across it, so the offers run as at the first.
+#[test]
+fn a_declined_offer_after_a_seat_left_keeps_its_period_named() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, animate) = archer_drain(db, 6, 4, Some((1, "Opt")));
+    let mut offers = Vec::new();
+    for beat in 0..600 {
+        let state = runner.state().clone();
+        if let WaitingFor::LoopShortcut {
+            proposer, schema, ..
+        } = &state.waiting_for
+        {
+            if offers.is_empty() {
+                assert!(
+                    opt_left_with_p2(&state),
+                    "reach: P2 left and Opt is gone before the first offer"
+                );
+            }
+            offers.push((
+                *proposer,
+                schema.iteration_count.clone(),
+                state.players[0].life,
+            ));
+            let mut declined = state.clone();
+            apply(&mut declined, *proposer, GameAction::DeclineShortcut).expect("decline");
+            *runner.state_mut() = declined;
+            continue;
+        }
+        let Some(action) = archer_beat(&state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("the drain plays on");
+    }
+    assert_eq!(
+        offers.get(..3),
+        Some(
+            &[
+                (P0, IterationCount::Fixed(4), 5),
+                (P0, IterationCount::Fixed(4), 5),
+                (P1, IterationCount::Fixed(5), 5),
+            ][..]
+        )
+    );
 }
 
 /// The offer's count, deliverable capacity and measured repetition bound.
@@ -5442,21 +5598,6 @@ const ALTAR_MILL: Board = Board {
     ..PLAIN
 };
 
-/// The offer at `state`: its count, its unbounded axes, and P1's library at the ask.
-fn mill_offer(state: &GameState) -> (IterationCount, Vec<ResourceAxis>, usize) {
-    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
-        panic!(
-            "expected a loop-shortcut offer, got {:?}",
-            state.waiting_for
-        );
-    };
-    (
-        offer_schema(state).0,
-        certificate.unbounded.clone(),
-        state.library_of(P1).len(),
-    )
-}
-
 /// The life one repetition of the offer at `state` moves, by seat.
 fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
@@ -5500,73 +5641,58 @@ fn assert_mill_loop_refused(board: Board, leg: &str) {
     );
 }
 
-/// CR 701.17a + CR 603.2 + CR 401.2 + CR 732.2a: Altar of the Brood mills P1 two cards each
-/// repetition, and Glowing One ("Deathtouch / Whenever this creature deals combat damage to a
-/// player, they get four rad counters. / Whenever a player mills a nonland card, you gain 1
-/// life.") under P1 gains P1 1 life for each nonland card among them. Which cards those are is
-/// hidden and nothing reads P1's life, so the loop against P1's `library` is offered as it is
-/// without Glowing One, and P0's take of `take` repetitions empties P1's library and leaves P1 at
-/// `life_after`.
-fn assert_offered_as_without_glowing_one(
-    library: (usize, &'static [&'static str]),
-    take: u32,
-    life_after: i32,
-) {
-    let leg = format!("{library:?}");
-    let without = Board {
-        p1_library: library,
-        ..ALTAR_MILL
-    };
-    let with = Board {
-        p1_cards: &["Glowing One"],
-        ..without
-    };
-    let (Some(offered), Some(control)) = (
-        run(with, LoopDetectionMode::Interactive, Drive::Pass, 120),
-        run(without, LoopDetectionMode::Interactive, Drive::Pass, 120),
-    ) else {
-        return;
-    };
-    assert_eq!(
-        offered.terminal,
-        Terminal::Offer {
-            predicted_winner: None,
-            mandatory: false
-        },
-        "{leg}"
-    );
-    assert_eq!(
-        mill_offer(offered.state()),
-        (
-            IterationCount::Fixed(1000),
-            vec![ResourceAxis::LibraryDelta(P1)],
-            58
-        ),
-        "{leg}"
-    );
-    assert_eq!(
-        mill_offer(offered.state()),
-        mill_offer(control.state()),
-        "{leg}"
-    );
-    let (taken, _) = accepted_take(offered.state(), take, &leg);
-    assert_eq!(
-        (taken.library_of(P1).len(), taken.players[1].life),
-        (0, life_after),
-        "{leg}"
-    );
+/// CR 701.17a + CR 701.17b + CR 104.4b: Altar of the Brood mills P1 two cards each repetition
+/// (the Dragon and Animate Dead enter), and nothing on the board makes a player lose. Milling an
+/// empty library does nothing and loses no one, so once P1's library is empty the loop repeats
+/// with nothing changing: the mandatory loop is a draw on either library.
+#[test]
+fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
+    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+        let leg = format!("{library:?}");
+        let board = Board {
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+            return;
+        };
+        assert!(
+            played.state().library_of(P1).len() < 60,
+            "{leg}: reach: Altar milled P1"
+        );
+        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+    }
 }
 
-/// After the offered 1000 repetitions P1 has milled its 30 Bolts and gained 1 life for each.
+/// CR 701.17a + CR 603.2 + CR 401.2 + CR 104.4b: Glowing One ("Deathtouch / Whenever this
+/// creature deals combat damage to a player, they get four rad counters. / Whenever a player mills
+/// a nonland card, you gain 1 life.") under P1 gains P1 1 life for each nonland card Altar of the
+/// Brood mills. That gain moves no player toward losing, so the mandatory mill loop is a draw on
+/// either library, as it is without Glowing One.
 #[test]
-fn a_mill_observer_that_only_gains_its_controller_life_is_offered_as_without_it() {
-    assert_offered_as_without_glowing_one(BOLTS_AND_SWAMPS, 1000, 50);
-}
-
-/// Swamps are land cards, so the 29 repetitions that mill P1's last 58 cards gain P1 nothing.
-#[test]
-fn a_mill_observer_of_only_land_cards_is_offered_as_without_it() {
-    assert_offered_as_without_glowing_one(SIXTY_SWAMPS, 29, 20);
+fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
+    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+        let leg = format!("{library:?}");
+        let board = Board {
+            p1_cards: &["Glowing One"],
+            p1_library: library,
+            ..ALTAR_MILL
+        };
+        let Some(played) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 120) else {
+            return;
+        };
+        assert!(
+            played.state().library_of(P1).len() < 60,
+            "{leg}: reach: Altar milled P1"
+        );
+        if library == BOLTS_AND_SWAMPS {
+            assert!(
+                played.state().players[1].life > 20,
+                "{leg}: reach: Glowing One gained P1 life for a milled Bolt"
+            );
+        }
+        assert_eq!(played.terminal, Terminal::GameOver(None), "{leg}");
+    }
 }
 
 /// CR 120.3a + CR 401.2 + CR 732.2a: with Impact Tremors ("Whenever a creature you control
@@ -5706,4 +5832,1122 @@ fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
         (&WaitingFor::GameOver { winner: Some(P0) }, 0),
         "{leg}"
     );
+}
+
+/// One take of a random loop from its offer, run batched and inside `PerformEveryRepetition`
+/// (`taken_both_ways`, which requires the two boards to agree).
+struct RandomTake {
+    offered: GameState,
+    taken: GameState,
+    /// The repetitions the batched take applied.
+    applied: u32,
+    /// The repetitions the batched leg performed.
+    batched: Vec<RepetitionCapture>,
+    /// Every repetition, from the performed leg.
+    performed: Vec<RepetitionCapture>,
+}
+
+impl RandomTake {
+    /// Whether the batched leg performed the performed-leg repetition `capture`, matched by its
+    /// start's outcome draws.
+    fn performs(&self, capture: &RepetitionCapture) -> bool {
+        let at = capture.start.rng.outcome_draws();
+        self.batched
+            .iter()
+            .any(|batched| batched.start.rng.outcome_draws() == at)
+    }
+
+    fn outcome_draws(&self) -> u64 {
+        self.taken.rng.outcome_draws() - self.offered.rng.outcome_draws()
+    }
+}
+
+/// `take` from `offered`, run both ways, capturing each leg's performed repetitions.
+fn random_take_with(offered: &GameState, take: impl Fn(&GameState) -> GameState) -> RandomTake {
+    let legs = std::cell::RefCell::new(Vec::new());
+    let (taken, (), records) = crate::loop_shortcut::taken_both_ways(offered, |state| {
+        take_repetition_captures();
+        arm_repetition_capture();
+        *state = take(state);
+        legs.borrow_mut().push(take_repetition_captures());
+    });
+    let [batched, performed]: [Vec<RepetitionCapture>; 2] = legs
+        .into_inner()
+        .try_into()
+        .unwrap_or_else(|_| panic!("both legs ran"));
+    RandomTake {
+        offered: offered.clone(),
+        taken,
+        applied: records.iter().map(|take| take.applied).sum(),
+        batched,
+        performed,
+    }
+}
+
+/// P0's accepted `Fixed(n)` at `offered`, run both ways.
+fn random_take(offered: &GameState, n: u32, leg: &str) -> RandomTake {
+    random_take_with(offered, |state| accepted_take(state, n, leg).0)
+}
+
+/// The offered board of a random loop: `board` driven by passing to its offer.
+fn random_offer(board: Board, leg: &str) -> GameState {
+    let run = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60)
+        .unwrap_or_else(|| panic!("{leg}: reach: the board builds"));
+    assert_eq!(
+        counted_take(run.state()),
+        CountedTake::Performs,
+        "{leg}: reach: offered with a counted take"
+    );
+    run.state().clone()
+}
+
+/// The natural a `sides`-sided die rolls first from `state`'s generator.
+fn first_natural(state: &GameState, sides: u8) -> u8 {
+    state
+        .rng
+        .clone()
+        .draw(RandomDraw::Outcome)
+        .random_range(1..=sides)
+}
+
+/// The outcomes the repetition `capture` drew.
+fn draws_in(capture: &RepetitionCapture) -> u64 {
+    capture.end.rng.outcome_draws() - capture.start.rng.outcome_draws()
+}
+
+/// CR 706.2 + CR 732.1b: Swarming Goblins ("When this creature enters, roll a d20. / 1—9 | Create a
+/// 1/1 red Goblin creature token. / 10—19 | Create two of those tokens. / 20 | Create three of
+/// those tokens.") rolls one d20 a repetition; repetitions that rolled the same natural after the
+/// same predecessor are one group, so a take of 100 applies some of them, and the board equals the
+/// one performing every repetition.
+#[test]
+fn a_swarming_goblins_take_batches_by_roll() {
+    let leg = "V1";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        leg,
+    );
+    perf_counters::reset();
+    let take = random_take(&offered, 100, leg);
+    assert_eq!(take.outcome_draws(), 100, "reach: one d20 a repetition");
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+    assert!(
+        perf_counters::batched_journal_high_water() > 0,
+        "{leg}: each repetition the take applies from a group is committed"
+    );
+}
+
+/// CR 706.2 + CR 732.1b: with P1's Soul Warden ("Whenever another creature enters, you gain 1
+/// life.") each Goblins repetition raises P1's life by the tokens its natural makes, and a take of
+/// 30 still applies repetitions from their groups, P1's life as performing them leaves it.
+#[test]
+fn a_swarming_goblins_take_beside_soul_warden_batches_by_roll() {
+    let leg = "V2";
+    let offered = random_offer(
+        Board {
+            soul_warden: Some(P1),
+            ..GOBLINS
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let performed_life = take.performed.last().expect("captured").end.players[1].life;
+    assert!(
+        take.taken.players[1].life > offered.players[1].life,
+        "reach: P1's life rose"
+    );
+    assert_eq!(take.taken.players[1].life, performed_life);
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 705.1 + CR 732.1b: Crazed Firecat ("When this creature enters, flip a coin until you lose a
+/// flip. Put a +1/+1 counter on this creature for each flip you won.") draws a different number of
+/// flips a repetition, and a take of 30 applies repetitions from their groups.
+#[test]
+fn a_crazed_firecat_take_batches_by_flips() {
+    let leg = "V3";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    assert!(
+        take.batched.iter().any(|capture| draws_in(capture) == 1)
+            && take.batched.iter().any(|capture| draws_in(capture) > 1),
+        "reach: performed members drew one flip and more than one"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 706.2 + CR 400.7 + CR 732.1b: Mother Kangaroo ("When this creature enters, roll a six-sided
+/// die. Put a number of +1/+1 counters on this creature equal to the result.") rolls one d6 a
+/// repetition; members with the same natural after predecessors that rolled differently re-base
+/// the predecessor's counters and characteristics, so a take of 30 applies repetitions.
+#[test]
+fn a_mother_kangaroo_take_batches_by_roll() {
+    let leg = "V4";
+    let offered = random_offer(
+        Board {
+            p0_cards: &["Mother Kangaroo"],
+            optional: true,
+            seed: Some(2),
+            ..PLAIN
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let naturals: Vec<u8> = take
+        .performed
+        .iter()
+        .map(|capture| first_natural(&capture.start, 6))
+        .collect();
+    assert!(
+        (1..naturals.len())
+            .any(|b| (1..b)
+                .any(|a| naturals[a] == naturals[b] && naturals[a - 1] != naturals[b - 1])),
+        "reach: two same-natural members after differing predecessors: {naturals:?}"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 704.5f + CR 732.1b: beside P0's Soul Warden ("Whenever another creature enters, you gain 1
+/// life."), each Goblins repetition starts with the Goblin tokens its predecessor made, and
+/// Worldgorger Dragon ("exile all other permanents you control") exiles them; a permanent its
+/// repetition moves away is no survival lapse, so a take of 100 still applies repetitions.
+#[test]
+fn a_goblin_token_its_repetition_exiles_is_no_survival_lapse() {
+    let leg = "V1b";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            soul_warden: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    let take = random_take(&offered, 100, leg);
+    assert!(
+        take.performed.iter().all(|capture| {
+            capture.start.battlefield.iter().any(|id| {
+                capture.start.objects[id].is_token && !capture.end.battlefield.contains(id)
+            })
+        }),
+        "reach: every repetition exiles a Goblin token it started with"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// CR 122.1 + CR 732.1b: beside P1's Lumberknot ("Whenever a creature dies, put a +1/+1 counter on
+/// this creature."), each Crazed Firecat repetition's Lumberknot trigger carries Lumberknot's last
+/// known counters, one more at each member's start; a re-based member reads them on its own
+/// start, so a take of 30 applies repetitions.
+#[test]
+fn a_lumberknot_trigger_reads_its_counters_on_each_members_start() {
+    let leg = "V4b";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            lumberknot: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let take = random_take(&offered, 30, leg);
+    let counters: Vec<u32> = take
+        .performed
+        .iter()
+        .map(|capture| {
+            let lumberknot = capture
+                .start
+                .battlefield
+                .iter()
+                .map(|id| &capture.start.objects[id])
+                .find(|object| object.name == "Lumberknot")
+                .expect("Lumberknot stays");
+            lumberknot
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+        })
+        .collect();
+    assert!(
+        counters.windows(2).all(|pair| pair[0] < pair[1]),
+        "reach: Lumberknot's counters differ at every start: {counters:?}"
+    );
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+}
+
+/// The count `state`'s open offer names.
+fn offered_count(state: &GameState) -> &IterationCount {
+    match &state.waiting_for {
+        WaitingFor::LoopShortcut { schema, .. } => &schema.iteration_count,
+        other => panic!("no offer: {other:?}"),
+    }
+}
+
+/// P0's `Fixed(12)` at the offered `state`, accepted by P1, which halts within 1 to 11
+/// repetitions.
+fn halted_take(state: &GameState, leg: &str) -> GameState {
+    let (proposed, _) = admitted(state, P0, declare(IterationCount::Fixed(12)), leg);
+    let (taken, events) = admitted(
+        &proposed,
+        P1,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Accept,
+        },
+        leg,
+    );
+    assert!(
+        (1..12).contains(&repetitions(&events)),
+        "{leg}: halted after {} repetitions",
+        repetitions(&events)
+    );
+    taken
+}
+
+/// Asserts a halted take from `offered`, run both ways, stops before Swarming Goblins rolls a 4,
+/// and returns the taken board.
+fn halts_before_a_four(offered: &GameState, leg: &str) -> GameState {
+    let take = random_take_with(offered, |state| halted_take(state, leg));
+    let top = take.taken.stack.last().expect("the next roll's trigger");
+    assert_eq!(
+        (
+            &take.taken.waiting_for,
+            take.taken.objects[&top.source_id].name.as_str(),
+            first_natural(&take.taken, 20)
+        ),
+        (&WaitingFor::Priority { player: P0 }, "Swarming Goblins", 4),
+        "{leg}: the take halts before the roll of a 4"
+    );
+    take.taken
+}
+
+/// CR 732.2a + CR 603.3b: Dee Kay, Finder of the Lost's "Whenever you roll a 4, you may tap or
+/// untap target artifact or creature." opens a prompt on the repetition that rolls a 4, which
+/// halts the take there; no group applies past it, so the batched take delivers what the
+/// performed one does. CR 104.4b + CR 603.5: that optional action makes the offer name a count.
+#[test]
+fn a_die_roll_that_opens_a_prompt_halts_the_take_both_ways() {
+    let leg = "V5";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            dee_kay: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    assert_eq!(
+        offered_count(&offered),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+        "{leg}"
+    );
+    halts_before_a_four(&offered, leg);
+}
+
+/// CR 104.4b + CR 603.5 + CR 732.2a: with no out, Dee Kay's "Whenever you roll a 4, you may tap
+/// or untap target artifact or creature." and "Whenever you roll a 6, return target creature card
+/// from your graveyard to your hand." open choices on rolls the reading never drew, so the loop is
+/// offered with a count, not drawn. A take halts before the roll of a 4, and the choices that roll
+/// opens stay P0's: the target as the trigger is put on the stack (CR 603.3d), then whether to tap
+/// or untap (CR 608.2d).
+#[test]
+fn a_die_roll_whose_unrolled_results_open_a_choice_is_offered_a_count() {
+    let leg = "F6";
+    let offered = random_offer(
+        Board {
+            dee_kay: Some(P0),
+            ..GOBLINS
+        },
+        leg,
+    );
+    assert_eq!(
+        offered_count(&offered),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+        "{leg}"
+    );
+    let pass = |state: &GameState, seat| admitted(state, seat, GameAction::PassPriority, leg).0;
+    let rolled = pass(&pass(&halts_before_a_four(&offered, leg), P0), P1);
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        selection,
+        source_id,
+        ..
+    } = &rolled.waiting_for
+    else {
+        panic!("{leg}: the 4 asks for a target: {:?}", rolled.waiting_for);
+    };
+    assert_eq!(
+        (
+            *player,
+            source_id.map(|id| rolled.objects[&id].name.as_str())
+        ),
+        (P0, Some("Dee Kay, Finder of the Lost")),
+        "{leg}"
+    );
+    let legal: Vec<&str> = (selection.current_legal_targets.iter())
+        .filter_map(|target| match target {
+            TargetRef::Object(id) => Some(rolled.objects[id].name.as_str()),
+            TargetRef::Player(_) => None,
+        })
+        .collect();
+    for name in ["Dee Kay, Finder of the Lost", "Swarming Goblins", "Goblin"] {
+        assert!(legal.contains(&name), "{leg}: {name} in {legal:?}");
+    }
+    let target = selection.current_legal_targets.first().cloned();
+    let chosen = admitted(&rolled, P0, GameAction::ChooseTarget { target }, leg).0;
+    let resolving = pass(&pass(&chosen, P0), P1);
+    assert!(
+        matches!(
+            &resolving.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. }
+                if resolving.objects[source_id].name == "Dee Kay, Finder of the Lost"
+        ),
+        "{leg}: {:?}",
+        resolving.waiting_for
+    );
+}
+
+/// Asserts every drive at `board`, whose loop rolls a die each cycle, stops at P0's draw offer
+/// naming `count`.
+fn a_random_outcome_is_offered_with(board: Board, count: IterationCount) {
+    for drive in EVERY_DRIVE {
+        let Some(run) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
+            return;
+        };
+        assert_eq!(
+            run.terminal,
+            Terminal::Offer {
+                predicted_winner: None,
+                mandatory: false
+            },
+            "{drive:?}"
+        );
+        assert_eq!(offered_count(run.state()), &count, "{drive:?}");
+        assert!(
+            run.state().rng.outcome_draws() > 0,
+            "{drive:?}: reach: a d20 was rolled"
+        );
+    }
+}
+
+/// CR 104.4b + CR 603.2: Monoxa, Midway Manager ("Whenever you roll a 3 or higher, Monoxa gains
+/// first strike until end of turn. If the roll was 4 or higher, it gains menace until end of turn.
+/// If the roll was 5 or higher, it gains lifelink until end of turn.") reads the roll but names no
+/// choice, so every action in the loop is mandatory and the offer stays without end.
+#[test]
+fn a_die_roll_a_choiceless_trigger_reads_is_offered_without_end() {
+    a_random_outcome_is_offered_with(
+        Board {
+            p0_cards: &["Swarming Goblins", "Monoxa, Midway Manager"],
+            ..PLAIN
+        },
+        IterationCount::WithoutEnd,
+    );
+}
+
+/// CR 104.4b + CR 603.5 + CR 732.2a: Goblin Blastronauts ("Whenever you roll a 6, you may copy the
+/// spell, ability, or Attraction visit that caused you to roll that die. You may choose new
+/// targets for the copy.") makes a 6 an optional action, so the loop is offered with a count.
+#[test]
+fn a_die_roll_whose_six_offers_a_copy_is_offered_a_count() {
+    a_random_outcome_is_offered_with(
+        Board {
+            p0_cards: &["Swarming Goblins", "Goblin Blastronauts"],
+            ..PLAIN
+        },
+        IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR),
+    );
+}
+
+/// CR 104.4b + CR 109.5 + CR 603.2: Dee Kay on P1's battlefield triggers only on P1's rolls
+/// ("Whenever you roll ..."), so P0's d20 never triggers it and the Goblins loop is a draw.
+#[test]
+fn a_die_roll_an_opponents_dee_kay_never_triggers_on_is_a_draw() {
+    a_random_outcome_is_drawn(Board {
+        dee_kay: Some(P1),
+        ..GOBLINS
+    });
+}
+
+/// CR 104.4b + CR 608.2d: Earth-Cult Elemental ("When this creature enters, roll a d20. 1—9 | Each
+/// player sacrifices a permanent of their choice.") returns with Worldgorger Dragon each cycle.
+/// P1 controls no permanent, so a roll of 10 or more resolves with no choice, but a 1–9 makes P0
+/// choose a permanent to sacrifice, Animate Dead among them, which ends the loop: a roll of 10 or
+/// more is offered with a count.
+#[test]
+fn a_die_roll_whose_unrolled_branch_opens_a_choice_is_offered_a_count() {
+    let board = |seed| Board {
+        earth_cult: true,
+        seed: Some(seed),
+        ..PLAIN
+    };
+    let mut first = None;
+    let Some(counted) = run_observed(
+        board(4),
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        80,
+        |state| {
+            first.get_or_insert(first_natural(state, 20));
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(
+        counted.terminal,
+        Terminal::Offer {
+            predicted_winner: None,
+            mandatory: false
+        }
+    );
+    assert_eq!(
+        offered_count(counted.state()),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR)
+    );
+    assert!(
+        counted.state().rng.outcome_draws() > 0 && first >= Some(10),
+        "reach: a d20 rolled {first:?}"
+    );
+    let Some(opened) = run(board(1), LoopDetectionMode::Interactive, Drive::Pass, 80) else {
+        return;
+    };
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        effect_kind,
+        ..
+    } = &opened.state().waiting_for
+    else {
+        panic!("a 1–9 asks P0: {:?}", opened.state().waiting_for);
+    };
+    let names: Vec<&str> = (cards.iter())
+        .map(|id| opened.state().objects[id].name.as_str())
+        .collect();
+    assert_eq!(
+        (*player, effect_kind),
+        (P0, &engine::types::ability::EffectKind::Sacrifice)
+    );
+    assert!(names.contains(&"Animate Dead"), "{names:?}");
+}
+
+/// `seats` players in P0's main phase: P0 controls Leyline of Anticipation, Dualcaster Mage and
+/// `p0_cards`, casts Myrkul's Edict, then Animate Dead on its Worldgorger Dragon over it, under
+/// `seed`; the state at the first offer or opponent choice, and the Edict.
+fn dualcaster_edict(
+    db: &'static engine::database::card_db::CardDatabase,
+    seats: u8,
+    seed: u64,
+    p0_cards: &[&str],
+) -> (GameState, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(seats, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Dualcaster Mage", Zone::Battlefield, db);
+    for name in p0_cards {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let edict = scenario.add_real_card(P0, "Myrkul's Edict", Zone::Hand, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    for seat in (0..seats).map(PlayerId) {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    drop(runner.cast(edict).commit());
+    drop(runner.cast(animate).target_object(dragon).commit());
+    for beat in 0..120 {
+        let state = runner.state();
+        if matches!(
+            state.waiting_for,
+            WaitingFor::LoopShortcut { .. } | WaitingFor::NamedChoice { .. }
+        ) {
+            break;
+        }
+        let Some(action) = archer_beat(state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("legal");
+    }
+    (runner.state().clone(), edict)
+}
+
+/// CR 707.10 + CR 101.3 + CR 104.4b: Dualcaster Mage ("When this creature enters, copy target
+/// instant or sorcery spell.") returns with Worldgorger Dragon ("When this creature leaves the
+/// battlefield, return the exiled cards to the battlefield under their owners' control.") each
+/// cycle and copies Myrkul's Edict beneath the loop. The copy's d20 ("1—9 | Choose an opponent.
+/// That player sacrifices a creature of their choice.") resolves inside the mandatory recurrence,
+/// and no opponent controls a creature, so no answer to any result stops it: at three seats and
+/// at two, where the opponent choice has one option, the loop is offered without end, and every
+/// player accepting it draws the game.
+#[test]
+fn a_copied_spells_die_roll_whose_choices_cannot_stop_it_is_a_draw() {
+    let Some(db) = shared_card_db() else { return };
+    for seats in [3u8, 2] {
+        let (opened, edict) = dualcaster_edict(db, seats, 1, &[]);
+        assert!(
+            matches!(
+                &opened.waiting_for,
+                WaitingFor::NamedChoice {
+                    player: P0,
+                    choice_type: engine::types::ability::ChoiceType::Opponent { .. },
+                    options,
+                    ..
+                } if options.len() == usize::from(seats) - 1
+            ),
+            "{seats} seats: {:?}",
+            opened.waiting_for
+        );
+        assert!(
+            opened.stack.iter().any(|entry| entry.id == edict),
+            "reach: the cast Edict is still beneath"
+        );
+
+        let (offered, _) = dualcaster_edict(db, seats, 4, &[]);
+        assert!(offered.rng.outcome_draws() > 0, "reach: a d20 was rolled");
+        assert_eq!(
+            offered_count(&offered),
+            &IterationCount::WithoutEnd,
+            "{seats} seats"
+        );
+        let mut runner = GameRunner::from_state(offered);
+        runner.act(DECLARE_WITHOUT_END).expect("declare");
+        let mut accepts = 0;
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) && accepts < seats
+        {
+            runner
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accept");
+            accepts += 1;
+        }
+        assert_eq!(
+            (runner.state().waiting_for.clone(), accepts),
+            (WaitingFor::GameOver { winner: None }, seats - 1),
+            "{seats} seats"
+        );
+    }
+}
+
+/// CR 706.6 + CR 104.4b: beside Pixie Guide ("If you would roll one or more dice, instead roll
+/// that many dice plus one and ignore the lowest roll."), every die a forced result shows ties for
+/// the lowest, and the roll ignored among equal results is no way to stop the copied Edict's loop,
+/// which is offered without end and drawn when every player accepts.
+#[test]
+fn a_tie_among_forced_dice_is_no_way_to_stop_the_loop() {
+    let Some(db) = shared_card_db() else { return };
+    let seats = 3;
+    let (offered, _) = dualcaster_edict(db, seats, 4, &["Pixie Guide"]);
+    assert!(offered.rng.outcome_draws() > 0, "reach: a d20 was rolled");
+    assert_eq!(offered_count(&offered), &IterationCount::WithoutEnd);
+    let mut runner = GameRunner::from_state(offered);
+    runner.act(DECLARE_WITHOUT_END).expect("declare");
+    let mut accepts = 0;
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ) && accepts < seats
+    {
+        runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("accept");
+        accepts += 1;
+    }
+    assert_eq!(
+        (runner.state().waiting_for.clone(), accepts),
+        (WaitingFor::GameOver { winner: None }, seats - 1)
+    );
+}
+
+/// CR 104.4b + CR 608.2d: a mandatory span whose profile is refused runs no proof: reading it runs
+/// no forced-outcome proof, and deciding it runs no every-option proof. On the copied Myrkul's
+/// Edict loop at three seats under seed 0, a kept d20 opens "Choose an opponent." and every period
+/// read holds a decision.
+#[test]
+fn a_refused_mandatory_span_runs_no_proof() {
+    let Some(db) = shared_card_db() else { return };
+    let (opened, _) = dualcaster_edict(db, 3, 0, &[]);
+    let animate = (opened.objects.values())
+        .find(|object| object.name == "Animate Dead")
+        .map(|object| object.id)
+        .expect("Animate Dead");
+    let mut runner = GameRunner::from_state(opened);
+    let (mut named, mut decided) = (0, 0);
+    let mut refused = None;
+    for beat in 0..12 {
+        let state = runner.state();
+        let view = engine::game::play_trace_view(state).expect("a play trace");
+        for &span in &view.named[named..] {
+            if span.cause != NamingCause::MandatoryRecurrence {
+                continue;
+            }
+            let before = play_trace_counters();
+            let Some((_, profile)) = mandatory_reading_for_tests(state, span) else {
+                continue;
+            };
+            assert_eq!(
+                play_trace_counters().since(before).confirm_drives,
+                1,
+                "reading {span:?} replays it once and proves nothing"
+            );
+            assert!(
+                [LoopDecision::Decision, LoopDecision::Random]
+                    .iter()
+                    .all(|member| profile.members.contains(member)),
+                "{profile:?}"
+            );
+            refused.get_or_insert((state.clone(), span));
+        }
+        named = view.named.len();
+        let action = archer_beat(state, beat, animate).expect("the loop runs");
+        let before = play_trace_counters();
+        runner.act(action).expect("legal");
+        let drives = play_trace_counters().since(before).confirm_drives;
+        assert!(
+            drives <= 1,
+            "beat {beat}: deciding reads a span once: {drives}"
+        );
+        decided += drives;
+    }
+    assert!(decided > 1, "reach: spans were decided");
+    let (state, span) = refused.expect("reach: a mandatory span was read");
+    let before = play_trace_counters();
+    mandatory_offered_count_for_tests(&state, span).expect("the span reads");
+    assert!(
+        play_trace_counters().since(before).confirm_drives > 1,
+        "reach: the count its offer names runs the forced-outcome proof"
+    );
+}
+
+/// CR 104.4b + CR 109.5 + CR 603.2 + CR 603.4: Goblin Blastronauts on P1's battlefield ("Whenever
+/// you roll a 6, ...") never triggers on P0's d20, so it reads none of the Goblin tokens the roll
+/// makes and the Goblins loop is a draw.
+#[test]
+fn a_die_roll_an_opponents_blastronauts_never_triggers_on_is_a_draw() {
+    a_random_outcome_is_drawn(Board {
+        p1_cards: &["Goblin Blastronauts"],
+        ..GOBLINS
+    });
+}
+
+/// CR 705.1 + CR 732.1b + CR 732.2a: beside P1's Soul Warden and Serra Ascendant ("As long as you
+/// have 30 or more life, this creature gets +5/+5 and has flying."), from P1 at 4 life, the
+/// Firecat repetition across which P1's life reaches 30 is performed; no group measured before
+/// that crossing applies after it, and a key certifies again from members after it.
+#[test]
+fn a_crossing_over_drawn_results_is_performed_and_its_groups_are_measured_again() {
+    let leg = "V6";
+    let mut offered = random_offer(
+        Board {
+            optional: true,
+            soul_warden: Some(P1),
+            p0_cards: &["Crazed Firecat"],
+            p1_cards: &["Serra Ascendant"],
+            ..PLAIN
+        },
+        leg,
+    );
+    offered.players[1].life = 4;
+    let take = random_take(&offered, 40, leg);
+    let life = |state: &GameState| state.players[1].life;
+    let after = |capture: &RepetitionCapture| life(&capture.start) >= 30;
+    let crossing = take
+        .performed
+        .iter()
+        .position(|capture| !after(capture) && life(&capture.end) >= 30)
+        .expect("reach: P1's life passes 30 in the performed leg");
+    assert!(take.applied > 0, "{leg}: applied {}", take.applied);
+    assert!(
+        take.performs(&take.performed[crossing]),
+        "{leg}: the crossing repetition is performed"
+    );
+    assert!(
+        take.performs(&take.performed[crossing + 1]),
+        "{leg}: the repetition after the crossing is performed"
+    );
+    let first_applied = (crossing + 1..take.performed.len())
+        .find(|&at| !take.performs(&take.performed[at]))
+        .unwrap_or_else(|| panic!("{leg}: a repetition after the crossing is applied"));
+    let key = |at: usize| {
+        (
+            draws_in(&take.performed[at - 1]),
+            draws_in(&take.performed[at]),
+        )
+    };
+    let measured = (crossing + 1..first_applied)
+        .filter(|&at| take.performs(&take.performed[at]) && key(at) == key(first_applied))
+        .count();
+    assert!(
+        measured >= 2,
+        "{leg}: repetition {first_applied} applies from a group measured after the crossing"
+    );
+    let one_after_one = |at: usize| key(at) == (1, 1);
+    assert!(
+        (1..crossing)
+            .filter(|&at| one_after_one(at) && take.performs(&take.performed[at]))
+            .count()
+            >= 2,
+        "reach: the one-flip-after-one-flip key is measured before the crossing"
+    );
+    assert!(
+        (crossing + 1..take.performed.len())
+            .any(|at| one_after_one(at) && !take.performs(&take.performed[at])),
+        "{leg}: the one-flip-after-one-flip key certifies again after the crossing and applies"
+    );
+    assert_eq!(take.applied, 4, "{leg}: applied");
+}
+
+/// CR 607.2a + CR 400.7: across a performed Goblins take, `linked_exile_lki` holds only
+/// Worldgorger Dragon's entry for the cards still exiled, never one per repetition.
+#[test]
+fn linked_exile_lki_keeps_one_entry_across_a_goblins_take() {
+    let leg = "V10";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        leg,
+    );
+    let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+    take_repetition_captures();
+    arm_repetition_capture();
+    accepted_take(&offered, 12, leg);
+    let captures = take_repetition_captures();
+    assert_eq!(captures.len(), 12, "reach: every repetition captured");
+    for capture in &captures {
+        let state = &capture.start;
+        let dragon = state
+            .objects
+            .values()
+            .find(|object| object.name == "Worldgorger Dragon")
+            .expect("the Dragon")
+            .id;
+        assert!(
+            state.linked_exile_lki.contains_key(&dragon),
+            "reach: Worldgorger Dragon's departure entry"
+        );
+        assert_eq!(
+            state.linked_exile_lki.values().map(Vec::len).sum::<usize>(),
+            1,
+            "{leg}: {:?}",
+            state.linked_exile_lki
+        );
+    }
+}
+
+/// CR 400.7 + CR 607.2a: Worldgorger Dragon's exile links belong to the object that leaves the
+/// battlefield, so a slice in which the Dragon leaves, applied to its start, ends with the links
+/// and this turn's exiled-with list the live play ends with.
+#[test]
+fn a_dragon_exit_slice_applied_prunes_the_links_the_live_exit_prunes() {
+    use engine::game::period_batch::apply_slice;
+    let mut frames = Vec::new();
+    run_observed(
+        Board {
+            optional: true,
+            ..GOBLINS
+        },
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        60,
+        |state| frames.push(state.clone()),
+    )
+    .expect("reach: the board builds");
+    let dragon_on_battlefield = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .find(|id| state.objects[*id].name == "Worldgorger Dragon")
+            .copied()
+    };
+    let mut exits = 0;
+    for pair in frames.windows(2) {
+        let [pre, post] = pair else { unreachable!() };
+        let Some(dragon) = dragon_on_battlefield(pre) else {
+            continue;
+        };
+        if dragon_on_battlefield(post).is_some() {
+            continue;
+        }
+        exits += 1;
+        assert!(
+            pre.exile_links.iter().any(|link| link.source_id == dragon),
+            "reach: the Dragon's links before it leaves"
+        );
+        let slice = slice_between(pre, post).expect("the later frame extends the earlier");
+        let mut applied = pre.clone();
+        apply_slice(&mut applied, &slice).expect("the slice applies");
+        assert_eq!(applied.exile_links, post.exile_links, "exit {exits}");
+        assert_eq!(
+            applied.cards_exiled_with_source_this_turn, post.cards_exiled_with_source_this_turn,
+            "exit {exits}"
+        );
+    }
+    assert!(exits > 0, "reach: the Dragon leaves the battlefield");
+}
+
+/// CR 732.1b + CR 732.2a: a group whose second member does not certify sends the rest of the take
+/// down the performed path: every repetition from the refusal on is performed, after repetitions
+/// before it were applied.
+#[test]
+fn a_refused_group_certification_performs_the_rest_of_the_take() {
+    let leg = "V20";
+    let offered = random_offer(
+        Board {
+            optional: true,
+            ..FIRECAT
+        },
+        leg,
+    );
+    let unarmed = random_take(&offered, 30, leg);
+    arm_group_refusal(2);
+    let take = random_take(&offered, 30, leg);
+    let forced = take_forced_group_refusal().expect("reach: a certification was refused");
+    let from_refusal = |capture: &&RepetitionCapture| capture.start.rng.outcome_draws() >= forced;
+    assert!(
+        unarmed
+            .performed
+            .iter()
+            .filter(from_refusal)
+            .any(|capture| !unarmed.performs(capture)),
+        "reach: unarmed, a repetition from the refusal on is applied"
+    );
+    assert!(
+        take.performed
+            .iter()
+            .any(|capture| !from_refusal(&capture) && !take.performs(capture)),
+        "{leg}: a repetition before the refusal is applied"
+    );
+    assert!(
+        take.performed
+            .iter()
+            .filter(from_refusal)
+            .all(|capture| take.performs(capture)),
+        "{leg}: every repetition from the refusal on is performed"
+    );
+}
+
+/// Two members of one group key in a performed Goblins take beside P1's Soul Warden, picked by
+/// the natural each rolled and the tokens its two predecessors made.
+struct SameKeyMembers {
+    captures: Vec<RepetitionCapture>,
+    template: usize,
+    live: usize,
+}
+
+impl SameKeyMembers {
+    fn of(leg: &str) -> Self {
+        let offered = random_offer(
+            Board {
+                soul_warden: Some(P1),
+                ..GOBLINS
+            },
+            leg,
+        );
+        let captures = {
+            let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+            take_repetition_captures();
+            arm_repetition_capture();
+            accepted_take(&offered, 30, leg);
+            take_repetition_captures()
+        };
+        let natural = |at: usize| first_natural(&captures[at].start, 20);
+        // Swarming Goblins: 1—9 one token, 10—19 two, 20 three.
+        let tokens = |at: usize| match natural(at) {
+            1..=9 => 1,
+            10..=19 => 2,
+            _ => 3,
+        };
+        let key = |at: usize| (natural(at), tokens(at - 1), tokens(at - 2));
+        let (template, live) = (2..captures.len())
+            .flat_map(|live| (2..live).map(move |template| (template, live)))
+            .find(|&(template, live)| key(template) == key(live))
+            .expect("reach: two members of one key");
+        Self {
+            captures,
+            template,
+            live,
+        }
+    }
+
+    fn template_start(&self) -> &GameState {
+        &self.captures[self.template].start
+    }
+
+    fn live_start(&self) -> &GameState {
+        &self.captures[self.live].start
+    }
+
+    /// The template re-based onto the repetition starting at `live_start`.
+    fn rebase(&self, live_start: &GameState) -> Result<RepetitionSlice, BatchRefusal> {
+        let template = &self.captures[self.template];
+        grouped_rebase_for_tests(
+            [
+                &self.captures[self.template - 1].start,
+                &template.start,
+                &template.end,
+            ],
+            [&self.captures[self.live - 1].start, live_start],
+        )
+    }
+
+    /// A clone of the live start with `edit` applied to its stack entry `entry`'s triggered
+    /// ability.
+    fn live_with(&self, entry: usize, edit: impl FnOnce(&mut ResolvedAbility)) -> GameState {
+        let mut live = self.live_start().clone();
+        let StackEntryKind::TriggeredAbility { ability, .. } = &mut live.stack[entry].kind else {
+            panic!("a triggered ability at {entry}");
+        };
+        edit(ability);
+        live
+    }
+}
+
+/// The zone-ledger indices a slice records, in journal order.
+fn zone_ledger_indices(slice: &RepetitionSlice) -> Vec<usize> {
+    slice
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ZoneChange(command)) => Some(command.turn_zone_change_index),
+            Some(ResolvedRulesCommand::ZoneRecord(record)) => match &record.edit {
+                ResolvedZoneRecordEdit::Append { expected_index, .. } => Some(*expected_index),
+                ResolvedZoneRecordEdit::ObservationSettled { position, .. } => Some(*position),
+                ResolvedZoneRecordEdit::Rewrite {
+                    zone_change: Some(rewrite),
+                    ..
+                } => Some(rewrite.index),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The stack position of Swarming Goblins' trigger, and the timestamp its triggering zone change
+/// recorded for its source.
+fn goblins_trigger(state: &GameState) -> (usize, u64) {
+    state
+        .stack
+        .iter()
+        .enumerate()
+        .find_map(|(at, entry)| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::ZoneChanged { record, .. }),
+                ..
+            } if state.objects[&entry.source_id].name == "Swarming Goblins" => Some((
+                at,
+                record
+                    .trigger_source_context
+                    .as_ref()
+                    .expect("a recorded source")
+                    .timestamp,
+            )),
+            _ => None,
+        })
+        .expect("Swarming Goblins' trigger on the stack")
+}
+
+/// CR 400.7 + CR 608.2h + CR 732.1b: a group's template re-based onto a later member of its key
+/// is that member's performed slice: an index the template minted moves by the zone ledger's
+/// length difference, and the timestamp a pending trigger carries from before the template's
+/// predecessor takes the value the later member's start holds in its place.
+#[test]
+fn a_grouped_rebase_is_the_later_members_slice() {
+    let members = SameKeyMembers::of("V13");
+    let (template, live) = (members.template_start(), members.live_start());
+    let older = members.captures[members.template - 1]
+        .start
+        .zone_changes_this_turn
+        .len();
+    let (_, carried) = goblins_trigger(template);
+    let (_, live_carried) = goblins_trigger(live);
+    assert!(
+        carried < members.captures[members.template - 1].start.next_timestamp,
+        "reach: the template's start stack carries a timestamp from before its predecessor"
+    );
+    assert_ne!(carried, live_carried);
+    let measured = slice_between(template, &members.captures[members.template].end).unwrap();
+    let rebased = members.rebase(live).expect("re-based");
+    let shift = live.zone_changes_this_turn.len() - template.zone_changes_this_turn.len();
+    let indices = zone_ledger_indices(&measured);
+    assert!(
+        indices.iter().any(|&index| index >= older),
+        "reach: the template minted a zone-ledger index"
+    );
+    let expected: Vec<usize> = indices
+        .iter()
+        .map(|&index| if index >= older { index + shift } else { index })
+        .collect();
+    assert_eq!(zone_ledger_indices(&rebased), expected);
+    let performed = slice_between(live, &members.captures[members.live].end).unwrap();
+    assert!(condition_one_equal_for_tests(&rebased, &performed));
+}
+
+/// CR 400.7: start stacks of different lengths do not pair.
+#[test]
+fn a_grouped_rebase_refuses_start_stacks_of_different_lengths() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let mut live = members.live_start().clone();
+    live.stack.pop_back();
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
+}
+
+/// CR 400.7: a start entry whose operands differ from its counterpart's does not pair.
+#[test]
+fn a_grouped_rebase_refuses_start_entries_whose_walks_differ() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let (entry, _) = goblins_trigger(members.live_start());
+    let live = members.live_with(entry, |ability| ability.trigger_source = None);
+    assert_eq!(members.live_start().stack.len(), live.stack.len());
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
+}
+
+/// CR 400.7: one value the template's start carries, paired with two live values, does not pair.
+#[test]
+fn a_grouped_rebase_refuses_a_carried_value_paired_with_two() {
+    let members = SameKeyMembers::of("V13");
+    assert!(
+        members.rebase(members.live_start()).is_ok(),
+        "reach: unedited"
+    );
+    let (goblins, _) = goblins_trigger(members.live_start());
+    let entry = 1 - goblins;
+    let live = members.live_with(entry, |ability| {
+        let source = ability.trigger_source.as_mut().expect("a recorded source");
+        source.timestamp += 1000;
+    });
+    assert_eq!(members.rebase(&live), Err(BatchRefusal::Unrepresentable));
 }

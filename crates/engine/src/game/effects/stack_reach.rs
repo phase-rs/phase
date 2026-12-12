@@ -55,6 +55,25 @@ pub struct NodeReach<'a> {
 /// `pub` so `phase-ai`'s stack readers ask the engine which objects a pending
 /// node acts on instead of re-deriving the resolvers' binding.
 pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> Vec<NodeReach<'a>> {
+    stack_entry_node_reach_gated(state, entry, ReplacementGate::Applies)
+}
+
+/// Whether a replacement effect that may apply to a node's proposed event makes it answer
+/// nothing (CR 614.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplacementGate {
+    /// A node a replacement may apply to answers nothing.
+    Applies,
+    /// A node answers what its resolver acts on whatever replacement may apply.
+    ReadThrough,
+}
+
+/// [`stack_entry_node_reach`] with the replacement gate `gate`.
+pub(crate) fn stack_entry_node_reach_gated<'a>(
+    state: &GameState,
+    entry: &'a StackEntry,
+    gate: ReplacementGate,
+) -> Vec<NodeReach<'a>> {
     let Some(root) = entry.ability() else {
         return Vec::new();
     };
@@ -73,6 +92,7 @@ pub fn stack_entry_node_reach<'a>(state: &GameState, entry: &'a StackEntry) -> V
     let walk = Walk {
         root: &prepared,
         resolves_first: &resolves_first,
+        gate,
     };
     let mut reaches = Vec::new();
     walk.push_node(
@@ -183,6 +203,7 @@ struct Walk<'w> {
     /// `context` to every later instruction (`apply_parent_chain_context`).
     root: &'w ResolvedAbility,
     resolves_first: &'w [ObjectId],
+    gate: ReplacementGate,
 }
 
 /// Whether a node's own instruction runs.
@@ -390,10 +411,12 @@ impl Walk<'_> {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
             })
             .collect();
-        if replacement_may_apply(board, bound, &acted_on) {
-            return Vec::new();
+        match self.gate {
+            ReplacementGate::Applies if replacement_may_apply(board, bound, &acted_on) => {
+                Vec::new()
+            }
+            ReplacementGate::Applies | ReplacementGate::ReadThrough => acted_on,
         }
-        acted_on
     }
 }
 
@@ -982,6 +1005,29 @@ fn proposed_events(
                 damage_source: Default::default(),
             })
             .collect(),
+        // CR 614.1a: "instead" effects may replace the gain (Boon Reflection,
+        // Tainted Remedy).
+        Effect::GainLife { .. } => players
+            .map(|player_id| ProposedEvent::LifeGain {
+                player_id,
+                amount: 1,
+                applied: Default::default(),
+            })
+            .collect(),
+        // CR 614.1a: the energy placement `energy::add_energy_core` proposes,
+        // which counter "instead" effects may replace (Lae'zel, Vlaakith's
+        // Champion; Vorinclex, Monstrous Raider).
+        Effect::GainEnergy { .. } => players
+            .map(|player_id| ProposedEvent::AddCounter {
+                placement: CounterPlacement::Energy {
+                    actor: bound.controller,
+                    player_id,
+                    cause: CounterCause::ResolvingEffect,
+                },
+                count: 1,
+                applied: Default::default(),
+            })
+            .collect(),
         // CR 701.17a: only a top-edge move into a graveyard is a mill, so only it
         // proposes `Mill`. Any other edge (Cellar Door; Grenzo, Dungeon Warden)
         // is an ordinary library→zone move of a hidden card, which
@@ -1165,6 +1211,16 @@ fn node_acted_on(
                 .map(TargetRef::Player)
                 .collect()
         }
+        // CR 119.3: the player whose life total the gain adjusts.
+        Effect::GainLife { player, .. } => {
+            super::life::resolve_life_loss_target(state, bound, Some(player))
+                .into_iter()
+                .map(TargetRef::Player)
+                .collect()
+        }
+        // CR 107.14 + CR 122.1: `energy::resolve_gain` puts the energy counters
+        // on the controller.
+        Effect::GainEnergy { .. } => vec![TargetRef::Player(bound.controller)],
         Effect::Mill { target, .. } => super::resolve_player_for_context_ref(state, bound, target)
             .into_iter()
             .map(TargetRef::Player)

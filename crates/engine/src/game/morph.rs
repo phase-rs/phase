@@ -1149,7 +1149,7 @@ pub(crate) fn finish_paid_turn_face_up(
         .get(&source.object_id)
         .is_some_and(|obj| obj.incarnation == source.incarnation && obj.zone == Zone::Battlefield);
     if !original_still_on_battlefield {
-        state.waiting_for = WaitingFor::Priority { player };
+        state.set_waiting_for(WaitingFor::Priority { player });
         return Ok(state.waiting_for.clone());
     }
 
@@ -1197,7 +1197,7 @@ pub(crate) fn finish_paid_turn_face_up(
     // same lifecycle as `announced_source_x`; a following paid flip
     // overwrites it before ITS commit.
     state.turn_up_paid_cost_source = Some((source.object_id, cost_source));
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     turn_face_up(state, player, source.object_id, events)?;
     // CR 603.2 + CR 603.3b: when the pipeline paused, the reducer's settled
     // epilogue will not run for this action, so the `TurnedFaceUp` observer

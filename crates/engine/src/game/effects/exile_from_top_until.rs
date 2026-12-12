@@ -177,8 +177,9 @@ pub fn resolve(
                         threshold_value,
                     ))),
                 );
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 return Ok(());
             }
             super::change_zone::ZoneMoveResult::NeedsAuraAttachmentChoice => return Ok(()),

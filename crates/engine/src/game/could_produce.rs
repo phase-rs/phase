@@ -678,6 +678,17 @@ fn read_triggered_abilities(
             source: context.identity.reference,
             occurrence: entry.occurrence.clone(),
         };
+        let mut resolved = build_triggered_ability_from_context(
+            state,
+            &entry.definition,
+            &context,
+            Some(&definition_ref),
+        );
+        // CR 106.7: an ability that would add no mana if it resolved defines no type, so its
+        // condition is not read (Treasonous Ogre's dethrone, CR 702.105a).
+        if !chain_carries_mana(&resolved) {
+            continue;
+        }
         if let Some(condition) = &entry.definition.condition {
             if !check_trigger_condition_with_source(
                 state,
@@ -690,12 +701,6 @@ fn read_triggered_abilities(
                 continue;
             }
         }
-        let mut resolved = build_triggered_ability_from_context(
-            state,
-            &entry.definition,
-            &context,
-            Some(&definition_ref),
-        );
         resolved.ability_index = Some(trigger_index);
         resolved.inherit_ability_index_recursive(Some(trigger_index));
         let (entry_state, ledger) =
@@ -1217,6 +1222,11 @@ fn walk_chain(
     node: &ResolvedAbility,
     productions: &mut Vec<HypotheticalProduction>,
 ) {
+    // CR 106.7: a chain that would add no mana if it resolved defines no type, so none of its
+    // gates is read (Spinerock Knoll's play ability).
+    if !chain_carries_mana(node) {
+        return;
+    }
     let instead = node
         .sub_ability
         .as_deref()

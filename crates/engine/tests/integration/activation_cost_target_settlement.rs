@@ -3410,3 +3410,302 @@ fn a_rider_count_filtered_by_the_targets_controller_is_never_priced_without_it()
     finish(&mut r, &[]);
     assert_eq!(before - pool(&r, P0), 2, "priced as usual");
 }
+
+// ---------------------------------------------------------------------------
+// A reversed activation returns to its proposal start, journal included.
+// ---------------------------------------------------------------------------
+
+const ICY: &str = "{1}, {T}: Tap target artifact, creature, or land.";
+const EMIEL: &str = "{3}: Exile another target creature you control, then return it to the battlefield under its owner's control.\nWhenever another creature you control enters, you may pay {G/W}. If you do, put a +1/+1 counter on it. If it's a Unicorn, put two +1/+1 counters on it instead. ({G/W} can be paid with either {G} or {W}.)";
+
+/// Icy Manipulator for P0 with one mana; Kopala, Warden of Waves, Merfolk of the Pearl Trident
+/// and Grizzly Bears for P1.
+fn icy_board(mut s: GameScenario) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    s.at_phase(Phase::PreCombatMain);
+    s.add_creature_from_oracle(P1, "Kopala, Warden of Waves", 2, 2, KOPALA)
+        .with_subtypes(vec!["Merfolk", "Wizard"]);
+    let merfolk = s
+        .add_creature(P1, "Merfolk of the Pearl Trident", 1, 1)
+        .with_subtypes(vec!["Merfolk"])
+        .id();
+    let bears = s
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let icy = s.add_artifact_from_oracle(P0, "Icy Manipulator", ICY).id();
+    mana(&mut s, P0, 1);
+    let mut r = s.build();
+    engine::game::layers::flush_layers(r.state_mut());
+    (r, icy, merfolk, bears)
+}
+
+fn activate(r: &mut GameRunner, source_id: ObjectId) -> WaitingFor {
+    act(
+        r,
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .expect("the activation is offered")
+}
+
+fn holds_activation_reversal(r: &GameRunner) -> bool {
+    serde_json::to_value(r.state())
+        .unwrap()
+        .get("activation_reversal")
+        .is_some()
+}
+
+fn prompt_commands_since(
+    r: &GameRunner,
+    start: usize,
+) -> Vec<engine::types::resolved_commands::ResolvedPromptTransition> {
+    r.state()
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(engine::types::resolved_commands::ResolvedRulesCommand::PromptTransition(
+                command,
+            )) => Some(command.transition.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 601.2h + CR 602.2b + CR 733.1: Icy Manipulator's {1} becomes {3} on Kopala's Merfolk,
+/// which one mana can't pay, so the activation is reversed entirely: the state, journal
+/// included, is the one before `ActivateAbility`. The untaxed Grizzly Bears accept it.
+#[test]
+fn a_reversed_activation_returns_its_journal_to_the_proposal_start() {
+    let (mut r, icy, merfolk, _) = icy_board(GameScenario::new());
+    let before = state_without_revision(&r);
+    let start = r.state().resolved_rules_journal.entries().len();
+    assert!(matches!(
+        activate(&mut r, icy),
+        WaitingFor::TargetSelection { .. }
+    ));
+    assert!(
+        prompt_commands_since(&r, start)
+            .iter()
+            .any(|transition| matches!(
+                transition,
+                engine::types::resolved_commands::ResolvedPromptTransition::Prompt {
+                    resulting: WaitingFor::TargetSelection { .. },
+                    ..
+                }
+            )),
+        "reach guard: the proposal journaled its prompt"
+    );
+    let result = r
+        .act(GameAction::SelectTargets {
+            targets: vec![object(merfolk)],
+        })
+        .expect("a reversal is a result");
+    assert!(!result.disposition.is_applied(), "typed reversal");
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_same_state(&before, &state_without_revision(&r), "after the reversal");
+
+    let (mut r, icy, _, bears) = icy_board(GameScenario::new());
+    activate(&mut r, icy);
+    let result = r
+        .act(GameAction::SelectTargets {
+            targets: vec![object(bears)],
+        })
+        .expect("the untaxed target");
+    assert!(result.disposition.is_applied());
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
+    assert_eq!(stack_len(&r), 1);
+    assert!(
+        !holds_activation_reversal(&r),
+        "an accepted activation keeps no inverse"
+    );
+}
+
+/// Emiel the Blessed, Professor Hojo, Training Grounds and Grizzly Bears for P0, empty pool.
+fn emiel_board() -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    library(&mut s, P0);
+    s.add_creature_from_oracle(P0, "Professor Hojo", 2, 2, HOJO)
+        .with_subtypes(vec!["Human", "Scientist"]);
+    s.add_enchantment_from_oracle(P0, "Training Grounds", GROUNDS_FLOORED);
+    let emiel = s
+        .add_creature_from_oracle(P0, "Emiel the Blessed", 4, 4, EMIEL)
+        .with_subtypes(vec!["Unicorn"])
+        .id();
+    let bears = s
+        .add_creature(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let mut r = s.build();
+    unsick(&mut r, emiel);
+    engine::game::layers::flush_layers(r.state_mut());
+    (r, emiel, bears)
+}
+
+fn loop_decisions(r: &GameRunner) -> u64 {
+    serde_json::to_value(r.state()).unwrap()["loop_decision_tally"]["decision"]
+        .as_u64()
+        .unwrap_or(0)
+}
+
+/// CR 601.2f + CR 601.2h + CR 733.1: Emiel's {3} on the Bears reaches totals 0 and 1 under
+/// Hojo and Training Grounds; electing 1 with an empty pool reverses the activation entirely,
+/// so its answered target and that answer's loop-decision tally return with the journal.
+/// Electing 0 is accepted.
+#[test]
+fn a_reversed_activation_returns_its_answered_tally_and_journal() {
+    let (mut r, emiel, bears) = emiel_board();
+    let before = state_without_revision(&r);
+    let decisions = loop_decisions(&r);
+    let start = r.state().resolved_rules_journal.entries().len();
+    activate(&mut r, emiel);
+    act(
+        &mut r,
+        GameAction::SelectTargets {
+            targets: vec![object(bears)],
+        },
+    )
+    .expect("the target");
+    assert_eq!(election_totals(&r.state().waiting_for), vec![0, 1]);
+    assert_eq!(
+        loop_decisions(&r),
+        decisions + 1,
+        "reach guard: the answer is tallied"
+    );
+    assert!(
+        prompt_commands_since(&r, start)
+            .iter()
+            .any(|transition| matches!(
+                transition,
+                engine::types::resolved_commands::ResolvedPromptTransition::Answer {
+                    prompt: WaitingFor::TargetSelection { .. },
+                    ..
+                }
+            )),
+        "reach guard: the target answer is journaled"
+    );
+    assert!(
+        r.state()
+            .resolved_rules_journal
+            .entries_since(start)
+            .iter()
+            .any(|entry| matches!(
+                entry.command.as_ref(),
+                Some(engine::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(edit))
+                    if matches!(
+                        edit.edit,
+                        engine::types::resolved_commands::ResolvedLedgerEdit::LoopDecisionTallied { .. }
+                    )
+            )),
+        "reach guard: the tally is journaled"
+    );
+    let result = r
+        .act(GameAction::OrderCostReductions {
+            order: match r.state().waiting_for.clone() {
+                WaitingFor::OrderCostReductions { outcomes, .. } => {
+                    outcomes
+                        .into_iter()
+                        .find(|outcome| outcome.locked_cost.mana_value() == 1)
+                        .expect("the total of 1")
+                        .order
+                }
+                other => panic!("expected the election, got {other:?}"),
+            },
+            hybrid_announcement: Vec::new(),
+        })
+        .expect("a reversal is a result");
+    assert!(!result.disposition.is_applied(), "typed reversal");
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_same_state(&before, &state_without_revision(&r), "after the reversal");
+
+    let (mut r, emiel, bears) = emiel_board();
+    activate(&mut r, emiel);
+    act(
+        &mut r,
+        GameAction::SelectTargets {
+            targets: vec![object(bears)],
+        },
+    )
+    .expect("the target");
+    let wf = elect_total(&mut r, 0).expect("the free total");
+    assert!(matches!(wf, WaitingFor::Priority { .. }), "{wf:?}");
+    assert_eq!(stack_len(&r), 2, "the activation and Hojo's draw trigger");
+    assert!(
+        !holds_activation_reversal(&r),
+        "an accepted activation keeps no inverse"
+    );
+}
+
+/// CR 104.3a + CR 800.4a + CR 733.1: a player who concedes while another player's activation
+/// is open stays out of the game when that activation is reversed, and their Hill Giant stays
+/// in exile.
+#[test]
+fn a_concession_during_an_open_activation_survives_its_reversal() {
+    let p2 = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 7);
+    let giant = s.add_creature(p2, "Hill Giant", 3, 3).id();
+    let (mut r, icy, merfolk, _) = icy_board(s);
+    activate(&mut r, icy);
+    act(&mut r, GameAction::Concede { player_id: p2 }).expect("the concession");
+    assert!(!engine::game::players::is_alive(r.state(), p2));
+    assert_eq!(r.state().objects[&giant].zone, Zone::Exile);
+    assert!(
+        holds_activation_reversal(&r),
+        "reach guard: the activation is still open"
+    );
+    let result = r
+        .act(GameAction::SelectTargets {
+            targets: vec![object(merfolk)],
+        })
+        .expect("a reversal is a result");
+    assert!(!result.disposition.is_applied(), "typed reversal");
+    assert!(matches!(result.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_eq!(pool(&r, P0), 1, "the activation is reversed");
+    assert!(
+        !engine::game::players::is_alive(r.state(), p2),
+        "P2 stays out"
+    );
+    assert_eq!(r.state().objects[&giant].zone, Zone::Exile);
+}
+
+/// A submitter's own preference is no part of an open activation, so reversing the activation
+/// keeps the phase stops set while it was open.
+#[test]
+fn a_preference_set_during_an_open_activation_survives_its_reversal() {
+    let (mut r, icy, merfolk, _) = icy_board(GameScenario::new());
+    let before = state_without_revision(&r);
+    activate(&mut r, icy);
+    let stops = vec![engine::types::phase::PhaseStop {
+        phase: Phase::End,
+        scope: engine::types::phase::PhaseStopScope::AllTurns,
+    }];
+    act(
+        &mut r,
+        GameAction::SetPhaseStops {
+            stops: stops.clone(),
+        },
+    )
+    .expect("a preference is legal at any prompt");
+    assert_eq!(r.state().phase_stops.get(&P0), Some(&stops));
+    let result = r
+        .act(GameAction::SelectTargets {
+            targets: vec![object(merfolk)],
+        })
+        .expect("a reversal is a result");
+    assert!(!result.disposition.is_applied(), "typed reversal");
+    assert_eq!(
+        r.state().phase_stops.get(&P0),
+        Some(&stops),
+        "the preference stays"
+    );
+    let mut after = state_without_revision(&r);
+    after
+        .as_object_mut()
+        .unwrap()
+        .insert("phase_stops".into(), before["phase_stops"].clone());
+    assert_same_state(&before, &after, "everything else is the proposal start");
+}

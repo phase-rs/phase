@@ -1876,6 +1876,7 @@ pub fn modal_choice_with_target_assignment_limit(
         &target_constraints,
     );
     if modal.mode_pawprints.is_empty() {
+        #[expect(clippy::disallowed_methods, reason = "bounds a modal choice count")]
         let max_legal_choices = witnesses.map(|indices| indices.len()).max()?;
         let mut effective = modal.clone();
         effective.max_choices = effective.max_choices.min(max_legal_choices);
@@ -2284,6 +2285,13 @@ impl AbilityTargetingView<'_> {
             visitor: &mut ExistenceVisitor,
             budget: &mut WorkBudget::unlimited(),
             held,
+            path: path_sets(
+                self.state,
+                self.ability,
+                self.specs,
+                self.target_slots,
+                selected,
+            ),
         }
         .frame(selected.len(), selected, false)
             == WalkOutcome::Accepted
@@ -10349,6 +10357,8 @@ fn legal_targets_for_selected_slot(
     prior_specs: &[TargetSlotSpec],
     selected_slots: &[Option<TargetRef>],
 ) -> Vec<TargetRef> {
+    #[cfg(test)]
+    tests::record_slot_enumeration();
     if let TargetInstanceId::Fanout {
         declaration,
         seat,
@@ -11661,21 +11671,80 @@ fn legal_targets_for_slot_with_specs(
     selected_slots: &[Option<TargetRef>],
     held: &[HeldTargetAnswer],
 ) -> Vec<TargetRef> {
-    legal_targets_for_spec_slot(
+    #[cfg(test)]
+    tests::guard_slot_enumerations(true);
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held,
+        path: path_sets(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            selected_slots,
+        ),
+    };
+    let position = selected_slots.len();
+    walk.path.push(legal_targets_for_spec_slot(
         view.state,
         view.ability,
         view.specs,
         view.target_slots,
         current_slot,
         selected_slots,
-    )
-    .into_iter()
-    .filter(|target| {
+    ));
+    let mut legal = Vec::new();
+    for candidate in 0..walk.path[position].len() {
+        let target = walk.path[position][candidate].clone();
         let mut next_slots = selected_slots.to_vec();
         next_slots.push(Some(target.clone()));
-        view.validate(&next_slots).is_ok() && view.completes(&next_slots, held)
-    })
-    .collect()
+        if validate_selected_slots_with_specs_known(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            &next_slots,
+            view.constraints,
+            &walk.path,
+        )
+        .is_ok()
+            && walk.frame(current_slot + 1, &next_slots, false) == WalkOutcome::Accepted
+        {
+            legal.push(target);
+        }
+    }
+    #[cfg(test)]
+    {
+        tests::guard_slot_enumerations(false);
+        let reference: Vec<TargetRef> = legal_targets_for_spec_slot(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            current_slot,
+            selected_slots,
+        )
+        .into_iter()
+        .filter(|target| {
+            let mut next_slots = selected_slots.to_vec();
+            next_slots.push(Some(target.clone()));
+            view.validate(&next_slots).is_ok() && view.completes(&next_slots, held)
+        })
+        .collect();
+        tests::record_existence_walk_differential();
+        assert_eq!(
+            legal, reference,
+            "the seeded walk's enumeration diverged from the per-candidate walk"
+        );
+    }
+    legal
 }
 
 /// The five units of work in the target-completion walk. The walk charges each
@@ -11856,8 +11925,48 @@ pub fn walk_target_completions<V: CompletionVisitor>(
         visitor,
         budget,
         held: &[],
+        path: path_sets(state, ability, &specs, target_slots, &[]),
     }
     .frame(0, &[], false)
+}
+
+fn path_sets(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+) -> Vec<Vec<TargetRef>> {
+    (selected_slots.iter().enumerate())
+        .map(|(index, selected)| {
+            path_set(
+                state,
+                ability,
+                specs,
+                target_slots,
+                &selected_slots[..index],
+                selected.as_ref(),
+            )
+        })
+        .collect()
+}
+
+/// CR 601.2c + CR 115.3: the legal set of the slot after `prefix` over exactly
+/// that prefix, the set validation would compute; an empty slot's is empty.
+fn path_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    prefix: &[Option<TargetRef>],
+    selected: Option<&TargetRef>,
+) -> Vec<TargetRef> {
+    match selected {
+        Some(_) => {
+            legal_targets_for_spec_slot(state, ability, specs, target_slots, prefix.len(), prefix)
+        }
+        None => Vec::new(),
+    }
 }
 
 struct TargetCompletionWalk<'a, V> {
@@ -11869,6 +11978,10 @@ struct TargetCompletionWalk<'a, V> {
     visitor: &'a mut V,
     budget: &'a mut WorkBudget,
     held: &'a [HeldTargetAnswer],
+    /// CR 601.2c + CR 115.3: each selected slot's set is `legal_targets_for_spec_slot`
+    /// over exactly the prefix on this path, the set validation would compute; a
+    /// skipped slot's is empty and never read.
+    path: Vec<Vec<TargetRef>>,
 }
 
 impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
@@ -11912,15 +12025,36 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
                 return WalkOutcome::BudgetExhausted;
             }
             record_walk_work(WalkOp::PrefixValidation);
+            if !answer_player_is_live(self.state, answer.target.as_ref()) {
+                return WalkOutcome::Rejected;
+            }
             let mut next = selected_slots.to_vec();
             next.push(answer.target.clone());
-            return if answer_player_is_live(self.state, answer.target.as_ref())
-                && self.view().validate(&next).is_ok()
+            self.path.push(path_set(
+                self.state,
+                self.ability,
+                self.specs,
+                target_slots,
+                selected_slots,
+                answer.target.as_ref(),
+            ));
+            let outcome = if validate_selected_slots_with_specs_known(
+                self.state,
+                self.ability,
+                self.specs,
+                target_slots,
+                &next,
+                self.constraints,
+                &self.path,
+            )
+            .is_ok()
             {
                 self.frame(index + 1, &next, false)
             } else {
                 WalkOutcome::Rejected
             };
+            self.path.pop();
+            return outcome;
         }
 
         if target_slots[index].optional {
@@ -11935,7 +12069,9 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
                 target_decline_end(self.specs, target_slots, index)
             };
             skipped_slots.resize(end, None);
+            self.path.resize(end, Vec::new());
             let outcome = self.frame(end, &skipped_slots, empty_remainder_refused);
+            self.path.truncate(selected_slots.len());
             if self.budget.is_exhausted() {
                 return WalkOutcome::BudgetExhausted;
             }
@@ -11959,20 +12095,31 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             index,
             selected_slots,
         );
-        for target in candidates {
+        self.path.push(candidates);
+        let outcome = self.candidates(index, selected_slots);
+        self.path.pop();
+        outcome
+    }
+
+    /// The candidate loop of [`Self::frame`] at slot `index`, over the set the
+    /// frame pushed last onto the path.
+    fn candidates(&mut self, index: usize, selected_slots: &[Option<TargetRef>]) -> WalkOutcome {
+        let position = selected_slots.len();
+        for candidate in 0..self.path[position].len() {
             if !self.budget.charge(WalkOp::PrefixValidation) {
                 return WalkOutcome::BudgetExhausted;
             }
             record_walk_work(WalkOp::PrefixValidation);
             let mut next_slots = selected_slots.to_vec();
-            next_slots.push(Some(target));
-            if validate_selected_slots_with_specs(
+            next_slots.push(Some(self.path[position][candidate].clone()));
+            if validate_selected_slots_with_specs_known(
                 self.state,
                 self.ability,
                 self.specs,
-                target_slots,
+                self.target_slots,
                 &next_slots,
                 self.constraints,
+                &self.path,
             )
             .is_err()
             {
@@ -12004,13 +12151,14 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             return WalkOutcome::BudgetExhausted;
         }
         record_walk_work(WalkOp::LeafValidation);
-        if validate_selected_slots_with_specs(
+        if validate_selected_slots_with_specs_known(
             self.state,
             self.ability,
             self.specs,
             self.target_slots,
             completed_slots,
             self.constraints,
+            &self.path,
         )
         .is_err()
         {
@@ -12069,6 +12217,7 @@ fn target_completion_outcome_with_specs(
         visitor: &mut ExistenceVisitor,
         budget: &mut budget,
         held: &[],
+        path: path_sets(state, ability, specs, target_slots, selected_slots),
     }
     .frame(index, selected_slots, false);
     // X3: every unit-test walk is checked against the pre-visitor body, so the
@@ -12277,6 +12426,28 @@ fn validate_selected_slots_with_specs(
     selected_slots: &[Option<TargetRef>],
     constraints: &[TargetSelectionConstraint],
 ) -> Result<(), EngineError> {
+    validate_selected_slots_with_specs_known(
+        state,
+        ability,
+        specs,
+        target_slots,
+        selected_slots,
+        constraints,
+        &[],
+    )
+}
+
+/// [`validate_selected_slots_with_specs`], reading slot `i`'s legal set from
+/// `known[i]` where the caller already holds it for this selection's prefix.
+fn validate_selected_slots_with_specs_known(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    selected_slots: &[Option<TargetRef>],
+    constraints: &[TargetSelectionConstraint],
+    known: &[Vec<TargetRef>],
+) -> Result<(), EngineError> {
     if selected_slots.len() > target_slots.len() {
         return Err(EngineError::InvalidAction(
             "Too many targets selected".to_string(),
@@ -12293,22 +12464,29 @@ fn validate_selected_slots_with_specs(
 
         match selected_slot {
             Some(target) => {
-                let legal_targets = specs
-                    .get(index)
-                    .map(|spec| {
-                        // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
-                        // lines up one-for-one with `&selected_slots[..index]`
-                        // (prior selections), so validation enforces the same
-                        // per-instance distinctness as the offered-set path.
-                        legal_targets_for_selected_slot(
-                            state,
-                            ability,
-                            spec,
-                            &specs[..index],
-                            &selected_slots[..index],
-                        )
-                    })
-                    .unwrap_or_else(|| slot.legal_targets.clone());
+                let computed;
+                let legal_targets = match known.get(index) {
+                    Some(set) => set,
+                    None => {
+                        computed = specs
+                            .get(index)
+                            .map(|spec| {
+                                // CR 601.2c + CR 115.3: `&specs[..index]` (prior specs)
+                                // lines up one-for-one with `&selected_slots[..index]`
+                                // (prior selections), so validation enforces the same
+                                // per-instance distinctness as the offered-set path.
+                                legal_targets_for_selected_slot(
+                                    state,
+                                    ability,
+                                    spec,
+                                    &specs[..index],
+                                    &selected_slots[..index],
+                                )
+                            })
+                            .unwrap_or_else(|| slot.legal_targets.clone());
+                        &computed
+                    }
+                };
                 if !legal_targets.contains(target) {
                     return Err(EngineError::InvalidAction(
                         "Illegal target selected".to_string(),
@@ -33567,6 +33745,74 @@ mod tests {
         EXISTENCE_WALK_DIFFERENTIALS.with(|count| count.set(count.get() + 1));
     }
 
+    thread_local! {
+        static SLOT_ENUMERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static SLOT_ENUMERATION_GUARD: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn record_slot_enumeration() {
+        if SLOT_ENUMERATION_GUARD.with(std::cell::Cell::get) {
+            SLOT_ENUMERATIONS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    pub(super) fn guard_slot_enumerations(on: bool) {
+        SLOT_ENUMERATION_GUARD.with(|guard| guard.set(on));
+    }
+
+    /// `name`'s first printed ability, its face's Oracle text asserted verbatim.
+    fn printed_ability(name: &str, oracle_text: &str) -> ResolvedAbility {
+        let face = crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card fixture"));
+        assert_eq!(face.oracle_text.as_deref(), Some(oracle_text));
+        build_resolved_from_def(&face.abilities[0], ObjectId(9_999), PlayerId(0))
+    }
+
+    const KIKI_JIKI: (&str, &str) = (
+        "Kiki-Jiki, Mirror Breaker",
+        "Haste\n{T}: Create a token that's a copy of target nonlegendary creature you control, except it has haste. Sacrifice it at the beginning of the next end step.",
+    );
+    const PREY_UPON: (&str, &str) = (
+        "Prey Upon",
+        "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)",
+    );
+    const RITE_OF_RENEWAL: (&str, &str) = (
+        "Rite of Renewal",
+        "Return up to two target permanent cards from your graveyard to your hand. Target player shuffles up to four target cards from their graveyard into their library. Exile Rite of Renewal.",
+    );
+    const SYMBIOSIS: (&str, &str) = (
+        "Symbiosis",
+        "Two target creatures each get +2/+2 until end of turn.",
+    );
+
+    /// The offered set at `slot` after `chosen`, and the slot enumerations it
+    /// cost.
+    fn offered_with_enumerations(
+        state: &GameState,
+        ability: &ResolvedAbility,
+        slot: usize,
+        chosen: &[Option<TargetRef>],
+        held: &[HeldTargetAnswer],
+    ) -> (Vec<TargetRef>, u64) {
+        let slots = build_target_slots(state, ability).unwrap();
+        let specs = target_slot_specs(state, ability);
+        let view = AbilityTargetingView {
+            state,
+            ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+        };
+        let before = SLOT_ENUMERATIONS.with(std::cell::Cell::get);
+        let offered = legal_targets_for_slot_with_specs(view, slot, chosen, held);
+        (
+            offered,
+            SLOT_ENUMERATIONS.with(std::cell::Cell::get) - before,
+        )
+    }
+
     /// A board of vanilla creatures, `p0` controlled by player 0 and `p1` by
     /// player 1, in that order.
     fn completion_walk_board(p0: usize, p1: usize) -> (GameState, Vec<ObjectId>) {
@@ -33784,6 +34030,130 @@ mod tests {
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
+        );
+    }
+
+    /// Reach guard: the offered set really runs through its differential.
+    #[test]
+    fn offered_set_is_checked_against_the_per_candidate_walk() {
+        let (state, _) = completion_walk_board(2, 1);
+        let ability = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+        let (offered, _) = offered_with_enumerations(&state, &ability, 0, &[], &[]);
+        assert_eq!(offered.len(), 3);
+        assert!(
+            EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
+            "the offered set must be compared with its reference"
+        );
+    }
+
+    /// CR 601.2c + CR 115.3: a slot on the walk's path is enumerated once,
+    /// so the enumerations an offered set costs do not grow with the board: at
+    /// slot 0 (Kiki-Jiki, Mirror Breaker) and at slot 1 after a choice
+    /// (Symbiosis), whose set excludes that choice. At Symbiosis's slot 0 the
+    /// walk enumerates slot 1 once per candidate's path, so that leg costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn an_offered_set_enumerates_each_slot_once_per_path() {
+        let kiki = printed_ability(KIKI_JIKI.0, KIKI_JIKI.1);
+        let symbiosis = printed_ability(SYMBIOSIS.0, SYMBIOSIS.1);
+        let counts = [20, 40].map(|n| {
+            let (state, creatures) = completion_walk_board(n, 0);
+            let every: Vec<TargetRef> = creatures.iter().map(|&id| TargetRef::Object(id)).collect();
+            let (offered, kiki_count) = offered_with_enumerations(&state, &kiki, 0, &[], &[]);
+            assert_eq!(offered, every);
+            let chosen = [Some(every[0].clone())];
+            let (offered, symbiosis_count) =
+                offered_with_enumerations(&state, &symbiosis, 1, &chosen, &[]);
+            assert_eq!(offered, every[1..]);
+            let (offered, first_count) = offered_with_enumerations(&state, &symbiosis, 0, &[], &[]);
+            assert_eq!(offered, every);
+            assert_eq!(first_count, 1 + offered.len() as u64, "n = {n}");
+            [kiki_count, symbiosis_count]
+        });
+        assert_eq!(
+            counts[1], counts[0],
+            "enumerations at n = 40 against n = 20"
+        );
+    }
+
+    /// CR 601.2c + CR 800.4a: with Prey Upon's second answer held for a
+    /// departure's repair, the walk's held branch puts that slot's set on the
+    /// path once per candidate's path, so the first slot costs
+    /// `1 + offered.len()`.
+    #[test]
+    fn a_held_answer_enumerates_its_slot_once_per_path() {
+        let prey_upon = printed_ability(PREY_UPON.0, PREY_UPON.1);
+        for n in [20, 40] {
+            let (state, creatures) = completion_walk_board(n, 1);
+            let yours: Vec<TargetRef> = creatures[..n]
+                .iter()
+                .map(|&id| TargetRef::Object(id))
+                .collect();
+            let held = [HeldTargetAnswer {
+                position: 1,
+                target: Some(TargetRef::Object(creatures[n])),
+            }];
+            let (offered, count) = offered_with_enumerations(&state, &prey_upon, 0, &[], &held);
+            assert_eq!(offered, yours);
+            assert_eq!(count, 1 + offered.len() as u64, "n = {n}");
+        }
+    }
+
+    /// CR 115.6 + CR 601.2c: a held repair that declines Rite of Renewal's
+    /// "up to two" declaration declines both of its slots, so the path still
+    /// lines up with the held player and card answers behind them.
+    #[test]
+    fn declining_a_whole_declaration_keeps_the_held_answers_behind_it_legal() {
+        let ability = printed_ability(RITE_OF_RENEWAL.0, RITE_OF_RENEWAL.1);
+        let mut state = GameState::new_two_player(42);
+        let mut cards = Vec::new();
+        for (index, owner) in [PlayerId(0), PlayerId(0), PlayerId(1), PlayerId(1)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                crate::types::identifiers::CardId(index as u64),
+                owner,
+                format!("Card {index}"),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Creature);
+            cards.push(id);
+        }
+        let slots = build_target_slots(&state, &ability).unwrap();
+        let specs = target_slot_specs(&state, &ability);
+        let view = AbilityTargetingView {
+            state: &state,
+            ability: &ability,
+            specs: &specs,
+            target_slots: &slots,
+            constraints: &[],
+        };
+        assert_eq!(target_decline_end(&specs, &slots, 0), 2);
+        let held: Vec<HeldTargetAnswer> = [
+            Some(TargetRef::Player(PlayerId(1))),
+            Some(TargetRef::Object(cards[2])),
+        ]
+        .into_iter()
+        .chain(std::iter::repeat_n(None, slots.len() - 4))
+        .enumerate()
+        .map(|(offset, target)| HeldTargetAnswer {
+            position: 2 + offset,
+            target,
+        })
+        .collect();
+        assert!(view.completes(&[], &held));
+        assert_eq!(
+            legal_targets_for_slot_with_specs(view, 2, &[None, None], &held[1..]),
+            vec![TargetRef::Player(PlayerId(1))]
         );
     }
 

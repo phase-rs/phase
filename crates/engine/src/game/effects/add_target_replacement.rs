@@ -827,7 +827,7 @@ pub fn resolve(
                             *scope = DamageTargetPlayerScope::Specific(player);
                         }
                     }
-                    state.pending_damage_replacements.push(replacement);
+                    state.append_shield(replacement);
                     attached += 1;
                 }
             }

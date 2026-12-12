@@ -109,6 +109,7 @@ pub fn resolve(
         // rung only when it is `chain_tracked_set_id` (`targeting::chain_rung_root`);
         // then E1's static count over this grant's own chain decides the finding.
         // Any other binding finds raw members.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
         } => state

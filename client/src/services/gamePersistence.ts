@@ -80,6 +80,10 @@ export interface ActiveGameMeta {
    *  resume the client reconnects to the server session rather than loading a
    *  local snapshot. Absent for in-browser (WASM) AI games. */
   nativeSession?: NativeSoloSession;
+  /** The launch URL's `pile` param; absent = the default pile. */
+  pile?: string;
+  /** The launch URL's `first` param; absent = random. */
+  first?: "play" | "draw";
 }
 
 /**

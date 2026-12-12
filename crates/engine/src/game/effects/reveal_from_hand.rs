@@ -109,7 +109,7 @@ pub fn resolve(
             .expect("reveal continuation must be the active frame");
     }
 
-    state.waiting_for = WaitingFor::RevealChoice {
+    state.set_waiting_for(WaitingFor::RevealChoice {
         player: controller,
         cards: eligible,
         filter: card_filter,
@@ -117,7 +117,7 @@ pub fn resolve(
         decline_runs_continuation: true,
         cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
         pending_mana_ability: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Reveal,

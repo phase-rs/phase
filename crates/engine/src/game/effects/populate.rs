@@ -49,11 +49,11 @@ pub fn resolve(
         }
         // Multiple → player chooses which token to copy.
         _ => {
-            state.waiting_for = WaitingFor::PopulateChoice {
+            state.set_waiting_for(WaitingFor::PopulateChoice {
                 player: ability.controller,
                 source_id: ability.source_id,
                 valid_tokens,
-            };
+            });
         }
     }
 

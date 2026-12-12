@@ -57,11 +57,11 @@ pub(crate) fn resolve(
     // made by the controller — pause for it. The chosen opponent (validated
     // against `candidates`) is fed back through `perform_clash`.
     if candidates.len() >= 2 {
-        state.waiting_for = WaitingFor::ClashChooseOpponent {
+        state.set_waiting_for(WaitingFor::ClashChooseOpponent {
             player: controller,
             candidates,
             ability: Box::new(ability.clone()),
-        };
+        });
         return Ok(ClashStep {
             progress: ResolutionProgress::Waiting,
             result: None,
@@ -139,12 +139,12 @@ pub(crate) fn perform_clash(
         ResolutionProgress::Complete
     } else {
         let (player, card) = placements.remove(0);
-        state.waiting_for = WaitingFor::ClashCardPlacement {
+        state.set_waiting_for(WaitingFor::ClashCardPlacement {
             player,
             card,
             remaining: placements,
             bottom_cards: Vec::new(),
-        };
+        });
         ResolutionProgress::Waiting
     };
     Ok(ClashStep {

@@ -72,10 +72,10 @@ pub fn resolve(
     }
 
     // Multiple candidates — ask the player to choose.
-    state.waiting_for = WaitingFor::ChooseRingBearer {
+    state.set_waiting_for(WaitingFor::ChooseRingBearer {
         player: controller,
         candidates,
-    };
+    });
 
     Ok(())
 }

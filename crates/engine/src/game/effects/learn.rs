@@ -42,7 +42,7 @@ pub fn resolve(
     }
 
     // Present the choice: rummage one card or skip.
-    state.waiting_for = WaitingFor::LearnChoice { player, hand_cards };
+    state.set_waiting_for(WaitingFor::LearnChoice { player, hand_cards });
     Ok(())
 }
 

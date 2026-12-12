@@ -106,7 +106,7 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         for set in &sets {
             state.remember_card_identities(audience.iter().copied(), &set.cards);
         }
-        state.waiting_for = WaitingFor::LibraryTopArrangement { chooser, sets };
+        state.set_waiting_for(WaitingFor::LibraryTopArrangement { chooser, sets });
     }
     Ok(())
 }

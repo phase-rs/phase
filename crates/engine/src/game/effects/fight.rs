@@ -224,7 +224,15 @@ fn resolve_fight(
     for id in [source_id, target_id] {
         if let Some(obj) = state.objects.get(&id) {
             let fighter = ObjectIncarnationRef::from_object(obj);
-            state.creatures_fought_this_turn.insert(fighter);
+            // A fighter already recorded (a second fight, or CR 701.14c's
+            // self-fight) changes nothing, so it records no edit.
+            if !state.creatures_fought_this_turn.contains(&fighter) {
+                crate::game::ledger::resolve_and_apply_ledger_edit(
+                    state,
+                    crate::types::resolved_commands::ResolvedLedgerEdit::CreatureFought { fighter },
+                )
+                .expect("the fighter is absent from the live ledger");
+            }
         }
     }
 

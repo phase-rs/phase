@@ -135,13 +135,7 @@ pub(crate) fn players_for_filter(
                 .collect()
         }
         PlayerFilter::HighestSpeed => {
-            let highest_speed = state
-                .players
-                .iter()
-                .filter(|player| !player.is_eliminated)
-                .map(|player| crate::game::speed::effective_speed(state, player.id))
-                .max()
-                .unwrap_or(0);
+            let highest_speed = crate::game::speed::highest_speed(state);
             state
                 .players
                 .iter()

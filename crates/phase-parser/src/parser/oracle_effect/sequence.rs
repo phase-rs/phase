@@ -493,7 +493,9 @@ fn parse_choose_count_from_text(lower: &str) -> u32 {
         .unwrap_or(1)
 }
 
-fn parse_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+fn parse_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     parse_put_choice_partition_destinations(lower)
         .or_else(|| parse_shuffle_choice_partition_destinations(lower))
 }
@@ -542,18 +544,47 @@ fn parse_put_chosen_cards_at_library_position(lower: &str) -> Option<LibraryPosi
     .ok()
 }
 
-fn parse_put_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+fn parse_put_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("put ").parse(lower).ok()?;
     let (rest, _) = parse_chosen_cards_reference(rest).ok()?;
     let (rest, chosen_destination) = parse_choice_partition_destination(rest).ok()?;
     let (rest, _) = tag::<_, _, OracleError<'_>>(" and ").parse(rest).ok()?;
     let (rest, _) = opt(tag::<_, _, OracleError<'_>>("put ")).parse(rest).ok()?;
     let (rest, _) = parse_rest_cards_reference(rest).ok()?;
-    let (_, rest_destination) = parse_choice_partition_destination(rest).ok()?;
-    Some((chosen_destination, rest_destination))
+    let (_, (rest_destination, rest_enter_tapped)) = parse_partition_rest_destination(rest).ok()?;
+    Some((chosen_destination, rest_destination, rest_enter_tapped))
 }
 
-fn parse_shuffle_choice_partition_destinations(lower: &str) -> Option<(Zone, Zone)> {
+/// CR 608.2c: the rest pile goes to any partition destination, or onto the
+/// battlefield (tapped when printed so).
+fn parse_partition_rest_destination(
+    input: &str,
+) -> Result<(&str, (Zone, crate::types::zones::EtbTapState)), nom::Err<OracleError<'_>>> {
+    alt((
+        map(parse_choice_partition_destination, |zone| {
+            (zone, crate::types::zones::EtbTapState::Unspecified)
+        }),
+        map(
+            preceded(
+                tag::<_, _, OracleError<'_>>(" onto the battlefield"),
+                opt(tag(" tapped")),
+            ),
+            |tapped| {
+                (
+                    Zone::Battlefield,
+                    crate::types::zones::EtbTapState::from_legacy_bool(tapped.is_some()),
+                )
+            },
+        ),
+    ))
+    .parse(input)
+}
+
+fn parse_shuffle_choice_partition_destinations(
+    lower: &str,
+) -> Option<(Zone, Zone, crate::types::zones::EtbTapState)> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("shuffle ").parse(lower).ok()?;
     let (rest, _) = parse_chosen_cards_reference(rest).ok()?;
     let (rest, _) = alt((
@@ -566,7 +597,11 @@ fn parse_shuffle_choice_partition_destinations(lower: &str) -> Option<(Zone, Zon
     let (rest, _) = tag::<_, _, OracleError<'_>>(" and put ").parse(rest).ok()?;
     let (rest, _) = parse_rest_cards_reference(rest).ok()?;
     let (_, rest_destination) = parse_choice_partition_destination(rest).ok()?;
-    Some((Zone::Library, rest_destination))
+    Some((
+        Zone::Library,
+        rest_destination,
+        crate::types::zones::EtbTapState::Unspecified,
+    ))
 }
 
 fn parse_chosen_cards_reference(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
@@ -7570,6 +7605,7 @@ pub(super) fn apply_clause_continuation(
         ContinuationAst::ChoicePartitionDestinations {
             chosen_destination,
             rest_destination,
+            rest_enter_tapped,
         } => {
             let Some(previous) = defs.last_mut() else {
                 return;
@@ -7607,7 +7643,7 @@ pub(super) fn apply_clause_continuation(
                         owner_library: false,
                         enter_transformed: false,
                         enters_under: None,
-                        enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        enter_tapped: rest_enter_tapped,
                         enters_attacking: false,
                         up_to: false,
                         enter_with_counters: vec![],
@@ -8987,8 +9023,16 @@ pub(super) fn parse_intrinsic_continuation_ast(
             // "search their library for a basic land card, put it onto the
             // battlefield, then shuffle"). Use full_lower so we scan across the
             // whole sentence rather than only the chunk containing "search".
+            // CR 608.2c: the put-step is read from the search clause on, so an earlier
+            // sentence's destination is never taken for it.
+            let from_search = nom_primitives::scan_at_word_boundaries(&full_lower, |i: &str| {
+                peek(tag(lower.as_str()))
+                    .parse(i)
+                    .map(|(from, _)| (from, from))
+            })
+            .unwrap_or(full_lower.as_str());
             // CR 701.23a: No stated destination means the found card is not moved.
-            let destination = super::search::parse_stated_search_destination(&full_lower)?;
+            let destination = super::search::parse_stated_search_destination(from_search)?;
             Some(ContinuationAst::SearchDestination {
                 destination,
                 enter_tapped,
@@ -11483,10 +11527,11 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             Some(ContinuationAst::PutChoiceRemainderOnBottom)
         }
         Effect::ChooseFromZone { .. } => parse_choice_partition_destinations(&lower)
-            .map(|(chosen_destination, rest_destination)| {
+            .map(|(chosen_destination, rest_destination, rest_enter_tapped)| {
                 ContinuationAst::ChoicePartitionDestinations {
                     chosen_destination,
                     rest_destination,
+                    rest_enter_tapped,
                 }
             })
             .or_else(|| {
@@ -18954,6 +18999,7 @@ mod tests {
             Some(ContinuationAst::ChoicePartitionDestinations {
                 chosen_destination: Zone::Graveyard,
                 rest_destination: Zone::Hand,
+                rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             })
         );
     }
@@ -18984,6 +19030,7 @@ mod tests {
             Some(ContinuationAst::ChoicePartitionDestinations {
                 chosen_destination: Zone::Library,
                 rest_destination: Zone::Hand,
+                rest_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             })
         );
     }

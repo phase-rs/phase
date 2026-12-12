@@ -1,3 +1,6 @@
+// Card-data synthesis answers no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
 pub mod augment;
 pub mod bracket_lists;
 pub mod card_data_provenance;

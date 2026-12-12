@@ -629,10 +629,12 @@ pub fn record_attackers_declared(
 
 pub fn record_discard(state: &mut crate::types::game_state::GameState, player: PlayerId) {
     state.players_who_discarded_card_this_turn.insert(player);
-    *state
-        .cards_discarded_this_turn_by_player
-        .entry(player)
-        .or_insert(0) += 1;
+    // CR 701.9a: one more card this player discarded this turn.
+    crate::game::ledger::record_turn_tally(
+        state,
+        crate::types::resolved_commands::ResolvedTurnTally::CardsDiscarded { player },
+    )
+    .expect("a discard tally increments from its live count");
 }
 
 /// CR 702.187b: Stamp a card that was just put into a graveyard by a discard
@@ -643,10 +645,17 @@ pub fn record_discard(state: &mut crate::types::game_state::GameState, player: P
 /// discarded card actually went to the graveyard (not when a replacement
 /// redirected it elsewhere, e.g. Madness → exile).
 pub fn record_card_discarded(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
-    let turn = state.turn_number;
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.discarded_turn = Some(turn);
-    }
+    let Some(old) = state.objects.get(&object_id).map(|obj| obj.discarded_turn) else {
+        return;
+    };
+    crate::game::zones::resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        crate::types::resolved_commands::ObjectProvenanceEdit::Discarded {
+            old,
+            new: Some(state.turn_number),
+        },
+    );
 }
 
 pub fn record_token_created(state: &mut crate::types::game_state::GameState, object_id: ObjectId) {
@@ -681,18 +690,20 @@ pub fn record_sacrifice(
     let Some(obj) = state.objects.get(&object_id) else {
         return;
     };
-    state
-        .sacrificed_permanents_this_turn
-        .push_back(obj.snapshot_for_zone_change(
-            object_id,
-            Some(Zone::Battlefield),
-            Zone::Graveyard,
-        ));
-    if obj.card_types.core_types.contains(&CoreType::Artifact) {
-        state
-            .players_who_sacrificed_artifact_this_turn
-            .insert(player);
-    }
+    // CR 701.21a: the sacrificed permanent's row, as it stood on the battlefield.
+    let record =
+        Box::new(obj.snapshot_for_zone_change(object_id, Some(Zone::Battlefield), Zone::Graveyard));
+    let expected_len = u32::try_from(state.sacrificed_permanents_this_turn.len())
+        .expect("a turn's sacrifices fit the ledger's count");
+    crate::game::zones::resolve_and_apply_zone_record_edit(
+        state,
+        crate::types::resolved_commands::ResolvedZoneRecordEdit::Sacrificed {
+            record,
+            player,
+            expected_len,
+        },
+    )
+    .expect("a sacrifice row appends at the ledger's live length");
 }
 
 /// CR 608.2i: the entry-time snapshot record [`record_battlefield_entry`] pushes for
@@ -783,9 +794,11 @@ pub fn update_battlefield_entry_record_for_object(
     else {
         return;
     };
-    if let Some(record) = state.battlefield_entries_this_turn.get_mut(index) {
-        *record = new_record;
-    }
+    let rewrite =
+        crate::game::zones::row_rewrite(&state.battlefield_entries_this_turn, index, |record| {
+            *record = new_record;
+        });
+    crate::game::zones::rewrite_zone_rows(state, None, rewrite);
 }
 
 fn entry_controller_matches(
@@ -3099,7 +3112,7 @@ fn controlled_land_same_name_count(
             *counts.entry(obj.name.clone()).or_insert(0) += 1;
         }
     }
-    counts.into_values().max().unwrap_or(0)
+    crate::game::extremum::greatest(counts.into_values()).unwrap_or(0)
 }
 
 fn total_power_of_controlled_creatures(

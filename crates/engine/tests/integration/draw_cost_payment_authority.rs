@@ -33,6 +33,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 /// Alms Collector, verbatim Oracle text: an instruction-level CR 121.2a
@@ -3111,6 +3112,54 @@ fn recovered_second_leg_checkpoint(second: AbilityCost) -> GameRunner {
         "leg 2's prompt is parked on the recovery checkpoint"
     );
     runner
+}
+
+/// CR 104.3a + CR 118.12: once a departure parks the payment on its recovery checkpoint, the
+/// committed journal holds each later answer once, two equal answers at two equal prompts included.
+#[test]
+fn a_recovered_payment_journals_each_answer_after_the_departure_once() {
+    let mut runner = recovered_second_leg_checkpoint(draw_cost(1));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "reach guard: leg 2's Dredge prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseReplacement { index: 1 },
+    )
+    .expect("declining leg 2's Dredge accepts the draw");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach guard: the payment commits"
+    );
+    let answers: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Answer { prompt, answer } => {
+                    Some((prompt.clone(), answer.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for (prompt, answer) in &answers {
+        assert!(matches!(
+            prompt,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        assert_eq!(*answer, GameAction::ChooseReplacement { index: 1 });
+    }
 }
 
 /// The live save with every object its checkpoint's prompt lists moved to

@@ -56,8 +56,12 @@ const AURIOK_SIEGE_SLED: &str = "{1}: Target artifact creature blocks this creat
 const TWINCAST: &str = "Copy target instant or sorcery spell. You may choose new targets for the \
                         copy.";
 
-// A no-target sorcery so the copy pipeline never has to retarget anything.
-const ELVISH_TOKEN_SPELL: &str = "Create a 1/1 green Elf Warrior creature token.";
+// Real Raise the Alarm (an instant), verbatim.
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+
+// Real Divination, verbatim: a no-target sorcery so the copy pipeline never has
+// to retarget anything.
+const DIVINATION: &str = "Draw two cards.";
 
 /// Every stack-push command journaled after `from`, in journal order.
 fn stack_pushes(state: &GameState, from: usize) -> Vec<ResolvedStackPushCommand> {
@@ -88,7 +92,7 @@ fn real_cast_journals_an_exact_put_stack_push() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Raise the Alarm", true, ELVISH_TOKEN_SPELL)
+        .add_spell_to_hand_from_oracle(P0, "Raise the Alarm", true, RAISE_THE_ALARM)
         .with_mana_cost(ManaCost::zero())
         .id();
 
@@ -351,10 +355,9 @@ fn recorded_push_carries_the_bound_force_block_source() {
 fn twincast_copy_journals_a_copy_origin_push() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let mut tokens =
-        scenario.add_spell_to_hand_from_oracle(P0, "Raise the Alarm", false, ELVISH_TOKEN_SPELL);
-    tokens.with_mana_cost(ManaCost::generic(0));
-    let sorcery = tokens.id();
+    let mut div = scenario.add_spell_to_hand_from_oracle(P0, "Divination", false, DIVINATION);
+    div.with_mana_cost(ManaCost::generic(0));
+    let sorcery = div.id();
     let mut tw = scenario.add_spell_to_hand_from_oracle(P0, "Twincast", true, TWINCAST);
     tw.with_mana_cost(ManaCost::generic(0));
     let twincast = tw.id();
@@ -434,6 +437,20 @@ fn twincast_copy_journals_a_copy_origin_push() {
         }
     }
     let copy = copy.expect("CR 707.10: Twincast's resolution must journal a Copy-origin push");
+
+    // CR 707.10: the copy object's birth is journaled once.
+    let births: Vec<ObjectId> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .skip(journal_start)
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::CopyCreation(command)) => Some(command.body.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(births, [copy.entry.id]);
 
     assert_ne!(
         copy.entry.id, sorcery,

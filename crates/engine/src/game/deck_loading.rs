@@ -1647,6 +1647,7 @@ pub fn create_horde_library_card(
     // always empty), so without a pin the wave would never find an uncommon-or-
     // better card and would reveal the whole library. Fall back to the card
     // face's lowest printing rarity if a deck ever relies on DB-supplied rarity.
+    #[expect(clippy::disallowed_methods, reason = "printing rarity order")]
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         obj.horde_library_rarity =
             rarity_override.or_else(|| card_face.rarities.iter().min().copied());

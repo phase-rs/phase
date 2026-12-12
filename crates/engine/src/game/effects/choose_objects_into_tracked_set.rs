@@ -106,13 +106,13 @@ pub fn resolve(
     // pause so the stashed `PayCost { payer: TriggeringPlayer }` continuation
     // resolves the payer correctly. PART 1 has already restored
     // `current_trigger_event`, so this clone captures the real event.
-    state.waiting_for = WaitingFor::ChooseObjectsSelection {
+    state.set_waiting_for(WaitingFor::ChooseObjectsSelection {
         player: chooser,
         eligible,
         min,
         max,
         trigger_event: state.current_trigger_event.clone(),
-    };
+    });
 
     Ok(())
 }

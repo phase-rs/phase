@@ -176,7 +176,7 @@ pub fn resolve(
     // CR 701.68a: The blighting player chooses exactly one creature they control.
     // `count` (in EffectZoneChoice) is the number of creatures chosen (1);
     // `count_param` carries N — the number of -1/-1 counters to place.
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: blighting_player,
         cards: eligible,
@@ -207,7 +207,7 @@ pub fn resolve(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
 
     Ok(())
 }

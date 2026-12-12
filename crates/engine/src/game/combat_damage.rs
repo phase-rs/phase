@@ -95,12 +95,12 @@ fn process_combat_damage_triggers(
             // collected, once, against the observers as they were immediately
             // before it, and its occurrences claimed: its triggers join this
             // batch and the scans below skip the claimed events.
-            let departure_triggers = state.deferred_triggers.split_off(
-                state
-                    .deferred_triggers
-                    .len()
-                    .saturating_sub(departure_queued),
-            );
+            let first_departure = state
+                .deferred_triggers
+                .len()
+                .saturating_sub(departure_queued);
+            let departure_triggers =
+                triggers::withdraw_deferred(state, |index, _| index >= first_departure);
             pending.extend(departure_triggers);
             let consumed = state.consumed_before_priority_trigger_events.clone();
             let new_events = triggers::filter_already_collected_trigger_events_from(
@@ -3357,7 +3357,7 @@ fn run_combat_damage_replacements(
                 one_shot_applications: pass.one_shot_applications,
                 settled_guards: pass.settled_guards,
             });
-            state.waiting_for = (*waiting_for).clone();
+            state.set_waiting_for((*waiting_for).clone());
             let events = record.batch_events.clone();
             state.pending_combat_lifelink = Some(Box::new(record));
             CombatDamageBatch::Paused {

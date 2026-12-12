@@ -468,25 +468,13 @@ pub(crate) fn remove_subtype_set(
 /// Called during cleanup (end of turn) to prune `UntilEndOfTurn` effects.
 /// CR 514.2: End-of-turn continuous effects expire at cleanup.
 pub fn prune_end_of_turn_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfTurn);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfTurn);
 }
 
 /// Remove transient effects that expire at end of combat.
-/// Called during the EndCombat phase transition per CR 514.2.
+/// CR 511.2: effects that last "until end of combat" expire at the end of the combat phase.
 pub fn prune_end_of_combat_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfCombat);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfCombat);
 }
 
 /// CR 508.1d + CR 511.3: Remove transient continuous effects whose
@@ -496,8 +484,7 @@ pub fn prune_end_of_combat_effects(state: &mut GameState) {
 /// This handles "attacks during its controller's next combat phase if able"
 /// (Trench Behemoth cycle) — the MustAttack static expires once that combat ends.
 pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if !matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -505,25 +492,18 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose combat phase is ending).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose combat phase is ending).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their combat yet)
-                !is_active_controlled
-            }
-            _ => true,
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
+            _ => false,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 513.1 + CR 611.2a: Remove transient continuous effects whose
@@ -534,8 +514,7 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
 /// control change, etc.) is pruned by its scheduled step rather than
 /// outliving it.
 pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 513.1: "your next end step" (Rocco/Street Chef) — CONTROLLER-scoped.
         let controller_scoped = matches!(
             e.duration,
@@ -554,11 +533,8 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 503.1: "As a step or phase begins, if there are effects that
@@ -577,8 +553,7 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
 /// instead of outliving it. Both `PlayerScope` arms the grammar can produce are
 /// handled here, so no emitted shape is left unenforced.
 pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 503.1: "your next upkeep" — CONTROLLER-scoped, so it expires only
         // at that controller's own upkeep step.
         let controller_scoped = matches!(
@@ -598,11 +573,8 @@ pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: Pla
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 514.2: the lifecycle seams at which a casting permission can
@@ -935,9 +907,7 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
                 })
             })
             .collect();
-    state
-        .exile_play_single_use_consumed
-        .retain(|group| live_single_use_groups.contains(group));
+    state.release_single_use_plays(|group| !live_single_use_groups.contains(group));
 }
 
 /// CR 500.4 + CR 611.2a: the opening untap prunes casting permissions that
@@ -1040,8 +1010,9 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     // cleanup-step prune (`prune_end_of_turn_effects`) ends them at THIS turn's
     // cleanup, persisting through the whole turn. They survive the creation
     // turn's own cleanup because that turn's untap step already passed before
-    // the effect was created, so this is the controller's *next* turn.
-    for e in state.transient_continuous_effects.iter_mut() {
+    // the effect was created, so this is the controller's *next* turn. CR 613.7b:
+    // the armed effect keeps the timestamp it was created with.
+    state.rewrite_continuous_effects(|e| {
         // CR 514.2 + CR 109.4: the player whose next turn ends this effect. The
         // `Controller` scope reads the effect's own controller ("until the end of
         // YOUR next turn"); `SpecificPlayer` is the resolution-time snapshot a
@@ -1060,20 +1031,16 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
         if armed_for == Some(active_player) {
             e.duration = Duration::UntilEndOfTurn;
         }
-    }
+    });
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
-        !(matches!(
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
             e.duration,
             Duration::UntilNextTurnOf {
                 player: PlayerScope::Controller
             }
-        ) && e.controller == active_player)
+        ) && e.controller == active_player
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
     // for the active player on all battlefield objects.
@@ -1099,8 +1066,7 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// enforced, mirroring the two-scope handling in
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -1108,7 +1074,7 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::AnyTurn
             }
         ) {
-            return false;
+            return true;
         }
         if !matches!(
             e.duration,
@@ -1117,37 +1083,26 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose untap step is happening).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose untap step is happening).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their untap step yet)
-                !is_active_controlled
-            }
-            _ => true,
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
+            _ => false,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
-/// Remove transient effects whose source has left the battlefield.
+/// CR 611.2b + CR 400.7: remove transient effects whose source has left the battlefield.
 /// Called when an object leaves the battlefield.
 pub fn prune_host_left_effects(state: &mut GameState, departed_id: ObjectId) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| !(e.duration.ends_when_host_leaves_play() && e.source_id == departed_id));
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| {
+        e.duration.ends_when_host_leaves_play() && e.source_id == departed_id
+    });
 }
 
 /// CR 611.2a + CR 400.7: revoke every casting permission whose lifetime was
@@ -1640,7 +1595,8 @@ thread_local! {
 /// keeps its own reads.
 fn record_step_reads(pass: impl FnOnce()) -> bool {
     let outer = STEP_READ.replace(false);
-    pass();
+    // CR 613.1: the layers recompute an extremum at every settle, so no recorded amount holds it.
+    super::extremum::without_extremum_reads(pass);
     let read = STEP_READ.get();
     STEP_READ.set(outer || read);
     read
@@ -3398,6 +3354,15 @@ fn evaluate_condition_inner(
             designation_player(state, player, controller, source_id, context)
                 .is_some_and(|player| eval_has_boon(state, player))
         }
+        // CR 122.1f + CR 102.3: "an opponent is poisoned" holds when any opponent is.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                },
+        } => crate::game::players::opponents(state, controller)
+            .into_iter()
+            .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= 1),
         // CR 122.1f + CR 810.10a: "player is poisoned" reads the scoped
         // player's poison total; in Two-Headed Giant a player is poisoned
         // through their team's shared total, matching every other poison read.
@@ -6174,6 +6139,14 @@ fn flush_layers_with_retirement_owner(
             super::perf_counters::record_layers_full_eval();
             evaluate_layers_with_retirement_owner(state, retirement_owner);
             super::public_state::mark_public_state_all_dirty(state);
+            record_settle_point(state, retirement_owner);
+        }
+        // CR 613.1: the first derivation of loaded or constructed content settles no write, so
+        // it records no settle point.
+        LayersDirty::Underived => {
+            super::perf_counters::record_layers_full_eval();
+            evaluate_layers_with_retirement_owner(state, retirement_owner);
+            super::public_state::mark_public_state_all_dirty(state);
         }
         LayersDirty::EnteredObjects(ids) => {
             if ids.is_empty() {
@@ -6184,7 +6157,20 @@ fn flush_layers_with_retirement_owner(
             // so its reads add to the record.
             let read = record_step_reads(|| flush_entered_objects(state, &ids, retirement_owner));
             state.layers_read_current_step |= read;
+            record_settle_point(state, retirement_owner);
         }
+    }
+}
+
+/// CR 613.1: journals where derived characteristics were settled between commands, after the
+/// settle, so every retirement it journaled precedes the point.
+fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    match retirement_owner {
+        StateDurationRetirementOwner::LayerSettlement => {
+            state.resolved_rules_journal.record_settle();
+        }
+        // Part of its attachment command: replaying the command re-runs this settle.
+        StateDurationRetirementOwner::AttachmentCommand => {}
     }
 }
 
@@ -10430,7 +10416,10 @@ fn retire_ended_effects(
         return false;
     }
     match retirement_owner {
-        StateDurationRetirementOwner::LayerSettlement => retire_and_journal(state, ended),
+        StateDurationRetirementOwner::LayerSettlement => {
+            let ids: HashSet<u64> = ended.iter().map(|effect| effect.id).collect();
+            state.retire_and_journal_continuous_effects(|_, effect| ids.contains(&effect.id));
+        }
         StateDurationRetirementOwner::AttachmentCommand => {
             state
                 .retire_exact_continuous_effects(&ended)
@@ -10440,37 +10429,13 @@ fn retire_ended_effects(
     true
 }
 
-/// Remove the exact stored records and journal that removal under the current
-/// execution node, so command replay removes them verbatim.
-fn retire_and_journal(state: &mut GameState, effects: Vec<TransientContinuousEffect>) {
-    let command = crate::types::resolved_commands::ResolvedContinuousEffectRetirementCommand {
-        effects,
-        cause: state.current_or_begin_rules_execution_node(),
-    };
-    state
-        .retire_exact_continuous_effects(&command.effects)
-        .expect("the retired selection must match its stored continuous effects");
-    state
-        .resolved_rules_journal
-        .record_continuous_effect_retirement(command)
-        .expect("continuous-effect retirement must have a live journal cause");
-}
-
 /// End the resolution-created effect `effect_id` whose single cast permission
 /// (CR 601.3) has just been used: its Oracle wording authorizes one cast ("you
 /// may cast a creature spell from your graveyard this turn"). Its stated duration
 /// has not run out — the cast it allowed ends it — so it is removed here, and
 /// journaled as the `prune_*` passes journal the effects whose durations end.
 pub(crate) fn retire_used_single_cast_grant(state: &mut GameState, effect_id: u64) {
-    let used: Vec<_> = state
-        .transient_continuous_effects
-        .iter()
-        .filter(|effect| effect.id == effect_id)
-        .cloned()
-        .collect();
-    if !used.is_empty() {
-        retire_and_journal(state, used);
-    }
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
 }
 
 /// CR 611.2b: end every duration the settled board shows has ended, one family
@@ -10489,6 +10454,7 @@ fn flush_lapsed_durations(state: &mut GameState, retirement_owner: StateDuration
         super::perf_counters::record_layers_full_eval();
         evaluate_layers_with_retirement_owner(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
+        record_settle_point(state, retirement_owner);
     }
 }
 
@@ -28507,7 +28473,7 @@ mod tests {
     /// CR 611.2a + CR 702.26d: the EVENT deadline ("until ~ leaves the
     /// battlefield") is deliberately skipped by the continuous lapse pass —
     /// nothing but the host's actual battlefield exit may end it. The exit
-    /// hook (`zones::apply_zone_exit_cleanup` →
+    /// hook (`zones::zone_exit_bookkeeping` →
     /// `prune_host_left_casting_permissions`) is therefore its ONLY authority,
     /// and this is the test that discriminates that wiring. The two
     /// `host_departure_*` integration tests do NOT: their
@@ -28542,7 +28508,7 @@ mod tests {
              pass may end an event deadline"
         );
 
-        crate::game::zones::apply_zone_exit_cleanup(
+        crate::game::zones::apply_raw_zone_exit_cleanup(
             &mut state,
             host,
             Zone::Battlefield,
@@ -36258,7 +36224,11 @@ mod state_duration_retirement_recording_tests {
                 .filter_map(|entry| match entry.command.as_ref()? {
                     ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
                         ResolvedContinuousEffectEdit::Retire(command) => Some(&command.effects),
-                        ResolvedContinuousEffectEdit::Install(_) => None,
+                        ResolvedContinuousEffectEdit::Install(_)
+                        | ResolvedContinuousEffectEdit::Rewrite(_)
+                        | ResolvedContinuousEffectEdit::Restriction(_)
+                        | ResolvedContinuousEffectEdit::Shield(_)
+                        | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
                     },
                     _ => None,
                 })
@@ -36290,7 +36260,9 @@ mod state_duration_retirement_recording_tests {
                 runner.state().next_end_effect_group_id,
             );
             flush_layers(runner.state_mut());
-            assert_eq!(runner.state().resolved_rules_journal, before);
+            let journal = &runner.state().resolved_rules_journal;
+            assert_eq!(journal.entries(), before.entries());
+            assert_eq!(journal.nodes(), before.nodes());
             assert_eq!(
                 allocators,
                 (

@@ -565,6 +565,7 @@ fn concession_journal_records_and_replays_the_departure() {
         .resolved_rules_journal
         .entries_since(journal_start)
         .into_iter()
+        .map(std::sync::Arc::unwrap_or_clone)
         .filter_map(|entry| match entry.command {
             Some(ResolvedRulesCommand::ZoneChange(command)) => Some(*command),
             _ => None,

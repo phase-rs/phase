@@ -513,10 +513,11 @@ pub fn resolve(
                                 member_positions.extend(position);
                             }
                             if let DiscardOutcome::NeedsReplacementChoice(player) = outcome {
-                                state.waiting_for =
+                                state.set_waiting_for(
                                     crate::game::replacement::replacement_choice_waiting_for(
                                         player, state,
-                                    );
+                                    ),
+                                );
                                 park_discard_batch(
                                     state,
                                     player_id,
@@ -579,8 +580,9 @@ pub fn resolve(
                     }
                 }
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     park_discard_batch(
                         state,
                         player_id,
@@ -724,8 +726,9 @@ pub fn resolve(
                     events,
                 );
                 if let DiscardOutcome::NeedsReplacementChoice(player) = outcome {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     // CR 614.1 + CR 701.9a: park the un-iterated tail instead of
                     // abandoning it. `hand_cards[i + 1..]` and not `[i..]`: the
                     // paused card is settled by the replacement itself, exactly
@@ -757,7 +760,7 @@ pub fn resolve(
             }
         } else if count > 0 || up_to {
             // CR 701.9b: Player chooses — present interactive selection.
-            state.waiting_for = crate::types::game_state::WaitingFor::DiscardChoice {
+            state.set_waiting_for(crate::types::game_state::WaitingFor::DiscardChoice {
                 player: discard_player,
                 count,
                 cards: hand_cards,
@@ -771,7 +774,7 @@ pub fn resolve(
                 // this instruction's owner so its pauses hold the cards
                 // already discarded (Mind Rot choosing two from three).
                 occurrence_owner: Some(occurrence_owner),
-            };
+            });
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
         }
@@ -1304,8 +1307,9 @@ fn discard_at_random_recording_members(
             events,
         );
         if let DiscardOutcome::NeedsReplacementChoice(chooser) = outcome {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(chooser, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                chooser, state,
+            ));
             return RandomDiscardOutcome::NeedsReplacementChoice {
                 completed_picks: picks,
                 remaining_eligible: remaining,

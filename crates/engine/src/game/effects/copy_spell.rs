@@ -417,7 +417,7 @@ pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
 /// `StackPushed`.
 fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEvent>) {
     if let Some(object) = copy.object {
-        state.objects.insert(copy.entry.id, *object);
+        crate::game::zones::resolve_and_apply_copy_creation(state, *object);
     }
     if let Some(batch) = copy.trigger_event_batch {
         state
@@ -574,7 +574,7 @@ fn drain_spell_copied_observer_triggers(
             events,
             crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
         ) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
         }
     }
 }

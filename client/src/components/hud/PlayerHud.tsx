@@ -236,7 +236,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
       ))}
       {designations.unboundedFamilies.map(
         (u) => (
-          <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+          <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
         ),
       )}
     </>

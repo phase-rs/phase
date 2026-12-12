@@ -184,6 +184,25 @@ fn non_write_site_identity(site: &Value) -> String {
     )
 }
 
+/// The function names a `final_authority` path names: its last segment, or each member of a
+/// trailing `{a, b}` group; a parenthesised status suffix is dropped.
+fn authority_fns(path: &str) -> BTreeSet<String> {
+    let path = path.split(" (").next().unwrap_or(path);
+    match path.split_once('{') {
+        Some((_, group)) => group
+            .trim_end_matches('}')
+            .split(',')
+            .map(|function| function.trim().to_owned())
+            .collect(),
+        None => path
+            .rsplit("::")
+            .next()
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
+    }
+}
+
 #[test]
 fn cr733_authority_matrix_covers_the_fresh_write_census() {
     let matrix = authority_matrix();
@@ -427,6 +446,96 @@ fn cr733_authority_matrix_covers_the_fresh_write_census() {
             "new reachable CR733 write-family field {field:?} is unmapped"
         );
     }
+
+    // A `landed` row's field is written, at every reachable site, only inside its final
+    // authority or at one of its excluded clone sites, and the authority itself writes it.
+    let mut landed_rows = 0;
+    for entry in matrix["fields"]
+        .as_array()
+        .expect("CR733 authority matrix must contain a fields array")
+        .iter()
+        .filter(|entry| entry["authority_status"].as_str() == Some("landed"))
+    {
+        landed_rows += 1;
+        let field = entry["field"].as_str().expect("landed row names its field");
+        let authority = authority_fns(
+            entry["final_authority"]
+                .as_str()
+                .expect("landed row names its final authority"),
+        );
+        let excluded: BTreeSet<(String, String)> = entry["excluded_clone_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(4, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                (file, function)
+            })
+            .collect();
+        // A row whose exclusions name receivers (`file:line:fn:receiver:pattern`) is checked at
+        // every census site, keyed by `(file, fn, receiver)`; the rest at reachable `(file, fn)`.
+        let receiver_excluded: BTreeSet<(String, String, String)> = entry
+            ["excluded_non_gamestate_site_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| {
+                let mut parts = id.as_str().expect("site ids are strings").splitn(5, ':');
+                let file = parts.next().unwrap_or_default().to_owned();
+                let function = parts.nth(1).unwrap_or_default().to_owned();
+                let receiver = parts.next().unwrap_or_default().to_owned();
+                (file, function, receiver)
+            })
+            .collect();
+        let every_site = !receiver_excluded.is_empty();
+        let sites: Vec<(String, String, String, bool)> = census["sites"]
+            .as_array()
+            .expect("fresh CR733 census must contain a sites array")
+            .iter()
+            .filter(|site| {
+                site["family"].as_str() == Some("write")
+                    && site["field"].as_str() == Some(field)
+                    && (every_site || site["reachable"].as_bool() == Some(true))
+            })
+            .map(|site| {
+                (
+                    site["file"].as_str().unwrap_or_default().to_owned(),
+                    site["fn"].as_str().unwrap_or_default().to_owned(),
+                    site["receiver"].as_str().unwrap_or_default().to_owned(),
+                    site["reachable"].as_bool() == Some(true),
+                )
+            })
+            .collect();
+        let stray: Vec<_> = sites
+            .iter()
+            .filter(|(file, function, receiver, _)| {
+                !authority.contains(function)
+                    && if every_site {
+                        !receiver_excluded.contains(&(
+                            file.clone(),
+                            function.clone(),
+                            receiver.clone(),
+                        ))
+                    } else {
+                        !excluded.contains(&(file.clone(), function.clone()))
+                    }
+            })
+            .map(|(file, function, receiver, _)| (file, function, receiver))
+            .collect();
+        assert!(
+            stray.is_empty(),
+            "landed field {field:?} is written outside its authority {authority:?}: {stray:?}"
+        );
+        assert!(
+            sites
+                .iter()
+                .any(|(_, function, _, reachable)| *reachable && authority.contains(function)),
+            "landed field {field:?} has no reachable write inside its authority {authority:?}"
+        );
+    }
+    assert!(landed_rows > 0, "at least one CR733 matrix row is landed");
 
     // Everything below pins exact census counts and site identities (including
     // line numbers) for every scanned engine file. Running those pins

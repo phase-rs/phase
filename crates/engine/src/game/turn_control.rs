@@ -86,6 +86,7 @@ pub(super) fn control_identity(scheduled: ScheduledTurnControl) -> ActivePlayerC
 /// player-control effect. A combat-only effect may temporarily win by timestamp;
 /// when it ends, the still-applicable full-turn effect automatically resumes.
 pub(super) fn recompute_active_player_control(state: &mut GameState) {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let active = [
         state.active_full_turn_control,
         state.active_combat_phase_control,
@@ -105,6 +106,7 @@ pub(super) fn activate_scheduled_control(
     target_player: PlayerId,
     window: ControlWindow,
 ) -> Option<ScheduledTurnControl> {
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let selected_idx = state
         .scheduled_turn_controls
         .iter()
@@ -280,6 +282,7 @@ fn active_turn_control_candidate(
 
 /// CR 723.1a + CR 723.5: Select the newest functioning static that controls
 /// `searcher` while that player searches their own library.
+#[expect(clippy::disallowed_methods, reason = "timestamp order")]
 fn own_library_search_control_candidate(
     state: &GameState,
     searcher: PlayerId,
@@ -318,6 +321,7 @@ fn own_library_search_control_candidate(
 /// snapshotted for one prepared search. Search-scoped statics participate only
 /// for an actual own-library search; ordinary turn control still governs every
 /// decision the controlled player makes, including cross-library searches.
+#[expect(clippy::disallowed_methods, reason = "timestamp order")]
 pub(crate) fn library_search_decision_controller(
     state: &GameState,
     searcher: PlayerId,
@@ -541,9 +545,9 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
             .as_ref()
             .expect("exact Resolve All recovery retains its run")
             .priority_snapshot;
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: snapshot.waiting_player,
-        };
+        });
         state.priority_player = snapshot.priority_player;
         state.priority_pass_count = snapshot.priority_pass_count;
         state.priority_passes = snapshot.priority_passes.clone();
@@ -558,7 +562,7 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
                 .copied()
         })
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();

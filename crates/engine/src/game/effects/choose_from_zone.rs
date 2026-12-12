@@ -295,13 +295,13 @@ pub fn resolve(
             })
             .collect();
         if candidates.len() >= 2 {
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
-            };
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
                 source_id: ability.source_id,
@@ -503,7 +503,7 @@ fn present_zone_choice(
             trigger_context.or_else(|| frame.pending.trigger_context.clone());
     }
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         prior_choices: Default::default(),
         player: choosing_player,
         cards,
@@ -512,7 +512,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseFromZone,
@@ -639,7 +639,7 @@ fn prompt_next_category_member(
         let count = 1usize;
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
-        state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             prior_choices: Default::default(),
             player: choosing_player,
             cards,
@@ -648,7 +648,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
-        };
+        });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
                 ability: Box::new(ability.clone()),
@@ -1554,13 +1554,13 @@ fn advance_per_player_iteration(
                 }
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
-                    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                         prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
-                    };
+                    });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
                             prior_choices,
@@ -1628,7 +1628,7 @@ fn advance_per_player_iteration(
     match maker {
         Some(maker) => {
             let cards = spec.reduced_pool(state, ability, owner, cursor.iteration());
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
@@ -1637,7 +1637,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
         }
         None => {
             // CR 800.4g + CR 800.4h: the object requires this pick of a player
@@ -1658,13 +1658,13 @@ fn advance_per_player_iteration(
                     events,
                 );
             }
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: cursor.prior_choices.clone(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
-            };
+            });
         }
     }
     state.push_per_player_zone_choice(cursor.park(ability));
@@ -2149,7 +2149,7 @@ pub(crate) fn settle_finished_per_player_iteration(
     } else {
         players::next_player_in_turn_order(state, controller)
     };
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     crate::game::engine::resume_pending_continuation_if_priority(state, events)
 }
 
@@ -2258,11 +2258,12 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
+        .resolution_stack
         .take_active_per_player_zone_choice()
         .map_err(|e| e.to_string())?
         .expect("the active per-player frame was just read");
     frame.current = Some(owner);
-    state.push_per_player_zone_choice(frame);
+    state.resolution_stack.push_per_player_zone_choice(frame);
     Ok(())
 }
 

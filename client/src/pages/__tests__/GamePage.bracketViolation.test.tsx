@@ -24,7 +24,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { GamePage } from "../GamePage";
-import type { FormatConfig, TakebackEvent, TakebackResolution } from "../../adapter/types";
+import type { FormatConfig, MatchConfig, TakebackEvent, TakebackResolution } from "../../adapter/types";
 import type { WsAdapterEvent } from "../../adapter/ws-adapter";
 import type { P2PAdapterEvent } from "../../adapter/p2p-adapter";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -43,6 +43,7 @@ import {
 // Capture `onNoDeck` from GameProvider so tests can fire it.
 let capturedOnNoDeck: ((reason?: string, bracketViolation?: boolean) => void) | undefined;
 let capturedFormatConfig: FormatConfig | undefined;
+let capturedMatchConfig: MatchConfig | undefined;
 let capturedOnWsEvent: ((event: WsAdapterEvent) => void) | undefined;
 let capturedOnP2PEvent: ((event: P2PAdapterEvent) => void) | undefined;
 // The join/spectate origin the route carried, handed down as a provider prop.
@@ -122,6 +123,7 @@ vi.mock("../../providers/GameProvider", () => ({
     onWsEvent,
     onP2PEvent,
     formatConfig,
+    matchConfig,
     serverUrl,
     pile,
   }: {
@@ -131,6 +133,7 @@ vi.mock("../../providers/GameProvider", () => ({
     onWsEvent?: (event: WsAdapterEvent) => void;
     onP2PEvent?: (event: P2PAdapterEvent) => void;
     formatConfig?: FormatConfig;
+    matchConfig?: MatchConfig;
     serverUrl?: string;
     pile?: string;
   }) => {
@@ -139,6 +142,7 @@ vi.mock("../../providers/GameProvider", () => ({
     capturedOnWsEvent = onWsEvent;
     capturedOnP2PEvent = onP2PEvent;
     capturedFormatConfig = formatConfig;
+    capturedMatchConfig = matchConfig;
     capturedServerUrl = serverUrl;
     capturedPile = pile;
     return <>{children}</>;
@@ -484,6 +488,7 @@ async function closeDialogAndExpectFocus(
 beforeEach(() => {
   capturedOnNoDeck = undefined;
   capturedFormatConfig = undefined;
+  capturedMatchConfig = undefined;
   capturedOnWsEvent = undefined;
   capturedOnP2PEvent = undefined;
   capturedServerUrl = undefined;
@@ -2022,6 +2027,28 @@ describe("GamePage — rematch preserves the format the game was played with", (
     // `FORMAT_DEFAULTS` is a Proxy in this suite, so a lost hand-over surfaces
     // as `undefined` here rather than as the real 40.
     expect(capturedFormatConfig?.starting_life).toBe(25);
+  });
+
+  // A resumed game's URL carries neither `match` nor `loop`.
+  it.each<[string, MatchConfig, MatchConfig]>([
+    [
+      "Interactive",
+      { match_type: "Bo1", loop_detection: { type: "Interactive" } },
+      { match_type: "Bo1", loop_detection: { type: "Interactive" } },
+    ],
+    ["Bo3", { match_type: "Bo3" }, { match_type: "Bo3", loop_detection: { type: "Off" } }],
+  ])("starts a resumed %s game's rematch with the engine's match config", async (_, played, expected) => {
+    const user = userEvent.setup();
+    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build({ match_config: played });
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+
+    renderGamePage("/game/old-game-id?mode=ai&difficulty=Medium");
+    expect(capturedMatchConfig).toEqual({ match_type: "Bo1", loop_detection: { type: "Off" } });
+
+    await user.click(await screen.findByRole("button", { name: "Rematch" }));
+    await waitFor(() => expect(capturedGameId).not.toBe("old-game-id"));
+
+    expect(capturedMatchConfig).toEqual(expected);
   });
 
   it("surfaces a transport failure of the rematched game after the previous game ended", async () => {

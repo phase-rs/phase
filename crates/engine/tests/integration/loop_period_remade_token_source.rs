@@ -402,12 +402,26 @@ fn pass_to_the_next_step(state: &mut GameState, answers: &Answers) {
 /// keeps, so both journals are read with every action-scoped entry retired. Everything else in
 /// them (node slots and metadata, mana provenance, the turn-retained commands and both
 /// allocators) is still compared exactly.
+///
+/// The four `∞` display fields are left out of both: a take writes them, a hand game never does,
+/// and no rules code reads them.
 pub(crate) fn differing_fields(taken: &GameState, reference: &GameState) -> BTreeSet<String> {
+    const DISPLAY_FIELDS: [&str; 4] = [
+        "unbounded_resources",
+        "unbounded_rising",
+        "unbounded_loop_pile",
+        "unbounded_counter_targets",
+    ];
     let fields = |state: &GameState| {
         let mut state = state.clone();
         state.resolved_rules_journal.retire_action_scoped_since(0);
-        match serde_json::to_value(&state) {
-            Ok(serde_json::Value::Object(fields)) => fields,
+        match crate::support::state_modulo_journal_ordinals(&state) {
+            serde_json::Value::Object(mut fields) => {
+                for display in DISPLAY_FIELDS {
+                    fields.remove(display);
+                }
+                fields
+            }
             other => panic!("a state serialized to {other:?}"),
         }
     };
@@ -1452,7 +1466,7 @@ fn a_treasure_remade_after_paying_for_a_cast_is_offered_and_taken(payment: CastP
     let (certificate, schema) = offer(&live);
     assert_eq!(
         certificate.unbounded,
-        [ResourceAxis::Life(PlayerId(1))],
+        [ResourceAxis::Life(PlayerId(1)), ResourceAxis::Casts],
         "{mode:?}"
     );
     assert_eq!(
@@ -1462,6 +1476,30 @@ fn a_treasure_remade_after_paying_for_a_cast_is_offered_and_taken(payment: CastP
             19
         ),
         "{mode:?}"
+    );
+    let mut captured = live.clone();
+    engine::game::perf_counters::take_repetition_captures();
+    engine::game::perf_counters::arm_repetition_capture();
+    {
+        let _every = engine::game::period_batch::PerformEveryRepetition::enter();
+        take(&mut captured, 3);
+    }
+    let captures = engine::game::perf_counters::take_repetition_captures();
+    let residual: Vec<String> =
+        engine::analysis::repetition_delta::condition_two_residual_for_tests(
+            [&captures[0].start, &captures[1].start, &captures[2].start],
+            GameState::clone,
+            P0,
+        )
+        .expect("the repetitions measure and re-apply")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        !residual
+            .iter()
+            .any(|field| field.starts_with("instruction_boundary_marks")),
+        "{mode:?}: {residual:?}"
     );
     take(&mut live, 3);
     assert_eq!(
@@ -1857,8 +1895,8 @@ fn netted_sliver_scenario(db: &CardDatabase) -> (GameScenario, ObjectId, ObjectI
 }
 
 /// CR 111.7 + CR 732.2a: each period nets one Sliver while the sacrificed one ceases to exist,
-/// the growing board is offered at its first sacrifice, and a take performs its periods and
-/// marks nothing unbounded.
+/// the growing board is offered at its first sacrifice, and a take performs its periods and shows
+/// the certificate's axes as ∞.
 #[test]
 fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
     let db = shared_card_db().expect("the card fixture");
@@ -1885,10 +1923,16 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
     );
     assert_eq!(tokens(&live, "Sliver").len(), 1, "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3, TAKEN], hand_period, &context) {
-        assert!(
-            taken.unbounded_resources.is_empty(),
-            "{context}, {count} cycles: {:?}",
-            taken.unbounded_resources
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{context}, {count} cycles"
         );
         assert_eq!(
             (
@@ -1905,7 +1949,7 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
 /// cost {2} less to activate. This effect can't reduce the mana in that cost to less than one
 /// mana.") Sliver Queen's ability costs {1}, and Ashnod's Altar adds {C}{C} for the Sliver, which
 /// ceases to exist, so each period nets one mana and leaves no Sliver; it is offered at its first
-/// sacrifice, and a take performs its periods and marks nothing unbounded.
+/// sacrifice, and a take performs its periods and shows the certificate's axes as ∞.
 #[test]
 fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken() {
     let db = shared_card_db().expect("the card fixture");
@@ -1935,10 +1979,16 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
     );
     assert!(tokens(&live, "Sliver").is_empty(), "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
-        assert!(
-            taken.unbounded_resources.is_empty(),
-            "{context}, {count} cycles: {:?}",
-            taken.unbounded_resources
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{context}, {count} cycles"
         );
         assert_eq!(
             (
@@ -2061,7 +2111,17 @@ fn a_sliver_that_fought_before_it_was_sacrificed_is_offered_and_taken() {
     );
     assert_eq!(tokens(&live, "Sliver").len(), 1);
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
-        assert!(taken.unbounded_resources.is_empty(), "{count}");
+        assert_eq!(
+            taken.unbounded_resources.get(&P0),
+            Some(
+                &certificate
+                    .unbounded
+                    .iter()
+                    .copied()
+                    .collect::<BTreeSet<_>>()
+            ),
+            "{count}"
+        );
         assert_eq!(
             (
                 tokens(&taken, "Sliver").len(),
@@ -2295,6 +2355,68 @@ fn a_shield_left_unused_each_period_keeps_its_offer_and_take() {
             "{context}, {count} cycles"
         );
     }
+}
+
+/// CR 603.3b + CR 400.7: each period's two trigger orders (persist with Mayhem Devil's on the
+/// sacrifice, Kitchen Finks' with Intruder Alarm's on its return) mark a Finks that is a new
+/// object each period, and the template edits a repetition records advance with it, so a take of
+/// 8 applies four of its repetitions in closed form. Each period gives P0 one mana and 2 life and
+/// deals P1 1 damage.
+#[test]
+fn a_remade_marker_source_keeps_its_closed_form_take() {
+    let db = shared_card_db().expect("the card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let altar = scenario.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db);
+    let finks = scenario.add_real_card(P0, "Kitchen Finks", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Vizier of Remedies", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mayhem Devil", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Intruder Alarm", Zone::Battlefield, db);
+    let vestige = scenario.add_real_card(P0, "Noble Vestige", Zone::Battlefield, db);
+    let board = scenario.build().state().clone();
+    let aimed_at = |seat: PlayerId| Answers {
+        color: ManaType::Green,
+        aim: Some(TargetRef::Player(seat)),
+        cost: Some(finks),
+        accept: true,
+    };
+    let shield = |state: &mut GameState| {
+        activate_ability(state, vestige);
+        settle(state, &aimed_at(P0));
+    };
+    let sacrifice = |state: &mut GameState| {
+        tap_for_mana(state, altar);
+        settle(state, &aimed_at(P1));
+    };
+    let steps: [Step; 2] = [&shield, &sacrifice];
+    let mut live = in_mode(&board, LoopDetectionMode::Interactive);
+    offered_after_one_period(&mut live, &steps, "remade marker source");
+    assert!(offer(&live).1.deliverable_capacity > 8);
+    let moved = |state: &GameState| {
+        (
+            state.players[0].mana_pool.total() as i32,
+            state.players[0].life,
+            state.players[1].life,
+        )
+    };
+    let (mana, life, opposing) = moved(&live);
+    let mut taken = live.clone();
+    engine::game::perf_counters::reset_take_cost();
+    take(&mut taken, 8);
+    let records = engine::game::perf_counters::take_cost_records();
+    let [record] = records.as_slice() else {
+        panic!("one take, got {}", records.len());
+    };
+    assert_eq!(
+        (
+            record.count,
+            record.delivered,
+            record.applied,
+            record.cycles.len()
+        ),
+        (8, 8, 4, 4)
+    );
+    assert_eq!(moved(&taken), (mana + 8, life + 16, opposing - 8));
 }
 
 /// The floating effects a [`SliverBoard`]'s period stands beside.

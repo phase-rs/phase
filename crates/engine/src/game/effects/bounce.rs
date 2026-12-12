@@ -265,7 +265,7 @@ pub fn resolve(
                 // the existing `EffectZoneChoice` intake
                 // (`engine_resolution_choices.rs`) which honors `destination`
                 // for the battlefield → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
                     performed_by: None,
                     player: ability.controller,
                     cards: eligible,
@@ -296,7 +296,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -366,7 +366,7 @@ pub fn resolve(
                 // `EffectKind::ChangeZone` routes through the existing
                 // `EffectZoneChoice` intake (`engine_resolution_choices.rs`)
                 // which honors `destination` for the graveyard → hand move.
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
                     performed_by: None,
                     player: selecting_player,
                     cards: matching,
@@ -397,7 +397,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(());
             }
         }
@@ -570,7 +570,7 @@ fn set_scoped_bounce_waiting_for(
     // "a permanent": exactly one when anything is eligible; an emptied pool
     // (a departure took everything, CR 800.4a) admits only the empty answer.
     let count = cards.len().min(1);
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         player,
         cards,
         count,
@@ -601,7 +601,7 @@ fn set_scoped_bounce_waiting_for(
         duration: None,
         performed_by: None,
         privacy_zones: None,
-    };
+    });
 }
 
 /// CR 101.4: deliver every announced return as ONE simultaneous batch through
@@ -969,7 +969,7 @@ pub fn resolve_all(
         }
 
         if matching.len() > count {
-            state.waiting_for = crate::types::game_state::WaitingFor::EffectZoneChoice {
+            state.set_waiting_for(crate::types::game_state::WaitingFor::EffectZoneChoice {
                 performed_by: None,
                 player: ability.controller,
                 cards: matching,
@@ -1000,7 +1000,7 @@ pub fn resolve_all(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
-            };
+            });
             return Ok(());
         }
     }

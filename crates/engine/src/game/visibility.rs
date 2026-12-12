@@ -585,6 +585,7 @@ fn pins_name_hidden_source(
         | PinnedDecision::MayChoice { slot, .. }
         | PinnedDecision::UnlessBreak { slot, .. }
         | PinnedDecision::ConvokeTaps { slot }
+        | PinnedDecision::CleanupDiscard { slot }
         | PinnedDecision::ManaColor { slot, .. } => slot_source_hidden(slot),
     })
 }
@@ -1257,8 +1258,7 @@ pub(crate) fn identity_projection_for_unseated_viewer(
 /// proposer loses no information by the omission — what the reveal writes is derived from
 /// `back_face`, which this clone still carries unredacted.
 ///
-/// DETECTION ONLY. `analysis`'s boundary collapse is the shortcut being TAKEN
-/// (CR 732.2c) and runs on authoritative state; it must never call this. And this is
+/// DETECTION ONLY. And this is
 /// deliberately NOT [`filter_state_for_viewer`], which additionally clears
 /// rules-execution carriers, zeroes the RNG, and RETAINS `cards_drawn_this_turn` only for the players the viewer holds private
 /// access to — deleting every opponent's entry from the very journal an instructed-
@@ -1810,6 +1810,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.play_trace = None;
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
+    filtered.activation_reversal = None;
     // CR 707.13 + CR 400.11: an object created outside the game (Garth One-Eye's copy)
     // is staged in exile for the casting pipeline while its "you may cast" prompt is
     // pending, but outside the game is not a zone — no viewer's exile list shows it.
@@ -2092,6 +2093,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // root carrier here as well as in the dedicated WASM client projection.
     filtered.next_delayed_trigger_token = 0;
     filtered.next_delayed_trigger_instance = 0;
+    // The loop-decision tally is engine loop-detection authority no client reads.
+    filtered.loop_decision_tally = Default::default();
     filtered.next_resolution_cast_offer_id = 0;
     filtered.next_damage_delivery_owner_id = 0;
     filtered.next_attach_operation_id = 0;
@@ -2113,7 +2116,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     for trigger in &mut filtered.delayed_triggers {
         trigger.provenance = crate::types::identifiers::DelayedInstallIdentity::LegacyDelayed;
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context.firing = crate::types::identifiers::TriggerFiring::UnknownLegacy;
         context.dispatch_origin = crate::game::triggers::PendingTriggerDispatchOrigin::Normal;
     }
@@ -2172,14 +2175,12 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // and random selection — including their own and the opponent's hidden
     // library order, defeating the library redaction below and breaking ranked
     // integrity. The authoritative engine and on-disk persistence operate on the
-    // UNFILTERED state, so redacting the seed here (and resetting the skipped RNG
-    // handle for good measure) closes the wire leak without affecting
-    // server-side randomness or session restore.
+    // UNFILTERED state, so redacting the seed here closes the wire leak without
+    // affecting server-side randomness or session restore.
     filtered.rng_seed = 0;
     // Also drop the serialized stream position (issue #5466 sibling): a leaked
-    // word offset would give an attacker the keystream alignment for free. Zero
-    // it so no viewer snapshot carries either the seed or its stream position.
-    filtered.rng_word_pos = 0;
+    // word offset would give an attacker the keystream alignment for free. The
+    // seed-0 generator stands at word 0, so reassigning it drops the position.
     filtered.rng = crate::types::game_state::GameRng::seed_from_u64(0);
     // Reserved outside-game card identities are private continuation state,
     // like the existing token and meld projections. The chooser's authorized
@@ -2456,13 +2457,18 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         redact_hidden_zone_change_event(event, &held_entry_hidden_ids);
     }
-    for context in filtered.deferred_triggers.iter_mut().chain(
-        filtered
-            .pending_trigger_order
-            .iter_mut()
-            .flat_map(|order| order.groups.iter_mut())
-            .flat_map(|group| group.triggers.iter_mut()),
-    ) {
+    for context in filtered
+        .deferred_triggers
+        .projection_mut()
+        .iter_mut()
+        .chain(
+            filtered
+                .pending_trigger_order
+                .iter_mut()
+                .flat_map(|order| order.groups.iter_mut())
+                .flat_map(|group| group.triggers.iter_mut()),
+        )
+    {
         for event in context
             .pending
             .trigger_event
@@ -2605,7 +2611,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             .for_each_creation_lookback_event_mut(&mut redact_lookback);
         redact_ability_payment(&mut pending.ability, &hidden_zone_change_ids);
     }
-    for context in &mut filtered.deferred_triggers {
+    for context in filtered.deferred_triggers.projection_mut() {
         context
             .pending
             .ability
@@ -3015,6 +3021,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                             pos: *pos,
                             positions: *positions,
                         },
+                        DecisionPointKind::CleanupDiscard => DecisionPointKind::CleanupDiscard,
                     };
                     DecisionPoint {
                         slot: point.slot.clone(),
@@ -4389,7 +4396,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // queue of same-pass triggers waiting on the active `pending_trigger` to
     // resolve. Each entry is a `PendingTriggerContext` with the same private
     // payload shape — redact per controller.
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         if !can_view_private_for_player(ctx.pending.controller) {
             redact_pending_trigger_context_for_observer(ctx);
         }
@@ -6843,7 +6850,7 @@ fn redact_hidden_library_identity_carriers(
             redact_hidden_library_trigger_context(ctx, hidden_library);
         }
     }
-    for ctx in &mut filtered.deferred_triggers {
+    for ctx in filtered.deferred_triggers.projection_mut() {
         redact_hidden_library_trigger_context(ctx, hidden_library);
     }
     match &mut filtered.waiting_for {
@@ -7660,7 +7667,7 @@ mod tests {
             true,
         ));
         state.pending_trigger = Some(Box::new(pending()));
-        state.deferred_triggers.push(context());
+        state.deferred_triggers.projection_mut().push(context());
         state.pending_trigger_order = Some(PendingTriggerOrder {
             groups: vec![TriggerOrderGroup {
                 controller: opponent_id,
@@ -10642,7 +10649,7 @@ mod tests {
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
 
         // Advance the ChaCha20 stream as gameplay would and snapshot the offset,
-        // so `rng_word_pos` is non-zero. Issue #5466 sibling: a leaked word
+        // so the high-water is non-zero. Issue #5466 sibling: a leaked word
         // offset hands an attacker the keystream alignment for free, so the
         // filter must redact the stream position as well as the seed.
         for _ in 0..5 {
@@ -10652,7 +10659,7 @@ mod tests {
                 .next_u32();
         }
         state.capture_rng_word_pos();
-        let source_word_pos = state.rng_word_pos;
+        let source_word_pos = state.rng.high_water();
         assert_ne!(
             source_word_pos, 0,
             "test precondition: stream position must be non-zero to prove redaction"
@@ -10667,14 +10674,15 @@ mod tests {
                 "rng_seed must be redacted for viewer {viewer:?}"
             );
             assert_eq!(
-                filtered.rng_word_pos, 0,
+                filtered.rng.high_water(),
+                0,
                 "rng_word_pos must be redacted for viewer {viewer:?}"
             );
         }
 
         // The authoritative source state is untouched by filtering.
         assert_eq!(state.rng_seed, 0x1234_5678_9abc_def0);
-        assert_eq!(state.rng_word_pos, source_word_pos);
+        assert_eq!(state.rng.high_water(), source_word_pos);
     }
 
     #[test]
@@ -12790,8 +12798,8 @@ mod tests {
     /// owner's library becomes a new object. If that card is later drawn
     /// again, the persistent reveal memory must NOT leak into the new
     /// hand-zone object — opponents should not retroactively know the
-    /// freshly drawn card's identity. This drives the cleanup in
-    /// `apply_zone_exit_cleanup` (zones.rs) through real `move_to_zone`
+    /// freshly drawn card's identity. This drives the reveal clear in
+    /// `zone_exit_bookkeeping` (zones.rs) through real `move_to_zone`
     /// calls, not a shape assertion on the HashSet directly.
     #[test]
     fn public_reveal_memory_clears_when_card_changes_zones() {

@@ -23,7 +23,7 @@ use crate::types::zones::Zone;
 
 use super::elimination::{DepartureResume, DepartureTriggers, LookedBackDeparture};
 use super::filter::{matches_target_filter, FilterContext};
-use super::speed::{controls_start_your_engines_in, set_speed};
+use super::speed::set_speed;
 use super::zones;
 
 const MAX_SBA_ITERATIONS: u32 = 9;
@@ -202,7 +202,7 @@ fn run_state_based_actions(
     let held_by_earlier_checks =
         crate::game::triggers::retire_departed_controller_contexts(state, held_by_earlier_checks);
     let queued_by_earlier_iterations = held_by_earlier_checks.len();
-    state.deferred_triggers.extend(held_by_earlier_checks);
+    crate::game::triggers::defer_pending(state, held_by_earlier_checks);
     // CR 704.3 + CR 603.10a: the state-based-action event is complete and stamped
     // as one simultaneous event, so the abilities a player's departure in it
     // triggered are collected now, once, against the observers latched before
@@ -289,7 +289,10 @@ fn run_state_based_action_iterations(
         for departure in std::mem::take(departed) {
             departure.collect(state, events, iteration_events_start);
         }
-        held_by_earlier_checks.extend(state.deferred_triggers.split_off(first_collected));
+        held_by_earlier_checks.extend(crate::game::triggers::withdraw_deferred(
+            state,
+            |index, _| index >= first_collected,
+        ));
         iteration_starts.push(iteration_events_start);
 
         // CR 704.3 + CR 104.4a + CR 704.5a-c + CR 704.6c: Every player-loss
@@ -495,15 +498,29 @@ fn run_state_based_action_iterations(
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
-            // CR 704.5z: A player controlling Start your engines! gets speed 1 if they had none.
-            check_start_your_engines(state, events, &mut any_performed, &battlefield_snapshot);
-
-            // CR 702.131b: A player controlling an Ascend permanent with ten or more
-            // permanents gets the city's blessing for the rest of the game.
-            check_city_blessing(state, events, &mut any_performed, &battlefield_snapshot);
-            // CR 702.195a: A player with a Storied permanent and three historic
-            // permanents gets an enduring story for the rest of the game.
-            check_enduring_story(state, events, &mut any_performed, &battlefield_snapshot);
+            // CR 702.179a + CR 702.131b + CR 702.195a: a speed, once set, and both designations
+            // last for the rest of the game, so a player holding all three needs no walk.
+            if state.players.iter().any(|player| {
+                player.speed.is_none()
+                    || !state.city_blessing.contains(&player.id)
+                    || !state.enduring_story.contains(&player.id)
+            }) {
+                let statuses = designation_statuses(state, &battlefield_snapshot);
+                // CR 704.5aa: A player controlling Start your engines! gets speed 1 if they had none.
+                check_start_your_engines(state, events, &mut any_performed, &statuses);
+                // CR 702.131b: A player controlling an Ascend permanent with ten or more
+                // permanents gets the city's blessing for the rest of the game.
+                check_city_blessing(state, events, &mut any_performed, &statuses);
+                // CR 702.195a: A player with a Storied permanent and three historic
+                // permanents gets an enduring story for the rest of the game.
+                check_enduring_story(
+                    state,
+                    events,
+                    &mut any_performed,
+                    &statuses,
+                    &battlefield_snapshot,
+                );
+            }
         }
 
         // CR 704.5t: If a player's venture marker is on the bottommost room
@@ -562,19 +579,19 @@ fn run_state_based_action_iterations(
     (DepartureResume::Settled, performed)
 }
 
-/// CR 704.5z + CR 702.179a: If a player controls a permanent with start your engines!
+/// CR 704.5aa + CR 702.179a: If a player controls a permanent with start your engines!
 /// and has no speed, their speed becomes 1.
 fn check_start_your_engines(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_start: Vec<PlayerId> = state
         .players
         .iter()
         .filter(|player| player.speed.is_none())
-        .filter(|player| controls_start_your_engines_in(state, player.id, battlefield_snapshot))
+        .filter(|player| designation_status(statuses, player.id).start_your_engines)
         .map(|player| player.id)
         .collect();
 
@@ -593,7 +610,7 @@ fn check_city_blessing(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
-    battlefield_snapshot: &[ObjectId],
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
 ) {
     let players_to_bless: Vec<PlayerId> = state
         .players
@@ -601,8 +618,8 @@ fn check_city_blessing(
         .map(|p| p.id)
         .filter(|pid| !state.city_blessing.contains(pid))
         .filter(|pid| {
-            let status = ascend_status_in(state, *pid, battlefield_snapshot);
-            status.controls_ascend_permanent && status.permanents_controlled >= 10
+            let status = designation_status(statuses, *pid);
+            status.ascend && status.permanents >= 10
         })
         .collect();
 
@@ -620,32 +637,27 @@ fn check_enduring_story(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
     battlefield_snapshot: &[ObjectId],
 ) {
+    // CR 700.6: an object is historic if it has the legendary supertype, the artifact card type,
+    // or the Saga subtype.
     let historic_filter =
         TargetFilter::Typed(TypedFilter::permanent().properties(vec![FilterProp::Historic]));
+    let context = FilterContext::neutral();
     let players_to_designate: Vec<PlayerId> = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|player| !state.enduring_story.contains(player))
+        .filter(|player| designation_status(statuses, *player).storied)
         .filter(|player| {
-            let permanents: Vec<ObjectId> = battlefield_snapshot
+            battlefield_snapshot
                 .iter()
-                .copied()
                 .filter(|id| {
                     live_battlefield_object(state, id).is_some_and(|obj| obj.controller == *player)
+                        && matches_target_filter(state, **id, &historic_filter, &context)
                 })
-                .collect();
-            let context = FilterContext::neutral();
-            permanents.iter().any(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.has_keyword(&crate::types::keywords::Keyword::Storied))
-            }) && permanents
-                .iter()
-                .filter(|id| matches_target_filter(state, **id, &historic_filter, &context))
                 .count()
                 >= 3
         })
@@ -667,63 +679,72 @@ fn check_enduring_story(
 /// `state.city_blessing` before the sub-ability gate fires.
 pub(crate) fn apply_city_blessing_if_triggered(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let mut any_performed = false;
-    check_city_blessing_eager(state, events, &mut any_performed);
+    let battlefield = state.battlefield_phased_in_ids();
+    let statuses = designation_statuses(state, &battlefield);
+    check_city_blessing(state, events, &mut any_performed, &statuses);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
+/// CR 702.195a + CR 702.195c: Eagerly re-evaluate enduring stories, reading the permanents
+/// afresh so a blessing granted and flushed just before it is reflected.
 pub(crate) fn apply_enduring_story_if_triggered(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) {
     let mut any_performed = false;
     let battlefield = state.battlefield_phased_in_ids();
-    check_enduring_story(state, events, &mut any_performed, &battlefield);
+    let statuses = designation_statuses(state, &battlefield);
+    check_enduring_story(state, events, &mut any_performed, &statuses, &battlefield);
     if any_performed {
         crate::game::layers::flush_layers(state);
     }
 }
 
-fn check_city_blessing_eager(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    any_performed: &mut bool,
-) {
-    let battlefield = state.battlefield_phased_in_ids();
-    check_city_blessing(state, events, any_performed, &battlefield);
+/// CR 110.2: what the permanents one player controls give the designation checks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DesignationStatus {
+    permanents: usize,
+    ascend: bool,
+    storied: bool,
+    start_your_engines: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct AscendStatus {
-    permanents_controlled: usize,
-    controls_ascend_permanent: bool,
-}
-
-/// CR 702.131b: Ascend checks both "you control ten or more permanents" and
-/// whether that player controls a permanent with ascend. Every battlefield
-/// object is a permanent (CR 110.1), so one battlefield pass can answer both.
 #[cfg(test)]
-fn ascend_status(state: &GameState, player: PlayerId) -> AscendStatus {
-    let battlefield = state.battlefield_phased_in_ids();
-    ascend_status_in(state, player, &battlefield)
+thread_local! {
+    /// Calls of `designation_statuses` on this thread.
+    static DESIGNATION_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn ascend_status_in(
+/// CR 110.2 + CR 702.26b: one pass over the snapshot's phased-in permanents, each credited to
+/// its controller. Every battlefield object is a permanent (CR 110.1).
+fn designation_statuses(
     state: &GameState,
-    player: PlayerId,
     battlefield_snapshot: &[ObjectId],
-) -> AscendStatus {
+) -> BTreeMap<PlayerId, DesignationStatus> {
+    use crate::types::keywords::Keyword;
+    #[cfg(test)]
+    DESIGNATION_WALKS.with(|walks| walks.set(walks.get() + 1));
     battlefield_snapshot
         .iter()
         .filter_map(|id| live_battlefield_object(state, id))
-        .filter(|obj| obj.controller == player)
-        .fold(AscendStatus::default(), |mut status, obj| {
-            status.permanents_controlled += 1;
-            status.controls_ascend_permanent |=
-                obj.has_keyword(&crate::types::keywords::Keyword::Ascend);
-            status
+        .fold(BTreeMap::new(), |mut statuses, obj| {
+            let status: &mut DesignationStatus = statuses.entry(obj.controller).or_default();
+            status.permanents += 1;
+            status.ascend |= obj.has_keyword(&Keyword::Ascend);
+            status.storied |= obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines |= obj.has_keyword(&Keyword::StartYourEngines);
+            statuses
         })
+}
+
+/// A player who controls no permanent has the default status.
+fn designation_status(
+    statuses: &BTreeMap<PlayerId, DesignationStatus>,
+    player: PlayerId,
+) -> DesignationStatus {
+    statuses.get(&player).copied().unwrap_or_default()
 }
 
 /// CR 104.3b + CR 810.8a: Check if a player has active CantLoseTheGame protection
@@ -959,11 +980,11 @@ fn check_commander_zone_return(state: &mut GameState) {
     if let Some((commander_id, owner, current_zone)) =
         super::commander::commander_eligible_for_zone_return(state)
     {
-        state.waiting_for = WaitingFor::CommanderZoneChoice {
+        state.set_waiting_for(WaitingFor::CommanderZoneChoice {
             player: owner,
             commander_id,
             current_zone,
-        };
+        });
     }
 }
 
@@ -1068,11 +1089,13 @@ fn check_creature_deaths(
             .get(id)
             .is_some_and(|obj| obj.dealt_deathtouch_damage)
         {
-            state
-                .objects
-                .get_mut(id)
-                .expect("the deathtouch record was just read")
-                .dealt_deathtouch_damage = false;
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *id,
+                crate::types::resolved_commands::ResolvedObjectStatus::DealtDeathtouchDamage,
+                false,
+            )
+            .expect("a present object accepts its deathtouch clear");
         }
     }
     to_die.extend(lethal.into_iter().map(CreatureDeathSba::Destroy));
@@ -1273,11 +1296,12 @@ fn perform_creature_deaths(
                     {
                         return;
                     }
-                    if let Some(obj) = state.objects.get_mut(&object_id) {
-                        if obj.zone == Zone::Battlefield {
-                            obj.damage_marked = 0;
-                            obj.dealt_deathtouch_damage = false;
-                        }
+                    if state
+                        .objects
+                        .get(&object_id)
+                        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                    {
+                        super::effects::remove_all_damage::heal_marked_damage(state, object_id);
                     }
                 }
                 if destroyed {
@@ -1314,6 +1338,8 @@ fn perform_creature_deaths(
         return;
     }
     // Scalar path: a death no replacement can pause needs no retained batch owner.
+    // CR 701.19a: each death still goes through the replacement pipeline, so a
+    // regeneration shield can intercept its destruction.
     let mut performed_ids = Vec::new();
     for &death in to_die {
         let id = death.object_id();
@@ -1412,18 +1438,22 @@ fn perform_creature_deaths(
                                 // suppress the CR 614.1c tail re-application) or a
                                 // true leave-and-re-enter (run the full battlefield-
                                 // entry reset instead of this scrub).
-                                if let Some(obj) = state.objects.get_mut(&object_id) {
-                                    if obj.zone == Zone::Battlefield {
-                                        obj.damage_marked = 0;
-                                        obj.dealt_deathtouch_damage = false;
-                                    }
+                                if state
+                                    .objects
+                                    .get(&object_id)
+                                    .is_some_and(|obj| obj.zone == Zone::Battlefield)
+                                {
+                                    super::effects::remove_all_damage::heal_marked_damage(
+                                        state, object_id,
+                                    );
                                 }
                             }
                         }
                         ReplacementResult::Prevented => {}
                         ReplacementResult::NeedsChoice(player) => {
-                            state.waiting_for =
-                                replacement::replacement_choice_waiting_for(player, state);
+                            state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                                player, state,
+                            ));
                             return;
                         }
                     }
@@ -1437,11 +1467,11 @@ fn perform_creature_deaths(
                 *any_performed = true;
             }
             ReplacementResult::Prevented => {
-                // CR 701.19b: Regeneration prevented destruction — still counts as SBA performed.
+                // CR 701.19a: Regeneration prevented destruction — still counts as SBA performed.
                 *any_performed = true;
             }
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 return;
             }
         }
@@ -1609,11 +1639,11 @@ fn check_legend_rule(
                 continue;
             }
 
-            state.waiting_for = WaitingFor::ChooseLegend {
+            state.set_waiting_for(WaitingFor::ChooseLegend {
                 player: player_id,
                 legend_name: name,
                 candidates: ids,
-            };
+            });
             // The modern path only parks its own prompt — nothing has moved, so
             // there is no unsettled event and the pass continues as it always has.
             return SbaPassControl::Continue;
@@ -2027,6 +2057,7 @@ fn world_acquisition_timestamp(
 
     // CR 613.7a: granted world — earliest active matching grant, `max`'d with
     // the recipient's own entry timestamp ("whichever is later").
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let earliest_grant = layers::collect_shared_active_continuous_effects(state)
         .into_iter()
         .filter(|effect| {
@@ -2117,6 +2148,7 @@ fn check_world_rule(
     // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
     // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
     // borrow ends before the `into_iter()` consume below.
+    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
     let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
     // CR 704.5k: on a tie for newest (shortest time held), all of them die.
     let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
@@ -2529,11 +2561,11 @@ fn check_battle_protector(
                 // the controller must choose. Pause the SBA fixpoint and yield
                 // a WaitingFor (mirrors `check_legend_rule`). The SBA re-runs
                 // on the next apply and finds any remaining battles.
-                state.waiting_for = WaitingFor::BattleProtectorChoice {
+                state.set_waiting_for(WaitingFor::BattleProtectorChoice {
                     player: controller,
                     battle_id,
                     candidates: legal_choices,
-                };
+                });
                 return;
             }
         }
@@ -2681,7 +2713,7 @@ fn check_counter_cancellation(
 /// prepare-spell copy in exile while its prepared permanent remains on the
 /// battlefield; that exemption lives in the shared copy predicate.
 fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
-    let tokens_to_remove: Vec<(
+    let mut tokens_to_remove: Vec<(
         crate::types::identifiers::ObjectId,
         Zone,
         crate::types::player::PlayerId,
@@ -2703,6 +2735,18 @@ fn check_token_cease_to_exist(state: &mut GameState, any_performed: &mut bool) {
         })
         .map(|(id, obj)| (*id, obj.zone, obj.owner))
         .collect();
+    // CR 704.3: the sweep is one simultaneous event, so its order carries no rule; zone order
+    // makes the recorded ceases a function of the board rather than of the object map's hashing.
+    if tokens_to_remove.len() > 1 {
+        let zones: BTreeSet<Zone> = tokens_to_remove.iter().map(|(_, zone, _)| *zone).collect();
+        let position: BTreeMap<ObjectId, usize> = zones
+            .into_iter()
+            .flat_map(|zone| super::targeting::zone_object_ids(state, zone))
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect();
+        tokens_to_remove.sort_by_key(|(id, _, _)| (position.get(id).copied(), *id));
+    }
 
     for (obj_id, zone, owner) in tokens_to_remove {
         // CR 704.5d: Token ceases to exist — not a zone change, no event emitted.
@@ -3083,7 +3127,10 @@ mod tests {
             );
             make_zero_defense_battle(&mut state, id, PlayerId(1), true);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, controller);
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, controller),
+                    );
             }
 
             let mut events = Vec::new();
@@ -5834,7 +5881,10 @@ mod tests {
                 .counters
                 .insert(CounterType::Lore, 3);
             if queued {
-                state.deferred_triggers = waiting_batch_for(id, PlayerId(0));
+                state.deferred_triggers =
+                    crate::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(
+                        waiting_batch_for(id, PlayerId(0)),
+                    );
             }
 
             let mut events = Vec::new();
@@ -7093,7 +7143,14 @@ mod tests {
         for id in fillers.iter().take(5) {
             state.battlefield.retain(|bid| bid != id);
         }
-        assert_eq!(ascend_status(&state, PlayerId(0)).permanents_controlled, 5);
+        assert_eq!(
+            designation_status(
+                &designation_statuses(&state, &state.battlefield_phased_in_ids()),
+                PlayerId(0)
+            )
+            .permanents,
+            5
+        );
 
         let mut events2 = Vec::new();
         check_state_based_actions(&mut state, &mut events2);
@@ -8230,6 +8287,202 @@ mod tests {
             "a lethal-damage death redirected to the battlefield must receive the CR 614.1c \
              enters-with-additional-counter via the full delivery tail"
         );
+    }
+}
+
+#[cfg(test)]
+mod designation_walk_tests {
+    use super::*;
+    use crate::game::scenario::GameScenario;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::mana::{ManaType, ManaUnit};
+    use crate::types::phase::Phase;
+
+    const P0: PlayerId = PlayerId(0);
+    const P1: PlayerId = PlayerId(1);
+
+    /// P1: Twilight Prophet (Ascend), Bifur, Melodic Rider (Storied, legendary) and Howlsquad
+    /// Heavy (Start your engines!), Prophet entering first. P0: Sol Ring, Ornithopter, Darksteel
+    /// Relic and `p0_plains` Plains, none with a designation keyword.
+    fn attribution_board(
+        p0_plains: usize,
+        extra: impl FnOnce(&mut GameScenario),
+    ) -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let prophet = scenario.add_real_card(P1, "Twilight Prophet", Zone::Battlefield, db);
+        for name in ["Bifur, Melodic Rider", "Howlsquad Heavy"] {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        for name in ["Sol Ring", "Ornithopter", "Darksteel Relic"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        for _ in 0..p0_plains {
+            scenario.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        }
+        extra(&mut scenario);
+        (scenario.build().state().clone(), prophet)
+    }
+
+    /// The attribution board with seven more Plains for P1.
+    fn ten_permanent_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for _ in 0..7 {
+                scenario.add_real_card(P1, "Plains", Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with two more historic permanents for P1.
+    fn three_historic_board() -> GameState {
+        let db = crate::test_support::shared_card_db();
+        attribution_board(7, |scenario| {
+            for name in ["Sol Ring", "Ornithopter"] {
+                scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            }
+        })
+        .0
+    }
+
+    /// The attribution board with six Plains for P0, after P0's Act of Treason resolves on P1's
+    /// Twilight Prophet.
+    fn stolen_prophet_board() -> (GameState, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut act = ObjectId(0);
+        let (state, prophet) = attribution_board(6, |scenario| {
+            act = scenario.add_real_card(P0, "Act of Treason", Zone::Hand, db);
+            scenario.with_mana_pool(
+                P0,
+                [ManaType::Red, ManaType::Colorless, ManaType::Colorless]
+                    .into_iter()
+                    .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+                    .collect(),
+            );
+        });
+        let mut runner = crate::game::scenario::GameRunner::from_state(state);
+        runner.cast(act).target_object(prophet).resolve();
+        (runner.state().clone(), prophet)
+    }
+
+    fn checked(mut state: GameState) -> GameState {
+        check_state_based_actions(&mut state, &mut Vec::new());
+        state
+    }
+
+    fn speeds(state: &GameState) -> Vec<Option<u8>> {
+        state.players.iter().map(|player| player.speed).collect()
+    }
+
+    /// CR 110.2 + CR 702.179a + CR 702.131b + CR 702.195a: each player's designations come from
+    /// the permanents that player controls: P1's Howlsquad Heavy starts P1's speed, and neither
+    /// P1's three permanents nor P0's ten, which carry no keyword, grant a blessing or a story.
+    #[test]
+    fn each_designation_reads_its_controllers_permanents() {
+        let state = checked(attribution_board(7, |_| {}).0);
+        assert_eq!(speeds(&state), vec![None, Some(1)]);
+        assert!(state.city_blessing.is_empty());
+        assert!(state.enduring_story.is_empty());
+    }
+
+    /// The attribution board's reach: seven more Plains give P1 the blessing (CR 702.131b), two
+    /// more historic permanents give P1 the story (CR 702.195a, CR 700.6), and a speed of 2 stays
+    /// 2 (CR 702.179a).
+    #[test]
+    fn the_attribution_board_grants_each_designation_one_change_away() {
+        let state = checked(ten_permanent_board());
+        assert_eq!(state.city_blessing, HashSet::from([P1]));
+        assert!(state.enduring_story.is_empty());
+
+        let state = checked(three_historic_board());
+        assert_eq!(*state.enduring_story, HashSet::from([P1]));
+        assert!(state.city_blessing.is_empty());
+
+        let (mut state, _) = attribution_board(7, |_| {});
+        state.players[1].speed = Some(2);
+        assert_eq!(speeds(&checked(state)), vec![None, Some(2)]);
+    }
+
+    /// CR 110.2: P0's Act of Treason ("Gain control of target creature until end of turn.") on
+    /// P1's Twilight Prophet makes ten permanents P0 controls, one with Ascend: P0 gets the city's
+    /// blessing and P1, its owner, does not (CR 702.131b).
+    #[test]
+    fn a_stolen_ascend_permanent_blesses_its_controller() {
+        let (state, prophet) = stolen_prophet_board();
+        assert_eq!(state.objects[&prophet].controller, P0, "reach: the theft");
+        assert_eq!(state.city_blessing, HashSet::from([P0]));
+    }
+
+    /// The per-player walk the one walk replaces, kept as the reference.
+    fn per_player_status(state: &GameState, player: PlayerId) -> DesignationStatus {
+        use crate::types::keywords::Keyword;
+        let mut status = DesignationStatus::default();
+        for obj in state
+            .battlefield_phased_in_ids()
+            .iter()
+            .filter_map(|id| live_battlefield_object(state, id))
+            .filter(|obj| obj.controller == player)
+        {
+            status.permanents += 1;
+            status.ascend = status.ascend || obj.has_keyword(&Keyword::Ascend);
+            status.storied = status.storied || obj.has_keyword(&Keyword::Storied);
+            status.start_your_engines =
+                status.start_your_engines || obj.has_keyword(&Keyword::StartYourEngines);
+        }
+        status
+    }
+
+    /// CR 110.2: on the mill dump and on each board above, every player's status from the one
+    /// walk equals the per-player walk's.
+    #[test]
+    fn the_one_walk_equals_the_per_player_walk() {
+        let attribution = attribution_board(7, |_| {}).0;
+        assert!(
+            per_player_status(&attribution, P1).ascend,
+            "reach: Prophet, entered first, gives P1 Ascend"
+        );
+        for state in [
+            crate::types::game_state::lazy_sample_and_shared_fence_tests::mill_dump(),
+            attribution,
+            ten_permanent_board(),
+            three_historic_board(),
+            stolen_prophet_board().0,
+        ] {
+            let statuses = designation_statuses(&state, &state.battlefield_phased_in_ids());
+            for player in &state.players {
+                assert_eq!(
+                    designation_status(&statuses, player.id),
+                    per_player_status(&state, player.id),
+                    "{:?}",
+                    player.id
+                );
+            }
+        }
+    }
+
+    /// CR 702.179a + CR 702.131b + CR 702.195a: when every player has a speed, the city's
+    /// blessing and an enduring story, all kept for the rest of the game, the check walks no
+    /// permanent; the same board without them is walked.
+    #[test]
+    fn holding_every_designation_skips_the_walk() {
+        let walks = |state: &mut GameState| {
+            DESIGNATION_WALKS.with(|walks| walks.set(0));
+            check_state_based_actions(state, &mut Vec::new());
+            DESIGNATION_WALKS.with(std::cell::Cell::get)
+        };
+        let (mut state, _) = attribution_board(7, |_| {});
+        assert!(walks(&mut state.clone()) > 0, "reach: the board is walked");
+        for player in [P0, P1] {
+            state.players[player.0 as usize].speed = Some(1);
+            state.city_blessing.insert(player);
+            state.enduring_story.insert(player);
+        }
+        assert_eq!(walks(&mut state), 0);
+        assert_eq!(speeds(&state), vec![Some(1), Some(1)]);
+        assert_eq!(state.city_blessing.len(), 2);
+        assert_eq!(state.enduring_story.len(), 2);
     }
 }
 

@@ -19,7 +19,8 @@ use engine::game::derived_views::{UnlessDrawCostView, UnlessDrawPaymentStage};
 use engine::game::ledger::resolve_and_apply_cards_drawn;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, Effect, EffectKind, ManaContribution, ManaProduction, QuantityExpr, TargetFilter,
+    AbilityCost, Effect, EffectKind, ManaContribution, ManaProduction, QuantityExpr, SacrificeCost,
+    TargetFilter,
 };
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
@@ -2275,6 +2276,72 @@ fn treasures_of(runner: &GameRunner, player: PlayerId) -> usize {
             state.objects[*id].name == "Treasure" && state.objects[*id].controller == player
         })
         .count()
+}
+
+/// Xorn, verbatim Oracle text.
+const XORN_ORACLE: &str = "If you would create one or more Treasure tokens, instead create those \
+tokens plus an additional Treasure token.";
+
+/// CR 702.24a + CR 614.1a + CR 616.2: at two age counters P0 draws twice; Hullbreacher turns each
+/// draw into P1's Treasure and Xorn adds a Treasure to each creation, so P1 gets four. Each carries
+/// the catalog text's mana ability, parsed at most once across them.
+#[test]
+fn hullbreacher_with_xorn_creates_two_treasures_per_draw_from_one_catalog_parse() {
+    let (mut runner, vortex, ()) = vortex_board(1, &STAGED_LIBRARY, |scenario| {
+        scenario.add_creature_from_oracle(P1, "Hullbreacher", 3, 2, HULLBREACHER_ORACLE);
+        scenario.add_creature_from_oracle(P1, "Xorn", 3, 2, XORN_ORACLE);
+    });
+    advance_through_upkeep(&mut runner);
+    assert_draw_cost_prompt(&runner, 2, 1);
+    let before = engine::game::perf_counters::token_catalog_snapshot();
+    let result = runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("paying is never refused");
+    let counted = engine::game::perf_counters::token_catalog_snapshot().since(before);
+
+    assert!(
+        upkeep_ability_resolved(&result.events, vortex),
+        "the upkeep is paid"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(treasures_of(&runner, P1), 4);
+    let state = runner.state();
+    let treasures: Vec<_> = state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|object| object.name == "Treasure" && object.controller == P1)
+        .collect();
+    let mana_abilities: Vec<_> = treasures[0]
+        .abilities
+        .iter()
+        .filter(|ability| matches!(*ability.effect, Effect::Mana { .. }))
+        .collect();
+    assert_eq!(mana_abilities.len(), 1, "{:?}", treasures[0].abilities);
+    assert_eq!(
+        mana_abilities[0].cost,
+        Some(AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Tap,
+                AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+            ],
+        })
+    );
+    assert!(treasures
+        .iter()
+        .all(|treasure| treasure.abilities == treasures[0].abilities));
+    assert!(
+        counted.parses + counted.memo_hits >= 4,
+        "reach-guard: each Treasure's catalog text was materialized: {counted:?}"
+    );
+    assert!(
+        counted.parses <= 1,
+        "the catalog text is parsed at most once: {counted:?}"
+    );
 }
 
 /// One work slice of a repeated draw payment (the engine's

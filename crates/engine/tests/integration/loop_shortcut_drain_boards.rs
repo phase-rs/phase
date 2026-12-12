@@ -1158,25 +1158,31 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
              suggestion is published"
         );
         let count = schema.iteration_count.clone();
-        apply(
-            &mut state,
-            live.proposer,
-            GameAction::DeclareShortcut {
-                count,
-                template: None,
-            },
-        )
-        .expect("the declaration is dispatched");
-        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+        let (state, (), records) = crate::loop_shortcut::taken_both_ways(&state, |state| {
             apply(
-                &mut state,
-                player,
-                GameAction::RespondToShortcut {
-                    response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                state,
+                live.proposer,
+                GameAction::DeclareShortcut {
+                    count: count.clone(),
+                    template: None,
                 },
             )
-            .expect("a shortcut response");
-        }
+            .expect("the declaration is dispatched");
+            while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+                apply(
+                    state,
+                    player,
+                    GameAction::RespondToShortcut {
+                        response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                    },
+                )
+                .expect("a shortcut response");
+            }
+        });
+        let [take] = &records[..] else {
+            panic!("stolen={stolen}: one take: {records:?}")
+        };
+        assert!(take.applied > 0, "stolen={stolen}: {take:?}");
         let lives: Vec<i32> = state.players.iter().map(|p| p.life).collect();
         assert_eq!(
             state.waiting_for,

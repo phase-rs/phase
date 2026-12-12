@@ -120,7 +120,7 @@ pub fn resolve(
     }
 
     let available_total = choices.iter().map(|choice| choice.count as usize).sum();
-    state.waiting_for = WaitingFor::OutsideGameChoice {
+    state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player: ability.controller,
         source_id: ability.source_id,
         count: count.min(available_total),
@@ -128,7 +128,7 @@ pub fn resolve(
         reveal: *reveal,
         up_to,
         destination: *destination,
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::SearchOutsideGame,
         source_id: ability.source_id,

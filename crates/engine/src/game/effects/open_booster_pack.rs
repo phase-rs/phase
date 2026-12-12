@@ -117,7 +117,7 @@ pub fn resolve(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::OutsideGameChoice {
+    state.set_waiting_for(WaitingFor::OutsideGameChoice {
         player,
         source_id: ability.source_id,
         count: count.min(choices.len()),
@@ -129,7 +129,7 @@ pub fn resolve(
         reveal: false,
         up_to,
         destination,
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::OpenBoosterPack,
         source_id: ability.source_id,

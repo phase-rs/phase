@@ -15253,7 +15253,7 @@ fn most_prevalent_creature_types_in_zone(
         }
     }
 
-    let max_count = counts.values().copied().max().unwrap_or(0);
+    let max_count = crate::game::extremum::greatest(counts.values().copied()).unwrap_or(0);
     counts
         .into_iter()
         .filter_map(|(creature_type, count)| (count == max_count).then_some(creature_type))

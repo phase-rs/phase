@@ -4080,10 +4080,6 @@ export type ShardChoice =
   | { type: "PayMana" }
   | { type: "PayLife" };
 
-// CR 732.2a: which persistent-growth axis an accepted object-growth loop collapses
-// into — a display-only label so the prompt names the correct axis.
-export type LoopCollapseAxis = "Tokens" | "Counters" | "Life" | "Mixed";
-
 export type PayableResource =
   | { type: "Energy" }
   // CR 107.3f + CR 118.1 + CR 118.12: `base_cost` is the UNCONCRETIZED mana
@@ -4099,10 +4095,7 @@ export type PayableResource =
     }
   | { type: "Counters" }
   | { type: "Speed" }
-  | { type: "TapCountX" }
-  // CR 732.2a: not a resource payment — the finite count an accepted
-  // object-growth loop shortcut collapses into (display-only; the engine mints).
-  | { type: "LoopCollapse"; data: { axis: LoopCollapseAxis } };
+  | { type: "TapCountX" };
 
 export type ShardOptions =
   | { type: "ManaOrLife" }
@@ -4499,7 +4492,7 @@ export type ResourceAxisTag =
  * One `∞` HUD row. Mirrors `engine::game::derived_views::UnboundedResourceView`.
  * `player` is the engine-decided HUD attribution (NOT necessarily the loop
  * controller); `axis` is the engine-provided identity, and its display family
- * and collapse state arrive separately on `unbounded_families`.
+ * arrives separately on `unbounded_families`.
  */
 export interface UnboundedResourceView {
   player: PlayerId;
@@ -4524,51 +4517,14 @@ export type UnboundedFamily =
   | "triggers";
 
 /**
- * One display family's collapse coverage. Mirrors
- * `engine::game::derived_views::FamilyCollapseState` (serde `tag`/`content`).
- * `Mixed` means the family holds both a scheduled and an unscheduled axis; a single glyph
- * cannot say two things, so it says the weaker one.
- */
-export type FamilyCollapseState =
-  | { type: "Unscheduled" }
-  | { type: "Mixed" }
-  | {
-      type: "Scheduled";
-      data: {
-        /**
-         * The seat the engine will ask to name the collapse count (CR 732.2a's "specified number
-         * of times") — the loop's CONTROLLER. It is emitted because it is NOT recoverable from
-         * `UnboundedFamilyView.player`, which is the ATTRIBUTION seat: for `Life`/`DamageDealt`/
-         * `LibraryDelta`/`Poison` axes that is the VICTIM, who is never asked.
-         *
-         * `undefined` means the family's scheduled axes name TWO OR MORE distinct seats — never
-         * "nobody". One glyph cannot address two players, so the badge falls back to the
-         * seat-neutral voice instead of picking a winner.
-         */
-        prompted?: PlayerId;
-      };
-    };
-
-/**
- * One `∞` badge's engine-owned state, keyed per seat and per display family. Mirrors
+ * One `∞` badge, keyed per seat and per display family. Mirrors
  * `engine::game::derived_views::UnboundedFamilyView`.
  *
- * THE FE NEVER RE-DERIVES THIS, and could not: the engine resolves it on the loop's PRODUCING
- * CONTROLLER key, before attribution rewrites `player`. The row channel keys by the ATTRIBUTION
- * player, which for `Life`/`DamageDealt`/`LibraryDelta`/`Poison` axes is the *victim*, not the loop
- * that produced the growth — so two controllers draining one victim collide under the same key and
- * any join marks the wrong controller. The controller identity does not survive onto the wire, so
- * only the engine can answer.
- *
- * `state` is NOT a guarantee that the growth lands, and that is typed rather than disclosed:
- * `Scheduled` is exactly the case where a `Counters`/`Life` axis can be declined (a
- * counter/life observer appeared between accept and boundary) or a `Tokens` mint can park, leaving
- * the axis unbounded with nothing applied.
+ * THE FE NEVER RE-DERIVES THIS.
  */
 export interface UnboundedFamilyView {
   player: PlayerId;
   family: UnboundedFamily;
-  state: FamilyCollapseState;
 }
 
 /** Mirrors `engine::game::derived_views::DisplayMagnitude`. Absent on the wire ⇒ `"Finite"`. */
@@ -4679,7 +4635,8 @@ export type DecisionPointKind =
   | { ManaColor: { color: ManaColor } }
   | { Order: { pos: number; positions: number } }
   | "MayChoice"
-  | "UnlessBreak";
+  | "UnlessBreak"
+  | "CleanupDiscard";
 
 /**
  * Mirrors `engine::analysis::decision_template::ChoicePoint` (serde unit variants ⇒ bare
@@ -4696,7 +4653,9 @@ export type ChoicePoint =
   | "ConvokeTaps"
   | "Mode"
   | "UnlessBreak"
-  | "ReplacementOrder";
+  | "ReplacementOrder"
+  | "AttackTarget"
+  | "CleanupDiscard";
 
 /**
  * Mirrors `engine::analysis::decision_template::DecisionSlot` (`index` is Rust `u8`).
@@ -5163,30 +5122,13 @@ export interface DerivedViews {
   /**
    * CR 732.2a: `∞` HUD rows — one per (engine-attributed player, pumped axis)
    * of every unbounded-resource loop. Empty/omitted when no loop is active. The
-   * engine also owns the display family and its collapse state, published as
-   * `unbounded_families` below; the FE re-derives neither.
+   * engine also owns the display family, published as `unbounded_families`
+   * below; the FE re-derives neither.
    * Mirrors `engine::game::derived_views::DerivedViews::unbounded_resources`.
-   *
-   * This channel and its two siblings below stay POPULATED after all players accept a
-   * shortcut, until the engine applies the growth at the next CR 500.5 boundary. That window is
-   * CR 732.2c's advance to the proposal's ending point (a priority window per CR 732.2a), not a
-   * deviation from it. What matters to the FE is only that the mark is still live there, so `∞` is current engine
-   * state, not a stale mark. Render it.
-   *
-   * ONE EXCEPTION, ON TWO CONJUNCTS THAT MUST BOTH HOLD: an object-backed row (a TOKEN axis, or a
-   * COUNTER axis with registered targets) is dropped when (1) no accepted collapse names that axis
-   * AND (2) its entire registered board backing has left the battlefield — the engine will not
-   * render an `∞` beside an already-empty pile. Once the table has ACCEPTED, conjunct (1) fails and
-   * the row survives its backing dying, because CR 732.2c takes the shortcut at the last accept and
-   * the growth still lands. Either way the accepted collapse itself is never cancelled: the row may
-   * vanish and the boundary still cashes the axis out. Do not infer a cancellation from a
-   * disappearing row — a row's disappearance says nothing about the collapse. What the FE IS told
-   * about the collapse arrives on `unbounded_families` below, and only there.
    */
   unbounded_resources?: UnboundedResourceView[];
   /**
-   * The engine-owned per-seat, per-display-family collapse state behind each `∞` badge — one row
-   * per `(attributed player, family)` actually rendered. Empty/omitted whenever
+   * The `∞` badges — one row per `(attributed player, family)` of `unbounded_resources`. Empty/omitted whenever
    * `unbounded_resources` is. Mirrors
    * `engine::game::derived_views::DerivedViews::unbounded_families`.
    */
@@ -5804,7 +5746,6 @@ function installLocalResumePreferences(
     && stops.every(({ phase, scope }, index) =>
       phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);
   if (modeMatches && stopsMatch) return true;
-  if (snapshot.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen) return false;
 
   const apply = (action: GameAction) => {
     const outcome = submittedLocalAction(submit(viewerId, action));

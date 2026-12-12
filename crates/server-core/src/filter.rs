@@ -1011,7 +1011,10 @@ mod tests {
         );
 
         let mut state = GameState::new_two_player(42);
-        state.deferred_triggers = vec![ctx0, ctx1];
+        state.deferred_triggers =
+            engine::types::game_state::DeferredTriggerQueue::from_contexts_for_tests(vec![
+                ctx0, ctx1,
+            ]);
 
         let p0_view = filter_state_for_player(&state, PlayerId(0));
         assert_eq!(p0_view.deferred_triggers.len(), 2);

@@ -125,10 +125,10 @@ fn enter_new_dungeon(
     } else {
         // Multiple options — ask the player to choose. CR 309.4a: each option
         // carries its topmost room so the prompt shows what the choice does.
-        state.waiting_for = WaitingFor::ChooseDungeon {
+        state.set_waiting_for(WaitingFor::ChooseDungeon {
             player,
             options: options.into_iter().map(dungeon::dungeon_preview).collect(),
-        };
+        });
         Ok(())
     }
 }
@@ -203,7 +203,7 @@ fn advance_to_room(
     } else {
         // Branch point — ask the player to choose. CR 309.4b-c: each option
         // carries the room's printed name and effect.
-        state.waiting_for = WaitingFor::ChooseDungeonRoom {
+        state.set_waiting_for(WaitingFor::ChooseDungeonRoom {
             player,
             dungeon,
             dungeon_name: dungeon::get_definition(dungeon).name.to_string(),
@@ -211,7 +211,7 @@ fn advance_to_room(
                 .iter()
                 .map(|&r| dungeon::room_preview(dungeon, r))
                 .collect(),
-        };
+        });
 
         Ok(())
     }
@@ -288,7 +288,7 @@ pub fn handle_choose_dungeon(
     dungeon: DungeonId,
     events: &mut Vec<GameEvent>,
 ) {
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     start_dungeon_and_enter(state, player, dungeon, events);
 }
@@ -301,7 +301,7 @@ pub fn handle_choose_room(
     room_index: u8,
     events: &mut Vec<GameEvent>,
 ) {
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     let progress = state.dungeon_progress.entry(player).or_default();
     progress.current_room = room_index;

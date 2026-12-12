@@ -219,7 +219,7 @@ pub fn resolve(
         }
     };
 
-    state.waiting_for = WaitingFor::VoteChoice {
+    state.set_waiting_for(WaitingFor::VoteChoice {
         player: first_player,
         remaining_votes: first_votes,
         options,
@@ -243,7 +243,7 @@ pub fn resolve(
         // per-choice/outcome sub-effect still resolves against the live
         // chain-root target once the tally fans out.
         chain_root_targets: ability.context.chain_root_targets.clone(),
-    };
+    });
 
     // Stash the parent's sub_ability tail so it resumes after the tally fans
     // out. The Vote effect itself does NOT belong on the continuation — the
@@ -530,9 +530,9 @@ fn resolve_top_votes_tally(
     state.last_vote_ballots = ballots.clone();
     let mut progress = ResolutionProgress::Complete;
 
-    // CR 701.38a: `max()` over the tally yields the top count. The
+    // CR 701.38a: the greatest tally is the top count. The
     // strict-majority/tie rule below is card-defined, not a CR subrule.
-    let top = tallies.iter().copied().max().unwrap_or(0);
+    let top = crate::game::extremum::greatest(tallies.iter().copied()).unwrap_or(0);
 
     match tie {
         // Card-defined "...or the vote is tied": exactly one winner. A unique
