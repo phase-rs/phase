@@ -79,6 +79,11 @@ pub struct CandidateAction {
 
 const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
+/// With up to 15 name representatives, every legal representative singleton
+/// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger
+/// pools get representative singletons first, then pairs in relevance order,
+/// up to this cap. Additional copies and swaps share the remaining budget.
+pub const DISTINCT_NAME_CANDIDATE_CAP: usize = 128;
 
 /// Bounds for gang-block proposal enumeration against a CR 509.1b
 /// minimum-blocker restriction. Sized so the widest realistic case stays cheap:
@@ -6007,11 +6012,12 @@ fn constrained_select_card_candidates(
 /// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
 /// Under a name-only constraint, keep the first card per name as its representative.
 /// Sample nonlands first, then descending mana value, breaking ties by prompt order.
-/// Retain every legal sampled selection. Fill spare capacity in order with
-/// uncovered representative singletons, the greedy set across all representatives,
-/// remaining legal singletons, and legal single-card swaps for same-name copies
-/// in multi-card selections. Copies can differ in game state, such as counters
-/// Skullbriar retains across zone changes (CR 101.1 overrides CR 122.2).
+/// For name-only up-to choices of two or more cards, prioritize representative
+/// singletons and pairs across the full pool, then the greedy set and bounded
+/// larger combinations. Other prompts start with the bounded sample and
+/// backfill uncovered representatives and the greedy set when eligible.
+/// Remaining capacity can offer copy singletons and same-name swaps, which can
+/// differ in game state such as Skullbriar's retained counters (CR 101.1 and 122.2).
 fn distinct_quality_select_card_candidates(
     state: &GameState,
     player: PlayerId,
@@ -6028,13 +6034,9 @@ fn distinct_quality_select_card_candidates(
             Some(constraint),
         )
     };
-    // CR 201.2b allows at most one card per name, so sample representatives
-    // first. Backfill uncovered representatives, the greedy representative set,
-    // and remaining legal singletons before offering same-name swaps. This
-    // keeps distinct names in the sample while allowing copies with different
-    // state, such as retained counters, to appear in multi-card choices. Only a
-    // name-only constraint groups: with another quality also constrained, two
-    // copies can differ on it, so every card stays in the sample.
+    // CR 201.2b: Cards with a name in common cannot be chosen together.
+    // Group only for a name-only constraint, since copies can differ in
+    // other qualities as well as in state such as retained counters.
     let groups_by_name = matches!(qualities, [SharedQuality::Name]);
     let mut name_groups = HashMap::<_, Vec<ObjectId>>::new();
     let mut representatives: Vec<_> = cards
@@ -6062,35 +6064,61 @@ fn distinct_quality_select_card_candidates(
         })
         .collect();
     // CR 205.2a + CR 202.3: Use card type and mana value as relevance proxies
-    // so pools with many distinct land names leave room for nonlands.
+    // so pools with many distinct land names leave room for nonlands. CR 202.3d:
+    // a split card off the stack has the combined mana value of its halves.
     representatives.sort_by_key(|id| {
         state.objects.get(id).map_or((true, Reverse(0)), |object| {
             (
                 object.card_types.core_types.contains(&CoreType::Land),
-                Reverse(object.mana_cost.mana_value()),
+                Reverse(object.effective_mana_value()),
             )
         })
     });
-    let mut selections = bounded_combinations_for_sizes(
-        &representatives,
-        (if up_to { 0 } else { count })..=count,
-        SELECTION_POOL_CAP,
-        SELECTION_CANDIDATE_CAP,
-    );
-    selections.retain(|combo| legal(combo));
-    if up_to && count > 0 {
-        for &card in &representatives {
-            if selections.len() >= SELECTION_CANDIDATE_CAP {
-                break;
-            }
-            if !selections.iter().flatten().any(|&id| id == card)
-                && legal(std::slice::from_ref(&card))
-            {
-                selections.push(vec![card]);
+    let prioritize_pairs = groups_by_name && up_to && count >= 2;
+    let cap = if prioritize_pairs {
+        DISTINCT_NAME_CANDIDATE_CAP
+    } else {
+        SELECTION_CANDIDATE_CAP
+    };
+    let mut selections = if prioritize_pairs {
+        let singletons = representatives.iter().map(|&card| vec![card]);
+        let pairs = representatives
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &first)| {
+                representatives[index + 1..]
+                    .iter()
+                    .map(move |&second| vec![first, second])
+            });
+        std::iter::once(Vec::new())
+            .chain(singletons)
+            .chain(pairs)
+            .filter(|combo| legal(combo))
+            .take(cap)
+            .collect()
+    } else {
+        let mut selections = bounded_combinations_for_sizes(
+            &representatives,
+            (if up_to { 0 } else { count })..=count,
+            SELECTION_POOL_CAP,
+            cap,
+        );
+        selections.retain(|combo| legal(combo));
+        if up_to && count > 0 {
+            for &card in &representatives {
+                if selections.len() >= cap {
+                    break;
+                }
+                if !selections.iter().flatten().any(|&id| id == card)
+                    && legal(std::slice::from_ref(&card))
+                {
+                    selections.push(vec![card]);
+                }
             }
         }
-    }
-    if selections.len() < SELECTION_CANDIDATE_CAP {
+        selections
+    };
+    if selections.len() < cap {
         let mut maximal = Vec::new();
         for &card in &representatives {
             if maximal.len() == count {
@@ -6106,9 +6134,22 @@ fn distinct_quality_select_card_candidates(
             selections.push(maximal);
         }
     }
+    if prioritize_pairs && selections.len() < cap {
+        let remaining = cap - selections.len();
+        // Allow one extra result in case the greedy set is also in the sample.
+        let mut larger = bounded_combinations_for_sizes(
+            &representatives,
+            3..=count.min(SELECTION_POOL_CAP),
+            SELECTION_POOL_CAP,
+            remaining + 1,
+        );
+        larger.retain(|combo| legal(combo) && !selections.contains(combo));
+        larger.truncate(remaining);
+        selections.extend(larger);
+    }
     if up_to && count > 0 {
         for &card in cards {
-            if selections.len() >= SELECTION_CANDIDATE_CAP {
+            if selections.len() >= cap {
                 break;
             }
             let singleton = vec![card];
@@ -6117,7 +6158,7 @@ fn distinct_quality_select_card_candidates(
             }
         }
     }
-    if groups_by_name && selections.len() < SELECTION_CANDIDATE_CAP {
+    if groups_by_name && selections.len() < cap {
         let siblings_by_representative: HashMap<_, _> = name_groups
             .values()
             .filter(|group| group.len() > 1)
@@ -6140,7 +6181,7 @@ fn distinct_quality_select_card_candidates(
                         swapped[position] = sibling;
                         if legal(&swapped) && !selections.contains(&swapped) {
                             selections.push(swapped);
-                            if selections.len() == SELECTION_CANDIDATE_CAP {
+                            if selections.len() == cap {
                                 break 'selections;
                             }
                         }
@@ -11824,6 +11865,59 @@ mod tests {
         for combo in &combos {
             assert_eq!(combo.len(), 15);
         }
+    }
+
+    #[test]
+    fn distinct_name_sampler_ranks_room_by_combined_mana_value() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::mana::ManaUnit;
+
+        let db = crate::test_support::shared_card_db();
+        let mut setup = GameScenario::new();
+        let mana = [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect();
+        setup
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana);
+        let eerie = setup.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, db);
+        let lagac = setup.add_real_card(P0, "Spitfire Lagac", Zone::Graveyard, db);
+        let room = setup.add_real_card(P0, "Dollmaker's Shop", Zone::Graveyard, db);
+        let mut runner = setup.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: eerie,
+                card_id: runner.state().objects[&eerie].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        runner.resolve_top();
+        let state = runner.state();
+        let WaitingFor::ChooseFromZoneChoice { cards, .. } = &state.waiting_for else {
+            panic!("expected Eerie's resolution choice");
+        };
+        assert_eq!(cards.as_slice(), &[lagac, room]);
+        assert_eq!(state.objects[&room].effective_mana_value(), 8);
+
+        let singletons: Vec<_> = candidate_actions_broad(state)
+            .into_iter()
+            .filter_map(|candidate| match candidate.action {
+                GameAction::SelectCards { cards } if cards.len() == 1 => Some(cards[0]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(singletons, [room, lagac]);
     }
 
     #[test]

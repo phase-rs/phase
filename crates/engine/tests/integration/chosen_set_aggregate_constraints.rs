@@ -1,5 +1,6 @@
 use engine::ai_support::{
     legal_actions, legal_actions_full, validated_candidate_actions_for_semantic_owner,
+    DISTINCT_NAME_CANDIDATE_CAP,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::ability_utils::WalkOp;
@@ -646,7 +647,7 @@ fn eerie_chooses_on_resolution_and_returns_the_set_together() {
         assert!(forests.iter().all(|forest| cards.contains(forest)));
         assert!(!cards.contains(&bolt));
 
-        // The bounded enumerator only sees the first 12 prompt entries.
+        // A Forest copy beyond the bounded combination pool still gets a singleton.
         assert!(cards[..12].iter().all(|card| forests.contains(card)));
         let singleton_beyond_cap = cards[12];
 
@@ -736,8 +737,7 @@ fn eerie_ai_preserves_the_last_bounded_pair() {
     };
     assert_eq!(cards.as_slice(), &pool);
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    // This pool fills the 64-entry selection cap before reaching any triple.
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 603.6a + CR 101.2: Tremors sees Bears enter, and leaving Persecutor
     // in the graveyard allows the opponent to lose.
     let pair = candidates
@@ -785,7 +785,7 @@ fn eerie_ai_offers_a_winning_full_pool_choice_when_the_sample_has_pairs() {
         .eq(lands.iter().copied().chain([lagac])));
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 201.2b: Island and Forest have different names, so the bounded sample
     // contains Island, the first Forest, and Lagac as representatives.
     assert!(candidates.iter().any(|candidate| matches!(
@@ -848,7 +848,7 @@ fn eerie_ai_samples_lagac_with_a_land_after_a_duplicate_name() {
     assert!(cards.iter().copied().eq(lands.into_iter().chain([lagac])));
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 201.2b: The two Forests share a name, while Lagac and a land can
     // be chosen together.
     let winning = candidates
@@ -911,7 +911,7 @@ fn eerie_ai_offers_a_winning_singleton_in_the_last_slot() {
     assert!(runner.state().players[0].library.is_empty());
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 201.2b: The two Forests share a name, so the sample uses one
     // Forest representative and includes Oracle among its singletons.
     // CR 101.2: Returning Persecutor would prevent Oracle's win.
@@ -975,7 +975,7 @@ fn eerie_ai_samples_oracle_after_persecutor_and_duplicate_forests() {
     assert!(runner.state().players[0].library.is_empty());
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 201.2b: The four Forests share one name.
     // CR 101.2: Returning Persecutor would prevent Oracle's win.
     let winning = candidates
@@ -1033,7 +1033,7 @@ fn eerie_ai_samples_lagac_after_twelve_distinct_land_names() {
     assert!(cards.iter().copied().eq(lands.into_iter().chain([lagac])));
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     let winning = candidates
         .into_iter()
         .find(|candidate| {
@@ -1047,6 +1047,94 @@ fn eerie_ai_samples_lagac_after_twelve_distinct_land_names() {
     runner.act(winning.action).unwrap();
     // CR 603.6a: Lagac sees the co-entering land and deals the lethal point.
     runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
+fn eerie_ai_offers_the_lethal_valakut_pair() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    setup.with_life(P1, 5);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    setup.add_real_card(
+        P0,
+        "Valakut, the Molten Pinnacle",
+        Zone::Battlefield,
+        fixture(),
+    );
+    for _ in 0..4 {
+        setup.add_real_card(P0, "Mountain", Zone::Battlefield, fixture());
+    }
+    let pool = [
+        "Plains",
+        "Island",
+        "Swamp",
+        "Forest",
+        "Wastes",
+        "Mountain",
+        "Snow-Covered Mountain",
+        "Snow-Covered Plains",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Forest",
+        "Mogg Fanatic",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert_eq!(cards.as_slice(), &pool);
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
+    let pair = candidates
+        .iter()
+        .find(|candidate| {
+            matches!(&candidate.action, GameAction::SelectCards { cards }
+                if cards.len() == 2 && cards.contains(&pool[5]) && cards.contains(&pool[6]))
+        })
+        .expect("the validated shortlist offers both Mountains together");
+    runner.act(pair.action.clone()).unwrap();
+
+    // CR 603.4 + CR 603.6a: Each co-entering Mountain sees five other Mountains.
+    let mut targets_chosen = 0;
+    for _ in 0..10 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::TriggerTargetSelection { player: P0, .. } => {
+                targets_chosen += 1;
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.advance_until_stack_empty();
+                continue;
+            }
+            _ => break,
+        };
+        runner.act(action).unwrap();
+    }
+    assert_eq!(targets_chosen, 2);
+    assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::GameOver { winner: Some(P0) }
@@ -1126,7 +1214,7 @@ fn eerie_ai_offers_the_countered_skullbriar_with_impact_tremors() {
     assert_eq!(cards.as_slice(), &[plain, tremors, countered]);
 
     let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
-    assert!(candidates.len() <= 64);
+    assert!(candidates.len() <= DISTINCT_NAME_CANDIDATE_CAP);
     // CR 201.2b: Either Skullbriar can return with Tremors.
     let winning = candidates
         .into_iter()
