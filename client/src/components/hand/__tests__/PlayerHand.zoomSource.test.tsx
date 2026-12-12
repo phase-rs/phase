@@ -132,7 +132,8 @@ it("keeps a resting neighbour below the bar while the selected or reordered card
 
   fireEvent.mouseLeave(container.querySelector("[data-player-hand]")!);
   expect(draggedLayer).toHaveAttribute("data-hand-peek", "resting");
-  act(() => dragStarts.get(402)!());
+  const zero = { x: 0, y: 0 };
+  act(() => dragStarts.get(402)!(new MouseEvent("pointerdown"), { point: zero, delta: zero, offset: zero, velocity: zero }));
 
   expect(draggedLayer).toHaveAttribute("data-hand-peek", "active");
   expect(neighbourLayer).toHaveAttribute("data-hand-peek", "resting");
