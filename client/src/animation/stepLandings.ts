@@ -147,11 +147,10 @@ export class StepLandings {
     // paired by its source, never by seat (a self-aimed lifelink hit gains and
     // loses on one seat), so it skips the same-seat fallback below; with none of
     // the source's hits in the step it takes the all-hits wait, as any change with
-    // no hit of its own.
+    // no hit of its own (`releaseHitsOf`).
     const named = isNamedGain(event);
     let own: StepEffect | undefined;
     let first: StepEffect | undefined;
-    const sourceHits = named ? this.sourceHitsOf(event) : [];
     if (!named) {
       for (const hit of this.hits.keys()) {
         if (isLossOfHit(event, hit.event)) { own = hit; break; }
@@ -165,7 +164,7 @@ export class StepLandings {
       // Count once instead of rescanning a large flurry on every report.
       let remaining = 1;
       const reported = () => { if (--remaining === 0) release(); };
-      for (const hit of sourceHits.length > 0 ? sourceHits : this.hits.keys()) {
+      for (const hit of named ? this.releaseHitsOf(event) : this.hits.keys()) {
         if (this.hits.get(hit)!.landed) continue;
         remaining += 1;
         this.whenHit(hit, reported);
@@ -179,6 +178,15 @@ export class StepLandings {
     const hits: StepEffect[] = [];
     for (const hit of this.hits.keys()) if (isGainOfSource(event, hit.event)) hits.push(hit);
     return hits;
+  }
+
+  /** The hits a named gain's release actually waits on: its source's hits in this
+   * step, else (none of them here, as for a gain the report order moved onto a
+   * flurry its source is not in) every hit of the step. `presentLife` releases on
+   * exactly this list and `pool` groups announcements by it, so the two never differ. */
+  private releaseHitsOf(event: AnimationEvent): StepEffect[] {
+    const own = this.sourceHitsOf(event);
+    return own.length > 0 ? own : [...this.hits.keys()];
   }
 
   /** A pool's readings of this step in report order, with each reading's place in
@@ -208,7 +216,7 @@ export class StepLandings {
         runs.set(effect, [effect]);
         return;
       }
-      const hits = this.sourceHitsOf(event);
+      const hits = this.releaseHitsOf(event);
       const continues = run.length > 0 && runSeat === event.data.player_id
         && hits.length === runHits.length && hits.every((hit, i) => hit === runHits[i]);
       if (!continues) {
@@ -227,9 +235,12 @@ export class StepLandings {
   /** CR 702.15e: the lifelink gains of one seat that the engine reports as separate
    * events but that one impact releases (same source hits, adjacent in the pool's
    * report order). Each still publishes its own total; a reader is shown their sum
-   * once, so the number beside the HUD matches the life the seat gained. The run
-   * ends at the first reading of another kind or seat, or of other hits, so gains
-   * that release at distinct impacts stay separate. `effect` alone when it has no run. */
+   * once, so the number beside the HUD matches the life the seat gained. Gains are
+   * adjacent when they wait on the same hits (`releaseHitsOf`), so a gain with no hit
+   * of its own in the step, which waits on every hit, joins its neighbours that wait
+   * on that same flurry. The run ends at the first reading of another kind or seat,
+   * or of other hits, so gains that release at distinct impacts stay separate.
+   * `effect` alone when it has no run. */
   gainRun(effect: StepEffect, members: readonly number[]): readonly StepEffect[] {
     return this.pool(members).runs.get(effect) ?? [effect];
   }
