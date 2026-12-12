@@ -139,6 +139,7 @@ export function GameCardPreview() {
       backCatalogName={backCatalogName}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       mobileLayout={previewSticky || altHeld ? "modal" : "hover"}
+      stickyInspection={previewSticky}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
       handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
     />

@@ -129,6 +129,8 @@ interface CardPreviewProps {
    *  takeover requiring a separate dismiss tap is too heavy. "hover" is a
    *  pointer-transparent peek for a mouse at a narrow viewport. */
   mobileLayout?: "modal" | "compact" | "hover";
+  /** Explicitly opened inspection, such as a long press, at any viewport width. */
+  stickyInspection?: boolean;
   /** Object id of the originating player-hand card. When its DOM marker is
    *  present, desktop follow-mode previews grow out of that card and stay
    *  bottom-anchored like Arena instead of following the pointer. */
@@ -181,6 +183,7 @@ export function CardPreview({
   dockPosition,
   onDismiss,
   mobileLayout = "modal",
+  stickyInspection,
   handSourceObjectId,
 }: CardPreviewProps) {
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
@@ -323,6 +326,7 @@ export function CardPreview({
           dockPosition={dockPosition}
           onDismiss={onDismiss}
           mobileLayout={mobileLayout}
+          stickyInspection={stickyInspection}
           handOrigin={handOrigin}
           mobileHandGesture={mobileHandGesture}
         />
@@ -384,6 +388,7 @@ function CardPreviewInner({
   dockPosition,
   onDismiss,
   mobileLayout,
+  stickyInspection,
   handOrigin,
   mobileHandGesture,
 }: {
@@ -400,6 +405,7 @@ function CardPreviewInner({
   dockPosition?: CardPreviewDockPosition;
   onDismiss?: () => void;
   mobileLayout?: "modal" | "compact" | "hover";
+  stickyInspection?: boolean;
   handOrigin: HandPreviewOrigin | null;
   mobileHandGesture: MobileHandGesture | null;
 }) {
@@ -518,7 +524,8 @@ function CardPreviewInner({
   const isMobile = useIsMobile();
   const [mobileOtherFace, setMobileOtherFace] = useState(false);
   const canSwitchFaces = !suppressArtLookup && backFaceName != null && !primaryImage.isFlip;
-  const canTapToSwitchFaces = canSwitchFaces && isMobile && mobileLayout === "modal";
+  const usesOverlay = isMobile || (stickyInspection && canSwitchFaces && mobileLayout === "modal");
+  const canTapToSwitchFaces = canSwitchFaces && usesOverlay && mobileLayout === "modal";
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? 1440 : window.innerWidth,
     height: typeof window === "undefined" ? 900 : window.innerHeight,
@@ -559,7 +566,7 @@ function CardPreviewInner({
   // face. Keep its keyboard shortcut at narrow widths as well.
   const canUseFaceShortcut = !isMobile || (mobileLayout === "hover" && previewObjectId == null);
   const showOtherFace = canSwitchFaces && (
-    canUseFaceShortcut ? ctrlHeld : canTapToSwitchFaces && mobileOtherFace
+    (canUseFaceShortcut && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace)
   );
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
@@ -621,7 +628,7 @@ function CardPreviewInner({
   // own rules text. The preview that follows a finger held on the hand takes no
   // taps and closes when the finger lifts, so it keeps its name-only
   // placeholder; the hand drawer's modal preview carries the text and reload.
-  const showsMobileArtFallback = missingArt != null && isMobile && !handPreview && !suppressArtLookup;
+  const showsMobileArtFallback = missingArt != null && usesOverlay && !handPreview && !suppressArtLookup;
   const objectFallbackFace = useEngineCardData(
     showsMobileArtFallback && obj && !isToken ? displayName : null,
   );
@@ -673,7 +680,7 @@ function CardPreviewInner({
     if (
       typeof window === "undefined"
       || position
-      || isMobile
+      || usesOverlay
       || dockSide
       || handOrigin
     ) return undefined;
@@ -758,7 +765,7 @@ function CardPreviewInner({
     dockSide,
     gap,
     handOrigin,
-    isMobile,
+    usesOverlay,
     margin,
     position,
     previewHeight,
@@ -1011,10 +1018,10 @@ function CardPreviewInner({
     return () => releaseHandZoomSource(token);
   }, [releaseHandZoomSource]);
 
-  // Generic mobile inspections use the blocking modal. A held hand card is the
+  // Touch inspections can use the overlay at any viewport width. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
   // the player can keep their finger down and scrub the stable fan beneath it.
-  if (isMobile && !handPreview) {
+  if (usesOverlay && !handPreview) {
     return (
       <MobilePreviewOverlay
         cardName={displayName}

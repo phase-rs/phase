@@ -302,11 +302,15 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       backCatalogName: "Brisela, Voice of Nightmares",
     },
   ])("$identity", ({ identity, backLabel, frontImage, backImage, backCatalogName }) => {
-    it.each(["mouse", "touch"])("lets the chooser inspect both printed faces with %s", (pointerType) => {
+    it.each([
+      { pointerType: "mouse", width: 1440 },
+      { pointerType: "touch", width: 1180 },
+      { pointerType: "touch", width: 800 },
+    ])("lets the chooser inspect both printed faces with $pointerType at $width px", ({ pointerType, width }) => {
       vi.useFakeTimers();
       const isTouch = pointerType === "touch";
-      vi.stubGlobal("innerWidth", isTouch ? 800 : 1440);
-      compactHeight = isTouch;
+      vi.stubGlobal("innerWidth", width);
+      compactHeight = width === 800;
       usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
       const waitingFor = useGameStore.getState().waitingFor!;
       useGameStore.setState({
@@ -327,20 +331,29 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
       expect(backs).toHaveLength(3);
       for (const back of backs) expect(back.closest("[data-card-hover]")).toBeNull();
       const tile = screen.getByRole("group", { name: identity });
+      const touch = { pointerType, button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: 10 };
       fireEvent.pointerEnter(tile, { pointerType });
       if (isTouch) {
-        const touch = { pointerType, button: 0, isPrimary: true, pointerId: 1 };
         fireEvent.pointerDown(tile, touch);
         act(() => vi.advanceTimersByTime(500));
         fireEvent.pointerUp(tile, touch);
+        fireEvent.click(tile);
+        expect(useUiStore.getState().previewSticky).toBe(true);
       }
 
       const overlay = document.querySelector("[data-card-preview]")!;
       expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
       expect(overlay.querySelector("img")).toHaveAttribute("src", frontImage);
       const flip = isTouch ? screen.getByRole("button", { name: /Flip/ }) : null;
-      if (flip) fireEvent.click(flip);
-      else fireEvent.keyDown(window, { key: "Control" });
+      if (flip) {
+        vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 600));
+        act(() => vi.advanceTimersByTime(1));
+        fireEvent.pointerDown(flip, touch);
+        fireEvent.pointerUp(flip, touch);
+        fireEvent.click(flip);
+      } else {
+        fireEvent.keyDown(window, { key: "Control" });
+      }
       expect(overlay.querySelector("img")).toHaveAttribute("alt", backLabel);
       expect(overlay.querySelector("img")).toHaveAttribute("src", backImage);
       if (flip) fireEvent.click(flip);

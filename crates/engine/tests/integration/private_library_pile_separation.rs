@@ -968,7 +968,9 @@ fn assert_riddles_printed_faces(front: &str, back: &str, back_catalog_name: Opti
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Riddles in the Dark", Zone::Hand, fixture());
     let revealed = scenario.add_real_card(P0, front, Zone::Library, fixture());
-    let concealed = seed(&mut scenario, 3);
+    let gisela = scenario.add_real_card(P0, "Gisela, the Broken Blade", Zone::Library, fixture());
+    let mut concealed = seed(&mut scenario, 2);
+    concealed.push(gisela);
     mana(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(spell).resolve();
@@ -1003,6 +1005,9 @@ fn assert_riddles_printed_faces(front: &str, back: &str, back_catalog_name: Opti
             .map(String::as_str),
         back_catalog_name,
     );
+    assert!(!views
+        .public_pile_back_catalog_names
+        .contains_key("Gisela, the Broken Blade // Brisela, Voice of Nightmares"));
     assert_eq!(
         views.public_pile_back_catalog_names.len(),
         usize::from(back_catalog_name.is_some())
