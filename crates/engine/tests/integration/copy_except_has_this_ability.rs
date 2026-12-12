@@ -2312,8 +2312,8 @@ fn unfloored_reducer(amount: u32) -> StaticDefinition {
     reducer(amount, None)
 }
 
-/// Positive control for the in-flight refusal (CR 601.2f + CR 602.2b + CR 602.2a
-/// + CR 707.9a): Volrath's "{1}: ... becomes a copy of target creature with a
+/// Positive control for the in-flight refusal (CR 601.2f + CR 602.2b +
+/// CR 602.2a + CR 707.9a): Volrath's "{1}: ... becomes a copy of target creature with a
 /// counter on it, except it's 7/5 and it has this ability." under Suppression
 /// Field (+2: `{3}`), Training Grounds (−2, floor one mana) and an unfloored −2
 /// reducer raises the cost-reduction election before the announcement (the two
