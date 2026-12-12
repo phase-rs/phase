@@ -1,4 +1,4 @@
-import { gameSleeveUrlForSeat, useGameSleeveImage } from "../../../services/gameSleeves";
+import { gameSleeveImageForSeat, useGameSleeveImage } from "../../../services/gameSleeves";
 // ─── Card VFX layer ───
 // The React side of the shared WebGL overlay: the canvas, the hidden image
 // loaders, and the `present` handle through which AnimationOverlay offers each
@@ -204,8 +204,8 @@ class CardVfxController {
     this.lifecycle = lifecycle;
     this.canvas = canvas;
     this.stopSleeveWatch = useGameSleeveImage.subscribe((current, previous) => {
-      const retained = new Set([...Object.values(current.urls), current.legacyViewerUrl]);
-      for (const url of [...Object.values(previous.urls), previous.legacyViewerUrl]) {
+      const retained = new Set([...Object.values(current.urls), ...Object.values(current.shared), current.legacyViewerUrl]);
+      for (const url of [...Object.values(previous.urls), ...Object.values(previous.shared), previous.legacyViewerUrl]) {
         if (url && !retained.has(url)) this.scene?.releaseSleeveTexture(url);
       }
     });
@@ -827,11 +827,11 @@ class CardVfxController {
     const spectator = useMultiplayerStore.getState().isSpectator || useGameStore.getState().gameMode === "spectate";
     const viewer = spectator ? null : getPlayerId();
     const { showOpponentsSleeves } = usePreferencesStore.getState();
-    const localImages = useGameSleeveImage.getState();
+    const sleeveImages = useGameSleeveImage.getState();
     const { gameId } = useGameStore.getState();
     const started = scene.startCardFlight({
-      departureLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.startBack?.seat, viewer),
-      arrivalLocalImage: gameSleeveUrlForSeat(localImages, gameId, spec.endBack?.seat, viewer),
+      departureImage: gameSleeveImageForSeat(sleeveImages, gameId, spec.startBack?.seat, viewer),
+      arrivalImage: gameSleeveImageForSeat(sleeveImages, gameId, spec.endBack?.seat, viewer),
       departureBack: spec.startBack,
       arrivalBack: spec.endBack,
       viewer,

@@ -61,6 +61,7 @@ import type { TransportConnection, TransportPeer } from "../network/transport";
 import { SubmissionSlot, type PendingSubmission } from "./submissionSlot";
 import type { P2PMessage } from "../network/protocol";
 import {
+  MAX_P2P_PLAYERS,
   WIRE_PROTOCOL_VERSION,
   legalActionsFromWire,
   legalActionsToWire,
@@ -76,6 +77,9 @@ import type {
   SeatMutationResult,
   SeatView,
 } from "../multiplayer/seatTypes";
+import { readShareCopy } from "../services/customSleeves";
+import { createGameSleeveReceiver, gameSleeveSharing, type GameSleeveBindings } from "../services/gameSleeves";
+import { admitSharedSleeve, encodeSharedSleeve, projectSleeveImage, type SleeveImageWire } from "../services/sharedSleeveImage";
 import type { BrokerClient } from "../services/brokerClient";
 import type { FullSessionKey } from "../services/multiplayerSession";
 import type { FullTerminalDelivery } from "../services/fullTerminalResult";
@@ -331,6 +335,8 @@ class NativeP2PBridge {
     private readonly matchConfig: MatchConfig | undefined,
     private readonly options: NativeP2PHostOptions,
     private readonly onRevision: (revision: number, reports: Map<PlayerId, NativeSeatReport>) => Promise<void>,
+    // Stop cosmetic traffic at observation, before ordered game delivery.
+    private readonly onTerminalObserved: () => void,
     private readonly onFault: (fault: { id: number; revision: number; message: string }) => Promise<void>,
     private readonly onHostTerminalDelivery: (revision: number) => Promise<void>,
     private readonly onSeatNotice: (playerId: PlayerId, event: TakebackEvent) => Promise<void>,
@@ -737,6 +743,7 @@ class NativeP2PBridge {
         ) {
           this.terminalDeliveries.set(playerId, event.delivery);
           if (playerId === 0) {
+            this.onTerminalObserved();
             this.pendingHostTerminalRevision = event.delivery.terminalRevision;
             this.enqueueHostTerminalBarrier();
           }
@@ -745,6 +752,7 @@ class NativeP2PBridge {
       }
       if (event.type === "aiDriverFault") {
         if (this.deliveredFaultIds.has(event.id)) return;
+        this.onTerminalObserved();
         this.pendingFaults.set(event.id, { id: event.id, revision: event.revision, message: event.message });
         this.enqueueFaultBarrier();
         return;
@@ -780,6 +788,7 @@ class NativeP2PBridge {
       const revision = event.serverRevision;
       const playerId = client.playerId;
       if (playerId === null) return;
+      if (playerId === 0 && event.snapshot.state.waiting_for?.type === "GameOver") this.onTerminalObserved();
       if (client.lastSettledRevision === revision) this.onCommandSettled(playerId, revision);
       const update: NativeViewerUpdate = {
         snapshot: event.snapshot,
@@ -1594,6 +1603,22 @@ function hostDisposedError(): AdapterError {
   return new AdapterError("P2P_ERROR", "P2P host adapter has been disposed", false);
 }
 
+interface HostSleeveSession {
+  ready: boolean;
+  uploads: number;
+  subscribed: boolean;
+  snapshotPending: boolean;
+  snapshotTimes: number[];
+  changes: Map<PlayerId, SleeveImageWire | null>;
+  pendingSend?: { cancel: AbortController; imageSeats: readonly PlayerId[] };
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const SLEEVE_BUFFER_LIMIT = 1024 * 1024;
+const SLEEVE_SNAPSHOT_WINDOW = 60_000;
+const SLEEVE_SNAPSHOT_LIMIT = 3;
+const SLEEVE_UPLOAD_LIMIT = 3;
+
 /**
  * Host-side P2P adapter.
  *
@@ -1711,6 +1736,15 @@ export class P2PHostAdapter implements EngineAdapter {
     PlayerId,
     { disconnectedAt: number; timer: ReturnType<typeof setTimeout> | null }
   >();
+  private readonly onSharedSleeveImage?: (seat: PlayerId, image: SleeveImageWire | null) => void;
+  private readonly clearSharedSleeveDisplay?: () => void;
+  private readonly listing: PersistedP2PHostSession["listing"];
+  private readonly sleeveSessions = new Map<PeerSession, HostSleeveSession>();
+  private readonly sharedSleeves = new Map<PlayerId, SleeveImageWire>();
+  private sleeveSourceGeneration = 0;
+  private stopSleeveSharingWatch?: () => void;
+  private sleeveShareSources?: GameSleeveBindings;
+  private sleeveSharingClosed = false;
   private kickedTokens = new Set<string>();
   /**
    * Seats whose engine `PlayerId` has been conceded (CR 800.4a). Populated by
@@ -1884,6 +1918,9 @@ export class P2PHostAdapter implements EngineAdapter {
       gameId: string;
       roomCode: string;
       hostDisplayName?: string;
+      listing?: PersistedP2PHostSession["listing"];
+      onSharedSleeveImage?: (seat: PlayerId, image: SleeveImageWire | null) => void;
+      clearSharedSleeveDisplay?: () => void;
       resumeData?: {
         state?: PersistedGameState;
         session: PersistedP2PHostSession;
@@ -1893,11 +1930,16 @@ export class P2PHostAdapter implements EngineAdapter {
     native?: NativeP2PHostOptions,
     private readonly boundMatchConcede?: BoundP2PMatchConcede,
   ) {
+    this.onSharedSleeveImage = persistence?.onSharedSleeveImage;
+    this.clearSharedSleeveDisplay = persistence?.clearSharedSleeveDisplay;
+    this.listing = persistence?.resumeData
+      ? persistence.resumeData.session.listing
+      : persistence?.listing;
     this.supportsMatchConcede = boundMatchConcede ? true : undefined;
-    if (playerCount < 2 || playerCount > 6) {
+    if (playerCount < 2 || playerCount > MAX_P2P_PLAYERS) {
       throw new AdapterError(
         "P2P_PLAYER_COUNT",
-        `P2P supports 2-6 players; got ${playerCount}`,
+        `P2P supports 2-${MAX_P2P_PLAYERS} players; got ${playerCount}`,
         false,
       );
     }
@@ -1956,6 +1998,7 @@ export class P2PHostAdapter implements EngineAdapter {
         (revision, reports) => this.enqueueDelivery(
           () => this.handleNativeRevision(revision, reports),
         ),
+        () => { if (this.ownsAuthority()) this.closeSleeveSharing(); },
         (fault) => this.enqueueDelivery(() => this.handleNativeAiDriverFault(fault)),
         (revision) => this.enqueueDelivery(() => this.commitWithheldHostTerminal(revision)),
         (pid, event) => this.enqueueDelivery(() => this.handleNativeSeatNotice(pid, event)),
@@ -2051,6 +2094,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // reconnects. Pre-game resume (lobby): state stays "running" since
     // `initializeGame` hasn't been called yet.
     if (this.nativeAiDriverFault !== null) {
+      this.closeSleeveSharing();
       this.gameRunState = "terminal";
     } else if (this.gameStarted && this.disconnectedSeats.size > 0) {
       this.gameRunState = "paused-disconnect";
@@ -2131,6 +2175,7 @@ export class P2PHostAdapter implements EngineAdapter {
       sessionKey: this.sessionKey,
       brokerGameCode: this.brokerGameCode,
       useBroker: this.broker !== undefined,
+      ...(this.listing !== undefined && { listing: this.listing }),
       playerTokens,
       guestDecks,
       guestNames,
@@ -2305,9 +2350,178 @@ export class P2PHostAdapter implements EngineAdapter {
     throw new AdapterError("P2P_ERROR", `Host session disposed during ${during}`, true);
   }
 
-  private send(session: PeerSession, message: P2PMessage): Promise<boolean> {
+  private send(session: PeerSession, message: P2PMessage, signal?: AbortSignal): Promise<boolean> {
     if (!this.ownsAuthority()) return Promise.resolve(false);
-    return session.send({ ...message, authority: this.authority });
+    return session.send({ ...message, authority: this.authority }, signal);
+  }
+
+  setSleeveShareSources(bindings: GameSleeveBindings | undefined): void {
+    if (this.listing !== "unlisted" || this.sleeveSharingClosed) return;
+    this.sleeveShareSources = bindings;
+    this.stopSleeveSharingWatch ??= gameSleeveSharing.onSharingChange(() => this.refreshSleeveShareSources());
+    this.refreshSleeveShareSources();
+  }
+
+  private refreshSleeveShareSources(): void {
+    const generation = ++this.sleeveSourceGeneration;
+    if (!gameSleeveSharing.sharing()) {
+      for (const seat of this.sharedSleeves.keys()) {
+        if (seat === 0 || this.aiDecks.has(seat)) this.publishSleeveImage(seat, null);
+      }
+      return;
+    }
+    const bindings = this.sleeveShareSources;
+    if (!bindings) return;
+    const isActive = (seat: PlayerId) => this.gameStarted && !this.disposed
+      && this.ownsAuthority() && !this.sleeveSharingClosed
+      && generation === this.sleeveSourceGeneration && gameSleeveSharing.sharing() && !this.eliminatedSeats.has(seat)
+      && (seat === 0 || this.aiDecks.has(seat));
+
+    for (const [key, hashes] of Object.entries(bindings)) {
+      const seat = Number(key);
+      if (!hashes?.length || !isActive(seat)) continue;
+      void readShareCopy(hashes).then(async (blob) => {
+        if (!blob || !isActive(seat)) return;
+        const image = await encodeSharedSleeve(blob);
+        if (image && isActive(seat)) this.publishSleeveImage(seat, image);
+      }).catch(() => {});
+    }
+  }
+
+  private publishSleeveImage(seat: PlayerId, image: SleeveImageWire | null): void {
+    if (this.sleeveSharingClosed) return;
+    if (image) {
+      if (this.sharedSleeves.get(seat)?.data === image.data) return;
+      this.sharedSleeves.set(seat, image);
+    } else if (!this.sharedSleeves.delete(seat)) {
+      return;
+    }
+    if (seat !== 0 && !this.aiDecks.has(seat)) {
+      try { this.onSharedSleeveImage?.(seat, image); } catch { /* cosmetic display is best-effort */ }
+    }
+    for (const [pid, session] of this.guestSessions) {
+      const sleeves = this.sleeveSessions.get(session);
+      if (pid === seat || !sleeves) continue;
+      if (image === null && sleeves.pendingSend?.imageSeats.includes(seat)) sleeves.pendingSend.cancel.abort();
+      if (!sleeves.subscribed) continue;
+      sleeves.changes.set(seat, image);
+      this.pumpSleeveOutbox(pid, session, sleeves);
+    }
+  }
+
+  private closeSleeveSharing(): void {
+    if (this.sleeveSharingClosed) return;
+    this.sleeveSharingClosed = true;
+    this.stopSleeveSharingWatch?.();
+    this.stopSleeveSharingWatch = undefined;
+    this.sleeveShareSources = undefined;
+    for (const session of this.sleeveSessions.keys()) this.closeSleeveSession(session);
+    this.sharedSleeves.clear();
+    try { this.clearSharedSleeveDisplay?.(); } catch { /* cosmetic display is best-effort */ }
+  }
+
+  private closeSleeveSession(session: PeerSession): void {
+    const sleeves = this.sleeveSessions.get(session);
+    if (!sleeves) return;
+    sleeves.pendingSend?.cancel.abort();
+    if (sleeves.timer !== undefined) clearTimeout(sleeves.timer);
+    sleeves.changes.clear();
+    this.sleeveSessions.delete(session);
+  }
+
+  private startSleeveSession(pid: PlayerId, session: PeerSession): void {
+    const sleeves = this.sleeveSessions.get(session);
+    if (sleeves && !sleeves.ready) this.pumpSleeveOutbox(pid, session, sleeves);
+  }
+
+  // Only a frame ready for the transport enters its FIFO. Game delivery
+  // never waits on this timer, the snapshot budget, or pending image work.
+  private pumpSleeveOutbox(pid: PlayerId, session: PeerSession, sleeves: HostSleeveSession): void {
+    if (sleeves.pendingSend || sleeves.timer !== undefined || this.disposed || !this.ownsAuthority()
+      || this.guestSessions.get(pid) !== session || this.sleeveSessions.get(session) !== sleeves) return;
+    if (sleeves.ready && (!sleeves.subscribed || (!sleeves.snapshotPending && !sleeves.changes.size))) return;
+
+    const retry = (delay: number) => {
+      sleeves.timer = setTimeout(() => {
+        sleeves.timer = undefined;
+        this.pumpSleeveOutbox(pid, session, sleeves);
+      }, delay);
+    };
+    if (session.bufferedBytes() >= SLEEVE_BUFFER_LIMIT) {
+      retry(50);
+      return;
+    }
+
+    let message: P2PMessage;
+    if (!sleeves.ready) {
+      message = { type: "sleeve_images_ready" };
+    } else if (sleeves.snapshotPending) {
+      const now = Date.now();
+      sleeves.snapshotTimes = sleeves.snapshotTimes.filter((time) => now - time < SLEEVE_SNAPSHOT_WINDOW);
+      if (sleeves.snapshotTimes.length >= SLEEVE_SNAPSHOT_LIMIT) {
+        retry(sleeves.snapshotTimes[0] + SLEEVE_SNAPSHOT_WINDOW - now);
+        return;
+      }
+      sleeves.snapshotTimes.push(now);
+      sleeves.snapshotPending = false;
+      sleeves.changes.clear();
+      message = {
+        type: "sleeve_images_snapshot",
+        images: Array.from(this.sharedSleeves, ([seat, image]) => ({ seat, image })).filter(({ seat }) => seat !== pid),
+      };
+    } else {
+      const next = sleeves.changes.entries().next();
+      if (next.done) return;
+      const [seat, image] = next.value;
+      sleeves.changes.delete(seat);
+      message = { type: "sleeve_image", seat, image };
+    }
+
+    const cancel = new AbortController();
+    const imageSeats = message.type === "sleeve_images_snapshot" ? message.images.map(({ seat }) => seat)
+      : message.type === "sleeve_image" && message.image !== null ? [message.seat] : [];
+    sleeves.pendingSend = { cancel, imageSeats };
+    void this.send(session, message, cancel.signal).catch(() => false).then((accepted) => {
+      if (this.sleeveSessions.get(session) !== sleeves) return;
+      sleeves.pendingSend = undefined;
+      if (message.type === "sleeve_images_ready") sleeves.ready = accepted;
+      if (!accepted && !cancel.signal.aborted) {
+        this.closeSleeveSession(session);
+        return;
+      }
+      if (!accepted && message.type === "sleeve_images_snapshot") {
+        sleeves.snapshotTimes.pop();
+        sleeves.snapshotPending = sleeves.subscribed;
+      }
+      this.pumpSleeveOutbox(pid, session, sleeves);
+    });
+  }
+
+  private handleSleeveMessage(
+    pid: PlayerId, session: PeerSession,
+    msg: Extract<P2PMessage, { type: "sleeve_image_upload" | "sleeve_images_subscription" }>,
+  ): void {
+    const sleeves = this.sleeveSessions.get(session);
+    if (!sleeves?.ready) return;
+    if (msg.type === "sleeve_image_upload") {
+      if (msg.image === null) {
+        this.publishSleeveImage(pid, null);
+        return;
+      }
+      if (sleeves.uploads >= SLEEVE_UPLOAD_LIMIT || !admitSharedSleeve(msg.image)) return;
+      sleeves.uploads++;
+      this.publishSleeveImage(pid, projectSleeveImage(msg.image));
+    } else if (msg.wanted !== sleeves.subscribed) {
+      sleeves.subscribed = msg.wanted;
+      sleeves.snapshotPending = msg.wanted;
+      if (!msg.wanted) {
+        if (sleeves.timer !== undefined) clearTimeout(sleeves.timer);
+        sleeves.timer = undefined;
+        sleeves.changes.clear();
+      } else {
+        this.pumpSleeveOutbox(pid, session, sleeves);
+      }
+    }
   }
 
   /** Keep state fan-out, terminal delivery, and reconnect acknowledgement /
@@ -2741,6 +2955,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (this.nativeBridge && this.isResume && this.gameStarted) {
         const snapshot = await this.nativeBridge.getSnapshot();
         if (snapshot.state.waiting_for.type === "GameOver") {
+          this.closeSleeveSharing();
           this.gameRunState = "terminal";
           this.gameStarted = true;
           this.pregameSeatState.gameStarted = true;
@@ -2894,6 +3109,7 @@ export class P2PHostAdapter implements EngineAdapter {
       },
       onTransportClosed: () => {
         this.closedPregameSessions.add(session);
+        this.closeSleeveSession(session);
         // Admission/liveness must not wait for this session's game handler.
         // A late drained session end must never remove its replacement.
         // Find which seat this session belonged to (if any) and route to the
@@ -2978,6 +3194,13 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!this.ownsAuthority()) {
         this.rejectSuperseded(session);
         return;
+      }
+
+      if (!this.sleeveSharingClosed && this.listing === "unlisted" && msg.sleeveImages === 1) {
+        this.sleeveSessions.set(session, {
+          ready: false, uploads: 0, subscribed: false, snapshotPending: false,
+          snapshotTimes: [], changes: new Map(),
+        });
       }
 
       if (msg.type === "reconnect") {
@@ -3472,7 +3695,10 @@ export class P2PHostAdapter implements EngineAdapter {
               playerNames: allNames,
               ...legalActionsToWire(projected.snapshot),
             });
-            if (accepted) this.seedGuestEntry(pid, revision);
+            if (accepted) {
+              this.seedGuestEntry(pid, revision);
+              this.startSleeveSession(pid, session);
+            }
           } catch (err) {
             console.error(`[P2PHost] game_setup for seat ${pid} failed:`, err);
             setupFailure ??= err;
@@ -3712,7 +3938,10 @@ export class P2PHostAdapter implements EngineAdapter {
           playerNames: allNames,
           ...legalActionsToWire(update.snapshot.legalResult),
         }).then((accepted) => {
-          if (accepted) this.seedGuestEntry(pid, revision);
+          if (accepted) {
+            this.seedGuestEntry(pid, revision);
+            this.startSleeveSession(pid, session);
+          }
           return accepted;
         }));
       } else {
@@ -3809,6 +4038,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
 
     if (this.gameRunState === "terminal") return;
+    this.closeSleeveSharing();
     this.nativeAiDriverFault = fault;
     this.deliveredNativeAiDriverFault = fault;
     this.gameRunState = "terminal";
@@ -3858,6 +4088,7 @@ export class P2PHostAdapter implements EngineAdapter {
   ): Promise<boolean> {
     const { waiting_for: waitingFor } = snapshot.state;
     if (waitingFor.type !== "GameOver") return true;
+    this.closeSleeveSharing();
     if (this.terminalResult) {
       await this.tryAcknowledgeNativeTerminal();
       return true;
@@ -4257,6 +4488,8 @@ export class P2PHostAdapter implements EngineAdapter {
           transition.result.events,
           transition.generation,
         );
+        // A GameOver event can lead to sideboarding. The delivered wait identifies a terminal match.
+        if (projected.snapshot.state.waiting_for?.type === "GameOver") this.closeSleeveSharing();
         this.browserPublishedViews.set(pid, {
           revision,
           snapshot: {
@@ -4297,6 +4530,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (takeback?.resolution === "approved") this.announceTakeback(resolvedTakebackEvent(takeback));
       return;
     }
+    if (closingSnapshot.state.waiting_for.type === "GameOver") this.closeSleeveSharing();
     if (takeback?.resolution === "approved") {
       this.restoreRewoundSeats(closingSnapshot);
       this.announceTakeback(resolvedTakebackEvent(takeback));
@@ -4653,9 +4887,11 @@ export class P2PHostAdapter implements EngineAdapter {
     // same frame, so the host's store sees every accepted transition's events once.
     const transitions = [...this.unpublishedHostTransitions, result];
     try {
+      const snapshot = await this.wasm.getSnapshot();
+      if (snapshot.state.waiting_for?.type === "GameOver") this.closeSleeveSharing();
       this.emit({
         type: "stateChanged",
-        snapshot: await this.wasm.getSnapshot(),
+        snapshot,
         events: transitions.flatMap((t) => t.events),
         logEntries: transitions.some((t) => t.log_entries)
           ? transitions.flatMap((t) => t.log_entries ?? [])
@@ -5087,6 +5323,7 @@ export class P2PHostAdapter implements EngineAdapter {
       session.close();
     }
     this.guestSessions.clear();
+    this.closeSleeveSharing();
     this.kickedTokens.clear();
     this.playerTokens.clear();
     this.guestDecks.clear();
@@ -5267,6 +5504,14 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
     switch (msg.type) {
+      case "sleeve_image_upload":
+      case "sleeve_images_subscription":
+        this.handleSleeveMessage(pid, session, msg);
+        return;
+      case "sleeve_images_ready":
+      case "sleeve_images_snapshot":
+      case "sleeve_image":
+        return;
       case "action": {
         // Verify sender identity to prevent guest 2 spoofing as guest 3.
         if (msg.senderPlayerId !== pid) {
@@ -5546,6 +5791,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.settlementEchoes.delete(pid);
 
     this.guestSessions.delete(pid);
+    this.publishSleeveImage(pid, null);
     this.publishPlayerLatencies();
 
     if (!this.gameStarted) {
@@ -5810,6 +6056,9 @@ export class P2PHostAdapter implements EngineAdapter {
       this.disconnectedSeats.delete(pid);
       this.guestSessions.set(pid, session);
       session.onMessage((msg) => this.handleGuestMessage(session, msg));
+      // Native and WASM handoffs share this live promotion. A final board
+      // can also arrive here if committing its terminal statement failed.
+      if (handoff.snapshot.state.waiting_for?.type !== "GameOver") this.startSleeveSession(pid, session);
       this.publishPlayerLatencies();
 
       await this.tryAcknowledgeNativeTerminal();
@@ -5951,9 +6200,11 @@ export class P2PHostAdapter implements EngineAdapter {
       const session = this.guestSessions.get(pid);
       if (session) {
         this.guestSessions.delete(pid);
+        this.closeSleeveSession(session);
         try { session.close("Player conceded"); } catch { /* best-effort */ }
       }
       this.eliminatedSeats.add(pid);
+      this.publishSleeveImage(pid, null);
       this.uncertainConcedeSeats.delete(pid);
       this.saveSession();
       void this.tryAcknowledgeNativeTerminal();
@@ -6002,6 +6253,7 @@ export class P2PHostAdapter implements EngineAdapter {
       const { authoritative, views, fanoutAlreadyCompleted } = reconciliation;
       const eliminated = (authoritative.snapshot.state.eliminated_players ?? []).includes(pid);
       const terminal = authoritative.snapshot.state.waiting_for.type === "GameOver";
+      if (terminal) this.closeSleeveSharing();
       if (!eliminated && !terminal) {
         suspendIfStillAway();
         return "definite_non_commit";
@@ -6159,6 +6411,9 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.concedingSeats.has(pid) && !this.uncertainConcedeSeats.has(pid)) return;
     const token = this.playerTokens.get(pid);
     if (token) this.kickedTokens.add(token);
+    const kickedSession = this.guestSessions.get(pid);
+    if (kickedSession) this.closeSleeveSession(kickedSession);
+    this.publishSleeveImage(pid, null);
     this.closePendingReconnect(pid, "Kicked");
     // Persist the kick before the session close — the kickedTokens set
     // survives host reload so a kicked guest can't sneak back in on
@@ -6287,6 +6542,13 @@ export class P2PGuestAdapter implements EngineAdapter {
     { resolve: (preview: InteractionPreview) => void; reject: (error: Error) => void }
   >();
   private session: PeerSession | null = null;
+  private readonly sleeveReceiver = createGameSleeveReceiver();
+  private readonly retiredSleeveSeats = new Set<PlayerId>();
+  private sleeveSession?: { session: PeerSession; uploads: number; upload?: AbortController };
+  private reconnectedForSleeveSharing = false;
+  private ownSleeveSource?: { gameId: string; seat: PlayerId; hashes: readonly string[] | undefined };
+  private stopSleevePreferenceWatch?: () => void;
+  private stopOwnSleevePreferenceWatch?: () => void;
   private hostLatencies: Record<number, number | null> = {};
   /** The current transport becomes authenticated only after its setup ACK. */
   private authenticatedSession: PeerSession | null = null;
@@ -6381,6 +6643,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       traceAdapter("Guest", "send-reconnect", { hostPeerId: this.hostPeerId });
       this.send({
         type: "reconnect",
+        sleeveImages: 1,
         playerToken: this.playerToken,
         wireProtocolVersion: WIRE_PROTOCOL_VERSION,
         ...(this.authority ? { sessionKey: this.authority.sessionKey } : {}),
@@ -6389,12 +6652,84 @@ export class P2PGuestAdapter implements EngineAdapter {
       traceAdapter("Guest", "send-guest-deck", { hostPeerId: this.hostPeerId });
       this.send({
         type: "guest_deck",
+        sleeveImages: 1,
         deckData: this.deckData,
         displayName: this.displayName,
         reservationToken: this.reservationToken,
         wireProtocolVersion: WIRE_PROTOCOL_VERSION,
       });
     }
+  }
+
+  setOwnSleeveShareSource(gameId: string, seat: PlayerId, hashes: readonly string[] | undefined): void {
+    if (this.terminated) return;
+    this.ownSleeveSource = { gameId, seat, hashes };
+    this.uploadOwnSleeve();
+  }
+
+  private uploadOwnSleeve(): void {
+    const sleeves = this.sleeveSession;
+    const source = this.ownSleeveSource;
+    if (!gameSleeveSharing.sharing() || !sleeves || sleeves.upload || sleeves.uploads >= SLEEVE_UPLOAD_LIMIT
+      || !source?.hashes?.length || source.seat !== this.assignedPlayerId) return;
+    const upload = new AbortController();
+    sleeves.upload = upload;
+    const authority = this.authority;
+    const isCurrent = () => !upload.signal.aborted && gameSleeveSharing.sharing() && this.sleeveSession === sleeves
+      && sleeves.session === this.currentAuthenticatedSession() && authority === this.authority;
+    void readShareCopy(source.hashes).then(async (blob) => {
+      if (!blob || !isCurrent()) return;
+      const image = await encodeSharedSleeve(blob);
+      if (image && isCurrent() && await this.send({ type: "sleeve_image_upload", image }, upload.signal)) {
+        sleeves.uploads++;
+      }
+    }).catch(() => {});
+  }
+
+  private startSleeveSession(session: PeerSession): void {
+    if (this.sleeveSession?.session === session || this.currentAuthenticatedSession() !== session
+      || this.snapshot?.state.waiting_for?.type === "GameOver") return;
+    this.endSleeveSession();
+    this.sleeveSession = { session, uploads: 0 };
+    const sleeves = this.sleeveSession;
+    const withdraw = () => {
+      sleeves.upload?.abort();
+      sleeves.upload = undefined;
+      void this.send({ type: "sleeve_image_upload", image: null });
+    };
+    this.stopOwnSleevePreferenceWatch = gameSleeveSharing.onSharingChange((sharing) => {
+      if (sharing) this.uploadOwnSleeve();
+      else withdraw();
+    });
+    // Clear any image retained by an older host across the disconnect.
+    if (this.reconnectedForSleeveSharing && !gameSleeveSharing.sharing()) withdraw();
+    this.stopSleevePreferenceWatch = this.sleeveReceiver.onReceivingChange((wanted) => {
+      if (!wanted) this.sleeveReceiver.clear();
+      void this.send({ type: "sleeve_images_subscription", wanted });
+    });
+    this.uploadOwnSleeve();
+    void this.send({ type: "sleeve_images_subscription", wanted: this.sleeveReceiver.receiving() });
+  }
+
+  private endSleeveSession(): void {
+    this.sleeveSession?.upload?.abort();
+    this.sleeveSession = undefined;
+    this.stopOwnSleevePreferenceWatch?.();
+    this.stopOwnSleevePreferenceWatch = undefined;
+    this.stopSleevePreferenceWatch?.();
+    this.stopSleevePreferenceWatch = undefined;
+    this.sleeveReceiver.clear();
+  }
+
+  private acceptsSleeveSeat(seat: PlayerId): boolean {
+    return seat !== this.assignedPlayerId && !this.retiredSleeveSeats.has(seat)
+      && (this.snapshot?.state.players.some((player) => player.id === seat) ?? false);
+  }
+
+  private retireSleeveSeat(seat: PlayerId): void {
+    if (!this.acceptsSleeveSeat(seat)) return;
+    this.retiredSleeveSeats.add(seat);
+    if (this.ownSleeveSource) this.sleeveReceiver.update(this.ownSleeveSource.gameId, seat, null);
   }
 
   private attachSession(conn: TransportConnection): void {
@@ -6447,6 +6782,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     this.rejectPendingInteractionPreviews(
       new AdapterError("P2P_ERROR", "Host disconnected during interaction preview", true),
     );
+    this.endSleeveSession();
     this.session = session;
     this.authenticatedSession = null;
     this.matchConcedeSent = false;
@@ -6545,6 +6881,7 @@ export class P2PGuestAdapter implements EngineAdapter {
   /** Rebuild the cached pair from an inbound state-bearing message, stamping
    *  it with a fresh globally-monotonic seq at arrival. */
   private cacheSnapshot(state: GameState, legalResult: LegalActionsResult): EngineSnapshot {
+    if (state.waiting_for?.type === "GameOver") this.endSleeveSession();
     this.snapshot = { state, legalResult, seq: nextSnapshotSeq() };
     return this.snapshot;
   }
@@ -6790,6 +7127,26 @@ export class P2PGuestAdapter implements EngineAdapter {
     }
     if (!this.acceptsHostAuthority(msg)) return;
     switch (msg.type) {
+      case "sleeve_images_ready":
+        this.startSleeveSession(session);
+        break;
+      case "sleeve_image": {
+        const gameId = this.ownSleeveSource?.gameId;
+        if (gameId !== undefined && this.sleeveSession && this.sleeveReceiver.receiving()
+          && this.acceptsSleeveSeat(msg.seat)) {
+          this.sleeveReceiver.update(gameId, msg.seat, msg.image);
+        }
+        break;
+      }
+      case "sleeve_images_snapshot": {
+        const gameId = this.ownSleeveSource?.gameId;
+        if (gameId === undefined || !this.sleeveSession || !this.sleeveReceiver.receiving()) break;
+        const playerCount = this.snapshot?.state.players.length ?? 0;
+        if (msg.images.length > playerCount || msg.images.some(({ seat, image }) =>
+          seat >= playerCount || !admitSharedSleeve(image))) break;
+        this.sleeveReceiver.replace(gameId, msg.images.filter(({ seat }) => this.acceptsSleeveSeat(seat)));
+        break;
+      }
       case "player_latencies": {
         if (typeof msg.latencies !== "object" || msg.latencies === null || Array.isArray(msg.latencies)) return;
         const entries = Object.entries(msg.latencies);
@@ -6821,6 +7178,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "reconnect_ack": {
+        this.reconnectedForSleeveSharing = true;
         this.authenticatedSession = session;
         this.assignedPlayerId = msg.assignedPlayerId;
         if (this.playerToken && isP2PAuthorityStamp(msg.authority)) {
@@ -7059,6 +7417,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "player_kicked": {
+        this.retireSleeveSeat(msg.playerId);
         this.emit({
           type: "playerKicked",
           playerId: msg.playerId,
@@ -7067,6 +7426,7 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "player_conceded": {
+        this.retireSleeveSeat(msg.playerId);
         this.emit({
           type: "playerConceded",
           playerId: msg.playerId,
@@ -7219,9 +7579,9 @@ export class P2PGuestAdapter implements EngineAdapter {
     return hasExactP2PAuthority(msg.authority, this.authority);
   }
 
-  private send(message: P2PMessage): Promise<boolean> {
+  private send(message: P2PMessage, signal?: AbortSignal): Promise<boolean> {
     if (!this.session) return Promise.resolve(false);
-    return this.session.send({ ...message, ...(this.authority ? { authority: this.authority } : {}) });
+    return this.session.send({ ...message, ...(this.authority ? { authority: this.authority } : {}) }, signal);
   }
 
   private currentAuthenticatedSession(): PeerSession | null {
@@ -7247,6 +7607,7 @@ export class P2PGuestAdapter implements EngineAdapter {
 
   private handleHostDisconnect(session: PeerSession): void {
     if (session !== this.session) return;
+    this.endSleeveSession();
     this.rejectPendingSubmission(
       new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true),
     );
@@ -7279,6 +7640,7 @@ export class P2PGuestAdapter implements EngineAdapter {
 
   private terminate(error = new AdapterError("P2P_ERROR", "Host session terminated", true)): void {
     this.terminated = true;
+    this.endSleeveSession();
     this.authenticatedSession = null;
     this.rejectPendingSubmission(error);
     this.rejectPendingManaPaymentPreviews(error);
@@ -7332,6 +7694,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       if (this.playerToken) {
         this.send({
           type: "reconnect",
+          sleeveImages: 1,
           playerToken: this.playerToken,
           wireProtocolVersion: WIRE_PROTOCOL_VERSION,
           ...(this.authority ? { sessionKey: this.authority.sessionKey } : {}),

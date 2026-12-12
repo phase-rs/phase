@@ -1,3 +1,4 @@
+import { isSleeveImageWire, MAX_SLEEVE_BASE64_LENGTH, type SleeveImageWire } from "../services/sharedSleeveImage";
 import { WIRE_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import type {
   AbilityBlockEntry,
@@ -120,6 +121,8 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  * contract; versions are registry-generated, not manually allocated below.
  *
  * Historical introductions:
+ *  Unbumped — Shared sleeve frames require guest capability and host readiness.
+ *             Mixed-version connections exchange only pre-existing frame types.
  *  141 — game_setup and state_update carry GameState whose effects carry
  *       Effect::FlipCoins { flips, .. } in place of FlipCoin, FlipCoins { count }
  *       and FlipCoinUntilLose, and whose coin-flip resolution frame kind is
@@ -760,6 +763,7 @@ export type P2PInteractionPreviewAnswer =
   | { type: "failed"; message: string };
 
 export { WIRE_PROTOCOL_VERSION };
+export type { SleeveImageWire } from "../services/sharedSleeveImage";
 
 export type P2PMessage = P2PAuthorityWire & (
   | {
@@ -767,6 +771,7 @@ export type P2PMessage = P2PAuthorityWire & (
       deckData: unknown;
       displayName?: string;
       reservationToken?: string;
+      sleeveImages?: 1;
       wireProtocolVersion: typeof WIRE_PROTOCOL_VERSION;
     }
   | ({
@@ -844,6 +849,7 @@ export type P2PMessage = P2PAuthorityWire & (
   | {
       type: "reconnect";
       playerToken: string;
+      sleeveImages?: 1;
       sessionKey?: P2PSessionKey;
       wireProtocolVersion: typeof WIRE_PROTOCOL_VERSION;
     }
@@ -898,6 +904,11 @@ export type P2PMessage = P2PAuthorityWire & (
   | { type: "lobby_progress"; joined: number; total: number }
   | { type: "seat_mutate"; mutation: SeatMutation }
   | { type: "seat_snapshot"; view: SeatView }
+  | { type: "sleeve_images_ready" }
+  | { type: "sleeve_image_upload"; image: SleeveImageWire | null }
+  | { type: "sleeve_images_subscription"; wanted: boolean }
+  | { type: "sleeve_images_snapshot"; images: Array<{ seat: number; image: SleeveImageWire }> }
+  | { type: "sleeve_image"; seat: number; image: SleeveImageWire | null }
 );
 
 const VALID_TYPES = new Set([
@@ -948,6 +959,11 @@ const VALID_TYPES = new Set([
   "lobby_progress",
   "seat_mutate",
   "seat_snapshot",
+  "sleeve_images_ready",
+  "sleeve_image_upload",
+  "sleeve_images_subscription",
+  "sleeve_images_snapshot",
+  "sleeve_image",
 ]);
 
 export type TakebackWireMessage = Extract<
@@ -997,16 +1013,56 @@ export function takebackEventFromWire(msg: TakebackWireMessage): TakebackEvent {
   }
 }
 
+// The transport does not know the room size. Receivers can pass it when
+// validating against their authenticated game.
+export const MAX_P2P_PLAYERS = 6;
+
+function isSleeveSeat(seat: unknown, playerCount: number): seat is number {
+  return typeof seat === "number" && Number.isInteger(seat) && seat >= 0 && seat < playerCount;
+}
+
+function isSleeveSnapshot(images: unknown, playerCount: number): boolean {
+  if (!Array.isArray(images) || images.length > playerCount) return false;
+  let size = 0;
+  const seats = new Set<number>();
+  for (const entry of images) {
+    if (typeof entry !== "object" || entry === null) return false;
+    const { seat, image } = entry;
+    if (!isSleeveSeat(seat, playerCount) || seats.has(seat) || !isSleeveImageWire(image)) return false;
+    seats.add(seat);
+    size += image.data.length;
+  }
+  return size <= playerCount * MAX_SLEEVE_BASE64_LENGTH;
+}
+
 /** Validate an already-parsed object as a P2PMessage. Throws on malformed data. */
-export function validateMessage(raw: unknown): P2PMessage {
+export function validateMessage(raw: unknown, playerCount = MAX_P2P_PLAYERS): P2PMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid message: missing type field");
   }
-  const msg = raw as { type: string; requestId?: unknown; completedRequestId?: unknown };
+  const msg = raw as Record<string, unknown> & { type: string };
   if (!VALID_TYPES.has(msg.type)) {
     throw new Error(`Invalid message type: ${msg.type}`);
   }
   switch (msg.type) {
+    case "guest_deck":
+    case "reconnect":
+      if (msg.sleeveImages !== undefined && msg.sleeveImages !== 1) throw new Error("Invalid sleeve capability");
+      break;
+    case "sleeve_image_upload":
+      if (msg.image !== null && !isSleeveImageWire(msg.image)) throw new Error("Invalid sleeve upload");
+      break;
+    case "sleeve_images_subscription":
+      if (typeof msg.wanted !== "boolean") throw new Error("Invalid sleeve subscription");
+      break;
+    case "sleeve_image":
+      if (!isSleeveSeat(msg.seat, playerCount) || (msg.image !== null && !isSleeveImageWire(msg.image))) {
+        throw new Error("Invalid sleeve update");
+      }
+      break;
+    case "sleeve_images_snapshot":
+      if (!isSleeveSnapshot(msg.images, playerCount)) throw new Error("Invalid sleeve snapshot");
+      break;
     case "action":
     case "interaction":
     case "state_update":

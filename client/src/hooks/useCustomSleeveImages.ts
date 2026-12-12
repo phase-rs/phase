@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { CUSTOM_SLEEVES_CHANGED_EVENT, listCustomSleeves } from "../services/customSleeves";
 
 export function useCustomSleeveImages() {
-  const [images, setImages] = useState<{ hash: string; url: string; name: string | null }[]>([]);
+  const [images, setImages] = useState<{ hash: string; url: string; name: string | null; shareable: boolean | undefined }[]>([]);
   useEffect(() => {
     let request = 0;
     let current: typeof images = [];
@@ -12,10 +12,10 @@ export function useCustomSleeveImages() {
       const stored = await listCustomSleeves().catch(() => undefined);
       if (id !== request || !stored) return;
       const urls = new Map(current.map(({ hash, url }) => [hash, url]));
-      const next = stored.map(({ hash, image, name }) => {
+      const next = stored.map(({ hash, image, name, shareable }) => {
         const url = urls.get(hash) ?? URL.createObjectURL(image);
         urls.delete(hash);
-        return { hash, url, name };
+        return { hash, url, name, shareable };
       });
       urls.forEach((url) => URL.revokeObjectURL(url));
       current = next;

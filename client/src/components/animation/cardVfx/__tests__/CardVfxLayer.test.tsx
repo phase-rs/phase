@@ -638,6 +638,50 @@ describe("CardVfxLayer present contract", () => {
     }
   });
 
+  it.each(["shared", "local"] as const)("applies %s provenance at handoff and releases removed textures", async (source) => {
+    const { present } = await readyLayer();
+    const gameId = "inherited-flight-sleeve";
+    const url = "blob:flight-sleeve";
+    const back = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
+    const { receiveSharedSleeves, showOpponentsSleeves } = usePreferencesStore.getState();
+    const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set");
+    const shownBack = () => {
+      const object = last(flightRenders())?.children?.find((child) => child.name === "card-flight")?.object;
+      return (object as Mesh<never, ShaderMaterial>).material.uniforms.uBack.value as Texture;
+    };
+    useGameStore.setState({ gameId });
+    useGameSleeveImage.setState({ gameId,
+      urls: source === "local" ? { 1: url } : {},
+      shared: source === "shared" ? { 1: url } : {},
+    });
+    usePreferencesStore.setState({ receiveSharedSleeves: true, showOpponentsSleeves: true });
+    try {
+      handCard(X);
+      present(spec(X, CAST, { startFace: null, endFace: null, startBack: back, endBack: back }));
+      const element = imageSrc.mock.contexts[imageSrc.mock.calls.findIndex(([src]) => src === url)] as HTMLImageElement;
+      expect(element).toBeInstanceOf(HTMLImageElement);
+      await act(async () => fireEvent.load(element));
+      await frames(1);
+      const texture = shownBack();
+      expect(texture.image).toBe(element);
+      const dispose = vi.spyOn(texture, "dispose");
+
+      present(spec(X, RESOLVE, { startFace: null, endFace: null, startBack: back }));
+      await frames(1);
+      const fallback = document.querySelector('img[src="back.png"]');
+      expect(shownBack().image).toBe(source === "shared" ? element : fallback);
+
+      useGameSleeveImage.setState({ urls: {}, shared: {} });
+      await frames(1);
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(element.getAttribute("src")).toBeNull();
+      expect(shownBack().image).toBe(fallback);
+    } finally {
+      useGameSleeveImage.setState({ gameId: null, urls: {}, shared: {} });
+      usePreferencesStore.setState({ receiveSharedSleeves, showOpponentsSleeves });
+    }
+  });
+
   it("requests and uploads one sleeve texture for a batch with the same pattern and color", async () => {
     const { present } = await readyLayer();
     const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set");

@@ -363,6 +363,8 @@ function buildDefaultPreferences(): PreferencesState {
     showOwnerPrintings: true,
     showFoilEffects: true,
     showOpponentsSleeves: true,
+    receiveSharedSleeves: false,
+    shareOwnSleeves: false,
     defaultSleeve: null,
     stackDockSide: "right",
     logDockSide: "right",
@@ -494,6 +496,8 @@ interface PreferencesState {
   showOwnerPrintings: boolean;
   showFoilEffects: boolean;
   showOpponentsSleeves: boolean;
+  receiveSharedSleeves: boolean;
+  shareOwnSleeves: boolean;
   defaultSleeve: ProfileSleeve;
   /** Screen edge the stack panel docks to and collapses toward. */
   stackDockSide: StackDockSide;
@@ -610,6 +614,8 @@ interface PreferencesActions {
   setShowOwnerPrintings: (show: boolean) => void;
   setShowFoilEffects: (show: boolean) => void;
   setShowOpponentsSleeves: (show: boolean) => void;
+  setReceiveSharedSleeves: (receive: boolean) => void;
+  setShareOwnSleeves: (share: boolean) => void;
   setDefaultSleeve: (design: ProfileSleeve) => void;
   setAiSeatDifficulty: (index: number, difficulty: AIDifficulty) => void;
   setAiSeatDeckId: (index: number, id: AiDeckSelection) => void;
@@ -797,6 +803,8 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         }),
       setShowCardPreviewFooter: (show) => set({ showCardPreviewFooter: show }),
       setShowOpponentsSleeves: (show) => set({ showOpponentsSleeves: show }),
+      setReceiveSharedSleeves: (receive) => set({ receiveSharedSleeves: receive }),
+      setShareOwnSleeves: (share) => set({ shareOwnSleeves: share }),
       setDefaultSleeve: (design) => set({ defaultSleeve: design }),
       setShowOwnerPrintings: (show) => set({ showOwnerPrintings: show }),
       setShowFoilEffects: (show) => set({ showFoilEffects: show }),
@@ -1328,6 +1336,12 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           showOpponentsSleeves: typeof saved.showOpponentsSleeves === "boolean"
             ? saved.showOpponentsSleeves
             : current.showOpponentsSleeves,
+          receiveSharedSleeves: typeof saved.receiveSharedSleeves === "boolean"
+            ? saved.receiveSharedSleeves
+            : current.receiveSharedSleeves,
+          shareOwnSleeves: typeof saved.shareOwnSleeves === "boolean"
+            ? saved.shareOwnSleeves
+            : current.shareOwnSleeves,
           showFoilEffects: typeof saved.showFoilEffects === "boolean" ? saved.showFoilEffects : true,
           logDockSide: saved.logDockSide === "left" || saved.logDockSide === "right"
             ? saved.logDockSide

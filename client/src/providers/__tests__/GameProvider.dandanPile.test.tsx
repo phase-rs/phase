@@ -71,7 +71,7 @@ const {
 vi.mock("../../services/engineRuntime", () => ({ deckSupplyForFormat }));
 
 vi.mock("../../adapter/p2p-adapter", () => {
-  const adapter = () => ({ dispose: vi.fn(), onEvent: vi.fn(() => () => {}) });
+  const adapter = () => ({ setSleeveShareSources: vi.fn(), dispose: vi.fn(), onEvent: vi.fn(() => () => {}) });
   return {
     P2PHostAdapter: class {
       constructor(deckList: DeckList) {

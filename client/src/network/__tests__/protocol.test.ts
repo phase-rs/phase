@@ -859,3 +859,35 @@ describe("takeback frames", () => {
     ]);
   });
 });
+
+describe("shared sleeve frames", () => {
+  const image = { mime: "image/jpeg", data: "/9g=" } as const;
+
+  it.each<P2PMessage>([
+    { type: "sleeve_images_ready" },
+    { type: "sleeve_images_subscription", wanted: false },
+    { type: "sleeve_image_upload", image },
+    { type: "sleeve_image_upload", image: null },
+    { type: "sleeve_image", seat: 1, image: null },
+    { type: "sleeve_images_snapshot", images: [{ seat: 1, image }] },
+    { type: "guest_deck", deckData: {}, wireProtocolVersion: WIRE_PROTOCOL_VERSION, sleeveImages: 1 },
+    { type: "reconnect", playerToken: "token", wireProtocolVersion: WIRE_PROTOCOL_VERSION, sleeveImages: 1 },
+  ])("round-trips $type", async (message) => {
+    await expect(decodeWireMessage(await encodeWireMessage(message))).resolves.toEqual(message);
+  });
+
+  it.each([
+    { type: "guest_deck", sleeveImages: true },
+    { type: "reconnect", sleeveImages: 2 },
+    { type: "sleeve_image_upload", image: { ...image, data: "AAAA".repeat(102_401) } },
+    { type: "sleeve_image_upload", image: { ...image, data: "A!AA" } },
+    { type: "sleeve_image_upload", image: { ...image, mime: "image/png" } },
+    { type: "sleeve_images_subscription", wanted: 1 },
+    { type: "sleeve_image", seat: 1.5, image: null },
+    { type: "sleeve_image", seat: 2, image: null },
+    { type: "sleeve_images_snapshot", images: [{ seat: 1, image }, { seat: 1, image }] },
+    { type: "sleeve_images_snapshot", images: Array.from({ length: 3 }, (_, seat) => ({ seat, image })) },
+  ])("rejects malformed $type (%#)", (message) => {
+    expect(() => validateMessage(message, 2)).toThrow();
+  });
+});
