@@ -38,11 +38,12 @@ use crate::game::triggers::{
 };
 use crate::game::{filter, layers, quantity};
 use crate::types::ability::{
-    BattlefieldArrival, CharacteristicSetRef, Comparator, CopyEffectInstanceRef,
-    CostPaidObjectRecord, CostPaidObjectSnapshot, Effect, ForwardedResultContext, GameRestriction,
-    KeywordAction, NotedManaPayment, PendingForwardedZoneResult, QuantityExpr,
-    ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope, SpellContext,
-    TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
+    ActivatedAbilityGrant, BattlefieldArrival, CharacteristicSetRef, Comparator,
+    CopyEffectInstanceRef, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect,
+    ForwardedResultContext, GameRestriction, GrantedActivationManaSpending,
+    GrantedActivationPaymentSnapshot, KeywordAction, NotedManaPayment, PendingForwardedZoneResult,
+    QuantityExpr, ReplacementDefinition, ResolvedAbility, ResolvedCoinBranches, RestrictionScope,
+    SpellContext, TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TriggerDefinitionRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::counter::CounterType;
@@ -4176,6 +4177,7 @@ impl AdvanceOperands for PendingForwardedZoneResult {
 impl AdvanceOperands for SpellContext {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
+            granted_activation_mana_spending,
             branch_instruction_card_type: _,
             revealed_cards_by_player,
             resolving_controller: _,
@@ -4240,6 +4242,7 @@ impl AdvanceOperands for SpellContext {
             trigger_bound_player: _,
             performed_actions_this_way: _,
         } = self;
+        granted_activation_mana_spending.operands(f);
         delayed_watch_incarnation.operands(f);
         granting_object.operands(f);
         creation_lookback_event.operands(f);
@@ -5822,6 +5825,40 @@ impl AdvanceOperands for ReplacementCandidateSummary {
     }
 }
 
+impl AdvanceOperands for GrantedActivationPaymentSnapshot {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            spending,
+            ability_tag: _,
+            mana_color_constraint: _,
+        } = self;
+        spending.operands(f);
+    }
+}
+
+impl AdvanceOperands for GrantedActivationManaSpending {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            grant,
+            concession: _,
+        } = self;
+        grant.operands(f);
+    }
+}
+
+impl AdvanceOperands for ActivatedAbilityGrant {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        let Self {
+            transient_id,
+            mod_index: _,
+            recipient,
+            beneficiary: _,
+        } = self;
+        f(Operand::Id(Allocator::ContinuousEffect, transient_id));
+        recipient.operands(f);
+    }
+}
+
 impl AdvanceOperands for ManaSourceSelection {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         let Self {
@@ -5858,6 +5895,7 @@ impl AdvanceOperands for PendingManaAbility {
             ability_index: _,
             rules_execution_node,
             ability_snapshot: _,
+            granted_activation_payment,
             announced_source_incarnation,
             announced_usage_key,
             color_override: _,
@@ -5883,6 +5921,7 @@ impl AdvanceOperands for PendingManaAbility {
         }
         source_id.operands(f);
         rules_execution_node.operands(f);
+        granted_activation_payment.operands(f);
         announced_usage_key.operands(f);
         selected_taps_for_mana.operands(f);
         resume.operands(f);
@@ -14730,6 +14769,35 @@ mod tests {
             rendered(&mut insert),
             ["Object(40)", "Id(Pip, 7)", "Id(NodeOrdinal, 4)"]
         );
+    }
+
+    /// CR 113.2c + CR 609.4b: an announced grant's payment rider names its installing effect
+    /// and its recipient, so both advance with the repetition like the record's other ids.
+    #[test]
+    fn a_granted_activation_payment_advances_its_effect_and_recipient() {
+        let mut snapshot = GrantedActivationPaymentSnapshot {
+            spending: GrantedActivationManaSpending {
+                grant: ActivatedAbilityGrant {
+                    transient_id: 9,
+                    mod_index: 1,
+                    recipient: ObjectIncarnationRef::of(ObjectId(5), 2),
+                    beneficiary: PlayerId(0),
+                },
+                concession: crate::types::ability::ManaSpendConcession {
+                    input_type: Some(crate::types::mana::ManaType::Blue),
+                    permission: crate::types::ability::ManaSpendPermission::AnyColor,
+                },
+            },
+            ability_tag: None,
+            mana_color_constraint: Default::default(),
+        };
+        let expected = ["Id(ContinuousEffect, 9)", "Incarnation(5, 2)", "Object(5)"];
+        assert_eq!(rendered(&mut snapshot), expected);
+        let mut context = SpellContext {
+            granted_activation_mana_spending: Some(Box::new(snapshot)),
+            ..Default::default()
+        };
+        assert_eq!(rendered(&mut context), expected);
     }
 
     fn amount_subjects(value: &mut impl AdvanceOperands) -> Vec<AmountSubject> {

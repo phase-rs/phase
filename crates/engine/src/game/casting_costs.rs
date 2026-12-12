@@ -20795,7 +20795,8 @@ pub(crate) fn auto_tap_source_rows(
     player: PlayerId,
 ) -> Vec<(ObjectId, Vec<ManaSourceOption>)> {
     let mut grouped: Vec<(ObjectId, Vec<ManaSourceOption>)> = Vec::new();
-    for option in collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None)
+    for option in
+        collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None).sources
     {
         match grouped.iter_mut().find(|(id, _)| *id == option.object_id) {
             Some((_, rows)) => rows.push(option),

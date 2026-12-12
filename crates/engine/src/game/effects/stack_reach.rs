@@ -1012,6 +1012,7 @@ fn proposed_events(
                 player_id,
                 amount: 1,
                 applied: Default::default(),
+                damage_source: Default::default(),
             })
             .collect(),
         // CR 614.1a: the energy placement `energy::add_energy_core` proposes,
