@@ -5652,43 +5652,28 @@ fn compound_verb_carry_forward_up_to_prefix() {
     }
 }
 
-/// CR 608.2c: a verbless counted card-zone conjunct takes the primary verb.
-/// Sphinx's Approach and Dragon's Approach print "You may exile this spell and
-/// four cards named <this card> from your graveyard." The trailing conjunct is
-/// a counted card phrase ("four cards named … from your graveyard"), not an
-/// instruction of its own, so it must re-head with the primary "exile" and keep
-/// the printed count on the chained link's `multi_target`.
+/// CR 608.2c + CR 603.2c: the counted card-zone conjunct of one printed
+/// instruction. Sphinx's Approach and Dragon's Approach print "You may exile
+/// this spell and four cards named <this card> from your graveyard." The pair is
+/// ONE simultaneous action, so the counted pick owns the instruction and the
+/// source exile is its committed continuation; the pick's exact count and zone
+/// filter come from the typed exile grammar (CR 107.1).
 #[test]
-fn compound_verb_carry_forward_counted_named_graveyard_set() {
+fn compound_counted_named_graveyard_conjunct_rides_the_typed_parse() {
     let clause = parse_effect_clause(
         "exile this spell and four cards named Sphinx's Approach from your graveyard",
         &mut ParseContext::default(),
     );
-    assert!(
-        matches!(
-            clause.effect,
-            Effect::ChangeZone {
-                destination: Zone::Exile,
-                target: TargetFilter::SelfRef,
-                ..
-            }
-        ),
-        "primary clause must exile the spell itself, got {:?}",
-        clause.effect
-    );
-    let sub = clause
-        .sub_ability
-        .expect("the counted card set must chain as a further slot");
     let Effect::ChangeZone {
         origin: Some(Zone::Graveyard),
         destination: Zone::Exile,
         target: TargetFilter::Typed(filter),
         ..
-    } = sub.effect.as_ref()
+    } = &clause.effect
     else {
         panic!(
-            "expected a graveyard→exile ChangeZone for the counted set, got {:?}",
-            sub.effect
+            "the counted pick must own the instruction, got {:?}",
+            clause.effect
         );
     };
     assert!(
@@ -5698,16 +5683,36 @@ fn compound_verb_carry_forward_counted_named_graveyard_set() {
         "the counted set must keep the printed name, got {filter:?}"
     );
     assert_eq!(
-        sub.multi_target,
+        clause.multi_target,
         Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
-        "the printed count must ride the link's multi_target"
+        "the exact count must come from the typed parse"
+    );
+    let source_move = clause
+        .sub_ability
+        .expect("the source exile chains under the pick");
+    assert!(
+        matches!(
+            *source_move.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the source exile must be the pick's committed continuation, got {:?}",
+        source_move.effect
+    );
+    assert_eq!(
+        source_move.sub_link,
+        crate::types::ability::SubAbilityLink::ContinuationStep,
+        "the source exile is part of the same instruction"
     );
 }
 
-/// CR 608.2c: the same carry-forward on the whole card. Sphinx's
-/// Approach's optional head stays the self-exile, the counted set chains under
-/// it, and the "If you do" search remains gated on the optional outcome. No
-/// clause may fall back to `Unimplemented`.
+/// CR 608.2c + CR 608.2d: the same shape on the whole card. Sphinx's Approach
+/// is one optional counted instruction whose source exile is its committed
+/// continuation, followed by the "If you do" search. No clause falls back to
+/// `Unimplemented`.
 #[test]
 fn counted_named_graveyard_set_keeps_the_approach_class_supported() {
     let parsed = parse_oracle_text(
@@ -5729,34 +5734,36 @@ fn counted_named_graveyard_set_keeps_the_approach_class_supported() {
         "the whole card must parse without a gap, got {:#?}",
         draw
     );
-    let exile_spell = draw
+    let pick = draw
         .sub_ability
         .as_deref()
-        .expect("the optional self-exile follows the draw");
-    assert!(
-        exile_spell.optional,
-        "the printed 'you may' is the optional head"
+        .expect("the optional counted pick follows the draw");
+    assert!(pick.optional, "the printed 'you may' is the optional head");
+    assert_eq!(
+        pick.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the whole card keeps the exact four"
     );
-    let exile_cards = exile_spell
+    let source_move = pick
         .sub_ability
         .as_deref()
-        .expect("the counted set chains under the optional head");
+        .expect("the source exile chains under the pick");
     assert!(
         matches!(
-            &*exile_cards.effect,
+            &*source_move.effect,
             Effect::ChangeZone {
-                origin: Some(Zone::Graveyard),
                 destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
                 ..
             }
         ),
-        "expected the counted graveyard exile, got {:?}",
-        exile_cards.effect
+        "expected the source exile, got {:?}",
+        source_move.effect
     );
-    let search = exile_cards
+    let search = source_move
         .sub_ability
         .as_deref()
-        .expect("the gated search follows the counted set");
+        .expect("the gated search follows the source exile");
     assert!(
         matches!(*search.effect, Effect::SearchLibrary { .. }),
         "expected the Sphinx search, got {:?}",

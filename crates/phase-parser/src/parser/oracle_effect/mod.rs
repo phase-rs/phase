@@ -27513,30 +27513,77 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
         }
     }
 
-    // CR 608.2c: Counted card-zone carry-forward for compound actions.
+    // CR 608.2c + CR 603.2c: Counted card-zone conjunct of one instruction.
     // "You may exile this spell and four cards named Sphinx's Approach from
     // your graveyard" (Sphinx's Approach, Dragon's Approach) splits on " and "
     // into the verbless sub-text "four cards named … from your graveyard" — a
     // counted card phrase, not an instruction of its own. Prepend the primary
-    // verb so the counted-exile branch parses "exile four cards named … from
-    // your graveyard" and keeps the printed count on the link's `multi_target`.
+    // verb and lower through the typed exile grammar, which builds the exact
+    // `MultiTargetSpec` and zone filter (CR 107.1).
+    //
+    // The printed pair is ONE simultaneous action (CR 608.2f), so the counted
+    // pick owns the instruction: it gathers the controller's selection first
+    // and its replacement-aware batch also carries the source exile. The self
+    // move becomes its committed continuation, which the engine consumes into
+    // that batch — otherwise the two halves settle as two CR 603.2c zone-change
+    // events (The War Doctor triggers twice instead of once).
     if matches!(sub_clause.effect, Effect::Unimplemented { .. })
         && starts_counted_card_object(sub_lower.as_str())
     {
         if let Some(verb) = extract_effect_verb(&primary_effect) {
             let reparsed_text = format!("{verb} {sub_text}");
-            let mut reparsed = parse_imperative_effect(&reparsed_text, &mut continuation_ctx);
-            if !matches!(reparsed.effect, Effect::Unimplemented { .. }) {
-                // CR 107.1: the reparse lowers the effect only, so recover the
-                // printed count onto the link from the conjunct's own prefix —
-                // the same recovery the counted-counter arm performs above, via
-                // the counted-exile prefix authority.
-                if reparsed.multi_target.is_none() {
-                    reparsed.multi_target =
-                        imperative::parse_exile_count_prefix(sub_text, sub_lower.as_str())
-                            .map(|(count, _)| MultiTargetSpec::exact(count));
+            let pick =
+                imperative::parse_counted_exile_clause(&reparsed_text, &mut continuation_ctx);
+            if let Some(pick) = pick {
+                let same_destination = match (&primary_effect, &pick.effect) {
+                    (
+                        Effect::ChangeZone {
+                            destination: primary_destination,
+                            ..
+                        },
+                        Effect::ChangeZone {
+                            destination: pick_destination,
+                            ..
+                        },
+                    ) => primary_destination == pick_destination,
+                    _ => false,
+                };
+                if same_destination
+                    && matches!(
+                        primary_effect,
+                        Effect::ChangeZone {
+                            target: TargetFilter::SelfRef,
+                            ..
+                        }
+                    )
+                {
+                    // The source exile is a continuation of the pick's
+                    // instruction; the pick's own tail (the "If you do"
+                    // search) follows the source move in printed order.
+                    let mut source_move =
+                        AbilityDefinition::new(AbilityKind::Spell, primary_effect);
+                    source_move.sub_ability = pick.sub_ability;
+                    source_move.sub_link = SubAbilityLink::ContinuationStep;
+                    source_move.instruction_join = InstructionJoin::ListSlot;
+                    return Some(ParsedEffectClause {
+                        history: pick.history,
+                        damage_source_subject: None,
+                        head_text: None,
+                        optional_targeting: false,
+                        unlowered_guard: None,
+                        linked_exile_return: None,
+                        effect: pick.effect,
+                        duration: None,
+                        sub_ability: Some(Box::new(source_move)),
+                        distribute: None,
+                        multi_target: pick.multi_target,
+                        condition: None,
+                        optional: false,
+                        unless_pay: None,
+                        entry_onset: ContinuousEffectOnset::WhenFollowed,
+                    });
                 }
-                sub_clause = reparsed;
+                sub_clause = pick;
                 shares_primary_verb = true;
             }
         }
@@ -31525,8 +31572,14 @@ fn starts_counted_card_object(sub_lower: &str) -> bool {
         return false;
     };
     alt((
-        value((), tag::<_, _, OracleError<'_>>("card")),
         value((), tag::<_, _, OracleError<'_>>("cards")),
+        value(
+            (),
+            terminated(
+                tag::<_, _, OracleError<'_>>("card"),
+                peek(alt((space1, eof))),
+            ),
+        ),
     ))
     .parse(after_count)
     .is_ok()

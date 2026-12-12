@@ -1045,13 +1045,14 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
     candidates.is_empty()
 }
 
-/// CR 608.2d + CR 609.3: whether one committed instruction's counted untargeted
-/// zone pick cannot be performed from the zone it reads. `multi_target` carries
-/// the printed count and [`resolution_pick_required_min`] resolves its minimum;
-/// an unresolved dynamic count, a zero minimum, an `up_to` pick, a repeated
-/// step, an optional step, and a pick that announces targets are all outside
-/// the proof (a zero-card or partial selection is legal for those).
-pub(crate) fn counted_zone_pick_is_unsatisfiable(
+/// CR 608.2d + CR 609.3: whether an optional counted untargeted zone pick ("you
+/// may exile this spell and four cards named Sphinx's Approach from your
+/// graveyard") cannot be performed from the zone it reads. `multi_target`
+/// carries the printed count and [`resolution_pick_required_min`] resolves its
+/// minimum; an unresolved dynamic count, a zero minimum, an `up_to` pick, a
+/// repeated step, and a pick that announces targets are all outside the proof
+/// (a zero-card or partial selection is legal for those).
+pub(crate) fn optional_counted_zone_pick_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> bool {
@@ -1065,7 +1066,7 @@ pub(crate) fn counted_zone_pick_is_unsatisfiable(
     else {
         return false;
     };
-    if ability.optional || ability.repeat_for.is_some() || !ability.targets.is_empty() {
+    if !ability.optional || ability.repeat_for.is_some() || !ability.targets.is_empty() {
         return false;
     }
     let Some(required) = resolution_pick_required_min(state, ability) else {
@@ -1086,6 +1087,37 @@ pub(crate) fn counted_zone_pick_is_unsatisfiable(
         false,
     );
     eligible.len() < required
+}
+
+/// CR 608.2c + CR 603.2c: the committed source-exile continuation of a counted
+/// zone pick — "you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard" (Sphinx's Approach, Dragon's Approach). The printed pair
+/// is ONE simultaneous action (CR 608.2f); the pick owns the instruction and
+/// gathers the selection first, and its replacement-aware delivery also carries
+/// the source so both halves settle as one logical zone-change event
+/// (CR 603.2c). Returns the source object to include in the pick's batch.
+///
+/// The paused continuation carries the NEXT instruction, so the detection reads
+/// the chain root: a `ContinuationStep` self-exile to exile with no condition,
+/// no cardinality and no optionality of its own. A follow-up sentence would be
+/// a `SequentialSibling` and is therefore never absorbed.
+pub(crate) fn absorbed_self_move_member(ability: &ResolvedAbility) -> Option<ObjectId> {
+    let Effect::ChangeZone {
+        destination: Zone::Exile,
+        target: TargetFilter::SelfRef,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    if ability.multi_target.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+        || ability.sub_link != crate::types::ability::SubAbilityLink::ContinuationStep
+    {
+        return None;
+    }
+    Some(ability.source_id)
 }
 
 // PLAN §7 Phase A: the zone-change pipeline (result enums, delivery tail,

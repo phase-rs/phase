@@ -2,32 +2,30 @@
 //! Approach from your graveyard. If you do, search your library for a Sphinx
 //! creature card, put it onto the battlefield, then shuffle."
 //!
-//! The printed sentence is ONE optional instruction whose object is a compound
-//! ("this spell **and** four cards named …"): the parser splits it on " and "
-//! and the counted card-zone conjunct takes the primary verb (CR 608.2c). These
-//! tests drive the real cast pipeline over that lowered AST:
+//! The printed pair is ONE optional instruction whose object is a compound
+//! ("this spell **and** four cards named …"). The parser lowers it as one
+//! counted pick whose source exile is its committed continuation (CR 608.2c),
+//! and the engine consumes that continuation into the pick's replacement-aware
+//! batch so all five exiles are one CR 608.2f action and one CR 603.2c batched
+//! trigger occurrence (The War Doctor).
 //!
 //!   * CR 608.2c — the instructions resolve in printed order: draw first, then
 //!     the optional exile package, then the "If you do" search.
-//!   * CR 608.2d — the controller chooses the exact-four graveyard pick while
-//!     applying the effect, and may decline "you may"; declining exiles nothing
-//!     and the gated search never happens.
+//!   * CR 608.2d — the controller announces the exact-four graveyard pick while
+//!     applying the effect, and can't choose an option that is impossible.
+//!   * CR 608.2f + CR 603.2c — the spell and the four cards are one
+//!     multi-object action; a batched "one or more" trigger fires once.
 //!   * CR 121.1 — "Draw two cards" is two individual card draws.
 //!   * CR 701.23 — the search itself is a `SearchChoice`, and its shuffle
 //!     emits `PlayerActionKind::ShuffledLibrary`.
 //!   * CR 609.3 — a shortfall is read by the counted-pick cardinality
 //!     authority; CR 608.2d turns that shortfall into an impossible option.
-//!
-//! The third test pins CR 608.2d when the graveyard holds fewer than four
-//! named copies: the printed package ("this spell **and** four cards named …")
-//! cannot be performed in full, so the option is impossible and is never
-//! offered. The spell is not exiled, no named copy is exiled, and the gated
-//! search never runs.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
@@ -39,23 +37,42 @@ Sphinx's Approach from your graveyard. If you do, search your library for a Sphi
 put it onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's \
 Approach.";
 
+/// Verbatim MTGJSON Oracle text: the "one or more cards are put into exile"
+/// batched trigger is the CR 603.2c witness for the joint exile.
+const WAR_DOCTOR: &str =
+    "Whenever one or more other permanents phase out and whenever one or more \
+other cards are put into exile from anywhere, put a time counter on The War Doctor.\nWhenever The \
+War Doctor attacks, it deals damage equal to the number of time counters on it to any target. If a \
+creature dealt damage this way would die this turn, exile it instead.";
+
+/// A printed Sphinx with no enters-the-battlefield trigger, so the empty-stack
+/// completion boundary is not disturbed by the searched card.
+const SPHINX_OF_JWAR_ISLE: &str = "Flying\nShroud (This creature can't be the target of spells or \
+abilities.)\nYou may look at the top card of your library any time.";
+
 struct Board {
     spell: ObjectId,
-    /// Named copies staged in the graveyard (fewer than four in the edge case).
+    /// Named copies staged in the graveyard (the eligible population).
     copies: Vec<ObjectId>,
-    /// The Sphinx creature the gated search may find.
+    /// Non-matching graveyard cards: a feasibility check that counts the whole
+    /// graveyard instead of the eligible population would pass them.
+    decoys: Vec<ObjectId>,
+    /// The Sphinx creature card the gated search may find.
     sphinx: ObjectId,
+    /// P1's The War Doctor, when the board stages the CR 603.2c witness.
+    war_doctor: Option<ObjectId>,
 }
 
 /// Stages a board where the library's top two cards are filler (so the draw
 /// cannot take the Sphinx) and the Sphinx sits beneath them.
-fn board(graveyard_copies: usize) -> (GameRunner, Board) {
+fn board(graveyard_copies: usize, decoys: usize, with_war_doctor: bool) -> (GameRunner, Board) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
     let sphinx = scenario
-        .add_creature_to_library_top(P0, "Sphinx of Uthuun", 5, 6)
+        .add_creature_to_library_top(P0, "Sphinx of Jwar Isle", 5, 5)
         .with_subtypes(vec!["Sphinx"])
+        .from_oracle_text(SPHINX_OF_JWAR_ISLE)
         .id();
     // Each `add_card_to_library_top` becomes the new top card, so stage the
     // fillers in reverse: final top-down order is Filler A, Filler B, Sphinx.
@@ -69,6 +86,24 @@ fn board(graveyard_copies: usize) -> (GameRunner, Board) {
                 .id()
         })
         .collect();
+    let decoys = (0..decoys)
+        .map(|_| {
+            scenario
+                .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+                .id()
+        })
+        .collect();
+
+    let war_doctor = if with_war_doctor {
+        Some(
+            scenario
+                .add_creature(P1, "The War Doctor", 3, 5)
+                .from_oracle_text(WAR_DOCTOR)
+                .id(),
+        )
+    } else {
+        None
+    };
 
     let spell = scenario
         .add_spell_to_hand_from_oracle(P0, "Sphinx's Approach", true, SPHINX_APPROACH)
@@ -80,7 +115,9 @@ fn board(graveyard_copies: usize) -> (GameRunner, Board) {
         Board {
             spell,
             copies,
+            decoys,
             sphinx,
+            war_doctor,
         },
     )
 }
@@ -97,6 +134,24 @@ fn cast_to_optional(runner: &mut GameRunner, spell: ObjectId) {
             .act(GameAction::PassPriority)
             .expect("passing priority must succeed");
     }
+}
+
+/// Accepts the optional package and submits the exact-four pick, returning the
+/// accumulation of the actions' events.
+fn accept_and_pick(runner: &mut GameRunner, selected: &[ObjectId]) -> Vec<GameEvent> {
+    let mut events = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the optional exile package must succeed")
+        .events;
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: selected.to_vec(),
+            })
+            .expect("the counted graveyard pick must succeed")
+            .events,
+    );
+    events
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
@@ -116,10 +171,22 @@ fn shuffled(events: &[GameEvent]) -> bool {
     })
 }
 
+fn war_doctor_triggers(runner: &GameRunner, war_doctor: ObjectId) -> usize {
+    runner
+        .state()
+        .stack
+        .iter()
+        .filter(|entry| {
+            entry.source_id == war_doctor
+                && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+        })
+        .count()
+}
+
 fn assert_priority(runner: &GameRunner) {
     assert!(
         runner.state().stack.is_empty(),
-        "reach: the spell must have finished resolving, stack={:?}",
+        "reach: the resolution must finish, stack={:?}",
         runner.state().stack
     );
     assert!(
@@ -129,18 +196,17 @@ fn assert_priority(runner: &GameRunner) {
     );
 }
 
-/// Happy path: four named copies in the graveyard.
+/// Happy path: four eligible copies beside unrelated graveyard cards.
 ///
-/// CR 608.2c + CR 608.2d: the controller accepts the optional package, the
-/// exact-four pick exiles all four (the spell itself is exiled by the optional
-/// head), the gated search finds the Sphinx, and the library is shuffled.
+/// CR 608.2c + CR 608.2d: the controller accepts, the exact-four pick offers
+/// only the named copies, the spell and the four copies are exiled, the gated
+/// search finds the Sphinx, and the library is shuffled.
 #[test]
 fn sphinx_approach_exiles_the_spell_and_four_named_copies_then_searches() {
-    let (mut runner, board) = board(4);
+    let (mut runner, board) = board(4, 2, false);
     cast_to_optional(&mut runner, board.spell);
 
-    // CR 121.1: "Draw two cards" resolves before the optional instruction, and
-    // the Strixhaven `Named` copies in the graveyard are not drawn.
+    // CR 121.1: "Draw two cards" resolves before the optional instruction.
     assert_eq!(
         runner.state().players[P0.0 as usize].hand.len(),
         2,
@@ -181,7 +247,10 @@ fn sphinx_approach_exiles_the_spell_and_four_named_copies_then_searches() {
     offered.sort();
     let mut expected = board.copies.clone();
     expected.sort();
-    assert_eq!(offered, expected, "only the four named copies are eligible");
+    assert_eq!(
+        offered, expected,
+        "only the four named copies are eligible; unrelated graveyard cards must not be offered"
+    );
 
     events.extend(
         runner
@@ -224,13 +293,20 @@ fn sphinx_approach_exiles_the_spell_and_four_named_copies_then_searches() {
     assert_eq!(
         zone(&runner, board.spell),
         Zone::Exile,
-        "the optional head exiles this spell from the stack"
+        "the instruction also exiles this spell from the stack"
     );
     for copy in &board.copies {
         assert_eq!(
             zone(&runner, *copy),
             Zone::Exile,
-            "every named copy must be exiled"
+            "every picked named copy must be exiled"
+        );
+    }
+    for decoy in &board.decoys {
+        assert_eq!(
+            zone(&runner, *decoy),
+            Zone::Graveyard,
+            "unrelated graveyard cards must stay put"
         );
     }
     assert_eq!(
@@ -244,13 +320,143 @@ fn sphinx_approach_exiles_the_spell_and_four_named_copies_then_searches() {
     );
 }
 
-/// Decline path: choosing NOT to exile draws two cards and does nothing else.
+/// Five eligible copies: the pick is exactly four, so one copy is preserved.
 ///
-/// CR 608.2d: declining "you may" skips the whole optional package (the
-/// self-exile, the counted graveyard pick, and the gated search).
+/// CR 107.1 + CR 608.2d: the printed count is exact, and the eligible set is the
+/// named population — not the graveyard size and not "all named cards".
+#[test]
+fn sphinx_approach_with_five_copies_picks_exactly_four_and_keeps_the_fifth() {
+    let (mut runner, board) = board(5, 0, false);
+    cast_to_optional(&mut runner, board.spell);
+
+    let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the optional package must be offered; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut events = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the optional exile package must succeed")
+        .events;
+
+    let WaitingFor::EffectZoneChoice { cards, count, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the counted pick must ask which four of the five; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(count, 4, "the pick is exactly four");
+    assert_eq!(cards.len(), 5, "all five named copies are eligible");
+
+    let picked: Vec<ObjectId> = board.copies[..4].to_vec();
+    let kept = board.copies[4];
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: picked.clone(),
+            })
+            .expect("picking four of the five copies must succeed")
+            .events,
+    );
+
+    let WaitingFor::SearchChoice { cards, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the 'If you do' search must run; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(cards.contains(&board.sphinx), "offered {cards:?}");
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![board.sphinx],
+            })
+            .expect("finding the Sphinx must succeed")
+            .events,
+    );
+
+    assert_priority(&runner);
+    assert_eq!(zone(&runner, board.spell), Zone::Exile);
+    for copy in &picked {
+        assert_eq!(
+            zone(&runner, *copy),
+            Zone::Exile,
+            "the four picked copies are exiled"
+        );
+    }
+    assert_eq!(
+        zone(&runner, kept),
+        Zone::Graveyard,
+        "the fifth copy is not exiled"
+    );
+    assert!(shuffled(&events));
+}
+
+/// CR 608.2f + CR 603.2c: the spell and the four picked cards are ONE
+/// multi-object action, so The War Doctor's "one or more cards are put into
+/// exile from anywhere" trigger fires once and puts one time counter on it.
+#[test]
+fn war_doctor_triggers_once_for_the_five_exiles() {
+    let (mut runner, board) = board(4, 0, true);
+    let war_doctor = board.war_doctor.expect("the witness is staged");
+    cast_to_optional(&mut runner, board.spell);
+
+    let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the optional package must be offered; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut events = accept_and_pick(&mut runner, &board.copies);
+
+    let WaitingFor::SearchChoice { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the 'If you do' search must run; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    events.extend(
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![board.sphinx],
+            })
+            .expect("finding the Sphinx must succeed")
+            .events,
+    );
+
+    // CR 603.2c: five cards crossed into exile as one occurrence of the event.
+    // Settle the pending triggers; two occurrences would resolve two triggers
+    // and put two time counters on The War Doctor.
+    runner.advance_until_stack_empty();
+    assert_priority(&runner);
+    let counters = runner.state().objects[&war_doctor]
+        .counters
+        .get(&CounterType::Time)
+        .copied();
+    assert_eq!(
+        counters,
+        Some(1),
+        "the five joint exiles must produce exactly one batched trigger"
+    );
+    assert_eq!(
+        war_doctor_triggers(&runner, war_doctor),
+        0,
+        "the single trigger already resolved"
+    );
+    for copy in &board.copies {
+        assert_eq!(zone(&runner, *copy), Zone::Exile);
+    }
+    assert_eq!(zone(&runner, board.spell), Zone::Exile);
+    assert_eq!(zone(&runner, board.sphinx), Zone::Battlefield);
+    assert!(shuffled(&events));
+}
+
+/// CR 608.2d: declining "you may" skips the whole package.
 #[test]
 fn sphinx_approach_declining_exiles_nothing_and_does_not_search() {
-    let (mut runner, board) = board(4);
+    let (mut runner, board) = board(4, 2, false);
     cast_to_optional(&mut runner, board.spell);
 
     let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for.clone() else {
@@ -278,11 +484,10 @@ fn sphinx_approach_declining_exiles_nothing_and_does_not_search() {
         "a declined spell resolves to its owner's graveyard"
     );
     for copy in &board.copies {
-        assert_eq!(
-            zone(&runner, *copy),
-            Zone::Graveyard,
-            "declining must not exile any named copy"
-        );
+        assert_eq!(zone(&runner, *copy), Zone::Graveyard);
+    }
+    for decoy in &board.decoys {
+        assert_eq!(zone(&runner, *decoy), Zone::Graveyard);
     }
     assert_eq!(
         zone(&runner, board.sphinx),
@@ -292,17 +497,16 @@ fn sphinx_approach_declining_exiles_nothing_and_does_not_search() {
     assert!(!shuffled(&events), "declining must not shuffle the library");
 }
 
-/// CR 608.2d — fewer than four named copies.
+/// CR 608.2d + CR 609.3 — fewer eligible named copies than the printed count.
 ///
-/// The printed package is one option: "exile this spell **and** four cards
-/// named Sphinx's Approach". With only two copies in the graveyard the second
-/// half cannot be performed in full, so the entire option is impossible and
-/// must not be offered (`optional_committed_pick_is_infeasible`). The draw
-/// still happens; the spell resolves to its owner's graveyard unexiled; the two
-/// copies stay put; and the gated search never runs.
+/// The graveyard holds four cards but only two named copies, so the whole
+/// package is impossible and is never offered: a feasibility check that counted
+/// the whole graveyard instead of the eligible population would wrongly offer
+/// it. The draw still happens; the spell resolves unexiled; the gated search
+/// never runs.
 #[test]
 fn sphinx_approach_with_two_named_copies_offers_no_optional_and_searches_not() {
-    let (mut runner, board) = board(2);
+    let (mut runner, board) = board(2, 2, false);
     runner.cast(board.spell).commit();
 
     let mut events = Vec::new();
@@ -320,7 +524,7 @@ fn sphinx_approach_with_two_named_copies_offers_no_optional_and_searches_not() {
                     .events,
             ),
             // CR 608.2d: the controller can't choose an option that is
-            // impossible, so the impossible compound option must not be asked.
+            // impossible, so the impossible package must not be asked.
             WaitingFor::OptionalEffectChoice { .. } => panic!(
                 "an impossible compound option must not be offered; got {:?}",
                 runner.state().waiting_for
@@ -341,11 +545,10 @@ fn sphinx_approach_with_two_named_copies_offers_no_optional_and_searches_not() {
         "the option was not chosen, so the spell is not exiled"
     );
     for copy in &board.copies {
-        assert_eq!(
-            zone(&runner, *copy),
-            Zone::Graveyard,
-            "no named copy is exiled"
-        );
+        assert_eq!(zone(&runner, *copy), Zone::Graveyard);
+    }
+    for decoy in &board.decoys {
+        assert_eq!(zone(&runner, *decoy), Zone::Graveyard);
     }
     assert_eq!(
         zone(&runner, board.sphinx),
