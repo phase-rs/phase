@@ -1137,10 +1137,9 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 // Keep the effect if NOT controlled by active player (not their untap step yet)
                 !is_active_controlled
             }
-            // Broadcast (filter-scoped) form, e.g. "Lands you control don't
-            // untap during your next untap step": the affected filter is
-            // player-relative ("you" = the effect's controller, CR
-            // 611.2c), so the deadline keys on the effect's controller.
+            // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
+            // "Lands you control don't untap during your next untap step"
+            // expires after the resolving spell controller's next untap.
             _ => e.controller != active_player,
         }
     });
