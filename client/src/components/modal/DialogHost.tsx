@@ -264,8 +264,8 @@ export function PeekRestoreTab({
   // flush-to-edge positioning clips the outer border on some browsers
   // (especially with non-zero safe-area insets).
   // On a phone the side tab's tap area grows away from the collapsed stack's
-  // tab, which sits just inside the right safe-area inset: of the extra 8px, as
-  // many as the inset is wide go to the right, into the inset's strip, and the
+  // tab, which sits just inside the right safe-area inset: of the extra 8px, up
+  // to the inset's width go to the right, toward the inset's strip, and the
   // rest to the left.
   const positionClass =
     direction === "right"
