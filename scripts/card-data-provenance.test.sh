@@ -27,7 +27,7 @@ cp "$FIXTURE" "$tmpdir/default/data/mtgjson/AtomicCards.json"
 jq '.data["Lightning Bolt"][0].manaCost = "{1}{R}"' "$FIXTURE" >"$tmpdir/corpus-b.json"
 
 sha256() {
-  shasum -a 256 "$1" | awk '{print $1}'
+  sha256sum "$1" | awk '{print $1}'
 }
 
 hash_a="$(sha256 "$tmpdir/default/data/mtgjson/AtomicCards.json")"
@@ -273,7 +273,7 @@ print(f"staged {len(fixture)} fixture rows", file=sys.stderr)
 EOF
 fixture_snapshot() {
   (cd "$tmpdir/mini" && find crates/engine/tests/fixtures/integration_cards \
-    -type f -exec shasum -a 256 {} + | sort) >"$1"
+    -type f -exec sha256sum {} + | sort) >"$1"
 }
 fixture_snapshot "$tmpdir/mini-fixture.sha"
 fixture_unchanged() {
