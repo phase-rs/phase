@@ -457,7 +457,8 @@ async fn sweep_full_disconnect_expiry(
     tournament_hosting: &SharedTournamentHosting,
     draft: Option<&DraftSettlement>,
 ) {
-    let Some((expired, terminals)) = prepare_full_disconnect_expiry(state, game_db, draft).await
+    let Some((expired, terminals)) =
+        prepare_full_disconnect_expiry(state, game_db, tournament_hosting, draft).await
     else {
         return;
     };
@@ -482,6 +483,7 @@ async fn sweep_full_disconnect_expiry(
 async fn prepare_full_disconnect_expiry(
     state: &SharedState,
     game_db: &SharedGameDb,
+    tournament_hosting: &SharedTournamentHosting,
     draft: Option<&DraftSettlement>,
 ) -> Option<(Vec<ExpiredDisconnect>, DisconnectTerminals)> {
     // Check reconnect grace period expiry. The read is non-destructive:
@@ -497,7 +499,8 @@ async fn prepare_full_disconnect_expiry(
         Some(draft) => draft_match_lapse_rules(draft, &expired).await,
         None => HashMap::new(),
     };
-    let terminals = prepare_disconnect_terminals(state, game_db, &expired, &rules).await;
+    let terminals =
+        prepare_disconnect_terminals(state, game_db, tournament_hosting, &expired, &rules).await;
     Some((expired, terminals))
 }
 
@@ -559,7 +562,9 @@ async fn retire_full_disconnect_expiry(
     // here. A started game removed because its lifetime ended in a terminal
     // this tick did not commit is handed that terminal's result (or, for a
     // terminal naming no winner, its rehost), whichever attempt committed
-    // it; a second handoff of one lifetime finds no binding.
+    // it, or, for a server-hosted lifetime the store holds with no terminal,
+    // its rehost, unless the game moved since that read; a second handoff
+    // of one lifetime finds no binding.
     let DisconnectTerminals {
         mut prepared,
         ended_elsewhere,
@@ -7910,10 +7915,22 @@ struct PreparedDisconnectTerminal {
 }
 
 /// A started game's lifetime that ended in a durable terminal the sweep did
-/// not show it committed: the lifetime and the winner that terminal names.
+/// not show it committed, or for a lifetime bound to a server-hosted
+/// tournament none: the lifetime and how the store shows it ended.
 struct EndedElsewhere {
     key: server_core::FullSessionKey,
-    winner: Option<PlayerId>,
+    end: StoredEnd,
+}
+
+/// How the store shows a started game's lifetime ended, when this sweep
+/// did not show it committed that end.
+#[derive(Clone, Copy)]
+enum StoredEnd {
+    /// The durable terminal it holds, naming `winner`.
+    Terminal { winner: Option<PlayerId> },
+    /// No terminal, for a lifetime bound to a server-hosted tournament,
+    /// read while the game stood at `revision`.
+    NoTerminal { revision: u64 },
 }
 
 /// What one sweep's terminal preparation found, by game code: the
@@ -7921,7 +7938,8 @@ struct EndedElsewhere {
 /// read-back failed after the commit or a second presentation of its own
 /// artifact showed that commit landed), and the lifetimes whose preparation
 /// failed before its commit, that a successful read shows the store no
-/// longer holds active, and whose own durable terminal a read shows.
+/// longer holds active, and whose own durable terminal, or for a lifetime
+/// bound to a server-hosted tournament none, a read shows.
 #[derive(Default)]
 struct DisconnectTerminals {
     prepared: HashMap<String, PreparedDisconnectTerminal>,
@@ -7933,10 +7951,13 @@ struct DisconnectTerminals {
 /// draft pairing is bound to has its terminal name the winner its lapse
 /// decides ([`grace_terminal_winner`], under `rules`), read under the game
 /// lease that builds the terminal's artifact, so the terminal is the lapse's
-/// durable record.
+/// durable record. A lifetime bound to a server-hosted tournament that the
+/// store no longer holds active, with no terminal, is recorded for its
+/// rehost.
 async fn prepare_disconnect_terminals(
     state: &SharedState,
     game_db: &SharedGameDb,
+    tournament_hosting: &SharedTournamentHosting,
     expired: &[ExpiredDisconnect],
     rules: &HashMap<String, LapseRule>,
 ) -> DisconnectTerminals {
@@ -8007,30 +8028,49 @@ async fn prepare_disconnect_terminals(
             Err(TerminalPreparationFailure::BeforeTerminalCommit(error)) => {
                 error!(game = %game_code, %error, "disconnect terminal preparation failed");
                 match full_lifetime_is_active(game_db, &key).await {
-                    Ok(false) => match present_retained_terminal(game_db, retained).await {
-                        SecondPresentation::OwnCommit => {
-                            // This tick's own commit landed: the game is
-                            // removed as any committed one is, with no
-                            // deliveries to send.
-                            terminals.prepared.insert(
-                                game_code,
-                                PreparedDisconnectTerminal {
-                                    key,
-                                    deliveries: Vec::new(),
-                                },
-                            );
+                    Ok(false) => {
+                        let hosted = hosted_lifetime_saves_cancelled(
+                            &*tournament_hosting.lock().await,
+                            game_db,
+                            &key,
+                        );
+                        let revision = retained.terminal_revision;
+                        match present_retained_terminal(game_db, retained).await {
+                            SecondPresentation::OwnCommit => {
+                                // This tick's own commit landed: the game is
+                                // removed as any committed one is, with no
+                                // deliveries to send.
+                                terminals.prepared.insert(
+                                    game_code,
+                                    PreparedDisconnectTerminal {
+                                        key,
+                                        deliveries: Vec::new(),
+                                    },
+                                );
+                            }
+                            SecondPresentation::Found(display) => {
+                                terminals.ended_elsewhere.insert(
+                                    game_code,
+                                    EndedElsewhere {
+                                        key,
+                                        end: StoredEnd::Terminal {
+                                            winner: display.winner,
+                                        },
+                                    },
+                                );
+                            }
+                            SecondPresentation::Absent if hosted => {
+                                terminals.ended_elsewhere.insert(
+                                    game_code,
+                                    EndedElsewhere {
+                                        key,
+                                        end: StoredEnd::NoTerminal { revision },
+                                    },
+                                );
+                            }
+                            SecondPresentation::Absent | SecondPresentation::Undetermined => {}
                         }
-                        SecondPresentation::Found(display) => {
-                            terminals.ended_elsewhere.insert(
-                                game_code,
-                                EndedElsewhere {
-                                    key,
-                                    winner: display.winner,
-                                },
-                            );
-                        }
-                        SecondPresentation::Undetermined => {}
-                    },
+                    }
                     Ok(true) => {}
                     Err(error) => {
                         warn!(game = %game_code, %error, "disconnect terminal lifetime read failed")
@@ -8292,7 +8332,7 @@ impl TournamentHandoff {
     /// it committed, as its committing route hands it over: a terminal naming
     /// a winner is a result to report, with `match_score`, the resident game's
     /// score, read under its lease; a terminal naming none ends a hosted game
-    /// with no result (a grace lapse or an abandon), which is rehosted.
+    /// with no result (a grace lapse), which is rehosted.
     fn of_found_terminal(
         winner: Option<PlayerId>,
         match_score: engine::types::match_config::MatchScore,
@@ -8327,6 +8367,23 @@ async fn hand_tournament(
     }
 }
 
+/// Whether the exact Full lifetime `key` is bound to a server-hosted
+/// tournament. A bound lifetime the store no longer holds active has its
+/// queued saves cancelled here, before the read that decides it, so a save
+/// that has not begun serialization cannot re-create the lifetime's row
+/// after that read.
+fn hosted_lifetime_saves_cancelled(
+    hosting: &server_core::TournamentHostingManager,
+    game_db: &SharedGameDb,
+    key: &server_core::FullSessionKey,
+) -> bool {
+    let hosted = hosting.tournament_for_session(key).is_some();
+    if hosted {
+        game_db.full_saves.cancel(key);
+    }
+    hosted
+}
+
 /// What a second presentation of a route's own retained terminal artifact
 /// shows, once its first presentation failed before its commit and a read
 /// shows the store no longer holds its lifetime active.
@@ -8336,8 +8393,11 @@ enum SecondPresentation {
     /// The store refused it, and a read of that exact lifetime shows the
     /// durable terminal it holds.
     Found(server_core::TerminalMatchDisplay),
+    /// The store refused it, and a read of that exact lifetime shows it
+    /// holds no terminal.
+    Absent,
     /// Neither could be shown: the presentation failed otherwise, or the
-    /// lifetime's terminal could not be read or is absent.
+    /// lifetime's terminal could not be read.
     Undetermined,
 }
 
@@ -8360,7 +8420,7 @@ async fn present_retained_terminal(
                 .full_terminal_display(&artifact.key.game_code, Some(artifact.key.generation))
                 .map(|terminal| match terminal {
                     Some((_, display)) => SecondPresentation::Found(display),
-                    None => SecondPresentation::Undetermined,
+                    None => SecondPresentation::Absent,
                 })
                 .map_err(|error| format!("Failed to read the lifetime's terminal: {error}")),
             Err(error) => Err(format!("Failed to present the terminal again: {error}")),
@@ -8377,8 +8437,9 @@ async fn present_retained_terminal(
 /// The retirement a route runs once its game's Full lifetime `key` has
 /// ended, with no game-session guard held: the pairing bound to `key`
 /// settles through the one settlement while `expected` is still the
-/// resident session, the tournament takes `handoff`, and the session leaves
-/// the registry.
+/// resident session, a result is reported before the session leaves the
+/// registry, and a rehost is queued only once this route has removed that
+/// exact session.
 #[allow(clippy::too_many_arguments)]
 async fn retire_ended_full_game(
     state: &SharedState,
@@ -8393,8 +8454,18 @@ async fn retire_ended_full_game(
     if session_is_current(&*state.lock().await, game_code, expected) {
         report_draft_game_over(&draft.scheduler, &draft.matches, key).await;
     }
-    hand_tournament(tournament_hosting, lobby, key, handoff).await;
-    remove_current_session(&mut *state.lock().await, game_code, expected);
+    match handoff {
+        TournamentHandoff::Report { .. } => {
+            hand_tournament(tournament_hosting, lobby, key, handoff).await;
+            remove_current_session(&mut *state.lock().await, game_code, expected);
+        }
+        TournamentHandoff::Rehost => {
+            let removed = remove_current_session(&mut *state.lock().await, game_code, expected);
+            if removed {
+                hand_tournament(tournament_hosting, lobby, key, handoff).await;
+            }
+        }
+    }
 }
 
 /// What a route does with its game when the terminal preparation of its
@@ -8406,9 +8477,12 @@ async fn retire_ended_full_game(
 /// the route's own commit landed, which retires as after the commit; a store
 /// that refuses it while holding that lifetime's terminal retires the game
 /// handing the tournament that terminal's result (or its rehost), whichever
-/// attempt committed it. Otherwise the game goes on, as it does while the
-/// read fails. Returns the message the route answers with, and the guard of
-/// a game that goes on, for the route to release once it has answered.
+/// attempt committed it. A store that refuses it while holding no terminal
+/// for a lifetime bound to a server-hosted tournament retires the game and
+/// queues that lifetime's rehost, with no result. Otherwise the game goes
+/// on, as it does while the read fails. Returns the message the route
+/// answers with, and the guard of a game that goes on, for the route to
+/// release once it has answered.
 #[allow(clippy::too_many_arguments)]
 async fn retire_after_failed_terminal(
     failure: TerminalPreparationFailure,
@@ -8433,20 +8507,34 @@ async fn retire_after_failed_terminal(
         TerminalPreparationFailure::BeforeTerminalCommit(message) => {
             // A failed commit can be indeterminate: the game is retired only
             // once the store shows its lifetime ended, handing over only what
-            // the store shows that lifetime committed.
+            // the store shows that lifetime committed, or, for a lifetime
+            // bound to a server-hosted tournament that it shows holds no
+            // terminal, that lifetime's rehost.
             error!(game = %game_code, %message, "terminal preparation failed");
             match full_lifetime_is_active(game_db, key).await {
-                Ok(false) => match present_retained_terminal(game_db, retained).await {
-                    SecondPresentation::OwnCommit => (message, own),
-                    SecondPresentation::Found(display) => {
-                        let handoff = TournamentHandoff::of_found_terminal(
-                            display.winner,
-                            session.state.match_score,
-                        );
-                        (message, handoff)
+                Ok(false) => {
+                    // Never waits under the game guard: a contended hosting
+                    // lock leaves the binding unread, and the game goes on.
+                    let hosted = tournament_hosting
+                        .try_lock()
+                        .map(|hosting| hosted_lifetime_saves_cancelled(&hosting, game_db, key));
+                    match present_retained_terminal(game_db, retained).await {
+                        SecondPresentation::OwnCommit => (message, own),
+                        SecondPresentation::Found(display) => {
+                            let handoff = TournamentHandoff::of_found_terminal(
+                                display.winner,
+                                session.state.match_score,
+                            );
+                            (message, handoff)
+                        }
+                        SecondPresentation::Absent if matches!(hosted, Ok(true)) => {
+                            (message, TournamentHandoff::Rehost)
+                        }
+                        SecondPresentation::Absent | SecondPresentation::Undetermined => {
+                            return (message, Some(session))
+                        }
                     }
-                    SecondPresentation::Undetermined => return (message, Some(session)),
-                },
+                }
                 Ok(true) => return (message, Some(session)),
                 Err(error) => {
                     warn!(game = %game_code, %error, "terminal lifetime read failed");
@@ -8561,7 +8649,8 @@ struct RetiredDisconnect {
     game_code: String,
     key: Option<server_core::FullSessionKey>,
     /// What the tournament is handed for a started game removed because its
-    /// lifetime ended in a terminal this sweep did not commit.
+    /// lifetime ended in a terminal this sweep did not commit, or, bound to
+    /// a server-hosted tournament, ended with no terminal.
     handoff: Option<TournamentHandoff>,
 }
 
@@ -8648,22 +8737,31 @@ fn reap_expired_disconnects(
                 // its contest driver still holds its claim, since that driver
                 // settles, hands off and delivers the game's terminal itself,
                 // and the tournament is handed that terminal's outcome, with
-                // the match score read under this lease. Otherwise retry
-                // rather than tear it down without the result its players are
-                // owed.
-                match terminals.ended_elsewhere.get(game_code) {
-                    Some(ended) if !session.contest_driver_claimed() => (
-                        Some(ended.key.clone()),
-                        Some(TournamentHandoff::of_found_terminal(
-                            ended.winner,
-                            session.state.match_score,
+                // the match score read under this lease, or, for a
+                // server-hosted lifetime the store holds with no terminal,
+                // its rehost, unless the game moved since that read.
+                // Otherwise retry rather than tear it down without the result
+                // its players are owed.
+                let handoff = match terminals.ended_elsewhere.get(game_code) {
+                    Some(ended) if !session.contest_driver_claimed() => match ended.end {
+                        StoredEnd::Terminal { winner } => Some((
+                            ended.key.clone(),
+                            TournamentHandoff::of_found_terminal(winner, session.state.match_score),
                         )),
-                    ),
-                    _ => {
-                        deferred += 1;
-                        continue;
-                    }
-                }
+                        StoredEnd::NoTerminal { revision }
+                            if session.state_revision == revision =>
+                        {
+                            Some((ended.key.clone(), TournamentHandoff::Rehost))
+                        }
+                        StoredEnd::NoTerminal { .. } => None,
+                    },
+                    _ => None,
+                };
+                let Some((key, handoff)) = handoff else {
+                    deferred += 1;
+                    continue;
+                };
+                (Some(key), Some(handoff))
             } else {
                 retire_unstarted_session_async(game_db, &session);
                 (
@@ -32058,6 +32156,7 @@ mod issue_4548_full_create_tests {
             let terminals = prepare_disconnect_terminals(
                 &app.sessions,
                 &app.game_db,
+                &app.tournament_hosting,
                 &expired,
                 &HashMap::new(),
             )
@@ -37993,7 +38092,7 @@ mod issue_4548_full_create_tests {
     }
 
     /// A drawn game of a Single Elimination pairing (a terminal with no
-    /// winner and no lapse note) is a result core does not take: no
+    /// winner) is a result core does not take: no
     /// standing moves, the drawn lifetime stays retired, and the pairing is
     /// bound to a new lifetime and served once more, each of its seats
     /// announced one new game.
@@ -38678,9 +38777,9 @@ mod issue_4548_full_create_tests {
 
     /// Seats that attach inside their creation grace play normally: each
     /// first attach consumes its seat's record and the sweep after the grace
-    /// reports nothing; a concession then settles the pairing, and no lapse
-    /// note is ever written. A seat whose first attach comes after its grace
-    /// is answered with its reattach and the match's refusal, and forfeits.
+    /// reports nothing; a concession then settles the pairing. A seat whose
+    /// first attach comes after its grace is answered with its reattach and
+    /// the match's refusal, and forfeits.
     #[tokio::test]
     async fn a_seat_that_attaches_in_time_plays_its_match() {
         let (url, server, _dir, app) = spawn_fifo_server().await;
@@ -40564,7 +40663,7 @@ mod issue_4548_full_create_tests {
     /// Leaves `game` one pass from its end: game player 1 has no life left
     /// while game player 0 holds priority in its main phase, so game player
     /// 0's `PassPriority` ends the game with game player 0 the winner.
-    async fn one_pass_from_the_end(app: &AppState, game: &str) {
+    pub(super) async fn one_pass_from_the_end(app: &AppState, game: &str) {
         let mut session = lock_session(&app.sessions, game).await.unwrap();
         session.state.players[1].life = 0;
         session.state.phase = engine::types::phase::Phase::PreCombatMain;
@@ -41190,10 +41289,14 @@ mod issue_4548_full_create_tests {
             .await;
             lapse_full_seat(&app, &game, PlayerId(0)).await;
             let settlement = test_settlement(&app);
-            let (expired, terminals) =
-                prepare_full_disconnect_expiry(&app.sessions, &app.game_db, Some(&settlement))
-                    .await
-                    .expect("a lapsed seat");
+            let (expired, terminals) = prepare_full_disconnect_expiry(
+                &app.sessions,
+                &app.game_db,
+                &app.tournament_hosting,
+                Some(&settlement),
+            )
+            .await
+            .expect("a lapsed seat");
             assert_eq!(
                 terminals.ended_elsewhere.get(&game).map(|ended| &ended.key),
                 Some(&key),
@@ -44853,10 +44956,14 @@ mod game_submission_tests {
                     None
                 } else {
                     lapse_second_seat(&app, &game).await;
-                    let (expired, terminals) =
-                        prepare_full_disconnect_expiry(&app.sessions, &app.game_db, None)
-                            .await
-                            .expect("a lapsed seat");
+                    let (expired, terminals) = prepare_full_disconnect_expiry(
+                        &app.sessions,
+                        &app.game_db,
+                        &app.tournament_hosting,
+                        None,
+                    )
+                    .await
+                    .expect("a lapsed seat");
                     assert!(
                         terminals.prepared.contains_key(&game),
                         "reach: the sweep committed"
@@ -44916,8 +45023,66 @@ mod game_submission_tests {
     enum InactiveLifetimeRoute {
         /// Game player 0's match concession.
         Concession,
+        /// Game player 0's game concession, which ends the match.
+        GameConcession,
+        /// Game player 0's action that ends the match.
+        Action,
         /// A grace sweep tick after game player 1 lapses.
         GraceSweep,
+    }
+
+    /// Drives `route` against the hosted `game` over game player 0's
+    /// `socket`, and returns the frame that answers it: none for a grace
+    /// sweep, which answers no socket.
+    async fn meet_the_inactive_lifetime(
+        app: &AppState,
+        socket: &mut TournamentTestSocket,
+        game: &str,
+        route: InactiveLifetimeRoute,
+    ) -> Option<ServerMessage> {
+        let frame = match route {
+            InactiveLifetimeRoute::Concession => ClientMessage::ConcedeMatch,
+            InactiveLifetimeRoute::GameConcession => {
+                // Game player 1 has won a game, so conceding this one ends the
+                // match.
+                lock_session(&app.sessions, game)
+                    .await
+                    .unwrap()
+                    .state
+                    .match_score
+                    .p1_wins = 1;
+                ClientMessage::Concede
+            }
+            InactiveLifetimeRoute::Action => {
+                // Game player 0 has won a game, so the pass that wins this one
+                // ends the match.
+                super::issue_4548_full_create_tests::one_pass_from_the_end(app, game).await;
+                lock_session(&app.sessions, game)
+                    .await
+                    .unwrap()
+                    .state
+                    .match_score
+                    .p0_wins = 1;
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                }
+            }
+            InactiveLifetimeRoute::GraceSweep => {
+                lapse_second_seat(app, game).await;
+                hosted_grace_sweep(app).await;
+                return None;
+            }
+        };
+        send_test_message(socket, &frame, false).await;
+        loop {
+            let message = recv_server_message(socket).await;
+            if matches!(
+                message,
+                ServerMessage::Error { .. } | ServerMessage::ActionFailed { .. }
+            ) {
+                return Some(message);
+            }
+        }
     }
 
     /// Drives `route` against the hosted `game`, whose lifetime the store no
@@ -44931,19 +45096,15 @@ mod game_submission_tests {
         game: &str,
         route: InactiveLifetimeRoute,
     ) {
-        match route {
-            InactiveLifetimeRoute::Concession => {
-                send_test_message(socket, &ClientMessage::ConcedeMatch, false).await;
-                let frames = frames_until_error(socket).await;
-                assert!(
-                    error_message(&frames).starts_with("Failed to prepare terminal result"),
-                    "reach: {frames:?}"
-                );
-            }
-            InactiveLifetimeRoute::GraceSweep => {
-                lapse_second_seat(app, game).await;
-                hosted_grace_sweep(app).await;
-            }
+        if let Some(answer) = meet_the_inactive_lifetime(app, socket, game, route).await {
+            assert!(
+                matches!(
+                    &answer,
+                    ServerMessage::Error { message, .. } | ServerMessage::ActionFailed { message }
+                        if message.starts_with("Failed to prepare terminal result")
+                ),
+                "reach: {answer:?}"
+            );
         }
         assert!(
             app.sessions.lock().await.contains_game(game),
@@ -44956,45 +45117,564 @@ mod game_submission_tests {
         );
     }
 
-    /// A hosted game whose lifetime is inactive with no terminal stays
-    /// resident after a match concession or a grace sweep meets it, keeping
-    /// its tournament binding; a seat's abandon then retires it and queues
-    /// one rehost.
+    /// How a hosted game's lifetime comes to be inactive with no terminal.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum NoTerminalProducer {
+        /// The store retires the lifetime's row.
+        Retired,
+        /// The retention window deletes the lifetime's row, which no save has
+        /// touched for longer than the window.
+        Deleted,
+    }
+
+    /// Leaves the lifetime `key` of the hosted `game` inactive with no
+    /// terminal, as `producer` does; the row's last save is put in the past
+    /// rather than waited for.
+    fn leave_no_terminal(
+        app: &AppState,
+        path: &std::path::Path,
+        game: &str,
+        key: &server_core::FullSessionKey,
+        producer: NoTerminalProducer,
+    ) {
+        match producer {
+            NoTerminalProducer::Retired => app.game_db.retire_full_key_for_test(key).unwrap(),
+            NoTerminalProducer::Deleted => {
+                rusqlite::Connection::open(path)
+                    .unwrap()
+                    .execute(
+                        "UPDATE game_sessions SET updated_at = updated_at - ?1 WHERE game_code = ?2",
+                        rusqlite::params![persistence::PERSISTED_SESSION_MAX_AGE_SECS + 60, game],
+                    )
+                    .unwrap();
+                let deleted = app
+                    .game_db
+                    .delete_stale(persistence::PERSISTED_SESSION_MAX_AGE_SECS, &[])
+                    .unwrap();
+                assert!(deleted >= 1, "reach: the retention window deleted the row");
+            }
+        }
+        // Reach: the lifetime is inactive, and no terminal holds it.
+        assert_eq!(app.game_db.load_active_full_key(game).unwrap(), None);
+        assert!(app
+            .game_db
+            .full_terminal_display(game, Some(key.generation))
+            .unwrap()
+            .is_none());
+    }
+
+    /// What a route answers when the store refuses its terminal for a
+    /// lifetime it no longer holds active.
+    const REFUSED_TERMINAL: &str = "Failed to prepare terminal result: Query is not read-only";
+
+    /// A hosted game whose lifetime the store shows inactive with no
+    /// terminal, whether the store retired its row or the retention window
+    /// deleted it, is retired by the route that meets it: a match concession,
+    /// a game concession or an action that ends the match, or a grace sweep.
+    /// The route queues one rehost of its pairing and records no result; a
+    /// later handoff of that lifetime changes nothing, and a seat's reattach
+    /// to the retired game is refused.
     #[tokio::test]
-    async fn an_inactive_lifetime_with_no_terminal_keeps_its_game() {
+    async fn an_inactive_lifetime_with_no_terminal_is_rehosted() {
+        use engine::types::match_config::MatchScore;
+
+        for producer in [NoTerminalProducer::Retired, NoTerminalProducer::Deleted] {
+            for route in [
+                InactiveLifetimeRoute::Concession,
+                InactiveLifetimeRoute::GameConcession,
+                InactiveLifetimeRoute::Action,
+                InactiveLifetimeRoute::GraceSweep,
+            ] {
+                let (db, deck) = hosted_tournament_deck_fixture();
+                let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+                let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+                let code = "TOURNEY";
+                let result = tokio::time::timeout(Duration::from_secs(25), async {
+                    let (mut socket, pairing_id, game, key) =
+                        hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+                    let token = lock_session(&app.sessions, &game)
+                        .await
+                        .unwrap()
+                        .player_tokens[0]
+                        .clone();
+                    leave_no_terminal(&app, &path, &game, &key, producer);
+                    let answer = meet_the_inactive_lifetime(&app, &mut socket, &game, route).await;
+                    // Reach: the route's own terminal was refused before its
+                    // commit.
+                    match (route, &answer) {
+                        (
+                            InactiveLifetimeRoute::Concession,
+                            Some(ServerMessage::Error { message, .. }),
+                        )
+                        | (
+                            InactiveLifetimeRoute::GameConcession | InactiveLifetimeRoute::Action,
+                            Some(ServerMessage::ActionFailed { message }),
+                        ) => assert_eq!(message, REFUSED_TERMINAL),
+                        (InactiveLifetimeRoute::GraceSweep, None) => {}
+                        _ => panic!("{producer:?} {route:?}: answered {answer:?}"),
+                    }
+
+                    assert!(
+                        !app.sessions.lock().await.contains_game(&game),
+                        "{producer:?} {route:?}: the game is retired"
+                    );
+                    let rehosted = (None, vec![code.to_string()], None);
+                    assert_eq!(
+                        hosted_pairing_state(&app, code, pairing_id).await,
+                        rehosted,
+                        "{producer:?} {route:?}: one rehost"
+                    );
+                    queue_tournament_rehosts(&app.tournament_hosting, std::iter::once(&key)).await;
+                    report_tournament_game_over(
+                        &app.tournament_hosting,
+                        &app.lobby,
+                        &key,
+                        MatchScore {
+                            p0_wins: 2,
+                            ..Default::default()
+                        },
+                        Some(PlayerId(0)),
+                    )
+                    .await;
+                    assert_eq!(
+                        hosted_pairing_state(&app, code, pairing_id).await,
+                        rehosted,
+                        "{producer:?} {route:?}: a later handoff changes nothing"
+                    );
+
+                    // A seat's reattach to the retired game is refused, on its
+                    // still-attached socket and on a fresh one.
+                    let reattach = ClientMessage::Reconnect {
+                        game_code: game.clone(),
+                        player_token: token,
+                        full_key: key.clone(),
+                    };
+                    send_test_message(&mut socket, &reattach, false).await;
+                    assert_eq!(
+                        error_message(&frames_until_error(&mut socket).await),
+                        "This socket's game session identity is no longer current"
+                    );
+                    let mut fresh = connect_and_hello(url.to_string()).await;
+                    send_test_message(&mut fresh, &reattach, false).await;
+                    assert_eq!(
+                        error_message(&frames_until_error(&mut fresh).await),
+                        "Reconnect session identity is no longer current"
+                    );
+                })
+                .await;
+                server.abort();
+                assert!(
+                    result.is_ok(),
+                    "{producer:?} {route:?}: the route rehosts the lifetime"
+                );
+            }
+        }
+    }
+
+    /// A game whose lifetime no tournament is bound to, inactive with no
+    /// terminal, stays resident after a match concession or a grace sweep
+    /// meets it, and no rehost is queued: only a lifetime bound to a
+    /// server-hosted tournament is rehosted.
+    #[tokio::test]
+    async fn an_unbound_inactive_lifetime_with_no_terminal_keeps_its_game() {
         for route in [
             InactiveLifetimeRoute::Concession,
             InactiveLifetimeRoute::GraceSweep,
         ] {
             let (db, deck) = hosted_tournament_deck_fixture();
-            let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+            let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+            let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
             let code = "TOURNEY";
             let result = tokio::time::timeout(Duration::from_secs(25), async {
-                let (mut socket, pairing_id, game, key) =
+                let (mut socket, _, game, key) =
                     hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
-                app.game_db.retire_full_key_for_test(&key).unwrap();
-                // Reach: the lifetime is inactive, and no terminal holds it.
-                assert_eq!(app.game_db.load_active_full_key(&game).unwrap(), None);
-                assert!(app
-                    .game_db
-                    .full_terminal_display(&game, Some(key.generation))
-                    .unwrap()
-                    .is_none());
-                the_hosted_game_stays_after(&app, &mut socket, code, pairing_id, &game, route)
-                    .await;
-                send_test_message(&mut socket, &ClientMessage::AbandonGame, false).await;
-                frames_until_error(&mut socket).await;
-                assert!(!app.sessions.lock().await.contains_game(&game));
                 assert_eq!(
-                    hosted_pairing_state(&app, code, pairing_id).await,
-                    (None, vec![code.to_string()], None),
-                    "{route:?}: one rehost"
+                    app.tournament_hosting.lock().await.forget(&key),
+                    Some(key.clone()),
+                    "reach: the lifetime was bound until now"
+                );
+                leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
+                let answer = meet_the_inactive_lifetime(&app, &mut socket, &game, route).await;
+                if route == InactiveLifetimeRoute::Concession {
+                    assert!(
+                        matches!(
+                            &answer,
+                            Some(ServerMessage::Error { message, .. }) if message == REFUSED_TERMINAL
+                        ),
+                        "reach: {answer:?}"
+                    );
+                }
+                assert!(
+                    app.sessions.lock().await.contains_game(&game),
+                    "{route:?}: the game stays"
+                );
+                assert!(
+                    app.tournament_hosting
+                        .lock()
+                        .await
+                        .pending_rehost_tournaments()
+                        .is_empty(),
+                    "{route:?}: no rehost"
                 );
             })
             .await;
             server.abort();
-            result.expect("the abandon recovers the stranded game");
+            assert!(
+                result.is_ok(),
+                "{route:?}: an unbound lifetime keeps its game"
+            );
         }
+    }
+
+    /// A route that cannot read a hosted lifetime's tournament binding
+    /// without waiting, because another holder has the hosting lock, keeps
+    /// the game and its binding; the next route that meets it, a grace sweep
+    /// once a seat's grace lapses, retires it and queues its one rehost.
+    #[tokio::test]
+    async fn a_contended_tournament_binding_keeps_the_game_until_a_later_route() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let (mut socket, pairing_id, game, key) =
+                hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
+            let held = app.tournament_hosting.lock().await;
+            send_test_message(&mut socket, &ClientMessage::ConcedeMatch, false).await;
+            let frames = frames_until_error(&mut socket).await;
+            // Reach: the concession met its lifetime and answered while the
+            // hosting lock was held.
+            assert_eq!(error_message(&frames), REFUSED_TERMINAL);
+            assert!(
+                app.sessions.lock().await.contains_game(&game),
+                "the game stays"
+            );
+            drop(held);
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                (Some(game.clone()), Vec::new(), None),
+                "the binding stays"
+            );
+
+            lapse_second_seat(&app, &game).await;
+            hosted_grace_sweep(&app).await;
+            assert!(
+                !app.sessions.lock().await.contains_game(&game),
+                "the grace sweep retires the game"
+            );
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                (None, vec![code.to_string()], None),
+                "one rehost"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("a later route rehosts the contended lifetime");
+    }
+
+    /// A second route of a lifetime another route already rehosted changes
+    /// nothing: a grace sweep records the lifetime with no terminal, a match
+    /// concession then retires the game and queues its rehost, and the
+    /// sweep's retirement finds the game gone and leaves the one rehost.
+    #[tokio::test]
+    async fn a_second_route_of_a_rehosted_lifetime_changes_nothing() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let (mut socket, pairing_id, game, key) =
+                hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
+            lapse_second_seat(&app, &game).await;
+            let (expired, terminals) = prepare_full_disconnect_expiry(
+                &app.sessions,
+                &app.game_db,
+                &app.tournament_hosting,
+                None,
+            )
+            .await
+            .expect("a lapsed seat");
+            assert!(
+                matches!(
+                    terminals.ended_elsewhere.get(&game).map(|ended| ended.end),
+                    Some(StoredEnd::NoTerminal { .. })
+                ),
+                "reach: the sweep recorded the lifetime with no terminal"
+            );
+
+            send_test_message(&mut socket, &ClientMessage::ConcedeMatch, false).await;
+            let frames = frames_until_error(&mut socket).await;
+            assert_eq!(error_message(&frames), REFUSED_TERMINAL);
+            assert!(!app.sessions.lock().await.contains_game(&game));
+            let rehosted = (None, vec![code.to_string()], None);
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                rehosted,
+                "the concession's one rehost"
+            );
+
+            retire_full_disconnect_expiry(
+                &app.sessions,
+                &app.connections,
+                &app.game_spectators,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.game_db,
+                &app.tournament_hosting,
+                None,
+                expired,
+                terminals,
+            )
+            .await;
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                rehosted,
+                "the sweep's retirement changes nothing"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("one rehost of a lifetime two routes met");
+    }
+
+    /// A grace sweep that read a hosted lifetime with no terminal leaves its
+    /// game to the next tick when the game moved after that read: an action
+    /// between the sweep's read and its retirement keeps the game and its
+    /// binding, and the next tick retires the game with its one rehost.
+    #[tokio::test]
+    async fn a_game_that_moved_since_the_sweeps_read_is_left_to_the_next_tick() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let (mut socket, pairing_id, game, key) =
+                hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+            {
+                let mut session = lock_session(&app.sessions, &game).await.unwrap();
+                session.state.phase = engine::types::phase::Phase::PreCombatMain;
+                session.state.waiting_for = engine::types::game_state::WaitingFor::Priority {
+                    player: PlayerId(0),
+                };
+                session.state.priority_player = PlayerId(0);
+            }
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
+            lapse_second_seat(&app, &game).await;
+            let (expired, terminals) = prepare_full_disconnect_expiry(
+                &app.sessions,
+                &app.game_db,
+                &app.tournament_hosting,
+                None,
+            )
+            .await
+            .expect("a lapsed seat");
+            let read_at = match terminals.ended_elsewhere.get(&game).map(|ended| ended.end) {
+                Some(StoredEnd::NoTerminal { revision }) => revision,
+                _ => panic!("reach: the sweep recorded the lifetime with no terminal"),
+            };
+
+            send_test_message(
+                &mut socket,
+                &ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+                false,
+            )
+            .await;
+            loop {
+                match recv_server_message(&mut socket).await {
+                    ServerMessage::StateUpdate { .. } => break,
+                    frame @ (ServerMessage::Error { .. } | ServerMessage::ActionFailed { .. }) => {
+                        panic!("the action was refused: {frame:?}")
+                    }
+                    _ => {}
+                }
+            }
+            assert_ne!(
+                lock_session(&app.sessions, &game)
+                    .await
+                    .unwrap()
+                    .state_revision,
+                read_at,
+                "reach: the game moved since the sweep's read"
+            );
+
+            retire_full_disconnect_expiry(
+                &app.sessions,
+                &app.connections,
+                &app.game_spectators,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.game_db,
+                &app.tournament_hosting,
+                None,
+                expired,
+                terminals,
+            )
+            .await;
+            assert!(
+                app.sessions.lock().await.contains_game(&game),
+                "the moved game stays"
+            );
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                (Some(game.clone()), Vec::new(), None),
+                "its binding stays"
+            );
+
+            lapse_second_seat(&app, &game).await;
+            hosted_grace_sweep(&app).await;
+            assert!(
+                !app.sessions.lock().await.contains_game(&game),
+                "the next tick retires the game"
+            );
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                (None, vec![code.to_string()], None),
+                "one rehost"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("the next tick rehosts the moved game");
+    }
+
+    /// Waits until every save queued so far has finished.
+    async fn no_save_pending(app: &AppState) {
+        drop(app.context.game_executor.admit_persistence_io().await);
+        while app.game_db.full_saves.pending_games() != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Requests a save of `game`'s current state, as an accepted action does.
+    async fn request_a_save(app: &AppState, game: &str) {
+        let session = lock_session(&app.sessions, game).await.unwrap();
+        let executor = app.context.game_executor.clone();
+        let db = app.game_db.clone();
+        let _ = app
+            .context
+            .game_executor
+            .with_session(session, move |session| {
+                persist_full_session_async(&executor, &db, session)
+            })
+            .await;
+    }
+
+    /// A save of a hosted lifetime queued before a grace sweep meets the
+    /// lifetime with no terminal cannot re-create its row after the sweep's
+    /// read: the sweep retires the game with its one rehost and cancels the
+    /// queued save, which never writes.
+    #[tokio::test]
+    async fn a_queued_save_cannot_revive_a_rehosted_lifetime() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let (_socket, pairing_id, game, key) =
+                hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+            no_save_pending(&app).await;
+            let admission = app.context.game_executor.admit_persistence_io().await;
+            request_a_save(&app, &game).await;
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                1,
+                "reach: a save waits on I/O admission"
+            );
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
+            lapse_second_seat(&app, &game).await;
+            hosted_grace_sweep(&app).await;
+            assert!(!app.sessions.lock().await.contains_game(&game));
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                (None, vec![code.to_string()], None),
+                "one rehost"
+            );
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                0,
+                "the sweep cancelled the queued save"
+            );
+
+            drop(admission);
+            drop(app.context.game_executor.admit_persistence_io().await);
+            assert_eq!(
+                app.game_db.load_active_full_key(&game).unwrap(),
+                None,
+                "the cancelled save never re-created the lifetime's row"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("a queued save cannot revive the rehosted lifetime");
+    }
+
+    /// A save of a hosted lifetime already in serialization when a grace
+    /// sweep meets the lifetime with no terminal does not change the rule:
+    /// the sweep retires the game with its one rehost, and a later report of
+    /// that lifetime, once the save has finished, finds no binding.
+    #[tokio::test]
+    async fn a_save_in_serialization_leaves_one_rehost() {
+        use engine::types::match_config::MatchScore;
+
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let path = super::issue_4548_full_create_tests::db_path(&temp_dir);
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let (_socket, pairing_id, game, key) =
+                hosted_game_with_its_first_seat(&url, &app, code, &deck).await;
+            no_save_pending(&app).await;
+            let (entered, mut entries) = tokio::sync::mpsc::unbounded_channel();
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = parking_lot::Mutex::new(held);
+            app.game_db.set_full_save_hook(Arc::new(move |_| {
+                let _ = entered.send(());
+                let _ = held.lock().recv();
+            }));
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
+            request_a_save(&app, &game).await;
+            entries
+                .recv()
+                .await
+                .expect("reach: the save is in serialization before the sweep");
+
+            lapse_second_seat(&app, &game).await;
+            hosted_grace_sweep(&app).await;
+            assert!(!app.sessions.lock().await.contains_game(&game));
+            let rehosted = (None, vec![code.to_string()], None);
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                rehosted,
+                "one rehost"
+            );
+
+            release.send(()).unwrap();
+            drop(app.context.game_executor.admit_persistence_io().await);
+            report_tournament_game_over(
+                &app.tournament_hosting,
+                &app.lobby,
+                &key,
+                MatchScore {
+                    p0_wins: 2,
+                    ..Default::default()
+                },
+                Some(PlayerId(0)),
+            )
+            .await;
+            assert_eq!(
+                hosted_pairing_state(&app, code, pairing_id).await,
+                rehosted,
+                "a later report finds no binding"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("one rehost while a save is in serialization");
     }
 
     /// A hosted game whose lifetime is inactive keeps its game and binding
@@ -45109,7 +45789,9 @@ mod game_submission_tests {
                     assert_eq!(display.winner, Some(PlayerId(0)));
                     assert_eq!(display.reason, "Game ended");
                 }
-                SecondPresentation::OwnCommit | SecondPresentation::Undetermined => {
+                SecondPresentation::OwnCommit
+                | SecondPresentation::Absent
+                | SecondPresentation::Undetermined => {
                     panic!("the refused presentation shows the stored terminal")
                 }
             }
