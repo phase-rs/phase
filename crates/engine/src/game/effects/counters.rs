@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::game::engine_replacement::CopyEntryResumption;
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::play_trace::AnswerOptionality;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     AbilityTag, CounterMoveSelection, CounterRemovalScope, CounterTransferMode,
@@ -4149,18 +4150,18 @@ pub(crate) fn validate_and_queue_counter_removal(
     response: &CounterRemovalResponse,
     available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    optionality: AnswerOptionality,
     pending_effect: &ResolvedAbility,
     result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
 ) -> Result<(), EffectError> {
-    let optional = removal_owns_optional_choice(pending_effect);
-    let selections = match response {
-        CounterRemovalResponse::Decline if optional => &[][..],
-        CounterRemovalResponse::Decline => {
+    let selections = match (response, optionality) {
+        (CounterRemovalResponse::Decline, AnswerOptionality::Optional) => &[][..],
+        (CounterRemovalResponse::Decline, AnswerOptionality::Mandatory) => {
             return Err(EffectError::InvalidParam(
                 "counter removal cannot be declined".into(),
             ));
         }
-        CounterRemovalResponse::Remove(rows) => rows.as_slice(),
+        (CounterRemovalResponse::Remove(rows), _) => rows.as_slice(),
     };
     let total = validate_counter_selection(available, selections)?;
     if max_total.is_some_and(|cap| total > cap) {
@@ -4170,7 +4171,7 @@ pub(crate) fn validate_and_queue_counter_removal(
     }
 
     // CR 118.12: The elected payment is independent of the settled counter total.
-    if optional && pending_effect.sub_ability.is_some() {
+    if optionality == AnswerOptionality::Optional && pending_effect.sub_ability.is_some() {
         if let Some(frame) = state.active_ability_continuation_frame_mut() {
             frame
                 .pending

@@ -41,7 +41,11 @@ function counterChoice(
   };
 }
 
-export function counterRemovalInteraction(optional = false, faceDown = false): ViewerInteraction {
+export function counterRemovalInteraction(
+  optional = false,
+  faceDown = false,
+  firstTapped = faceDown,
+): ViewerInteraction {
   const controller = faceDown ? 1 : 0;
   return {
     waitingForKind: { code: "assignAmounts", simultaneous: null, terminal: false },
@@ -68,7 +72,7 @@ export function counterRemovalInteraction(optional = false, faceDown = false): V
             },
           },
           candidates: [
-            counterChoice(firstCounterChoice, 7, faceDown ? null : "Grizzly Bears", 1, controller, faceDown),
+            counterChoice(firstCounterChoice, 7, faceDown ? null : "Grizzly Bears", 1, controller, firstTapped),
             counterChoice(secondCounterChoice, 9, faceDown ? null : "Runeclaw Bear", faceDown ? 1 : 2, controller, false),
           ],
         },

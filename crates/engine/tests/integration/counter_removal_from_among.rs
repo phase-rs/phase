@@ -4,6 +4,7 @@ use engine::game::interaction::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
+use engine::game::AnswerOptionality;
 use engine::types::ability::{EffectKind, ReplacementDefinition, ReplacementMode, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -491,6 +492,64 @@ fn lizrog_run(eligible: bool, bounce: bool) -> (GameRunner, ObjectId, ObjectId, 
     (runner, lizrog, bearer, opposing)
 }
 
+#[test]
+fn raw_and_opaque_decline_follow_the_published_removal_policy() {
+    let mut published_decline = None;
+    for policy in [AnswerOptionality::Optional, AnswerOptionality::Mandatory] {
+        let (mut runner, _, _, _) = lizrog_run(true, false);
+        let WaitingFor::RemoveCountersChoice { optionality, .. } =
+            &mut runner.state_mut().waiting_for
+        else {
+            panic!("expected Lizrog's counter removal prompt");
+        };
+        assert_eq!(*optionality, AnswerOptionality::Optional);
+        // Vary the published policy while keeping the optional effect payload.
+        *optionality = policy;
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId("lizrog-removal-policy".into()),
+        )
+        .unwrap();
+        let filtered = filter_state_for_viewer(runner.state(), P0);
+        let view = derive_viewer_interaction(runner.state(), &filtered, P0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one removal opportunity");
+        };
+        let InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::AssignAmounts { decline_choice, .. },
+            ..
+        } = &opportunity.response
+        else {
+            panic!("expected an amount assignment");
+        };
+        let mut opaque_state = runner.state().clone();
+        let offer_decline = policy == AnswerOptionality::Optional;
+        assert_eq!(decline_choice.is_some(), offer_decline);
+        assert_eq!(
+            runner.act(answer(CounterRemovalResponse::Decline)).is_ok(),
+            offer_decline
+        );
+        if let Some(choice_id) = decline_choice {
+            published_decline = Some(choice_id.clone());
+        }
+        let opaque_decline = submit_interaction(
+            &mut opaque_state,
+            P0,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response: InteractionResponse::Choose {
+                    choice_id: published_decline.clone().expect("optional decline choice"),
+                },
+            },
+        );
+        assert_eq!(opaque_decline.is_ok(), offer_decline);
+        if offer_decline {
+            assert_finished(&runner);
+        }
+        assert_eq!(opaque_state.waiting_for, runner.state().waiting_for);
+    }
+}
+
 // CR 107.1c + CR 118.12: elected zero pays the optional cost and reaches the rider.
 #[test]
 fn galloping_lizrog_distinguishes_decline_elected_zero_and_three() {
@@ -505,7 +564,7 @@ fn galloping_lizrog_distinguishes_decline_elected_zero_and_three() {
         assert!(matches!(
             prompt,
             WaitingFor::RemoveCountersChoice {
-                optionality: engine::game::AnswerOptionality::Optional,
+                optionality: AnswerOptionality::Optional,
                 ..
             }
         ));

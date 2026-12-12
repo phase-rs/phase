@@ -20135,6 +20135,7 @@ fn apply_non_priority_pass_action(
                 player,
                 available,
                 max_total,
+                optionality,
                 pending_effect,
                 result_producer,
                 ..
@@ -20147,6 +20148,7 @@ fn apply_non_priority_pass_action(
                 &response,
                 available,
                 *max_total,
+                *optionality,
                 pending_effect,
                 *result_producer,
             )

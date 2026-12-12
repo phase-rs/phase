@@ -13,6 +13,7 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { getAmountAssignmentControls } from "../../services/engineRuntime.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getAmountAssignmentView } from "../../viewmodel/gameStateView.ts";
 import { CancelButton, ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
@@ -121,21 +122,24 @@ function RemovalStepper({
   onRemove: (amounts: Record<string, number>) => Promise<unknown>;
   onDecline?: () => Promise<unknown>;
 }) {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "multiplayer"]);
   const hoverProps = useInspectHoverProps();
   const [amounts, setAmounts] = useState<Record<string, number>>({});
   const requestRows = useMemo(
     () => rows.map(({ key, max }): [number, number] => [max, amounts[key] ?? 0]),
     [amounts, rows],
   );
+  const [attempt, setAttempt] = useState(0);
   const [projection, setProjection] = useState<{
     rows: typeof requestRows;
     maxTotal: typeof maxTotal;
-    controls: AmountAssignmentControls;
+    controls: AmountAssignmentControls | null;
   }>();
   const controls = projection?.rows === requestRows && projection.maxTotal === maxTotal
     ? projection.controls
     : undefined;
+
+  useEffect(() => () => useUiStore.setState({ focusedRemovalObjectId: null }), []);
 
   useEffect(() => {
     let active = true;
@@ -143,9 +147,11 @@ function RemovalStepper({
       .then((controls) => {
         if (active) setProjection({ rows: requestRows, maxTotal, controls });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setProjection({ rows: requestRows, maxTotal, controls: null });
+      });
     return () => { active = false; };
-  }, [requestRows, maxTotal]);
+  }, [requestRows, maxTotal, attempt]);
 
   function changeAmount(row: RemovalRow, amount: number) {
     setAmounts({ ...amounts, [row.key]: amount });
@@ -166,10 +172,15 @@ function RemovalStepper({
             />
           )}
           <ConfirmButton
-            label={t("counterRemoval.removeLabel")}
-            disabled={!controls?.confirmable}
+            label={controls === null ? t("multiplayer:connectionToast.retry") : t("counterRemoval.removeLabel")}
+            disabled={controls !== null && !controls?.confirmable}
             onClick={() => {
-              void onRemove(amounts).catch(() => undefined);
+              if (controls === null) {
+                setProjection(undefined);
+                setAttempt((previous) => previous + 1);
+              } else {
+                void onRemove(amounts).catch(() => undefined);
+              }
             }}
           />
         </div>
@@ -179,27 +190,45 @@ function RemovalStepper({
         {rows.map((row, index) => {
           const amount = amounts[row.key] ?? 0;
           const rowControls = controls?.rows[index];
+          const { objectId } = row;
+          const reference = objectId === undefined ? undefined : t("priorZoneChoices.object", { id: objectId });
+          const name = row.name ?? reference ?? HIDDEN_CARD_NAME;
+          const counter = formatCounterType(row.counterType);
+          const rowLabel = row.name && reference ? `${name} (${reference}) ${counter}` : `${name} ${counter}`;
           return (
             <StepperRow
               key={row.key}
-              hoverProps={row.objectId === undefined ? undefined : hoverProps(row.objectId)}
+              hoverProps={objectId === undefined ? undefined : hoverProps(objectId)}
+              focusProps={objectId === undefined ? undefined : {
+                tabIndex: 0,
+                onFocus: (event) => {
+                  if (event.target.matches(":focus-visible")) {
+                    useUiStore.setState({ focusedRemovalObjectId: objectId });
+                  }
+                },
+                onBlur: (event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    useUiStore.setState({ focusedRemovalObjectId: null });
+                  }
+                },
+              }}
               value={amount}
               decrementLabel="-"
               incrementLabel="+"
+              decrementAriaLabel={`- ${rowLabel}`}
+              incrementAriaLabel={`+ ${rowLabel}`}
               onDecrement={() => changeAmount(row, amount - 1)}
               onIncrement={() => changeAmount(row, amount + 1)}
               decrementDisabled={!rowControls?.canDecrement}
               incrementDisabled={!rowControls?.canIncrement}
             >
               <span className="text-sm font-medium text-gray-200">
-                {row.name ?? (row.objectId === undefined
-                  ? HIDDEN_CARD_NAME
-                  : t("priorZoneChoices.object", { id: row.objectId }))}
+                {name}
               </span>
               {row.name === undefined && row.tapped && (
                 <span className="text-xs text-gray-400">{t("card.tapped")}</span>
               )}
-              <span className="text-xs text-gray-400">{formatCounterType(row.counterType)}</span>
+              <span className="text-xs text-gray-400">{counter}</span>
             </StepperRow>
           );
         })}

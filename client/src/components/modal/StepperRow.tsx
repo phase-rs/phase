@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 
 import type { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
@@ -29,6 +29,9 @@ export function StepperRow({
   incrementDisabled,
   decrementLabel,
   incrementLabel,
+  decrementAriaLabel,
+  incrementAriaLabel,
+  focusProps,
   shortcuts,
   hoverProps,
 }: {
@@ -42,6 +45,9 @@ export function StepperRow({
   incrementDisabled: boolean;
   decrementLabel: string;
   incrementLabel: string;
+  decrementAriaLabel?: string;
+  incrementAriaLabel?: string;
+  focusProps?: Pick<HTMLAttributes<HTMLDivElement>, "onFocus" | "onBlur" | "tabIndex">;
   shortcuts?: readonly StepperShortcut[];
   hoverProps?: ReturnType<ReturnType<typeof useInspectHoverProps>>;
 }) {
@@ -54,17 +60,18 @@ export function StepperRow({
   return (
     <div
       {...hoverProps}
+      {...focusProps}
       className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg bg-gray-800/60 p-3${ringClassName ? ` ${ringClassName}` : ""}`}
     >
       <div className="flex items-center gap-2">{children}</div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <button className={buttonClass} onClick={onDecrement} disabled={decrementDisabled}>
+        <button className={buttonClass} onClick={onDecrement} disabled={decrementDisabled} aria-label={decrementAriaLabel}>
           {decrementLabel}
         </button>
         <span className={`w-8 text-center text-sm font-bold ${valueClassName ?? "text-white"}`}>
           {value}
         </span>
-        <button className={buttonClass} onClick={onIncrement} disabled={incrementDisabled}>
+        <button className={buttonClass} onClick={onIncrement} disabled={incrementDisabled} aria-label={incrementAriaLabel}>
           {incrementLabel}
         </button>
         {shortcuts?.map(({ key, label, ariaLabel, onClick, disabled }) => (

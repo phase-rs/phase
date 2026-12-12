@@ -492,6 +492,10 @@ export const PermanentCard = memo(function PermanentCard({
   // flips — not every PermanentCard on the board. O(1) per hover, not O(N).
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
+  const isRemovalRowHighlighted = useUiStore((s) =>
+    s.focusedRemovalObjectId === objectId ||
+      (s.focusedRemovalObjectId == null && obj?.face_down && s.inspectedObjectId === objectId),
+  );
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -1038,7 +1042,7 @@ export const PermanentCard = memo(function PermanentCard({
   } else if (isUndoableTap) {
     glowClass =
       "ring-1 ring-amber-400/40 shadow-[0_0_6px_1px_rgba(201,176,55,0.3)]";
-  } else if (isSelected || (isInspected && obj.face_down && waitingFor?.type === "RemoveCountersChoice")) {
+  } else if (isSelected || (isRemovalRowHighlighted && waitingFor?.type === "RemoveCountersChoice")) {
     glowClass =
       "ring-2 ring-white shadow-[0_0_8px_2px_rgba(255,255,255,0.6)]";
   }

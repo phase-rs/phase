@@ -9,6 +9,7 @@ use crate::game::effects::prepare;
 use crate::game::keywords;
 use crate::game::mana_sources;
 use crate::game::mulligan;
+use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
     ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
     TapCreaturesSelectionMode, TargetRef,
@@ -331,7 +332,7 @@ fn counter_removal_candidates(
     player: PlayerId,
     available: &[CounterRemovalBudget],
     max_total: Option<u32>,
-    optional: bool,
+    optionality: AnswerOptionality,
 ) -> Vec<CandidateAction> {
     let make_candidate = |response| {
         candidate(
@@ -341,7 +342,7 @@ fn counter_removal_candidates(
         )
     };
     let mut actions = vec![make_candidate(CounterRemovalResponse::Remove(Vec::new()))];
-    if optional {
+    if optionality == AnswerOptionality::Optional {
         actions.push(make_candidate(CounterRemovalResponse::Decline));
     }
     let mut budget = max_total.unwrap_or(u32::MAX);
@@ -517,14 +518,9 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
             player,
             available,
             max_total,
-            pending_effect,
+            optionality,
             ..
-        } => counter_removal_candidates(
-            *player,
-            available,
-            *max_total,
-            crate::game::effects::counters::removal_owns_optional_choice(pending_effect),
-        ),
+        } => counter_removal_candidates(*player, available, *max_total, *optionality),
         // CR 603.3b: Trigger ordering enumeration. Full n! permutations explode
         // (8! = 40320) so cap at n <= 4 (24 perms); larger groups generate only
         // identity + reverse, which is enough variety for search lookahead to
