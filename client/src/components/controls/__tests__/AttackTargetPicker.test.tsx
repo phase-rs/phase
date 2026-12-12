@@ -142,7 +142,7 @@ describe("AttackTargetPicker", () => {
       expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
       expect(opener).not.toHaveFocus();
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(opener).toHaveFocus();
     } finally {
       opener.remove();
@@ -153,12 +153,16 @@ describe("AttackTargetPicker", () => {
     const elsewhere = document.body.appendChild(document.createElement("button"));
     try {
       elsewhere.textContent = "Elsewhere";
-      render(<PickerWithCancel />);
+      // A real opener, so there is something that could take focus back.
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = document.body.appendChild(document.createElement("button"));
+      render(<PickerWithCancel openerRef={openerRef} />);
       elsewhere.focus();
       expect(elsewhere).toHaveFocus();
 
-      fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(elsewhere).toHaveFocus();
+      openerRef.current.remove();
     } finally {
       elsewhere.remove();
     }
@@ -168,7 +172,7 @@ describe("AttackTargetPicker", () => {
     render(<PickerWithCancel />);
     expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(document.body).toHaveFocus();
   });
 

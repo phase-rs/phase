@@ -134,7 +134,7 @@ const zoomOf = (target: Locator) => target.evaluate((element) => {
 
 /** Write a custom property on the board column, the same element GamePage measures. */
 async function setColumnProperty(page: Page, name: string, value: string) {
-  await page.locator("[data-game-board-column]").evaluate((element, [property, next]: [string, string]) => {
+  await page.locator("[data-game-board-column]").evaluate((element, [property, next]: readonly [string, string]) => {
     (element as HTMLElement).style.setProperty(property, next);
   }, [name, value] as const);
 }
@@ -433,14 +433,20 @@ for (const rail of ["docked", "dragged"] as const) {
     const hit = await page.evaluate(({ x, y }) => {
       const top = document.elementFromPoint(x, y);
       const overlay = document.querySelector('[role="dialog"]')?.parentElement ?? null;
-      const railButton = [...document.querySelectorAll("button")]
+      const railButton = Array.from(document.querySelectorAll("button"))
         .find((candidate) => candidate.textContent?.trim() === "Clear Attackers") ?? null;
+      // The overlay is appended after the rail, so paint order alone would
+      // cover it; its layer has to be the higher one too.
+      let rail = railButton?.parentElement ?? null;
+      while (rail && getComputedStyle(rail).position !== "fixed") rail = rail.parentElement;
       return {
         overPicker: top !== null && overlay !== null && overlay.contains(top),
         overRailButton: top !== null && railButton !== null && railButton.contains(top),
+        layeredAboveRail: overlay !== null && rail !== null
+          && Number(getComputedStyle(overlay).zIndex) > Number(getComputedStyle(rail).zIndex),
       };
     }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-    expect(hit).toEqual({ overPicker: true, overRailButton: false });
+    expect(hit).toEqual({ overPicker: true, overRailButton: false, layeredAboveRail: true });
   });
 }
 
@@ -481,6 +487,8 @@ test("the corner cap binds the one scale and an overflowing dialog keeps the 85%
   // overflows for a deterministic reason and the 85% bound is the scaled one.
   await setColumnProperty(page, "--corner-grow-cap", "99");
   await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+  // Without a scale above 1 the height check would pass with no division at all.
+  expect(await zoomOf(dialog.locator("xpath=.."))).toBeGreaterThan(1);
   const capped = (await card.boundingBox())!.height;
   expect(capped).toBeLessThanOrEqual(0.85 * height + 0.5);
   expect(capped).toBeGreaterThan(0.85 * height - 1);
