@@ -2527,14 +2527,21 @@ pub(crate) fn parse_static_line_inner(
         // does nothing, with no `Effect::Unimplemented` to mark the gap. Decline
         // instead, so the line reaches an authority that can model it or is
         // surfaced honestly as unimplemented.
-        if let Some(keyword) = map_keyword(keyword_text) {
+        // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant,
+        // not a keyword.
+        let granted = if is_all_creature_types_phrase(keyword_text) {
+            Some(ContinuousModification::AddAllCreatureTypes)
+        } else {
+            map_keyword(keyword_text).map(|keyword| ContinuousModification::AddKeyword { keyword })
+        };
+        if let Some(modification) = granted {
             let condition = parse_static_condition(condition_text).unwrap_or_else(|| {
                 unparsed_gate_condition(condition_text, ConditionGatePolarity::Positive)
             });
             return Some(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AddKeyword { keyword }])
+                    .modifications(vec![modification])
                     .condition(condition)
                     .description(text.to_string()),
             );

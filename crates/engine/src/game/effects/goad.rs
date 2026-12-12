@@ -183,6 +183,7 @@ mod tests {
                 affected_recipient: Some(recipient),
                 duration_subject: None,
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
         assert!(

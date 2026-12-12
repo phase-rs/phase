@@ -2322,10 +2322,10 @@ pub(crate) fn effect_is_temporary_combat_modifier(effect: &Effect) -> bool {
 fn static_definition_is_temporary_combat_modifier(static_def: &StaticDefinition) -> bool {
     matches!(static_def.mode, StaticMode::Continuous)
         && !static_def.modifications.is_empty()
-        && static_def
-            .modifications
-            .iter()
-            .all(continuous_modification_is_temporary_combat_modifier)
+        && static_def.modifications.iter().all(|modification| {
+            continuous_modification_is_temporary_combat_modifier(modification)
+                || modification_is_creature_type_rider(modification)
+        })
 }
 
 fn continuous_modification_is_temporary_combat_modifier(
@@ -2415,15 +2415,17 @@ fn modification_is_bound_to_combat(modification: &ContinuousModification) -> boo
     }
 }
 
-/// CR 702.73a: a creature-type grant pays off neither in combat nor anywhere else in
-/// particular. Beside a P/T change it leaves a trick a trick (Blades of Velis Vel), and alone
-/// it is none (Amoeboid Changeling).
+/// A creature-type grant pays off neither in combat nor anywhere else in particular, whether
+/// it is the layer-4 type change "gain all creature types" (CR 205.3m + CR 613.1d) or a granted
+/// Changeling ability (CR 702.73a). Beside a P/T change it leaves a trick a trick (Blades of
+/// Velis Vel), and alone it is none (Amoeboid Changeling).
 fn modification_is_creature_type_rider(modification: &ContinuousModification) -> bool {
     matches!(
         modification,
-        ContinuousModification::AddKeyword {
-            keyword: Keyword::Changeling
-        }
+        ContinuousModification::AddAllCreatureTypes
+            | ContinuousModification::AddKeyword {
+                keyword: Keyword::Changeling
+            }
     )
 }
 
@@ -3283,6 +3285,14 @@ mod temporary_combat_modifier_tests {
         assert!(trick_payload(vec![
             grant(Keyword::Flying),
             grant(Keyword::Changeling)
+        ]));
+        // CR 613.1d: the layer-4 "gain all creature types" grant is the same rider.
+        assert!(trick_payload(vec![
+            plus_one(),
+            ContinuousModification::AddAllCreatureTypes
+        ]));
+        assert!(!trick_payload(vec![
+            ContinuousModification::AddAllCreatureTypes
         ]));
         assert!(!trick_payload(vec![plus_one(), grant(Keyword::Undying)]));
         assert!(!trick_payload(vec![

@@ -5459,6 +5459,7 @@ mod tests {
                 duration: Duration::UntilEndOfTurn,
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![
                     ContinuousModification::AddPower { value: 1 },
                     ContinuousModification::AddToughness { value: 1 },

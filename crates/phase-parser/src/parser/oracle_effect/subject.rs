@@ -1757,8 +1757,8 @@ fn try_parse_subject_base_pt_set_clause_ast(
         })?
     };
 
-    // Parse the optional trailing keyword-grant conjunct ("and they gain trample").
-    let keywords = parse_base_pt_set_trailing_keywords(after_pt);
+    // Parse the optional trailing grant conjunct ("and they gain trample").
+    let grants = parse_base_pt_set_trailing_grants(after_pt);
 
     let application = target_application
         .or_else(|| parse_subject_application_for(subject, ctx, AnaphorConsumer::AffectedObject))?;
@@ -1796,11 +1796,7 @@ fn try_parse_subject_base_pt_set_clause_ast(
     if modifications.is_empty() {
         return None;
     }
-    modifications.extend(
-        keywords
-            .into_iter()
-            .map(|keyword| ContinuousModification::AddKeyword { keyword }),
-    );
+    modifications.extend(grants.iter().map(AnimationGrant::modification));
 
     // CR 611.2a: no stated duration means this base-P/T set lasts indefinitely.
     // Permanent remains the unset sentinel for an enclosing clause duration.
@@ -1900,10 +1896,12 @@ fn strip_leading_duration(text: &str) -> (&str, Option<Duration>) {
     (body, Some(duration))
 }
 
-/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <keyword list>"
+/// Parse the trailing "[, ] and [it/they] gain(s)/has/have <grant list>"
 /// conjunct after a "base power and toughness become N/M" clause. Returns the
-/// recognized keywords (empty when no trailing conjunct or no keywords parse).
-fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
+/// recognized members (empty when no trailing conjunct or no member parses),
+/// classified by the shared animation grant classifier so "all creature types"
+/// is the layer-4 type grant (CR 613.1d), not a keyword.
+fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
     type VE<'a> = OracleError<'a>;
 
     let lower = after_pt.to_lowercase();
@@ -1921,7 +1919,7 @@ fn parse_base_pt_set_trailing_keywords(after_pt: &str) -> Vec<Keyword> {
     let raw = rest.trim().trim_end_matches('.');
     super::token::split_token_keyword_list(raw)
         .into_iter()
-        .filter_map(super::token::map_token_keyword)
+        .filter_map(super::animation::classify_animation_grant)
         .collect()
 }
 
@@ -10448,6 +10446,46 @@ pub(super) fn find_predicate_start(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
+    /// toughness set classifies each member with the shared animation grant
+    /// classifier: "all creature types" is the type grant, not Changeling.
+    #[test]
+    fn base_pt_set_trailing_list_classifies_the_type_grant() {
+        // Each tail is the printed text after "base power and toughness N/N".
+        for (source, tail, expected) in [
+            // "Until end of turn, that creature has base power and toughness
+            // 4/4 and gains all creature types."
+            (
+                "Glamer Gifter",
+                " and gains all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "{X}: Until end of turn, creatures you control have base power and
+            // toughness X/X and gain all creature types."
+            (
+                "Mirror Entity",
+                " and gain all creature types.",
+                vec![AnimationGrant::AllCreatureTypes],
+            ),
+            // "As long as there are no cards in your library, this creature has
+            // base power and toughness 10/10 and has flying and vigilance."
+            (
+                "Living Conundrum",
+                " and has flying and vigilance.",
+                vec![
+                    AnimationGrant::Keyword(Keyword::Flying),
+                    AnimationGrant::Keyword(Keyword::Vigilance),
+                ],
+            ),
+        ] {
+            assert_eq!(
+                parse_base_pt_set_trailing_grants(tail),
+                expected,
+                "{source}: {tail}"
+            );
+        }
+    }
 
     #[test]
     fn plural_arrival_replacement_type_grants_ability_with_entry() {

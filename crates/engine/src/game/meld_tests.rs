@@ -477,6 +477,7 @@ fn meld_renamed_non_meld_partner_is_noop() {
             duration: Duration::Permanent,
             affected: TargetFilter::SelfRef,
             affected_recipient: None,
+            fixed_affected_set: None,
             modifications: vec![ContinuousModification::SetName {
                 name: "Bruna, the Fading Light".to_string(),
             }],

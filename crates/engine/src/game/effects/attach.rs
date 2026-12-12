@@ -6704,6 +6704,7 @@ mod retirement_ownership_tests {
                             affected_recipient: Some(reference),
                             duration_subject: Some(reference),
                             granting_object: None,
+                            fixed_affected_set: None,
                         },
                     )
                     .expect("the fixture's duration begins");
@@ -6818,6 +6819,7 @@ mod retirement_ownership_tests {
                     affected_recipient: Some(reference),
                     duration_subject: Some(reference),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");

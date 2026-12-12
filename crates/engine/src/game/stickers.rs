@@ -418,6 +418,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
             bucket.push(ActiveContinuousEffect {
                 source_id: id,
@@ -437,6 +438,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
         }
     }

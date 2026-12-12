@@ -1,3 +1,4 @@
+use crate::database::synthesis::install_changeling_cda_for_keywords;
 use crate::game::effects::token_copy::{copies_own_source, copy_source, CopySourceReferent};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::DisplayIdentity;
@@ -14,6 +15,7 @@ use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
@@ -242,6 +244,7 @@ pub(crate) fn apply_precomputed_copy_values(
             affected_recipient: Some(recipient),
             duration_subject: Some(duration_subject),
             granting_object: None,
+            fixed_affected_set: None,
         },
     );
 
@@ -660,6 +663,16 @@ impl FoldableCopyException<'_> {
                     |keyword| keyword,
                     crate::game::keywords::RedundantGrant::KeepEarlier,
                 );
+                // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect
+                // (Omni-Changeling's "except it has changeling") is the
+                // characteristic-defining ability, which applies first in layer 4
+                // (CR 613.3), so a later "loses all creature types" outlasts it.
+                if matches!(keyword, Keyword::Changeling) {
+                    install_changeling_cda_for_keywords(
+                        &values.keywords,
+                        std::sync::Arc::make_mut(&mut values.static_definitions),
+                    );
+                }
             }
             Self::GrantAbility { definition } => {
                 let abilities = std::sync::Arc::make_mut(&mut values.abilities);
