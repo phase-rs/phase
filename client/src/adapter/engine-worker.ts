@@ -38,6 +38,7 @@ import init, {
   import_game_state,
 
   capture_local_checkpoint,
+  classify_action,
   eligible_local_checkpoints,
   local_game_position,
   restore_game_state,
@@ -203,6 +204,7 @@ type EngineRequest =
   | { type: "llmProviderCatalog"; id: number }
   | { type: "restoreState"; id: number; stateJson: string; source?: GameRestoreSource }
   | { type: "captureLocalCheckpoint"; id: number; expectedPosition?: string }
+  | { type: "classifyAction"; id: number; action: GameAction }
   | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent; preferences?: LocalResumePreferences }
   | { type: "mutateLocal"; id: number; request: LocalMutationRequest; viewerId: number }
   | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string }
@@ -878,6 +880,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
 
       case "captureLocalCheckpoint": {
         result(msg.id, capture_local_checkpoint(msg.expectedPosition));
+        break;
+      }
+
+      case "classifyAction": {
+        result(msg.id, classify_action(msg.action));
         break;
       }
 

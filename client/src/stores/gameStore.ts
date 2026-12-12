@@ -2256,7 +2256,7 @@ export const useGameStore = create<GameStore>()(
       if (binding) {
         const before = binding.position ?? undefined;
         const actor = getPlayerId();
-        const captureBefore = isUndoStepAction(submittedAction);
+        const captureBefore = await adapter.classifyAction?.(submittedAction) ?? isUndoStepAction(submittedAction);
         const witness: LocalMutationWitness = {};
         let receipt;
         try {

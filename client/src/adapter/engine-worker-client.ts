@@ -679,6 +679,10 @@ export class EngineWorkerClient {
     return this.request<LocalCaptureWire>({ type: "captureLocalCheckpoint", expectedPosition });
   }
 
+  async classifyAction(action: GameAction): Promise<boolean> {
+    return this.request<boolean>({ type: "classifyAction", action });
+  }
+
   async resumeLocalGame(
     stateJson: string | null, checkpoints: string[], viewerId: number, recovery?: LocalRecoveryIntent,
     preferences?: LocalResumePreferences,

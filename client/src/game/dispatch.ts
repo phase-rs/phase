@@ -732,8 +732,13 @@ async function runAction(
   //       player undoes their own actions.
   //    d) Not loop-automated (auto-pass) — an automatic pass is irreversible.
   const { gameMode, aiSeatIds } = useGameStore.getState();
+  // classifyAction only accepts GameAction, not PassTurnInteraction
+  const isGameAction = action.type !== "PassTurnInteraction";
+  const isUndoStep = isGameAction
+    ? await adapter.classifyAction?.(action as GameAction) ?? isUndoStepAction(action as GameAction)
+    : false;
   const shouldSaveHistory =
-    (action.type === "PassTurnInteraction" || isUndoStepAction(action)) &&
+    (action.type === "PassTurnInteraction" || isUndoStep) &&
     !isAuthorityRemote(gameMode) &&
     !aiSeatIds.includes(actor) &&
     !proposal &&

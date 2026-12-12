@@ -6876,6 +6876,8 @@ export interface EngineAdapter {
     admission: LocalMutationAdmission,
   ): Promise<LocalMutationResult>;
   undoToCheckpoint?(checkpoint: LocalCheckpoint): Promise<UndoOutcome>;
+  /** Classify a GameAction without applying it. Returns whether the action is an actor-scoped preference (does not create an Undo step). */
+  classifyAction?(action: GameAction): Promise<boolean>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

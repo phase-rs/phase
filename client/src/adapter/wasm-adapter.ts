@@ -1181,6 +1181,16 @@ export class WasmAdapter
     return decodeLocalCapture(captured);
   }
 
+  async classifyAction(action: GameAction): Promise<boolean> {
+    this.assertInitialized("classifyAction");
+    const backend = this.engine ?? this.fallback!;
+    try {
+      return await backend.classifyAction(action);
+    } catch (error) {
+      throw await classifyEngineErrorAsync(error, this.takePanic);
+    }
+  }
+
   async resumeLocalGame(
     saved: PersistedGameState | null,
     checkpoints: readonly PersistedGameState[],
@@ -2022,6 +2032,7 @@ interface MainThreadFallback {
   undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire>;
+  classifyAction(action: GameAction): Promise<boolean>;
   resumeLocalGame(
     stateJson: string | null, checkpoints: string[], viewerId: number, admit: LocalInstallAdmission,
     recovery?: LocalRecoveryIntent, readPreferences?: () => LocalResumePreferences, onAdmitted?: () => void,
@@ -2348,6 +2359,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     captureLocalCheckpoint: (expectedPosition?: string) =>
       enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),
+
+    classifyAction: (action: GameAction) =>
+      enqueue(() => wasm.classify_action(action) as boolean),
 
     resumeLocalGame: (stateJson, checkpoints, viewerId, admit, recovery, readPreferences, onAdmitted) =>
       enqueue(() => {

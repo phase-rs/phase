@@ -3106,6 +3106,20 @@ pub fn submit_action(actor: u8, action: JsValue) -> JsValue {
     }
 }
 
+/// Classify a `GameAction` without applying it. Returns whether the action is
+/// an actor-scoped preference (does not create an Undo step).
+#[wasm_bindgen]
+pub fn classify_action(action: JsValue) -> Result<JsValue, JsValue> {
+    let action: GameAction = match serde_wasm_bindgen::from_value(action) {
+        Ok(a) => a,
+        Err(_) => {
+            return Err(JsValue::from_str("Invalid action format"));
+        }
+    };
+    let is_actor_scoped_preference = action.is_actor_scoped_preference();
+    Ok(to_js(&is_actor_scoped_preference))
+}
+
 /// The natively-callable body of [`submit_action`]. In a hosted game a takeback
 /// vote freezes every action but a concession, and an applied action is
 /// recorded with the ledger (server-core's `handle_action_with_card_db_outcome`
