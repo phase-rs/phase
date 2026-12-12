@@ -2718,6 +2718,7 @@ fn pool_pin_actions<'a>(
 fn direct_choice_projection(
     waiting_for: &WaitingFor,
     state: &GameState,
+    authoritative_state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<DirectChoiceProjection>, InteractionReasonCode> {
     let actions = match waiting_for {
@@ -2792,6 +2793,7 @@ fn direct_choice_projection(
             ]
         }
         WaitingFor::RespondToPrecastCopyShortcut {
+            player,
             epoch,
             breakpoint_ids,
             ..
@@ -2801,18 +2803,26 @@ fn direct_choice_projection(
             {
                 return Err(InteractionReasonCode::PayloadTooLarge);
             }
+            // CR 732.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
+            // the authoritative state: the private route and the responder's real hand are not on
+            // a viewer-filtered copy). Only the responder's own opportunity is built from this, so
+            // the answer reaches no other seat.
+            let admitted = super::precast_copy_shortcut::admitted_shorten_breakpoints(
+                authoritative_state,
+                *player,
+                *epoch,
+                breakpoint_ids,
+            );
             std::iter::once(GameAction::PrecastCopyShortcut {
                 epoch: *epoch,
                 response: PrecastCopyShortcutResponse::Accept,
             })
             .chain(
-                breakpoint_ids
-                    .iter()
+                admitted
+                    .into_iter()
                     .map(|breakpoint_id| GameAction::PrecastCopyShortcut {
                         epoch: *epoch,
-                        response: PrecastCopyShortcutResponse::Shorten {
-                            breakpoint_id: *breakpoint_id,
-                        },
+                        response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                     }),
             )
             .collect()
@@ -9409,6 +9419,7 @@ fn opportunity_for_slot(
             let projection = match direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             ) {
                 Ok(Some(projection)) => projection,
@@ -12444,6 +12455,7 @@ fn materialize_response(
             let projection = direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             )?
             .ok_or(InteractionReasonCode::UnsupportedResponse)?;

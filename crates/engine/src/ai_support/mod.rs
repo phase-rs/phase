@@ -1747,7 +1747,7 @@ pub fn has_meaningful_priority_action(state: &GameState, actions: &[GameAction])
 /// layers flushed, plus that state's flat priority actions. Mirrors
 /// `game::engine`'s `no_living_player_has_meaningful_priority_action` recipe,
 /// scoped to the single polled player.
-pub fn shortcut_probe(
+fn shortcut_probe(
     state: &GameState,
     polled_player: PlayerId,
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
@@ -1761,6 +1761,76 @@ pub fn shortcut_probe(
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
     (probe, actions)
+}
+
+/// Which of the actions available at the probed place a Shorten gate counts as "a different
+/// choice" than the proposed pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceReading {
+    /// The loop family's reading: only a meaningful priority action counts, so mana-only and
+    /// pass-equivalent activations never make a loop shortenable at every mana tap.
+    LoopFirewall,
+    /// The pre-cast family's reading: every legal action other than the pass counts: the
+    /// meaningful ones, any other validated entry of the flat priority list (a hand- or
+    /// graveyard-zone mana ability such as Elvish Spirit Guide's), and a mana ability on the
+    /// board map.
+    EveryLegalAction,
+}
+
+/// CR 732.2b + CR 732.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// proposed for it (CR 117.3d). The one body both Shorten gates read; `reading` says which actions
+/// count, and nothing else differs between the two readings. `LoopFirewall` is the meaningful-action
+/// test alone, as before; `EveryLegalAction` is a superset of it.
+fn has_different_choice(at: &GameState, seat: PlayerId, reading: ChoiceReading) -> bool {
+    let (probe, actions) = shortcut_probe(at, seat);
+    let meaningful = has_meaningful_priority_action(probe.state(), &actions);
+    match reading {
+        ChoiceReading::LoopFirewall => meaningful,
+        ChoiceReading::EveryLegalAction => {
+            meaningful
+                || flat_list_holds_a_non_pass_action(&actions)
+                || has_activatable_mana_action(probe.state())
+        }
+    }
+}
+
+/// True when the validated flat priority list holds any action other than the pass. The list is
+/// the one the candidate generator built for the probed seat, so this reads the generator's own
+/// authority for off-battlefield mana abilities (hand: CR 605.1a + CR 113.6b, an ability that states
+/// its zone functions only there) instead of a second predicate.
+fn flat_list_holds_a_non_pass_action(actions: &[GameAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| classify_flat_priority_action(action) != FlatPriorityActionClass::Pass)
+}
+
+/// True when the seat at `state`'s priority has an untapped, usable mana ability on the grouped
+/// board map (`activatable_object_mana_actions`, the list the board offers and
+/// `interaction::actor_candidates` adds as explicit mana).
+fn has_activatable_mana_action(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !activatable_object_mana_actions(state).is_empty()
+}
+
+/// The loop family's reading of CR 732.2b: a different choice is a meaningful priority action, and
+/// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
+/// unchanged by the pre-cast reading below.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::LoopFirewall)
+}
+
+/// The pre-cast family's reading of CR 732.2b: any validated priority action other than the pass
+/// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
+/// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
+/// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
+/// Undoing a mana tap is a takeback, not counted here. A turn-face-up whose cost needs a chosen X
+/// is not counted: no listed action or typed choice announces that X (the generator omits it
+/// because the player supplies X), so a human playing from the offered actions has no way to make
+/// that choice, and a Shorten resting on it alone would strand them. The wire action's `x` defaults
+/// to 0 only for a client that submits `TurnFaceUp` unprompted. The pre-cast path's
+/// `names_a_different_choice` asks this.
+pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
