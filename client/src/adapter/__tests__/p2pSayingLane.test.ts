@@ -663,6 +663,35 @@ describe("P2P saying reply lane", () => {
     ]);
   });
 
+  it("hands every guest subscription the epoch receipt clock, not the monotonic one", async () => {
+    // A peer session reports two receipt instants: `performance.now()` for
+    // handoff cutoffs and the host's epoch clock, the domain a spoken
+    // payment's deadline lives in. Every guest attach path (lobby, draft room,
+    // reconnect, terminal handoff) subscribes through one helper, so none can
+    // judge a saying against the wrong clock.
+    let deliver!: (msg: P2PMessage, receivedAtMonotonic: number, receivedAtMs: number) => unknown;
+    const session = {
+      onMessage: vi.fn((handler: typeof deliver) => {
+        deliver = handler;
+        return () => {};
+      }),
+    } as unknown as PeerSession;
+    const handled: Array<{ session: unknown; msg: P2PMessage; receivedAtMs: number }> = [];
+    const host = Object.create(P2PHostAdapter.prototype) as unknown as {
+      listenToGuest: (session: PeerSession) => void;
+      handleGuestMessage: (session: unknown, msg: P2PMessage, receivedAtMs: number) => Promise<void>;
+    };
+    host.handleGuestMessage = vi.fn(async (s, msg, receivedAtMs) => {
+      handled.push({ session: s, msg, receivedAtMs });
+    });
+
+    host.listenToGuest(session);
+    const msg: P2PMessage = { type: "action", senderPlayerId: 1, action: saying(3) };
+    await deliver(msg, 42.5, 1_730_000_000_123);
+
+    expect(handled).toEqual([{ session, msg, receivedAtMs: 1_730_000_000_123 }]);
+  });
+
   it("passes trusted host receipt timestamp through guest interaction submission in browser and native P2P", async () => {
     const session = {} as unknown as PeerSession;
     const submission = {

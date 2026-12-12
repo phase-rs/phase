@@ -3563,9 +3563,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (this.closedPregameSessions.has(session)) return;
       this.saveSession();
 
-      session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
-        this.handleGuestMessage(session, msg, receivedAtMs),
-      );
+      this.listenToGuest(session);
 
       this.broadcastSeatSnapshot();
       this.syncLobbyMetadata(!draftRoom && reservationToken ? [reservationToken] : []);
@@ -3589,9 +3587,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     if (!this.gameStarted) {
       this.guestSessions.set(pid, session);
-      session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
-        this.handleGuestMessage(session, msg, receivedAtMs),
-      );
+      this.listenToGuest(session);
       this.publishPlayerLatencies();
       const grace = this.disconnectedSeats.get(pid);
       if (grace?.timer != null) clearTimeout(grace.timer);
@@ -3613,9 +3609,7 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
       this.guestSessions.set(pid, session);
-      session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
-        this.handleGuestMessage(session, msg, receivedAtMs),
-      );
+      this.listenToGuest(session);
       this.publishPlayerLatencies();
       this.seedGuestEntry(pid, revision);
       const grace = this.disconnectedSeats.get(pid);
@@ -6660,6 +6654,18 @@ export class P2PHostAdapter implements EngineAdapter {
     this.abandonSettlementEcho(ingress);
   }
 
+  /**
+   * The one subscription every guest session uses. Un-card (no CR entry): a
+   * spoken payment is judged on the host's clock, so each frame is handed to
+   * `handleGuestMessage` with the epoch instant the transport read it, never
+   * a guest-supplied stamp or the time a serialized handler reached it.
+   */
+  private listenToGuest(session: PeerSession): void {
+    session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
+      this.handleGuestMessage(session, msg, receivedAtMs),
+    );
+  }
+
   private async handleGuestMessage(
     sourceSession: PeerSession,
     msg: P2PMessage,
@@ -7280,9 +7286,7 @@ export class P2PHostAdapter implements EngineAdapter {
         });
         // Keep the original pending-session consumer; this additional handler
         // admits only the matching final-state ACK until terminal completion.
-        session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
-          this.handleGuestMessage(session, msg, receivedAtMs),
-        );
+        this.listenToGuest(session);
       }
 
       const acknowledged = await this.send(session, {
@@ -7347,9 +7351,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.pendingReconnectSessions.delete(pid);
       this.disconnectedSeats.delete(pid);
       this.guestSessions.set(pid, session);
-      session.onMessage((msg, _receivedAtMonotonic, receivedAtMs) =>
-        this.handleGuestMessage(session, msg, receivedAtMs),
-      );
+      this.listenToGuest(session);
       this.publishPlayerLatencies();
 
       await this.tryAcknowledgeNativeTerminal();
