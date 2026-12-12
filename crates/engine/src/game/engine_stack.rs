@@ -54,7 +54,7 @@ pub(super) fn finalize_trigger_target_selection(
     match placement {
         FinalizedPlacement::Returned(waiting_for) => *waiting_for,
         FinalizedPlacement::OnStack { controller } => {
-            priority::clear_priority_passes(state);
+            priority::clear_priority_passes(state, false);
             debug_assert!(
                 !triggers::is_pending_trigger_construction_active(state),
                 "deferred-trigger drain entered with construction still active",
@@ -177,13 +177,13 @@ fn place_trigger_targets(
                         // convention below; the next priority pass re-normalizes
                         // (CR 117.3b would give the active player).
                         triggers::abandon_ceased_pending_trigger(state, &trigger.ability);
-                        priority::clear_priority_passes(state);
+                        priority::clear_priority_passes(state, false);
                         return FinalizedPlacement::Returned(Box::new(WaitingFor::Priority {
                             player: controller,
                         }));
                     }
                     state.pending_trigger = Some(trigger);
-                    priority::clear_priority_passes(state);
+                    priority::clear_priority_passes(state, false);
                     return FinalizedPlacement::Returned(Box::new(WaitingFor::DistributeAmong {
                         player: controller,
                         total,
@@ -209,7 +209,7 @@ fn place_trigger_targets(
         // (matching the DistributeAmong convention above); the next priority pass
         // re-normalizes (CR 117.3b would give active player).
         triggers::abandon_ceased_pending_trigger(state, &trigger.ability);
-        priority::clear_priority_passes(state);
+        priority::clear_priority_passes(state, false);
         return FinalizedPlacement::Returned(Box::new(WaitingFor::Priority { player: controller }));
     }
 

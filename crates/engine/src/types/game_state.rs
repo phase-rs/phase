@@ -34588,6 +34588,10 @@ declare_game_state! {
     pub commander_damage: Vec<CommanderDamageEntry>,
     #[serde(default)]
     pub priority_passes: BTreeSet<PlayerId>,
+    /// Monotonic counter of completed priority rounds (all players passed).
+    /// Used by Undo to detect round-clearing passes that leave identical endpoints.
+    #[serde(default)]
+    pub priority_rounds_completed: u32,
     /// Per-player auto-pass flags. When set, the engine auto-passes for this player.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
@@ -46500,6 +46504,7 @@ impl GameState {
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
             priority_passes: BTreeSet::new(),
+            priority_rounds_completed: 0,
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),

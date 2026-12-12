@@ -24,8 +24,12 @@ export const MAX_UNDO_HISTORY = 5;
  * time within the engine's Undo window, which every irreversible action closes
  * (`engine::game::undo_window`), so the ring only grows across one run of
  * reversible actions, such as tapping lands one at a time.
+ *
+ * The limit is a safety cap for memory; the engine imposes no limit within a
+ * single Undo window. 50 covers any practical sequence of reversible actions
+ * (e.g. tapping many lands) while bounding worst-case memory.
  */
-export const MAX_UNDO_STEPS = 16;
+export const MAX_UNDO_STEPS = 50;
 
 /** Player ID for the human player (always player 0). */
 export const PLAYER_ID = 0;

@@ -1780,7 +1780,7 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
 
     // CR 117.3a: Active player receives priority at the beginning of most steps and phases.
     state.priority_player = turn_control::turn_decision_maker(state);
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
     state.players_attacked_this_step.clear();
     // Engine policy (not a CR rule): step-scoped LKI tables are cleared on step
     // transition; the incarnation-keyed tables keep what a pending copy can
@@ -2299,7 +2299,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
 
     // Reset priority
     state.priority_player = turn_control::turn_decision_maker(state);
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
 
     // Reset per-turn counters
     // CR 305.2: Reset per-turn land play count.

@@ -593,7 +593,7 @@ fn complete_loyalty_activation(
         events,
     );
     state.lands_tapped_for_mana.remove(&player);
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
 
     Ok(WaitingFor::Priority { player })
 }

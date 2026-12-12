@@ -16,6 +16,7 @@ use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ResolvedControllerOverrideCommand, ResolvedControllerOverrideReplayInvariantError,
     ResolvedEntryProvenanceCommand, ResolvedEntryProvenanceReplayInvariantError,
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
     ResolvedObjectCeaseCommand, ResolvedObjectCeaseReplayInvariantError, ResolvedZoneChangeCommand,
     ResolvedZoneChangeReplayInvariantError, RetainedStickerTimestamp,
 };
@@ -454,6 +455,10 @@ pub(crate) fn apply_zone_exit_cleanup(
         crate::game::effects::prepare::remove_linked_prepared_copy_if_idle(state, object_id);
     }
 
+    // Track whether a face-down permanent is revealed on exit (CR 708.9),
+    // so we can journal the public reveal after the mutable borrow on the object ends.
+    let mut face_down_reveal = false;
+
     if let Some(obj_mut) = state.objects.get_mut(&object_id) {
         // CR 400.7 + CR 614.1a: Rod of Absorption's stack-exile rider is a
         // transient marker on the spell object. The stack resolver snapshots it
@@ -511,9 +516,11 @@ pub(crate) fn apply_zone_exit_cleanup(
         // face-down spell leaving the stack for a zone other than the battlefield,
         // is revealed to all players. Restore its stored identity so public zones
         // show the real card instead of a face-down 2/2 shell.
-        if obj_mut.face_down
-            && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield))
-        {
+        face_down_reveal = obj_mut.face_down
+            && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield));
+        if face_down_reveal {
+            // Journal the public reveal before clearing face_down, so Undo cannot
+            // step back past the disclosure.
             obj_mut.face_down = false;
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
@@ -878,6 +885,17 @@ pub(crate) fn apply_zone_exit_cleanup(
         state
             .top_of_library_cast_permissions_used
             .remove(&object_id);
+    }
+
+    // CR 708.9: Journal the public reveal of a face-down permanent leaving the battlefield,
+    // so Undo cannot step back past the disclosure.
+    if face_down_reveal {
+        let _ = state.resolve_and_apply_information(
+            &[object_id],
+            ResolvedInformationAudience::Public,
+            ResolvedInformationLifetime::UntilZoneChange,
+            ResolvedInformationEdit::Reveal,
+        );
     }
 }
 

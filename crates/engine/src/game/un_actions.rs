@@ -544,7 +544,7 @@ fn settle_triggers_at_priority(
     )?;
     state.waiting_for = settled.clone();
     if state.stack.len() > stack_before {
-        super::priority::clear_priority_passes(state);
+        super::priority::clear_priority_passes(state, false);
     }
     Ok(settled)
 }

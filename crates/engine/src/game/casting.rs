@@ -37479,7 +37479,7 @@ fn activate_with_cost_carrier(
         super::effects::grant_permission::resolve(state, &resolved, events).map_err(|e| {
             EngineError::ActionNotAllowed(format!("plot special action failed: {e}"))
         })?;
-        priority::clear_priority_passes(state);
+        priority::clear_priority_passes(state, false);
         return Ok(WaitingFor::Priority { player });
     }
 
@@ -37521,7 +37521,7 @@ fn activate_with_cost_carrier(
         events,
     );
 
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
 
     Ok(WaitingFor::Priority { player })
 }
@@ -41664,7 +41664,7 @@ pub(super) fn finish_suspend(
     {
         return Some(state.waiting_for.clone());
     }
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
     Some(WaitingFor::Priority { player })
 }
 

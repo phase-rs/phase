@@ -16,7 +16,9 @@
 //! one window, so consecutive Undos step back through it one checkpoint at a
 //! time, and stop at the action that closed the window before it.
 
-use crate::types::game_state::{GameState, LocalCheckpointBoundary, PendingCastOwner};
+use crate::types::game_state::{
+    GameState, LocalCheckpointBoundary, PendingCastOwner, StackEntryKind,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::resolved_commands::{ResolvedInformationEdit, ResolvedRulesCommand};
 use crate::types::zones::Zone;
@@ -57,6 +59,13 @@ pub fn crossed_boundary(
     if before.turn_number != after.turn_number || before.phase != after.phase {
         return Some(UndoBoundary::TurnStructure);
     }
+    // CR 117.4: A completed priority round (all players passed) is an irreversible
+    // boundary, even if the round-clearing pass leaves identical endpoints
+    // (empty priority_passes, same acting player). Track this via a monotonic
+    // counter incremented on each round completion.
+    if before.priority_rounds_completed != after.priority_rounds_completed {
+        return Some(UndoBoundary::PriorityPassed);
+    }
     if !after.priority_passes.is_subset(&before.priority_passes) {
         return Some(UndoBoundary::PriorityPassed);
     }
@@ -72,6 +81,25 @@ pub fn crossed_boundary(
         return Some(UndoBoundary::DecisionHandedOff);
     }
     if !committed_stack(before).eq(committed_stack(after)) {
+        return Some(UndoBoundary::StackCommitted);
+    }
+    // CR 603.3d: A triggered ability pushed with provisional targets (empty)
+    // and later finalized with chosen targets constitutes a stack commitment.
+    // The entry ID stays the same, so `committed_stack` doesn't detect it.
+    // Check for StackEntryFinalize journal entries that finalize a TriggeredAbility.
+    if after
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+        .any(|command| {
+            matches!(
+                command,
+                ResolvedRulesCommand::StackEntryFinalize(cmd)
+                    if matches!(cmd.resulting_kind.as_ref(), StackEntryKind::TriggeredAbility { .. })
+            )
+        })
+    {
         return Some(UndoBoundary::StackCommitted);
     }
     if after

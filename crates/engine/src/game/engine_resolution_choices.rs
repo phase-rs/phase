@@ -12958,7 +12958,7 @@ pub(crate) fn run_batch_completion(
                 source_id,
                 subject: None,
             });
-            crate::game::priority::clear_priority_passes(state);
+            crate::game::priority::clear_priority_passes(state, false);
             state.waiting_for = WaitingFor::Priority { player };
             crate::game::zone_pipeline::BatchMoveResult::Done
         }

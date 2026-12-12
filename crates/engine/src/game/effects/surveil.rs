@@ -2,6 +2,9 @@ use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::resolved_commands::{
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+};
 
 /// CR 701.25a: Surveil N — look at top N, put any number into graveyard, rest on top in any order.
 ///
@@ -77,6 +80,15 @@ pub fn resolve(
         .take(count)
         .copied()
         .collect::<Vec<_>>();
+
+    // CR 701.25a: The surveil look discloses library cards to the controller.
+    // Journal this as a private reveal so Undo cannot step back past it.
+    let _ = state.resolve_and_apply_information(
+        &cards,
+        ResolvedInformationAudience::Controller(surveil_player),
+        ResolvedInformationLifetime::UntilActionBoundary,
+        ResolvedInformationEdit::Reveal,
+    );
 
     state.waiting_for = WaitingFor::SurveilChoice {
         player: surveil_player,

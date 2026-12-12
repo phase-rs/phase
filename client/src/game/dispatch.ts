@@ -1939,6 +1939,9 @@ async function restoreGameStateInternal(
         const outcome = await adapter.undoToCheckpoint!(checkpoint);
         if (!stillOwnsRestore()) return restoreSuperseded;
         if (outcome.status === "gameEnded") return refusal();
+        // An irreversible boundary closed the checkpoint's Undo window.
+        // The engine kept the current game; the debug restore must not proceed.
+        if (outcome.status === "windowClosed") return refusal();
         restoredCheckpoint = true;
       } else {
         if ("scope" in state) throw new Error("Expected saved game state");

@@ -45,7 +45,7 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
     ordinary_action_actor: Option<PlayerId>,
 ) -> Result<WaitingFor, EngineError> {
     if ordinary_action_actor.is_some() {
-        super::priority::clear_priority_passes(state);
+        super::priority::clear_priority_passes(state, false);
     }
     let produced = run_post_action_pipeline_from_with_policy(
         state,
