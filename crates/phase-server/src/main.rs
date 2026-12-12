@@ -44784,6 +44784,20 @@ mod game_submission_tests {
         .await;
     }
 
+    /// Grace sweep ticks over the server's own state until `game` leaves the
+    /// registry, at most five. A tick leaves a game whose session another
+    /// holder has (a save's snapshot, an action's own work) to a later tick,
+    /// so each tick runs once the session is free.
+    async fn hosted_grace_sweeps_until_retired(app: &AppState, game: &str) {
+        for _ in 0..5 {
+            let Ok(session) = lock_session(&app.sessions, game).await else {
+                return;
+            };
+            drop(session);
+            hosted_grace_sweep(app).await;
+        }
+    }
+
     /// What an earlier attempt leaves when its terminal for `game` landed but
     /// it could neither show that commit nor hand anything over: under the
     /// game's lease, `end` moves the game's state, and the terminal naming the
@@ -45443,7 +45457,8 @@ mod game_submission_tests {
     /// A grace sweep that read a hosted lifetime with no terminal leaves its
     /// game to the next tick when the game moved after that read: an action
     /// between the sweep's read and its retirement keeps the game and its
-    /// binding, and the next tick retires the game with its one rehost.
+    /// binding, and once the row the action's save wrote is deleted too, a
+    /// later tick retires the game with its one rehost.
     #[tokio::test]
     async fn a_game_that_moved_since_the_sweeps_read_is_left_to_the_next_tick() {
         let (db, deck) = hosted_tournament_deck_fixture();
@@ -45525,11 +45540,16 @@ mod game_submission_tests {
                 "its binding stays"
             );
 
+            // The action's save writes the lifetime's row again; once it has
+            // landed, the retention window deletes that row too.
+            no_save_pending(&app).await;
+            leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
+
             lapse_second_seat(&app, &game).await;
-            hosted_grace_sweep(&app).await;
+            hosted_grace_sweeps_until_retired(&app, &game).await;
             assert!(
                 !app.sessions.lock().await.contains_game(&game),
-                "the next tick retires the game"
+                "a later tick retires the game"
             );
             assert_eq!(
                 hosted_pairing_state(&app, code, pairing_id).await,
@@ -45539,7 +45559,7 @@ mod game_submission_tests {
         })
         .await;
         server.abort();
-        result.expect("the next tick rehosts the moved game");
+        result.expect("a later tick rehosts the moved game");
     }
 
     /// Waits until every save queued so far has finished.
@@ -45587,7 +45607,7 @@ mod game_submission_tests {
             );
             leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Deleted);
             lapse_second_seat(&app, &game).await;
-            hosted_grace_sweep(&app).await;
+            hosted_grace_sweeps_until_retired(&app, &game).await;
             assert!(!app.sessions.lock().await.contains_game(&game));
             assert_eq!(
                 hosted_pairing_state(&app, code, pairing_id).await,
