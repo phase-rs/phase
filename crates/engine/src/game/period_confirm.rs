@@ -2497,7 +2497,8 @@ fn proof_point(replay: &GameState) -> Option<ChoicePoint> {
 }
 
 /// CR 608.2d: the only answer a forced one-option choice has, from the live classifier, and
-/// while outcomes are admitted, at a named or card choice [`proof_point`] admits.
+/// while outcomes are admitted, at a named or card choice [`proof_point`] admits or a keep among
+/// identical results.
 fn proof_forced_answer(replay: &GameState) -> Option<GameAction> {
     replay.waiting_for.forced_one_option_answer().or_else(|| {
         if !outcomes_admitted() {
@@ -2521,6 +2522,25 @@ fn proof_forced_answer(replay: &GameState) -> Option<GameAction> {
             } if 0 < *count && *count == cards.len() => Some(GameAction::SelectCards {
                 cards: cards.clone(),
             }),
+            // CR 706.6: the rolls offered are those tied for the lowest, so ignoring any of them
+            // leaves the same results.
+            WaitingFor::DieKeepChoice {
+                ignorable_indices,
+                ignore_count,
+                ..
+            } => Some(GameAction::SelectDieRolls {
+                ignore_indices: ignorable_indices[..*ignore_count].to_vec(),
+            }),
+            // CR 614.1a + CR 705.1: when every coin shows one result, keeping any keeps it.
+            WaitingFor::CoinFlipKeepChoice {
+                results,
+                keep_count,
+                ..
+            } if results.iter().all(|won| *won == results[0]) => {
+                Some(GameAction::SelectCoinFlips {
+                    keep_indices: (0..*keep_count).collect(),
+                })
+            }
             _ => None,
         }
     })
@@ -8717,10 +8737,11 @@ mod tests {
         assert_eq!(roll_natural(&mut forced, 20), third_d20);
     }
 
-    /// CR 608.2d: while outcomes are admitted the proof also enumerates a named choice among
-    /// several options and an exact card choice short of every card, and answers their one-option
-    /// forms; outside, both readers are the live classifier's. Optional, up-to and cost choices
-    /// stay outside the domain.
+    /// CR 608.2d + CR 706.6 + CR 705.1: while outcomes are admitted the proof also enumerates a
+    /// named choice among several options and an exact card choice short of every card, and
+    /// answers their one-option forms and a keep among identical results; outside, both readers
+    /// are the live classifier's. Optional, up-to and cost choices and a keep between differing
+    /// coins stay outside the domain.
     #[test]
     fn the_proof_domain_admits_named_and_card_choices_only_while_outcomes_are_admitted() {
         use crate::types::ability::{
@@ -8775,6 +8796,25 @@ mod tests {
             };
             state
         };
+        let die_keep = || {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = WaitingFor::DieKeepChoice {
+                player: PlayerId(0),
+                results: vec![5, 5, 9],
+                ignorable_indices: vec![0, 1],
+                ignore_count: 1,
+            };
+            state
+        };
+        let coin_keep = |results: Vec<bool>| {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = WaitingFor::CoinFlipKeepChoice {
+                player: PlayerId(0),
+                results,
+                keep_count: 1,
+            };
+            state
+        };
         let choose = |choice: &str| GameAction::ChooseOption {
             choice: choice.to_string(),
         };
@@ -8789,12 +8829,15 @@ mod tests {
             named(&["1"], None),
             zone(vec![a, b], 1, false, false),
             zone(vec![a, b], 2, false, false),
+            die_keep(),
+            coin_keep(vec![false, false]),
         ];
         let refused = [
             named(&["1", "2"], Some(FreeEntry::Number { min: 0, max: 9 })),
             zone(vec![a, b], 1, true, false),
             zone(vec![a, b], 1, false, true),
             zone(vec![a, b], 2, false, true),
+            coin_keep(vec![true, false]),
         ];
         let live_reads = [
             (Some(ChoicePoint::ResolutionSet), None),
@@ -8815,6 +8858,18 @@ mod tests {
                 (None, Some(choose("1"))),
                 (Some(ChoicePoint::ResolutionSet), None),
                 (None, Some(select(vec![a, b]))),
+                (
+                    None,
+                    Some(GameAction::SelectDieRolls {
+                        ignore_indices: vec![0]
+                    })
+                ),
+                (
+                    None,
+                    Some(GameAction::SelectCoinFlips {
+                        keep_indices: vec![0]
+                    })
+                ),
             ]
         );
         for prompt in &refused {

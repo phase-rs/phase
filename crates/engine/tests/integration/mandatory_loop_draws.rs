@@ -6336,19 +6336,23 @@ fn a_die_roll_whose_unrolled_branch_opens_a_choice_is_offered_a_count() {
     assert!(names.contains(&"Animate Dead"), "{names:?}");
 }
 
-/// `seats` players in P0's main phase: P0 controls Leyline of Anticipation and Dualcaster Mage,
-/// casts Myrkul's Edict, then Animate Dead on its Worldgorger Dragon over it, under `seed`; the
-/// state at the first offer or opponent choice, and the Edict.
+/// `seats` players in P0's main phase: P0 controls Leyline of Anticipation, Dualcaster Mage and
+/// `p0_cards`, casts Myrkul's Edict, then Animate Dead on its Worldgorger Dragon over it, under
+/// `seed`; the state at the first offer or opponent choice, and the Edict.
 fn dualcaster_edict(
     db: &'static engine::database::card_db::CardDatabase,
     seats: u8,
     seed: u64,
+    p0_cards: &[&str],
 ) -> (GameState, ObjectId) {
     let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
     let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
     scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Dualcaster Mage", Zone::Battlefield, db);
+    for name in p0_cards {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
     let edict = scenario.add_real_card(P0, "Myrkul's Edict", Zone::Hand, db);
     let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
     scenario.with_mana_pool(
@@ -6395,7 +6399,7 @@ fn dualcaster_edict(
 fn a_copied_spells_die_roll_whose_choices_cannot_stop_it_is_a_draw() {
     let Some(db) = shared_card_db() else { return };
     for seats in [3u8, 2] {
-        let (opened, edict) = dualcaster_edict(db, seats, 1);
+        let (opened, edict) = dualcaster_edict(db, seats, 1, &[]);
         assert!(
             matches!(
                 &opened.waiting_for,
@@ -6414,7 +6418,7 @@ fn a_copied_spells_die_roll_whose_choices_cannot_stop_it_is_a_draw() {
             "reach: the cast Edict is still beneath"
         );
 
-        let (offered, _) = dualcaster_edict(db, seats, 4);
+        let (offered, _) = dualcaster_edict(db, seats, 4, &[]);
         assert!(offered.rng.outcome_draws() > 0, "reach: a d20 was rolled");
         assert_eq!(
             offered_count(&offered),
@@ -6442,6 +6446,38 @@ fn a_copied_spells_die_roll_whose_choices_cannot_stop_it_is_a_draw() {
             "{seats} seats"
         );
     }
+}
+
+/// CR 706.6 + CR 104.4b: beside Pixie Guide ("If you would roll one or more dice, instead roll
+/// that many dice plus one and ignore the lowest roll."), every die a forced result shows ties for
+/// the lowest, and the roll ignored among equal results is no way to stop the copied Edict's loop,
+/// which is offered without end and drawn when every player accepts.
+#[test]
+fn a_tie_among_forced_dice_is_no_way_to_stop_the_loop() {
+    let Some(db) = shared_card_db() else { return };
+    let seats = 3;
+    let (offered, _) = dualcaster_edict(db, seats, 4, &["Pixie Guide"]);
+    assert!(offered.rng.outcome_draws() > 0, "reach: a d20 was rolled");
+    assert_eq!(offered_count(&offered), &IterationCount::WithoutEnd);
+    let mut runner = GameRunner::from_state(offered);
+    runner.act(DECLARE_WITHOUT_END).expect("declare");
+    let mut accepts = 0;
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ) && accepts < seats
+    {
+        runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("accept");
+        accepts += 1;
+    }
+    assert_eq!(
+        (runner.state().waiting_for.clone(), accepts),
+        (WaitingFor::GameOver { winner: None }, seats - 1)
+    );
 }
 
 /// CR 104.4b + CR 109.5 + CR 603.2 + CR 603.4: Goblin Blastronauts on P1's battlefield ("Whenever
