@@ -935,6 +935,22 @@ fn partial_redirect_fight_stages_all_lifelink_gains_in_player_order() {
         })
         .collect();
     assert_eq!(gains, [(P0, 11), (P1, 3)]);
+    // CR 120.3f + CR 702.15b: each gain, parked on a CR 616.1 choice inside the split batch
+    // and settled after its answer, still names the fighter whose damage caused it.
+    // `DamageResultSource` equality is transparent, so the sources are read by `.0`.
+    let named: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::LifeChanged {
+                player_id,
+                amount,
+                damage_source,
+                ..
+            } if *amount > 0 => Some((*player_id, damage_source.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [(P0, Some(nighthawk)), (P1, Some(chaplain))]);
     assert_eq!(runner.state().objects[&prey].zone, Zone::Graveyard);
     let from_fighter: Vec<_> = runner
         .state()

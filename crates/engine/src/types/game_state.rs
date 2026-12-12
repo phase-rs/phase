@@ -47,7 +47,7 @@ use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
 use super::events::{
-    EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
+    DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
     EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
@@ -29394,6 +29394,11 @@ pub enum CombatDamageSubStep {
 pub struct PendingLifelinkGain {
     pub controller: PlayerId,
     pub amount: u32,
+    /// CR 120.3f + CR 702.15b: the lifelink source whose damage this gain is the
+    /// result of; the settled `LifeChanged` names it. Equality-transparent, so
+    /// read `.0`, never compare the whole record.
+    #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+    pub damage_source: DamageResultSource,
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
@@ -59384,6 +59389,7 @@ mod tests {
             remaining: VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
+                damage_source: Default::default(),
             }]),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,
@@ -59467,6 +59473,7 @@ mod tests {
             VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
+                damage_source: Default::default(),
             }]),
             "the owed per-source gains round-trip unchanged"
         );
@@ -59546,6 +59553,89 @@ mod tests {
         assert_eq!(
             restored.prevention_tally, parked.prevention_tally,
             "current entries (recipient included) survive the bridge"
+        );
+    }
+
+    /// CR 120.3f + CR 702.15b: a lifelink gain's `damage_source` survives the save a
+    /// CR 616.1 prompt parks it in, on both carriers (the owed per-source record and
+    /// the proposed event), and an unnamed gain, or one parked before the field
+    /// existed, carries no key and decodes unnamed. `DamageResultSource` equality is
+    /// transparent, so every source is read by `.0`.
+    #[test]
+    fn a_lifelink_gain_carries_its_damage_source_through_serde() {
+        let record = |damage_source| PendingLifelinkGain {
+            controller: PlayerId(1),
+            amount: 3,
+            damage_source,
+        };
+        let named = serde_json::to_value(record(DamageResultSource(Some(ObjectId(7)))))
+            .expect("a named record serializes");
+        assert_eq!(named["damage_source"], serde_json::json!(ObjectId(7)));
+        let named: PendingLifelinkGain =
+            serde_json::from_value(named).expect("a named record decodes");
+        assert_eq!(named.damage_source.0, Some(ObjectId(7)));
+
+        let unnamed = serde_json::to_value(record(DamageResultSource::default()))
+            .expect("an unnamed record serializes");
+        assert!(
+            unnamed.get("damage_source").is_none(),
+            "an unnamed gain omits the key: {unnamed}"
+        );
+        let unnamed: PendingLifelinkGain =
+            serde_json::from_value(unnamed).expect("a record with no source decodes");
+        assert_eq!(unnamed.damage_source.0, None);
+
+        let parked = ProposedEvent::LifeGain {
+            player_id: PlayerId(1),
+            amount: 3,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource(Some(ObjectId(7))),
+        };
+        let wire = serde_json::to_value(&parked).expect("a parked gain serializes");
+        // `ProposedEvent` is externally tagged: the payload sits under `LifeGain`.
+        assert_eq!(
+            wire["LifeGain"]["damage_source"],
+            serde_json::json!(ObjectId(7)),
+            "a named parked gain writes its source at LifeGain.damage_source: {wire}"
+        );
+        let ProposedEvent::LifeGain { damage_source, .. } =
+            serde_json::from_value(wire.clone()).expect("a parked gain decodes")
+        else {
+            panic!("a parked LifeGain stays a LifeGain");
+        };
+        assert_eq!(damage_source.0, Some(ObjectId(7)));
+
+        // A gain parked by an older save has no `damage_source` key; it decodes unreported.
+        let mut old_save = wire;
+        let removed = old_save["LifeGain"]
+            .as_object_mut()
+            .expect("the LifeGain payload is an object")
+            .remove("damage_source");
+        assert!(
+            removed.is_some(),
+            "reach-guard: the named gain wrote the key: {old_save}"
+        );
+        let ProposedEvent::LifeGain { damage_source, .. } =
+            serde_json::from_value(old_save).expect("a parked gain with no source decodes")
+        else {
+            panic!("a parked LifeGain stays a LifeGain");
+        };
+        assert_eq!(damage_source.0, None);
+
+        // An unnamed proposed gain writes no key.
+        let unnamed_wire = serde_json::to_value(ProposedEvent::LifeGain {
+            player_id: PlayerId(1),
+            amount: 3,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource::default(),
+        })
+        .expect("an unnamed parked gain serializes");
+        let payload = unnamed_wire["LifeGain"]
+            .as_object()
+            .expect("the LifeGain payload is an object");
+        assert!(
+            payload.contains_key("amount") && !payload.contains_key("damage_source"),
+            "an unnamed parked gain omits the key: {unnamed_wire}"
         );
     }
 
@@ -79979,6 +80069,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player_id: PlayerId(0),
                 amount: 1,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             sacrifice_provenance: None,
             destroy_provenance: None,

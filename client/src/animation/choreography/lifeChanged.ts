@@ -11,7 +11,7 @@ export const presentLifeChanged: Choreography = (effect, context) => {
   const { event } = effect;
   if (event.type !== "LifeChanged") return;
   const { classic, cardVfx, landings, pace, stepEffects, vfxQuality } = context;
-  const { player_id, amount, new_total } = event.data;
+  const { player_id, new_total } = event.data;
 
   const impactEpoch = useGameStore.getState().engineCommitEpoch;
   const members = useGameStore.getState().gameState?.derived?.shared_life
@@ -25,19 +25,30 @@ export const presentLifeChanged: Choreography = (effect, context) => {
   const hasDamageDealt = stepEffects.some(
     (e) => isPlayerDamageAnimationEvent(e.event, player_id),
   );
+  // CR 702.15e: lifelink gains of one seat that one impact releases are separate
+  // engine events, each published below with its own total, but they are shown
+  // as one number: the last of them to land announces the sum, the rest stay
+  // quiet, so the seat's +N matches the life it gained at that impact.
+  const gainRun = landings.gainRun(effect, members);
+  const announces = gainRun[gainRun.length - 1] === effect;
+  const shownAmount = gainRun.reduce(
+    (sum, { event: change }) => sum + (change.type === "LifeChanged" ? change.data.amount : 0),
+    0,
+  );
   const showLifeChange = () => {
+    if (!announces) return;
     const { x, y } = classic.playerHudPosition(player_id);
-    if (!shownByHit && !(amount === 0 && hasDamageDealt) && !lifePopShows(stepEffects, player_id)) {
-      classic.spawnFloat({ x, y }, amount, amount > 0 ? "#22c55e" : "#ef4444");
+    if (!shownByHit && !(shownAmount === 0 && hasDamageDealt) && !lifePopShows(stepEffects, player_id)) {
+      classic.spawnFloat({ x, y }, shownAmount, shownAmount > 0 ? "#22c55e" : "#ef4444");
     }
 
     const heal = () => {
-      if (amount > 0 && vfxQuality !== "minimal") classic.particles.healEffect(x, y, amount);
+      if (shownAmount > 0 && vfxQuality !== "minimal") classic.particles.healEffect(x, y, shownAmount);
     };
     // Under the New style the layer shows the change, unless a hit in
     // this step already shows the loss it causes.
     if (cardVfx.available && !shownByHit) {
-      cardVfx.present({ kind: "life", playerId: player_id, amount, pace }, heal);
+      cardVfx.present({ kind: "life", playerId: player_id, amount: shownAmount, pace }, heal);
     } else {
       heal();
     }
@@ -53,5 +64,5 @@ export const presentLifeChanged: Choreography = (effect, context) => {
       );
     }
     showLifeChange();
-  });
+  }, members);
 };

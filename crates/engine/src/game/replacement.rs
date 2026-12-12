@@ -6269,6 +6269,7 @@ fn gain_life_applier(
             player_id,
             amount,
             applied,
+            damage_source,
         } = event
         {
             // `Minus` floors at zero.
@@ -6284,10 +6285,13 @@ fn gain_life_applier(
                 // saturates.
                 ScaledQuantity::Unrepresentable => u32::MAX,
             };
+            // CR 120.3f + CR 702.15b: a modified amount is still the result of the
+            // same damage, so the rebuilt event keeps naming its source.
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
                 amount: new_amount,
                 applied,
+                damage_source,
             });
         }
         // qmod set but event isn't LifeGain — fall through (no-op).
@@ -6303,13 +6307,19 @@ fn gain_life_applier(
     // new event (the replaced amount), not an additive delta.
     if let Some(new_amount) = gain_life_replacement_amount(state, rid, &event) {
         if let ProposedEvent::LifeGain {
-            player_id, applied, ..
+            player_id,
+            applied,
+            damage_source,
+            ..
         } = event
         {
+            // CR 120.3f + CR 702.15b: the substituted amount is still the result
+            // of the same damage, so the rebuilt event keeps naming its source.
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
                 amount: new_amount,
                 applied,
+                damage_source,
             });
         }
         return ApplyResult::Modified(event);
@@ -23531,6 +23541,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 vec![ReplacementEvent::GainLife],
             ),
@@ -25339,6 +25350,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         let result = replace_event(&mut state, proposed, &mut events);
@@ -25385,6 +25397,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         let result = replace_event(&mut state, proposed, &mut events);
@@ -25393,6 +25406,77 @@ mod tests {
                 assert_eq!(amount, 4);
             }
             other => panic!("expected Execute with LifeGain, got {:?}", other),
+        }
+    }
+
+    /// CR 120.3f + CR 702.15b: a lifelink gain that a life-gain replacement
+    /// rebuilds is still the result of the same damage, so the rebuilt event keeps
+    /// naming its source. Boon Reflection ("If you would gain life, you gain twice
+    /// that much life instead.") and Heron of Hope ("If you would gain life, you
+    /// gain that much life plus 1 instead.") are the cards; the definitions are
+    /// built by hand to drive each branch of `gain_life_applier` regardless of
+    /// which form the parser gives the card. `DamageResultSource` equality is
+    /// transparent, so the source is read by `.0`.
+    #[test]
+    fn a_rebuilt_lifelink_gain_keeps_naming_its_damage_source() {
+        use crate::types::events::DamageResultSource;
+        let event_amount = || {
+            Box::new(QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::EventContextAmount,
+            })
+        };
+        let expr_def = |amount: QuantityExpr| {
+            ReplacementDefinition::new(ReplacementEvent::GainLife).execute(AbilityDefinition::new(
+                crate::types::ability::AbilityKind::Spell,
+                Effect::GainLife {
+                    amount,
+                    player: TargetFilter::Controller,
+                },
+            ))
+        };
+        let cases = [
+            (
+                "quantity_modification branch: twice",
+                life_qmod_def(ReplacementEvent::GainLife, QuantityModification::DOUBLE),
+                6,
+            ),
+            (
+                "event-amount branch: twice",
+                expr_def(QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event_amount(),
+                }),
+                6,
+            ),
+            (
+                "event-amount branch: plus one",
+                expr_def(QuantityExpr::Offset {
+                    inner: event_amount(),
+                    offset: 1,
+                }),
+                4,
+            ),
+        ];
+        for (label, repl, expected) in cases {
+            let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, vec![repl]);
+            let proposed = ProposedEvent::LifeGain {
+                player_id: PlayerId(0),
+                amount: 3,
+                applied: HashSet::new(),
+                damage_source: DamageResultSource(Some(ObjectId(77))),
+            };
+            match replace_event(&mut state, proposed, &mut Vec::new()) {
+                ReplacementResult::Execute(ProposedEvent::LifeGain {
+                    amount,
+                    damage_source,
+                    ..
+                }) => assert_eq!(
+                    (amount, damage_source.0),
+                    (expected, Some(ObjectId(77))),
+                    "{label}"
+                ),
+                other => panic!("{label}: expected Execute with LifeGain, got {other:?}"),
+            }
         }
     }
 
@@ -25408,6 +25492,7 @@ mod tests {
             player_id: PlayerId(0),
             amount,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         }
     }
 
@@ -28593,11 +28678,13 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let opponent_event = ProposedEvent::LifeGain {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         assert_eq!(
@@ -37246,6 +37333,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 3,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
             ),
         ];

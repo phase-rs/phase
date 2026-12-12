@@ -1199,13 +1199,24 @@ impl PartialEq for LifeTotalReading {
 
 impl Eq for LifeTotalReading {}
 
-/// CR 120.3a: set only on the life loss that a hit's damage causes. Names that
-/// hit's source. Its `DamageDealt` (same `source_id`, target = this player) is
-/// reported after this loss.
+/// The damage whose result a life change is: it names that damage's source.
+/// The direction is the sign of the change's `amount` (CR 119.3):
+/// - `amount > 0` is the lifelink gain a source's damage causes (CR 120.3f +
+///   CR 702.15b), naming the source that dealt the damage, whoever it hit. On
+///   the paths measured the engine reports it after every hit of that source in
+///   the same action; that is observed behavior, not guaranteed (a gain settled
+///   inline before its hit is possible in principle, and the client then falls
+///   back to merging it). A gain parked on a replacement choice (CR 616.1)
+///   settles later without those hits.
+/// - every other named change is the loss that damage dealt to this player
+///   causes (CR 120.3a), including a loss replaced down to 0. Its `DamageDealt`
+///   (same `source_id`, target = this player) is reported after this loss.
 ///
-/// Equality-transparent like [`LifeTotalReading`]: CR 603.3b trigger ordering and
-/// loop detection compare events, and two equal losses from different sources
-/// must stay equal. Assert `.0`, never the whole event.
+/// A change that is not the result of damage is unnamed.
+///
+/// Equality-transparent like [`LifeTotalReading`]: the name is display metadata, and
+/// event comparisons (trigger ordering, loop detection) must not tell two equal
+/// losses from different sources apart. Assert `.0`, never the whole event.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DamageResultSource(pub Option<ObjectId>);
@@ -1494,8 +1505,10 @@ pub enum GameEvent {
         /// A bare integer from an older writer carries no projection.
         #[serde(default, skip_serializing_if = "LifeTotalReading::is_unreported")]
         new_total: LifeTotalReading,
-        /// CR 120.3a: the source whose damage this loss is the result of. Unset
-        /// on every other life change.
+        /// The source whose damage this change is the result of: the loss that
+        /// damage dealt to this player causes (CR 120.3a), or, when `amount > 0`,
+        /// the lifelink gain it causes (CR 120.3f + CR 702.15b). Unset on every
+        /// other life change.
         #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
         damage_source: DamageResultSource,
     },
@@ -3586,8 +3599,9 @@ mod pt_wire_tests {
 mod damage_result_source_tests {
     use super::*;
 
-    /// CR 603.3b trigger ordering and loop detection compare events: the named damage
-    /// source must not tell two equal losses apart, while the amount still does.
+    /// Trigger ordering and loop detection compare events: the named damage
+    /// source must not tell two equal losses, or two equal lifelink gains (CR 120.3f),
+    /// apart, while the amount still does.
     #[test]
     fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
         let loss = |amount, source| GameEvent::LifeChanged {
@@ -3599,5 +3613,37 @@ mod damage_result_source_tests {
         assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, Some(ObjectId(8))));
         assert_eq!(loss(-2, Some(ObjectId(7))), loss(-2, None));
         assert_ne!(loss(-2, Some(ObjectId(7))), loss(-3, Some(ObjectId(7))));
+        // A lifelink gain names its source the same way and is compared the same way.
+        assert_eq!(loss(2, Some(ObjectId(7))), loss(2, Some(ObjectId(8))));
+        assert_eq!(loss(2, Some(ObjectId(7))), loss(2, None));
+        assert_ne!(loss(2, Some(ObjectId(7))), loss(3, Some(ObjectId(7))));
+    }
+
+    /// CR 120.3f: a life change that is not the result of damage omits the key on the
+    /// wire, and a lifelink gain names its source and round-trips with it.
+    #[test]
+    fn an_unnamed_life_change_omits_the_damage_source_key_and_a_named_gain_round_trips() {
+        let gain = |source| GameEvent::LifeChanged {
+            player_id: PlayerId(0),
+            amount: 2,
+            new_total: Default::default(),
+            damage_source: DamageResultSource(source),
+        };
+        let unnamed = serde_json::to_value(gain(None)).expect("an unnamed change serializes");
+        assert!(
+            unnamed["data"].get("damage_source").is_none(),
+            "an unnamed change omits the key: {unnamed}"
+        );
+        let named = serde_json::to_value(gain(Some(ObjectId(7)))).expect("a named gain serializes");
+        assert_eq!(
+            named["data"]["damage_source"],
+            serde_json::json!(ObjectId(7))
+        );
+        let GameEvent::LifeChanged { damage_source, .. } =
+            serde_json::from_value(named).expect("a named gain decodes")
+        else {
+            panic!("a LifeChanged stays a LifeChanged");
+        };
+        assert_eq!(damage_source.0, Some(ObjectId(7)));
     }
 }

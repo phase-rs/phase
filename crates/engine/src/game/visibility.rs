@@ -15475,6 +15475,7 @@ mod tests {
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),
                         amount: 3,
+                        damage_source: Default::default(),
                     },
                 ]),
                 staged_gains: Vec::new(),

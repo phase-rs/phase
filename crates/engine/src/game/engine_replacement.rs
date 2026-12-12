@@ -3070,7 +3070,10 @@ fn handle_replacement_choice_inner(
                 // `Reject` fails the answer (the boundary restores the record and
                 // its prompt), `IgnoreImpossible` skips the change and resumes.
                 gain @ ProposedEvent::LifeGain {
-                    player_id, amount, ..
+                    player_id,
+                    amount,
+                    damage_source,
+                    ..
                 } => {
                     // CR 101.4 + CR 616.1: a combat lifelink gain being staged
                     // is recorded on its parked batch, not settled: it settles
@@ -3082,7 +3085,7 @@ fn handle_replacement_choice_inner(
                                 state,
                                 owner,
                                 player_id,
-                                Some(amount),
+                                Some((amount, damage_source)),
                             )
                     });
                     if let Some(gain) = (!staged)
@@ -12481,6 +12484,7 @@ mod tests {
                     player_id: PlayerId(1),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 &mut events,
             ) else {

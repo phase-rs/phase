@@ -162,13 +162,31 @@ export function isPlayerDamageAnimationEvent(event: AnimationEvent, playerId: nu
 
 /** CR 120.3a: whether `hit` is the damage whose life loss `life` reports. The
  *  engine names that damage's source on the loss (`damage_source`); a change it
- *  does not name is no hit's. */
+ *  does not name is no hit's. A named change with `amount > 0` is a lifelink
+ *  gain (`isGainOfSource`), never a loss; every other named change is a loss,
+ *  including an amount-0 loss a replacement reduced to nothing. */
 export function isLossOfHit(life: AnimationEvent, hit: AnimationEvent): boolean {
   if (life.type !== "LifeChanged") return false;
-  const { player_id, damage_source } = life.data;
-  if (damage_source === undefined || !isPlayerDamageAnimationEvent(hit, player_id)) return false;
+  const { player_id, amount, damage_source } = life.data;
+  if (damage_source === undefined || amount > 0 || !isPlayerDamageAnimationEvent(hit, player_id)) return false;
   if (hit.type === "GroupedDamageFlurry") return hit.data.source_ids.includes(damage_source);
   return hit.type === "DamageDealt" && hit.data.source_id === damage_source;
+}
+
+/** CR 120.3f + CR 702.15b: whether `life` is a lifelink gain (`amount > 0` with a
+ *  named `damage_source`) and `hit` is damage that source dealt, to ANY recipient:
+ *  the engine reports one source's gain after that source's hits, whatever they hit. */
+export function isGainOfSource(life: AnimationEvent, hit: AnimationEvent): boolean {
+  if (life.type !== "LifeChanged") return false;
+  const { amount, damage_source } = life.data;
+  if (damage_source === undefined || amount <= 0) return false;
+  if (hit.type === "GroupedDamageFlurry") return hit.data.source_ids.includes(damage_source);
+  return hit.type === "DamageDealt" && hit.data.source_id === damage_source;
+}
+
+/** The step effects that are damage of the source a named gain `life` follows. */
+export function hitsOfSource(life: AnimationEvent, effects: readonly StepEffect[]): StepEffect[] {
+  return effects.filter((effect) => isGainOfSource(life, effect.event));
 }
 
 /** How long a card VFX damage cause (a thrown fireball, a lightning strike)
@@ -216,9 +234,16 @@ export function lifeChangeImpactDelayMs(
   playerId: number,
   causeState: GameState | null = null,
 ): number {
+  // A named gain waits for every hit of its own source, whoever they hit.
+  const sourceHits = hitsOfSource(lifeEffect.event, effects);
+  if (sourceHits.length > 0) return latestOf(sourceHits, (effect) => damageLandingMs(effect, causeState));
+  // A named gain with no hit of its source in the step (a resumed gain) is not
+  // timed by an unrelated hit on the same seat: it takes the all-hits wait.
+  const namedGain = lifeEffect.event.type === "LifeChanged"
+    && lifeEffect.event.data.damage_source !== undefined && lifeEffect.event.data.amount > 0;
   const playerDamageEffect =
     effects.find((effect) => isLossOfHit(lifeEffect.event, effect.event))
-    ?? effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId));
+    ?? (namedGain ? undefined : effects.find((effect) => isPlayerDamageAnimationEvent(effect.event, playerId)));
   if (playerDamageEffect) {
     return impactDelayMsForAnimationEvent(
       playerDamageEffect.event, causeState, playerDamageEffect.strikeBand,

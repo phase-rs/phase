@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameEvent, StackEntry } from "../../adapter/types";
-import { buildStackEntry } from "../../test/factories/gameStateFactory";
+import { buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
 import { normalizeEvents } from "../eventNormalizer";
 import {
@@ -10,6 +10,8 @@ import {
   GROUPED_COMBAT_DAMAGE_THRESHOLD,
   GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS,
   GROUPED_TOKEN_CREATION_THRESHOLD,
+  isGainOfSource,
+  isLossOfHit,
 } from "../types";
 
 function combatPlayerDamage(sourceId: number, playerId = 0, amount = 1): GameEvent {
@@ -1057,5 +1059,351 @@ describe("settled P/T publication", () => {
       glow(5, "BoundaryPresentation", Number.MAX_SAFE_INTEGER + 1), glow(6)]);
     expect(steps.flatMap(step => step.effects.map(effect => effect.event))).toEqual([glow(6)]);
     expect(steps[0].duration).toBe(150);
+  });
+});
+
+/** The gain CR 120.3f + CR 702.15b causes for `playerId`, named for the lifelink source whose
+ *  damage caused it. */
+function lifelinkGain(sourceId: number, amount: number, playerId = 0, newTotal?: number): GameEvent {
+  const new_total = newTotal === undefined ? undefined : { total: newTotal };
+  return { type: "LifeChanged", data: { player_id: playerId, amount, new_total, damage_source: sourceId } };
+}
+
+/** A combat hit on a creature, which no seat's loss follows. */
+function creatureHit(sourceId: number, objectId: number, amount = 1): GameEvent {
+  return { type: "DamageDealt", data: { source_id: sourceId, target: { Object: objectId }, amount, is_combat: true } };
+}
+
+function lifeChangesOf(step: AnimationStep) {
+  return step.effects.flatMap(({ event }) => (event.type === "LifeChanged" ? [event.data] : []));
+}
+
+function gainsIn(steps: AnimationStep[]) {
+  return steps.flatMap((step, stepIndex) =>
+    lifeChangesOf(step).filter((change) => change.amount > 0).map((change) => ({ stepIndex, change })));
+}
+
+/** One defender's flurry: `sources` each hit `playerId` once for 1, and the batch's aggregate
+ *  follows every hit and every gain (the order the engine reports, not a rule). */
+function flurryHits(sources: number[], playerId: number): GameEvent[] {
+  return sources.flatMap((sourceId) => [damageLoss(sourceId, playerId, -1), combatPlayerDamage(sourceId, playerId)]);
+}
+
+describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
+  // Child of Night: "Lifelink". Flying Men: "Flying". Both are seat 0's and attack seat 1;
+  // Child of Night is declared first, so its hit is reported before Flying Men's, and the
+  // engine reports its gain after both hits.
+  const CHILD = 11;
+  const FLYING_MEN = 12;
+  const childAndFlyingMen = (gain: GameEvent): GameEvent[] => [
+    damageLoss(CHILD, 1, -2, 18), combatPlayerDamage(CHILD, 1, 2),
+    damageLoss(FLYING_MEN, 1, -1, 17), combatPlayerDamage(FLYING_MEN, 1, 1),
+    gain,
+    { type: "CombatDamageDealtToPlayer", data: { player_id: 1, source_amounts: [[CHILD, 2], [FLYING_MEN, 1]], total_damage: 3 } },
+  ];
+
+  it("C1: joins the step of its source's hit, not the last step", () => {
+    const steps = normalizeEvents(childAndFlyingMen(lifelinkGain(CHILD, 2, 0, 22)));
+
+    // Reach-guard: the two hits are separate steps, so the step choice is real.
+    expect(steps).toHaveLength(2);
+    expect(steps[0].effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "LifeChanged", "LifeChanged"]);
+    expect(steps[1].effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "LifeChanged"]);
+    expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
+      .toEqual([[0, 2, CHILD]]);
+  });
+
+  it("C2: an unnamed gain still merges into the last step, as it always has", () => {
+    const steps = normalizeEvents(childAndFlyingMen(lifeChanged(0, 2, 22)));
+
+    expect(steps).toHaveLength(2);
+    expect(steps.flatMap(lifeChangesOf)).toHaveLength(3);
+    expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount])).toEqual([[1, 2]]);
+  });
+
+  describe("two defenders' flurries", () => {
+    const seatOne = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 1);
+    const seatTwo = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 21);
+    const hits = [...flurryHits(seatOne, 1), ...flurryHits(seatTwo, 2)];
+    const aggregates = [combatAggregate(seatOne, 1), combatAggregate(seatTwo, 2)];
+    const flurryPlayers = (steps: AnimationStep[]) =>
+      steps.flatMap(({ effects }) => effects.flatMap(({ event }) => (event.type === "GroupedDamageFlurry" ? [event.data.player_id] : [])));
+
+    it("C3a: a gain whose source is only in the second flurry follows only that flurry", () => {
+      const steps = normalizeEvents([...hits, lifelinkGain(21, 2, 0, 22), ...aggregates]);
+
+      // Reach-guard: both flurries exist, and the first holds no gain.
+      expect(flurryPlayers(steps)).toEqual([1, 2]);
+      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
+        .toEqual([[2, 2, 21]]);
+      expect(steps[0].effects.some(({ event }) => event.type === "LifeChanged" && event.data.amount > 0)).toBe(false);
+    });
+
+    it("C3b: two lifelink sources of one seat in two flurries stay two gains, each after its own flurry", () => {
+      const steps = normalizeEvents([...hits, lifelinkGain(3, 2, 0, 22), lifelinkGain(25, 1, 0, 23), ...aggregates]);
+
+      expect(flurryPlayers(steps)).toEqual([1, 2]);
+      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
+        .toEqual([[1, 2, 3], [3, 1, 25]]);
+    });
+
+    it("C3b: two lifelink sources of one seat in one flurry are not netted into one gain", () => {
+      const steps = normalizeEvents([
+        ...flurryHits(seatOne, 1), lifelinkGain(3, 2, 0, 22), lifelinkGain(7, 1, 0, 23), combatAggregate(seatOne, 1),
+      ]);
+
+      expect(steps).toHaveLength(1);
+      expect(gainsIn(steps).map(({ change }) => [change.amount, change.damage_source])).toEqual([[2, 3], [1, 7]]);
+    });
+
+    it("C3c: one source in both flurries is claimed once, by the last of them", () => {
+      const both = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 22).concat(5);
+      const steps = normalizeEvents([
+        ...flurryHits(seatOne, 1), ...flurryHits(both, 2), lifelinkGain(5, 2, 0, 22),
+        combatAggregate(seatOne, 1), combatAggregate(both, 2),
+      ]);
+
+      expect(flurryPlayers(steps)).toEqual([1, 2]);
+      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.damage_source])).toEqual([[2, 5]]);
+    });
+
+    it("C3d: a gain whose source no flurry presents is left to the main loop, not dropped", () => {
+      const steps = normalizeEvents([...hits, lifelinkGain(99, 2, 0, 22), ...aggregates]);
+
+      expect(gainsIn(steps).map(({ change }) => [change.amount, change.damage_source])).toEqual([[2, 99]]);
+    });
+  });
+
+  it("C4: a named loss and a named gain of one source are told apart (self-aimed Archangel of Wrath)", () => {
+    // Archangel of Wrath, kicked once, aimed at its own controller: -2, the damage, then +2.
+    const loss = damageLoss(CHILD, 0, -2, 18);
+    const hit = combatPlayerDamage(CHILD, 0, 2);
+    const gain = lifelinkGain(CHILD, 2, 0, 20);
+
+    expect(isLossOfHit(loss, hit)).toBe(true);
+    expect(isLossOfHit(gain, hit)).toBe(false);
+    expect(isGainOfSource(gain, hit)).toBe(true);
+    expect(isGainOfSource(loss, hit)).toBe(false);
+    // A gain pairs by source with a hit on ANY recipient, never by seat (a self-aimed
+    // lifelink hit gains and loses on one seat).
+    expect(isGainOfSource(gain, creatureHit(CHILD, 30))).toBe(true);
+    expect(isGainOfSource(gain, combatPlayerDamage(FLYING_MEN, 0))).toBe(false);
+    expect(isGainOfSource(lifeChanged(0, 2), hit)).toBe(false);
+
+    const steps = normalizeEvents([loss, hit, gain]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "LifeChanged", "LifeChanged"]);
+  });
+
+  it("C4b: a named amount-0 loss is still its hit's loss and joins that hit's step", () => {
+    const hitOne = combatPlayerDamage(CHILD, 1, 1);
+    const zeroLoss = damageLoss(FLYING_MEN, 1, 0, 19);
+    const hitTwo = combatPlayerDamage(FLYING_MEN, 1, 2);
+
+    expect(isLossOfHit(zeroLoss, hitTwo)).toBe(true);
+    expect(isGainOfSource(zeroLoss, hitTwo)).toBe(false);
+
+    const steps = normalizeEvents([damageLoss(CHILD, 1, -1, 19), hitOne, zeroLoss, hitTwo]);
+
+    expect(steps).toHaveLength(2);
+    expect(lifeChangesOf(steps[0]).map((change) => change.amount)).toEqual([-1]);
+    expect(lifeChangesOf(steps[1]).map((change) => change.amount)).toEqual([0]);
+  });
+
+  it("C5: a gain of a source that hit a creature and a player follows the latest of its hits", () => {
+    // Moldering Karok ("Trample, lifelink") blocked: lethal to the blocker, the rest to the player.
+    const steps = normalizeEvents([
+      creatureHit(CHILD, 30), combatPlayerDamage(CHILD, 1, 2), combatPlayerDamage(FLYING_MEN, 1, 1),
+      lifelinkGain(CHILD, 3, 0, 23),
+    ]);
+
+    // Reach-guard: three hits, three steps.
+    expect(steps).toHaveLength(3);
+    expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount])).toEqual([[1, 3]]);
+  });
+
+  it("C6: a gain with no hit of its source in the batch keeps today's merge", () => {
+    const steps = normalizeEvents([combatPlayerDamage(FLYING_MEN, 1, 1), lifelinkGain(CHILD, 2, 0, 22)]);
+
+    // Reach-guard: the batch holds a hit, none of the gain's source.
+    expect(steps).toHaveLength(1);
+    expect(steps[0].effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "LifeChanged"]);
+  });
+
+  it("C6c: a resumed batch holding only the gain and the aggregate shows the gain once", () => {
+    const steps = normalizeEvents([
+      lifelinkGain(CHILD, 2, 0, 22),
+      { type: "CombatDamageDealtToPlayer", data: { player_id: 1, source_amounts: [[CHILD, 2]], total_damage: 2 } },
+    ]);
+
+    expect(steps).toHaveLength(1);
+    expect(gainsIn(steps).map(({ change }) => change.amount)).toEqual([2]);
+  });
+
+  it("C9: a named gain and a named loss on one seat are never netted in a collapsed run", () => {
+    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 1);
+    const steps = normalizeEvents([
+      ...flurryHits(sources, 0), lifelinkGain(3, 1, 0, 9), lifeChanged(0, -2, 7), combatAggregate(sources, 0),
+    ]);
+
+    expect(steps).toHaveLength(1);
+    // The hits' loss, the gain, and the loss no hit caused stay three changes.
+    expect(lifeChangesOf(steps[0]).map((change) => [change.amount, change.damage_source]))
+      .toEqual([[-GROUPED_COMBAT_DAMAGE_THRESHOLD, expect.any(Number)], [1, 3], [-2, undefined]]);
+  });
+
+  describe("C12: gains reported in order are presented in order", () => {
+    // Seat 1 defends with Daybreak Chaplain (1/3, lifelink, id 21) and Vampire Nighthawk
+    // (2/3, flying, lifelink, deathtouch, id 23). The Nighthawk blocks the FIRST attacker (31),
+    // the Chaplain the SECOND (32). The engine reports both attackers' hits, then the blockers'
+    // returns in blocker-id order (21, 23); each return joins its attacker's earlier step, so
+    // the Chaplain's hits sit in a LATER step than the Nighthawk's. The gains come Chaplain
+    // (+1, 21), then Nighthawk (+2, 23).
+    const CHAPLAIN = 21;
+    const NIGHTHAWK = 23;
+    const FIRST_ATTACKER = 31;
+    const SECOND_ATTACKER = 32;
+    const combat = (chaplainSeat: number, nighthawkSeat: number): GameEvent[] => [
+      creatureHit(FIRST_ATTACKER, NIGHTHAWK, 2), creatureHit(SECOND_ATTACKER, CHAPLAIN, 2),
+      creatureHit(CHAPLAIN, SECOND_ATTACKER, 1), creatureHit(NIGHTHAWK, FIRST_ATTACKER, 2),
+      lifelinkGain(CHAPLAIN, 1, chaplainSeat, 21), lifelinkGain(NIGHTHAWK, 2, nighthawkSeat, 23),
+    ];
+
+    it.each([
+      ["one seat's total", 1, 1],
+      ["two seats (which may share a Two-Headed Giant pool; no team data here)", 1, 2],
+    ])("%s: the 21 reading is never presented after the 23 reading", (_name, chaplainSeat, nighthawkSeat) => {
+      const steps = normalizeEvents(combat(chaplainSeat, nighthawkSeat));
+
+      // Reach-guard: two combats, two steps, the Chaplain's hits in the later one.
+      expect(steps).toHaveLength(2);
+      const hitSteps = [CHAPLAIN, NIGHTHAWK].map((source) =>
+        steps.findIndex((step) => step.effects.some(({ event }) => event.type === "DamageDealt" && event.data.source_id === source)));
+      expect(hitSteps).toEqual([1, 0]);
+
+      const gains = gainsIn(steps);
+      expect(gains.map(({ change }) => change.new_total)).toEqual([{ total: 21 }, { total: 23 }]);
+      expect(gains.map(({ stepIndex }) => stepIndex)).toEqual([1, 1]);
+      // Each gain still follows its own source's hits: never before them.
+      for (const { stepIndex, change } of gains) {
+        expect(stepIndex).toBeGreaterThanOrEqual(hitSteps[change.damage_source === CHAPLAIN ? 0 : 1]);
+      }
+    });
+  });
+
+  describe("C13: a gain reserved for the flurry is not passed by a later gain", () => {
+    // Seat 0 attacks seat 1 with Child of Night (2/1 lifelink, declared first), eleven Grizzly
+    // Bears (2/2) and a Daybreak Chaplain (1/3 lifelink) that a blocking Grizzly Bears stops.
+    // Twelve unblocked attackers collapse into one flurry that holds Child's gain; the engine
+    // reports Child's gain (20 -> 22) before the Chaplain's (22 -> 23).
+    const CHILD_OF_NIGHT = 11;
+    const CHAPLAIN = 21;
+    const BLOCKING_BEARS = 60;
+    const unblocked = [CHILD_OF_NIGHT, ...Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD - 1 }, (_, i) => i + 41)];
+    const combat = (childSeat: number, chaplainSeat: number, withAggregate = true): GameEvent[] => [
+      ...unblocked.flatMap((sourceId) => [damageLoss(sourceId, 1, -2), combatPlayerDamage(sourceId, 1, 2)]),
+      creatureHit(CHAPLAIN, BLOCKING_BEARS, 1), creatureHit(BLOCKING_BEARS, CHAPLAIN, 2),
+      lifelinkGain(CHILD_OF_NIGHT, 2, childSeat, 22), lifelinkGain(CHAPLAIN, 1, chaplainSeat, 23),
+      ...(withAggregate ? [combatAggregate(unblocked, 1, 2)] : []),
+    ];
+    const stepHolding = (steps: AnimationStep[], source: number, type: "GroupedDamageFlurry" | "DamageDealt") =>
+      steps.findIndex((step) => step.effects.some(({ event }) =>
+        event.type === type && (event.type === "GroupedDamageFlurry"
+          ? event.data.source_ids.includes(source)
+          : event.type === "DamageDealt" && event.data.source_id === source)));
+
+    const withSides = (sides: number[][]) => gameStateFactory.withPlayers(0, 1, 2, 3).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+    it.each([
+      ["one seat", 0, 0, undefined],
+      ["two seats, pools unknown (no snapshot)", 0, 2, undefined],
+      ["two seats on one Two-Headed Giant side", 0, 2, [[0, 2], [1, 3]]],
+    ])("%s: the readings are presented 22 then 23, never 23 before 22", (_name, childSeat, chaplainSeat, sides) => {
+      const steps = normalizeEvents(combat(childSeat, chaplainSeat), sides ? { preEventState: withSides(sides) } : undefined);
+
+      // Reach-guard: the flurry and the blocked combat are different steps, and both gains exist.
+      const flurryStep = stepHolding(steps, CHILD_OF_NIGHT, "GroupedDamageFlurry");
+      const exchangeStep = stepHolding(steps, CHAPLAIN, "DamageDealt");
+      expect(flurryStep).toBeGreaterThanOrEqual(0);
+      expect(exchangeStep).toBeGreaterThanOrEqual(0);
+      expect(flurryStep).not.toBe(exchangeStep);
+
+      const presented = steps.flatMap(lifeChangesOf).filter((change) => change.amount > 0);
+      expect(presented.map((change) => change.new_total)).toEqual([{ total: 22 }, { total: 23 }]);
+
+      // Each gain still follows its own source's hits.
+      const stepOf = (source: number) => steps.findIndex((step) =>
+        lifeChangesOf(step).some((change) => change.amount > 0 && change.damage_source === source));
+      expect(stepOf(CHILD_OF_NIGHT)).toBeGreaterThanOrEqual(flurryStep);
+      expect(stepOf(CHAPLAIN)).toBeGreaterThanOrEqual(exchangeStep);
+    });
+
+    it("two seats on no shared side keep each gain with its own source's hits, whatever the order", () => {
+      // Seats 0 and 2 are independent (Two-Headed Giant sides [[0,1],[2,3]] join neither pair of
+      // gaining seats), so the Chaplain's earlier-presented exchange is no floor for Child's gain.
+      const steps = normalizeEvents(combat(0, 2), { preEventState: withSides([[0, 1], [2, 3]]) });
+
+      const flurryStep = stepHolding(steps, CHILD_OF_NIGHT, "GroupedDamageFlurry");
+      const exchangeStep = stepHolding(steps, CHAPLAIN, "DamageDealt");
+      expect(flurryStep).toBeGreaterThanOrEqual(0);
+      expect(exchangeStep).toBeGreaterThanOrEqual(0);
+      const stepOf = (source: number) => steps.findIndex((step) =>
+        lifeChangesOf(step).some((change) => change.amount > 0 && change.damage_source === source));
+      expect(stepOf(CHILD_OF_NIGHT)).toBe(flurryStep);
+      expect(stepOf(CHAPLAIN)).toBe(exchangeStep);
+    });
+
+    it("keeps the same order when the flurry is a fallback with no aggregate reported", () => {
+      const steps = normalizeEvents(combat(0, 0, false));
+
+      const presented = steps.flatMap(lifeChangesOf).filter((change) => change.amount > 0);
+      expect(presented.map((change) => change.new_total)).toEqual([{ total: 22 }, { total: 23 }]);
+    });
+  });
+
+  describe("C14: a gain is held behind the loss of a seat that shares its life pool (CR 810.9)", () => {
+    // Four seats. Seat 0's Child of Night (2/1 lifelink) hits seat 1 and seat 3's Flying Men
+    // (1/1 flying) hits seat 2, so the engine reports Child's hit loss, then seat 2's loss,
+    // then Child's gain on seat 0. The gain joins Child's hit step, which is before the step
+    // that shows seat 2's loss. If seats 0 and 2 share one pool (Two-Headed Giant) that loss
+    // lowered the total the gain builds on, so the loss is shown first; if they do not, it is not.
+    const events = (): GameEvent[] => [
+      damageLoss(CHILD, 1, -2, 18), combatPlayerDamage(CHILD, 1, 2),
+      damageLoss(FLYING_MEN, 2, -1, 19), combatPlayerDamage(FLYING_MEN, 2, 1),
+      lifelinkGain(CHILD, 2, 0, 21),
+    ];
+    const withSides = (sides: number[][]) => gameStateFactory.withPlayers(0, 1, 2, 3).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+    const gainStep = (steps: AnimationStep[]) => gainsIn(steps).map(({ stepIndex }) => stepIndex);
+
+    it("moves the gain behind a teammate's loss when seats 0 and 2 share a pool", () => {
+      const steps = normalizeEvents(events(), { preEventState: withSides([[0, 2], [1, 3]]) });
+
+      expect(steps).toHaveLength(2);
+      expect(gainStep(steps)).toEqual([1]);
+    });
+
+    it("leaves the gain with its source's hit when the other seat shares no pool with it", () => {
+      const steps = normalizeEvents(events(), { preEventState: withSides([[0, 1], [2, 3]]) });
+
+      expect(steps).toHaveLength(2);
+      expect(gainStep(steps)).toEqual([0]);
+    });
+  });
+
+  it("C11: two gains of one source id on one seat both follow its hits, and net when collapsed", () => {
+    const events = [combatPlayerDamage(CHILD, 1, 2), combatPlayerDamage(FLYING_MEN, 1, 1),
+      lifelinkGain(CHILD, 2, 0, 22), lifelinkGain(CHILD, 3, 0, 25)];
+
+    const steps = normalizeEvents(events);
+    expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount])).toEqual([[0, 2], [0, 3]]);
+
+    const sources = Array.from({ length: GROUPED_COMBAT_DAMAGE_THRESHOLD }, (_, i) => i + 11);
+    const collapsed = normalizeEvents([
+      ...flurryHits(sources, 1), lifelinkGain(CHILD, 2, 0, 22), lifelinkGain(CHILD, 3, 0, 25), combatAggregate(sources, 1),
+    ]);
+    expect(gainsIn(collapsed).map(({ change }) => [change.amount, change.damage_source])).toEqual([[5, CHILD]]);
   });
 });
