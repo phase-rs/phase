@@ -8332,7 +8332,9 @@ impl TournamentHandoff {
     /// it committed, as its committing route hands it over: a terminal naming
     /// a winner is a result to report, with `match_score`, the resident game's
     /// score, read under its lease; a terminal naming none ends a hosted game
-    /// with no result (a grace lapse), which is rehosted.
+    /// with no result (a grace lapse), which is rehosted. A hosted table plays
+    /// a Bo3 match, which a drawn game does not end, so a lapse is the only end
+    /// of one whose terminal names no winner.
     fn of_found_terminal(
         winner: Option<PlayerId>,
         match_score: engine::types::match_config::MatchScore,
@@ -8590,8 +8592,9 @@ fn send_terminal_deliveries(
     }
 }
 
-/// Called after the result-less game and its routes have been removed, with
-/// no session or registry guard held.
+/// Called after the result-less game has left the registry (a route's
+/// retirement may leave its sockets' routes in place), with no session or
+/// registry guard held.
 async fn queue_tournament_rehosts<'a>(
     tournament_hosting: &SharedTournamentHosting,
     retired_games: impl IntoIterator<Item = &'a server_core::FullSessionKey>,
