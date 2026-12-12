@@ -163,38 +163,49 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 /// source wherever it sits in a declared zone. The ordinary scan of a `SelfRef`
 /// filter sees only the battlefield, so the source is the candidate itself.
 ///
-/// `Some([source])` iff all of these hold, else `None` and the ordinary scan runs:
+/// `Some(source)` iff all of these hold, else `None` and the ordinary scan runs:
 /// 1. the effect affects `SelfRef`;
 /// 2. it comes from a printed static definition (`def_index`), not a resolved
 ///    transient: CR 400.7 makes a source that changed zones a new object, so a
 ///    resolved effect must not write into it (CR 611.2c);
-/// 3. for a characteristic-defining ability, it sets P/T and the source is a
-///    spell on the stack (CR 208.2a);
+/// 3. a characteristic-defining ability sets P/T in layer 7a (CR 208.2a +
+///    CR 604.3 + CR 613.4a);
 /// 4. its layer is one the remote-recipient bookkeeping restores
 ///    (`layer_restored_on_remote_objects`), so what is written can be undone;
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
-/// 5. the source is off the battlefield and
-/// 6. is a member of the zone it claims (a `Zone::Stack` object needs a real
-///    stack entry).
+/// 5. the source is off the battlefield and is a member of the zone it claims
+///    (a `Zone::Stack` object needs a real spell entry);
+/// 6. for a CDA, the source is a face-up card in the graveyard or a face-up spell on the stack.
 ///
 /// Admission (`static_functions_in_zone`) already happened when the effect was
 /// gathered, and the effect's condition is evaluated by the ordinary apply path.
-fn declared_zone_self_static_candidates(
+fn declared_zone_self_static_candidate(
     state: &GameState,
     effect: &ActiveContinuousEffect,
     zone_cache: &mut LayerZoneObjectCache,
-) -> Option<Vec<ObjectId>> {
-    if effect.affected_filter != TargetFilter::SelfRef
-        || effect.def_index.is_none()
+) -> Option<ObjectId> {
+    if effect.def_index.is_none()
+        || !matches!(effect.affected_filter, TargetFilter::SelfRef)
         || !layer_restored_on_remote_objects(effect.layer)
+        || (effect.characteristic_defining && effect.layer != Layer::CharDef)
     {
         return None;
     }
-    let zone = state.objects.get(&effect.source_id)?.zone;
+    let source = state.objects.get(&effect.source_id)?;
+    let zone = source.zone;
+    if zone == Zone::Battlefield {
+        return None;
+    }
     if effect.characteristic_defining {
-        return (zone == Zone::Stack
-            && effect.layer == Layer::CharDef
-            && state
+        // CR 208.2a + CR 604.3 + CR 613.4a: P/T CDAs function in all zones.
+        // This eager projection is limited to face-up cards in the graveyard
+        // and face-up spells on the stack, both public zones (CR 400.2).
+        // CR 406.3a: Face-down exiled cards have no characteristics.
+        if source.face_down || !matches!(zone, Zone::Graveyard | Zone::Stack) {
+            return None;
+        }
+        if zone == Zone::Stack {
+            return state
                 .stack
                 .iter()
                 .chain(state.resolving_stack_entry.iter())
@@ -204,13 +215,13 @@ fn declared_zone_self_static_candidates(
                             entry.kind,
                             crate::types::game_state::StackEntryKind::Spell { .. }
                         )
-                }))
-        .then(|| vec![effect.source_id]);
+                })
+                .then_some(effect.source_id);
+        }
     }
-    if zone == Zone::Battlefield || !zone_cache.zone_contains(state, zone, effect.source_id) {
-        return None;
-    }
-    Some(vec![effect.source_id])
+    zone_cache
+        .zone_contains(state, zone, effect.source_id)
+        .then_some(effect.source_id)
 }
 
 /// CR 400.1 + CR 611.3a: Gather candidate recipients from every zone implied
@@ -3839,7 +3850,7 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
 
 /// The layers whose effects reach an off-battlefield object and are undone by
 /// `reset_remote_layer_recipients`. This one predicate decides what is
-/// materialized there (`declared_zone_self_static_candidates`), what is recorded
+/// materialized there (`declared_zone_self_static_candidate`), what is recorded
 /// (`record_remote_layer_recipients`), what the persisted-attribution fallback
 /// admits (`take_remote_layer_recipients`) and what the reset restores, so the
 /// four cannot drift apart. Exhaustive: a new layer forces a decision here.
@@ -12820,10 +12831,15 @@ fn apply_continuous_effect_filtered(
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
         retained
     } else {
-        let scan_ids = declared_zone_self_static_candidates(state, effect, zone_cache)
-            .unwrap_or_else(|| {
-                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
-            });
+        let ordinary_candidates;
+        let remote_candidate = declared_zone_self_static_candidate(state, effect, zone_cache);
+        let scan_ids = if remote_candidate.is_some() {
+            remote_candidate.as_slice()
+        } else {
+            ordinary_candidates =
+                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache);
+            ordinary_candidates.as_slice()
+        };
         // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
         // or ability reads "you"/"your" as that spell or ability's controller,
         // not as whoever controls the source object at the moment of some later

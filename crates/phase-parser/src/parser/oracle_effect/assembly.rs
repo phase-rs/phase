@@ -68,7 +68,7 @@ use super::lower::{
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
     parse_controlled_by_same_player_target_constraint, parse_same_zone_owner_target_constraint,
-    parse_total_mana_value_target_constraint, patch_choose_from_zone_counter_continuation_target,
+    parse_total_target_constraint, patch_choose_from_zone_counter_continuation_target,
     patch_population_head_tap_anaphor, patch_self_ref_head_tap_anaphor,
     rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
@@ -4320,10 +4320,18 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         }
         // CR 115.1d: Apply multi-target spec — prefer explicit choose-count text,
         // then strip result, then clause-level propagation. An explicit
-        // `ChooseObjectsIntoTrackedSet` instead owns its selection cardinality in
-        // the effect's `min`/`max`; adding `multi_target` would duplicate that
-        // resolver-owned selection state.
-        if !matches!(&*def.effect, Effect::ChooseObjectsIntoTrackedSet { .. }) {
+        // resolution choice owns its cardinality on the effect itself.
+        if !matches!(
+            &*def.effect,
+            Effect::ChooseObjectsIntoTrackedSet { .. }
+                | Effect::ChooseFromZone {
+                    candidate_source: crate::types::ability::ZoneChoiceCandidateSource::Direct,
+                    constraint: Some(
+                        crate::types::ability::ChooseFromZoneConstraint::SharesQualities { .. }
+                    ),
+                    ..
+                }
+        ) {
             if let Some(spec) =
                 extract_exact_target_multi_target(clause_ir.source.fragment().unwrap_or_default())
             {
@@ -4394,9 +4402,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         {
             def = def.target_constraint(constraint);
         }
-        if let Some(constraint) = parse_total_mana_value_target_constraint(
-            clause_ir.source.fragment().unwrap_or_default(),
-        ) {
+        if let Some(constraint) =
+            parse_total_target_constraint(clause_ir.source.fragment().unwrap_or_default())
+        {
             def = def.target_constraint(constraint);
         }
         // CR 601.2d: Propagate distribute flag.

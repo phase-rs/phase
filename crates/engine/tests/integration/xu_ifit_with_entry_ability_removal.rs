@@ -3400,7 +3400,10 @@ fn answer_until_priority(
                     .act(GameAction::ChooseReplacement { index: 0 })
                     .expect("order the replacements");
             }
-            WaitingFor::EffectZoneChoice { .. } => {
+            WaitingFor::ChooseFromZoneChoice {
+                player: P0, cards, ..
+            } => {
+                assert!(selection.iter().all(|id| cards.contains(id)));
                 prompts.push(Prompt::EffectZone);
                 runner
                     .act(GameAction::SelectCards {

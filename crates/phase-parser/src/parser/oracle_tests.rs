@@ -20703,7 +20703,8 @@ fn ancient_brass_dragon_reflexive_graveyard_reanimation() {
     // CR 202.3: TotalManaValue cap bound to the die result.
     assert_eq!(
         cz_def.target_constraints,
-        vec![TargetSelectionConstraint::TotalManaValue {
+        vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: crate::types::ability::Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,

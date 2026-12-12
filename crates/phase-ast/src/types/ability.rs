@@ -1218,6 +1218,12 @@ pub enum ChooseFromZoneConstraint {
     /// CR 608.2c/d + CR 202.3: the resolution-time chosen set's combined
     /// mana value must satisfy the printed fixed bound.
     TotalManaValue { comparator: Comparator, value: i32 },
+    /// CR 608.2d + CR 201.2b: require a relationship between the chosen
+    /// cards' characteristics, such as choosing cards with different names.
+    SharesQualities {
+        qualities: Vec<SharedQuality>,
+        relation: SharedQualityRelation,
+    },
 }
 
 /// Selection constraint applied to multi-card library searches at the

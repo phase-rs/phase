@@ -8608,7 +8608,8 @@ pub(super) fn unsupported_budgeted_keep(
             ..
         } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
         ChooseFromZoneConstraint::TotalManaValue { .. }
-        | ChooseFromZoneConstraint::DistinctCardTypes { .. } => true,
+        | ChooseFromZoneConstraint::DistinctCardTypes { .. }
+        | ChooseFromZoneConstraint::SharesQualities { .. } => true,
     }
 }
 

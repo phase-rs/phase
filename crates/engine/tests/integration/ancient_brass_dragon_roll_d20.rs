@@ -12,7 +12,7 @@
 //! "total mana value X or less" cap, and the "any number of target" multi-target
 //! spec — so it tried to put battlefield creatures, ignored the cap, and left X
 //! unbound (resolving to 0). Deliverable 2 routes the cap through a typed
-//! `TargetSelectionConstraint::TotalManaValue` bound to the die result and
+//! `TargetSelectionConstraint::Total` bound to the die result and
 //! enforces it during target legality.
 //!
 //! This test drives real combat (unblocked 6/5 flyer → 6 combat damage), reads

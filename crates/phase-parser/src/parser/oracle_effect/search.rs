@@ -2337,7 +2337,7 @@ fn zone_for_scope(props: &[FilterProp]) -> Option<Zone> {
     })
 }
 
-fn owner_scope_non_battlefield_zones(filter: TargetFilter) -> TargetFilter {
+pub(super) fn owner_scope_non_battlefield_zones(filter: TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(mut typed) => {
             if let Some(controller) = typed.controller.clone() {
