@@ -1083,23 +1083,50 @@ pub fn check_static_ability_sources(
         .collect()
 }
 
-/// CR 611.2b: Return player-scoped effects whose duration and conditions hold.
+/// CR 611.2b: Return player-scoped transient effects whose full liveness gate
+/// holds. `player = None` selects every player, for the global presence probe.
+///
+/// The liveness reading is [`crate::game::layers::transient_effect_is_live`] —
+/// the single authority for the duration / `"for as long as"` condition,
+/// host-bound, recipient-incarnation, and granted-turn gates. Reading only the
+/// condition pair here (as an earlier local gate did) let host-bound durations
+/// through, so the same effect could be live for one reader and dead for
+/// another.
+fn player_scoped_transient_effects(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    state.transient_continuous_effects.iter().filter(move |tce| {
+        matches!(tce.affected, TargetFilter::SpecificPlayer { id } if player.is_none_or(|p| id == p))
+            && crate::game::layers::transient_effect_is_live(state, tce)
+    })
+}
+
+/// CR 611.2b: Return player-scoped effects whose liveness gates hold.
 fn active_player_transient_effects(
     state: &GameState,
     player: PlayerId,
-) -> impl Iterator<Item = &crate::types::game_state::TransientContinuousEffect> {
-    state
-        .transient_continuous_effects
-        .iter()
-        .filter(move |tce| {
-            matches!(tce.affected, TargetFilter::SpecificPlayer { id } if id == player)
-                && crate::game::layers::transient_gate_conditions(tce).all(|condition| {
-                    evaluate_condition(state, condition, tce.controller, tce.source_id)
-                })
-                // CR 611.2a + CR 500.7: a granted-turn window holds only during
-                // its bound turn.
-                && crate::game::layers::granted_turn_duration_window_holds(state, &tce.duration)
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    player_scoped_transient_effects(state, Some(player))
+}
+
+/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility`
+/// definitions, each with the transient effect's source and controller — the
+/// one authority for which transient grants a player has. `player = None`
+/// selects every player, for the presence probe that answers a
+/// player-independent question.
+pub(crate) fn player_scoped_transient_grant_definitions(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
+    player_scoped_transient_effects(state, player).flat_map(|tce| {
+        tce.modifications.iter().filter_map(move |modification| {
+            let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                return None;
+            };
+            Some((tce.source_id, tce.controller, definition.as_ref()))
         })
+    })
 }
 
 pub(crate) fn player_transient_static_modes(

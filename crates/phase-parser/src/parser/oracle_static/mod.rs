@@ -110,6 +110,7 @@ pub(crate) use dispatch::parse_may_look_at_face_down_filter;
 pub(crate) use dispatch::try_parse_counts_as_named_static;
 use dispatch::{parse_static_line_inner, InvertedAsLongAs};
 pub(crate) use keyword_grant::is_nth_qualified_spell_flash_permission;
+pub(crate) use loyalty::parse_activate_as_instant_permission_body;
 use prelude::StaticIr;
 pub(crate) use restriction::is_activation_spend_static;
 pub(crate) use restriction::is_control_players_during_own_library_search;

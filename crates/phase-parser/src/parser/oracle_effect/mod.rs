@@ -15280,6 +15280,18 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
+    // CR 606.3 + CR 304.5 + CR 602.5e + CR 611.2a + CR 611.2c: Duration-scoped
+    // instant-timing activation permission (Jace's Machinations class, plus
+    // tagged-ability forms). Gated on a stated clause duration so durationless
+    // clauses stay fail-closed instead of inheriting the EOT fallback.
+    if let Some(clause) = ctx
+        .stated_clause_duration
+        .as_ref()
+        .and_then(|duration| try_parse_activate_as_instant_permission(tp, duration))
+    {
+        return clause;
+    }
+
     // CR 614.1a + CR 514.2: floating turn-bound zone-change redirect ("if one or
     // more creatures would enter from exile ... shuffle them into their libraries
     // instead" — Don't Blink). Dispatched AFTER `strip_leading_duration` above so
@@ -21358,9 +21370,11 @@ fn clause_is_additional_land_permission(clause: &ParsedEffectClause) -> bool {
     )
 }
 
-/// CR 601.3b + CR 608.2d: a granted "as though they had flash" permission is used by a later
-/// cast, so its "may" is not a choice made at resolution.
-fn clause_is_flash_timing_permission_grant(clause: &ParsedEffectClause) -> bool {
+/// CR 601.3b + CR 606.3 + CR 304.5 + CR 602.5e + CR 608.2d: a granted
+/// "as though they had flash" or "any time you could cast an instant" timing
+/// permission is used by a later cast or activation, so its "may" is not a
+/// choice made at resolution.
+fn clause_is_timing_permission_grant(clause: &ParsedEffectClause) -> bool {
     matches!(
         &clause.effect,
         Effect::GenericEffect {
@@ -21370,7 +21384,10 @@ fn clause_is_flash_timing_permission_grant(clause: &ParsedEffectClause) -> bool 
             definition.modifications.iter().any(|modification| matches!(
                 modification,
                 ContinuousModification::GrantStaticAbility { definition }
-                    if definition.mode == StaticMode::CastWithFlash
+                    if matches!(
+                        definition.mode,
+                        StaticMode::CastWithFlash | StaticMode::ActivateAsInstant { .. }
+                    )
             ))
         })
     )
@@ -42202,6 +42219,35 @@ fn try_parse_cast_as_though_flash_permission(tp: TextPair<'_>) -> Option<ParsedE
     }))
 }
 
+/// CR 606.3 + CR 304.5 + CR 602.5e + CR 611.2a + CR 611.2c: Resolution-installed
+/// instant-timing activation permission ("Until end of turn, you may activate
+/// loyalty abilities of Jace planeswalkers you control on any player's turn any
+/// time you could cast an instant." — Jace's Machinations; and tagged-ability
+/// siblings). Stored as a player-scoped (`TargetFilter::Controller` →
+/// `SpecificPlayer`) `GrantStaticAbility` TCE with `DefinitionOrigin::Resolution`
+/// so it survives the source leaving the stack/battlefield, expires at its stated
+/// duration (CR 514.2), and keeps `definition.affected` live per CR 611.2c.
+fn try_parse_activate_as_instant_permission(
+    tp: TextPair<'_>,
+    duration: &Duration,
+) -> Option<ParsedEffectClause> {
+    let granted_static =
+        super::oracle_static::parse_activate_as_instant_permission_body(&tp, tp.original)?;
+    Some(with_clause_chain_duration(
+        parsed_clause(Effect::GenericEffect {
+            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(granted_static.resolution_installed()),
+                },
+            ])],
+            duration: None,
+            target: Some(TargetFilter::Controller),
+            end_cost: None,
+        }),
+        duration.clone(),
+    ))
+}
+
 /// CR 608.2g + CR 601.2 + CR 118.9 + CR 202.3: Parse the free-cast window class —
 /// "you may cast up to N [instant and/or sorcery] spells [with total mana value
 /// M or less] from your graveyard and/or hand without paying their mana costs".
@@ -60383,7 +60429,7 @@ fn parse_effect_chain_ir_body(
                 }
             )
             || clause_is_additional_land_permission(&clause)
-            || clause_is_flash_timing_permission_grant(&clause)
+            || clause_is_timing_permission_grant(&clause)
             || clause_is_extra_loyalty_activation_grant(&clause)
             || clause_is_pay_to_end_effect_termination(normalized_text)
         {
