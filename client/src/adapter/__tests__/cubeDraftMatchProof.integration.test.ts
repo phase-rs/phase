@@ -1,3 +1,6 @@
+import "fake-indexeddb/auto";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -28,6 +31,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
 import fixture from "../../test/fixtures/draftMatchProof.json";
 import {
   DraftAdapter,
+  draftViewSessionId,
   draftViewPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
@@ -41,22 +45,31 @@ import type { CardPrinting, DeckPrinting, GameAction, GameState, ManaType } from
 import type { AcceptedLimitedRegistrations } from "../engine-worker-client";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
+import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
+import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
+import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
+import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
+import { clearQuickDraftSession, drainQuickDraftPersistence, loadQuickDraftSession, persistQuickDraftSnapshot } from "../../services/quickDraftPersistence";
+import { useDraftStore } from "../../stores/draftStore";
+import { CUSTOM_CUBE_SET_CODE } from "../draftKinds";
+
 const wasmDir = resolve(__dirname, "../../wasm");
 const cubeList = fixture.spells.map((name) => `15 ${name}`).join("\n");
 /** The local runtime's explicit time for every call this file makes on it. */
 const PROOF_NOW_MS = 1_700_000_000_000;
 
+const RUINS = "Academy Ruins";
 const YORION = "Yorion, Sky Nomad";
 
 function cardData(): string {
-  return JSON.stringify(Object.fromEntries([...fixture.spells, ...fixture.basics, YORION].map((name) => [
+  return JSON.stringify(Object.fromEntries([...fixture.spells, ...fixture.basics, YORION, RUINS].map((name) => [
     name.toLowerCase(),
     {
       name,
       mana_cost: { type: "NoCost" },
       card_type: {
-        supertypes: fixture.basics.includes(name) ? ["Basic"] : [],
-        core_types: [fixture.basics.includes(name) ? "Land" : "Creature"],
+        supertypes: name === RUINS ? ["Legendary"] : fixture.basics.includes(name) ? ["Basic"] : [],
+        core_types: [name === RUINS || fixture.basics.includes(name) ? "Land" : "Creature"],
         subtypes: [],
       },
       power: fixture.basics.includes(name) ? null : "1",
@@ -92,9 +105,14 @@ function settings(minDeckSize: number): CubeDraftSettings {
  * A public cube start on the local FIFO runtime, drafted to deckbuilding by
  * one selection on each live prompt: the owner and the last view.
  */
-async function draftTwenty(adapter: DraftAdapter, minimum: number): Promise<LocalFifoSession> {
+async function draftTwenty(
+  adapter: DraftAdapter,
+  minimum: number,
+  list = cubeList,
+  cubeSettings = settings(minimum),
+): Promise<LocalFifoSession> {
   const started = await adapter.initializeCube(
-    cubeList, "Twenty-card proof", settings(minimum), 0, 291, "EngineBots", PROOF_NOW_MS,
+    list, "Twenty-card proof", cubeSettings, 0, 291, "EngineBots", PROOF_NOW_MS,
   );
   expect(typeof started.owner).toBe("number");
   expect(started.view.status).toBe("Drafting");
@@ -164,6 +182,80 @@ describe("custom Cube submission to real Limited game", () => {
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);
   }, 300_000);
+
+  it("resumes a mixed Cube workspace before clearing and restoring exact copies", async () => {
+    const draft = useDraftStore.getState;
+    const id = "cube-resume-clear";
+    const preferences = createDefaultDraftWorkspacePreferences();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(cardData())));
+    try {
+      const cubeSettings = { ...settings(20), addable_cards: { policy: "CustomOnly" as const, custom: [RUINS] } };
+      const { owner, view } = await draftTwenty(new DraftAdapter(), 20, `40 ${RUINS}`, cubeSettings);
+      const [physical, arrival, ...pooled] = view.pool;
+      expect(physical.name).toBe(RUINS);
+      expect(view.addable_cards).toContain(RUINS);
+      const virtualId = "saved-virtual-ruins";
+      const saved: DraftWorkspaceState = {
+        ...createDraftWorkspaceState(),
+        placements: {
+          ...Object.fromEntries(pooled.map((card, order) => [
+            card.instance_id, { zone: "sideboard", column: 2, row: 0, order },
+          ])),
+          [physical.instance_id]: { zone: "deck", column: 3, row: 0, order: 0 },
+          [virtualId]: { zone: "deck", column: 4, row: 0, order: 0 },
+        },
+        virtualBasics: [{ instanceId: virtualId, name: RUINS }],
+      };
+      const sessionId = draftViewSessionId(view);
+      if (sessionId === null) throw new Error("Expected the Cube FIFO session ID");
+      const sessionJson = await withDraftEngineOperation((lease) => lease.exportLocalFifoSession(owner));
+      await persistQuickDraftSnapshot(id, sessionJson, {
+        phase: "deckbuilding", workspace: saved, mainDeck: [RUINS, RUINS], landCounts: {}, poolSortMode: "color", poolPanelOpen: true,
+      }, {
+        id, kind: "Quick", setCode: CUSTOM_CUBE_SET_CODE, difficulty: 0, phase: "deckbuilding",
+        pickCount: view.pool.length, updatedAt: Date.now(), localFifoSessionId: sessionId,
+      });
+      expect((await loadQuickDraftSession(id))?.workspace).toEqual(saved);
+      expect(await draft().resumeDraft()).toEqual({ status: "resumed", draftId: id });
+      const restored = {
+        ...saved,
+        placements: {
+          ...saved.placements,
+          [arrival.instance_id]: { zone: "sideboard", column: 0, row: 0, order: 0 },
+        },
+      };
+      expect(draft().workspaceState).toEqual(restored);
+
+      function Builder() {
+        const state = useDraftStore();
+        return createElement(LimitedDeckBuilder, {
+          responsiveLayout: "phone-portrait",
+          showSuggestions: false,
+          local: {
+            view: state.view!, workspace: state.workspaceState!, preferences,
+            interactionLocked: false, onPreferencesChange: () => {},
+            onWorkspaceChange: state.setWorkspaceState, onSubmitDeck: state.submitDeck,
+            onAddBasicLand: state.addBasicLand, onRemoveBasicLand: state.removeBasicLand,
+          },
+        });
+      }
+
+      render(createElement(Builder));
+      fireEvent.click(screen.getByRole("button", { name: "Clear deck" }));
+      const clearedPlacements = { ...restored.placements };
+      delete clearedPlacements[virtualId];
+      clearedPlacements[physical.instance_id] = { zone: "sideboard", column: 3, row: 0, order: 0 };
+      expect(draft().workspaceState).toEqual({ ...restored, placements: clearedPlacements, virtualBasics: [] });
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(draft().workspaceState).toEqual(restored);
+    } finally {
+      cleanup();
+      draft().reset();
+      await drainQuickDraftPersistence();
+      await clearQuickDraftSession(id);
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("installs the exact exported 20-card submission as an engine game", async () => {
     const adapter = new DraftAdapter();

@@ -3438,6 +3438,8 @@ describe("editable Pool-first board", () => {
       initialPreferences={createDefaultDraftWorkspacePreferences()}
       workspaceChanges={workspaceChanges} responsiveLayout="desktop" responsiveContext="builder" poolFirst
     />);
+    expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Visual builder" })).toBeNull();
     const cardIn = (zone: string) => container.querySelector<HTMLButtonElement>(
       `[data-zone="${zone}"] [data-instance-id="second"] > button`,
     )!;
@@ -3532,9 +3534,11 @@ describe("editable Pool-first board", () => {
   });
 
   it.each(["tablet-portrait", "tablet-landscape"] as const)("opens and closes the Deck on %s", (responsiveLayout) => {
+    const preferenceChanges = vi.fn();
     const { container } = render(<StatefulWorkspace
       cards={cards} initialWorkspace={initialWorkspace}
-      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      initialPreferences={preferences({ explicitView: "compact" })}
+      preferenceChanges={preferenceChanges}
       responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
     />);
     const toggle = screen.getByRole("button", { name: "Deck (0 cards)" });
@@ -3543,7 +3547,11 @@ describe("editable Pool-first board", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(container.querySelector('[data-zone="deck"]')).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Visual builder" })).toBeNull();
     fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(preferenceChanges).not.toHaveBeenCalled();
     expect(container.querySelector('[data-zone="deck"]')).toBeNull();
   });
 });

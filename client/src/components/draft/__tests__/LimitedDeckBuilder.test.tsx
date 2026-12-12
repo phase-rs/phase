@@ -536,7 +536,7 @@ describe("LimitedDeckBuilder", () => {
       .not.toHaveClass("h-[calc(100dvh_-_4rem)]");
   });
 
-  it("uses one ordered four-cell dock row for the tablet landscape compact and visual builders", async () => {
+  it("uses one ordered four-cell tablet landscape dock regardless of the saved view preference", async () => {
     const suggestDeck = vi.fn();
     const rejectSubmission = vi.fn(async () => {
       throw new Error("submission rejected");
@@ -595,8 +595,8 @@ describe("LimitedDeckBuilder", () => {
     );
     expect(container.querySelector("[data-board-columns]")).toBeInTheDocument();
     expect(container.querySelectorAll("[data-mana-curve-presentation='compact'] [data-mana-curve-bucket]")).toHaveLength(7);
-    fireEvent.click(screen.getByRole("button", { name: "Text builder" }));
-    expect(onPreferencesChange).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "compact" }));
+    expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
+    expect(onPreferencesChange).not.toHaveBeenCalled();
 
     const suggest = within(row).getByRole("button", { name: "Suggest Deck" });
     expect(suggest).toHaveClass("min-h-11", "px-4", "py-2", "text-sm");
@@ -4049,6 +4049,21 @@ describe("Pool-first phone deckbuilding", () => {
     expect(screen.getByText("Basic lands (1)")).toBeVisible();
     expect(screen.getByText("Wastes")).toBeVisible();
     expect(screen.getByRole("button", { name: "Deck (0)" })).toBeVisible();
+  });
+
+  it("shows the compact curve above the sticky Deck status on Pool and Deck", () => {
+    const { container } = render(<PhoneBuilder view={TEST_VIEW} />);
+    const dock = container.querySelector("[data-mobile-builder-submit-dock]")!;
+    for (const tab of ["Pool (1)", "Deck (0)"]) {
+      const button = screen.getByRole("button", { name: tab });
+      fireEvent.click(button);
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      const curves = container.querySelectorAll("[data-mana-curve]");
+      expect(curves).toHaveLength(1);
+      expect(curves[0]).toBeVisible();
+      expect(curves[0]).toHaveAttribute("data-mana-curve-presentation", "compact");
+      expect(curves[0].compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
   });
 
   it("only offers admitted basics in a CustomOnly pool", () => {

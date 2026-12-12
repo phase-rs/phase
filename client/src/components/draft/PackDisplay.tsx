@@ -1048,8 +1048,8 @@ export function PackDisplay({
               data-mobile-deck-action
               disabled={!canConfirmPick || locked || mobileWorkspaceOpen}
               onClick={() => void (requiredCount === 1
-                ? local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE)
-                : local.pickCardStep(selectedCards.map((card) => card.instance_id), DEFAULT_PHYSICAL_DRAFT_ZONE))}
+                ? local.confirmPick("deck")
+                : local.pickCardStep(selectedCards.map((card) => card.instance_id), "deck"))}
               className={menuButtonClass({ tone: "emerald", size: "sm", disabled: !canConfirmPick || locked || mobileWorkspaceOpen })}
             >
               {t("workspace.zone.deck")}

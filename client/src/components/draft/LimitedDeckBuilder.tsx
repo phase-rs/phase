@@ -1179,12 +1179,12 @@ function WorkspaceDeckBuilder({
       grants={view.grantable_commander_fillers}
       phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}</div>}
       phoneDeckBasicIds={phoneDeckBasicIds}
-      phoneDeckSection={<>
-        {phoneDeckSection}
-        <aside data-mobile-builder-analysis className="px-3 pb-3">
+      phoneDeckSection={phoneDeckSection}
+      phoneAnalysis={(
+        <aside data-mobile-builder-analysis className="shrink-0 px-3 pb-3">
           <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} presentation="compact" />
         </aside>
-      </>}
+      )}
       deckSummary={<>
         <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />
         {deckNames.length === 0 && <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>}

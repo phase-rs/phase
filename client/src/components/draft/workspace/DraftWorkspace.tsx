@@ -184,6 +184,7 @@ export interface DraftWorkspaceProps {
   deckSummary?: ReactNode;
   phoneActions?: ReactNode;
   phoneDeckSection?: ReactNode;
+  phoneAnalysis?: ReactNode;
   phoneDeckBasicIds?: ReadonlySet<string>;
   grants?: readonly GrantableCommanderFiller[] | null;
   fixedPool?: boolean;
@@ -209,6 +210,7 @@ export function DraftWorkspace({
   deckSummary,
   phoneActions,
   phoneDeckSection,
+  phoneAnalysis,
   phoneDeckBasicIds,
   grants,
   fixedPool = false,
@@ -594,7 +596,7 @@ export function DraftWorkspace({
       {phoneDraftCloseControl}
     </>
   ) : undefined;
-  const visualBuilderControls = builderPhoneOrTabletLayout ? (
+  const visualBuilderControls = builderPhoneOrTabletLayout && !editableBuilder ? (
     <button
       type="button"
       onClick={() => onPreferencesChange({ ...preferences, explicitView: "compact" })}
@@ -903,6 +905,7 @@ export function DraftWorkspace({
           builderTabs: { basicIds: phoneDeckBasicIds, deckSection: phoneDeckSection },
         }}
       />
+      {phoneAnalysis}
     </div>
   );
 

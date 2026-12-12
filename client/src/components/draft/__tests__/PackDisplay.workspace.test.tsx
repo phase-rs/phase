@@ -113,7 +113,7 @@ function CommanderPickTwoPack({
   doubleClickPick?: boolean;
   requiredPickCount?: number;
   dragController?: typeof dragController;
-  responsiveLayout?: "desktop" | "phone-portrait" | "tablet-portrait";
+  responsiveLayout?: "desktop" | "phone-portrait" | "phone-landscape" | "tablet-portrait";
 }) {
   const [selectedCard, setSelectedCard] = useState<string | null>(null);
   return (
@@ -619,6 +619,44 @@ describe("PackDisplay local workspace controller", () => {
       expect(screen.getByRole("button", { name: "Pool" })).toBeDisabled();
     },
   );
+
+  describe.each(["phone-portrait", "phone-landscape"] as const)("%s pick dock", (responsiveLayout) => {
+    it.each([
+      ["Deck", "deck", 1],
+      ["Pool", "sideboard", 1],
+      ["Deck", "deck", 2],
+      ["Pool", "sideboard", 2],
+    ] as const)("sends %s to %s with %i selected", (label, destination, count) => {
+      const confirmPick = vi.fn<ConfirmPick>().mockResolvedValue({ status: "ignored", reason: "busy" });
+      const pickCardStep = vi.fn<PickCardStep>().mockResolvedValue({ status: "ignored", reason: "busy" });
+      if (count === 1) {
+        render(<PackDisplay
+          controller={controller({ selectedCard: "unknown", confirmPick, pickCardStep })}
+          presentation={{ packScale: 1, setPackScale: vi.fn() }}
+          onCardHover={vi.fn()}
+          responsiveLayout={responsiveLayout}
+        />);
+      } else {
+        const { container } = render(<CommanderPickTwoPack
+          confirmPick={confirmPick} pickCardStep={pickCardStep} responsiveLayout={responsiveLayout}
+        />);
+        for (const id of ["unknown", "common"]) {
+          const card = container.querySelector<HTMLElement>(`[data-instance-id="${id}"]`)!;
+          fireEvent.click(within(card).getByRole("button", { name: "Same" }));
+        }
+      }
+      const button = screen.getByRole("button", { name: label });
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      if (count === 1) {
+        expect(confirmPick).toHaveBeenCalledExactlyOnceWith(destination);
+        expect(pickCardStep).not.toHaveBeenCalled();
+      } else {
+        expect(pickCardStep).toHaveBeenCalledExactlyOnceWith(["unknown", "common"], destination);
+        expect(confirmPick).not.toHaveBeenCalled();
+      }
+    });
+  });
 
   it("forwards_tablet_touch_pack_gestures_to_the_drag_controller", () => {
     const localDrag = {
@@ -1158,8 +1196,9 @@ describe("PackDisplay local workspace controller", () => {
     expect(card("common")).toHaveAttribute("data-visual-state", "selected");
     expect(card("third")).toHaveAttribute("data-visual-state", "selected");
 
-    fireEvent.click(screen.getByRole("button", { name: responsiveLayout === "phone-portrait" ? "Deck" : "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "sideboard");
+    const phoneDock = responsiveLayout === "phone-portrait";
+    fireEvent.click(screen.getByRole("button", { name: phoneDock ? "Deck" : "Confirm Pick" }));
+    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], phoneDock ? "deck" : "sideboard");
   });
 
   it("disables_commander_pick_two_double_click_and_double_tap_confirmation", () => {
