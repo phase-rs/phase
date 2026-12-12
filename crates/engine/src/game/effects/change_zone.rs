@@ -1066,10 +1066,39 @@ pub(crate) fn optional_counted_zone_pick_is_infeasible(
     else {
         return false;
     };
-    if !ability.optional || ability.repeat_for.is_some() || !ability.targets.is_empty() {
+    // CR 608.2c + CR 608.2f: the printed joint action is "exile this spell
+    // and N cards"; only that shape — a counted pick whose committed
+    // source-exile continuation is the next step — is judged here. An ordinary
+    // counted pick or an "any player may" offer is left to its own resolution
+    // or to the per-seat authority (CR 608.2d answers for the player choosing,
+    // not for the controller).
+    if !ability.optional
+        || ability.optional_for.is_some()
+        || ability.repeat_for.is_some()
+        || !ability.targets.is_empty()
+        || !ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(is_committed_source_exile_continuation)
+    {
         return false;
     }
-    let Some(required) = resolution_pick_required_min(state, ability) else {
+    // CR 608.2d: only an exact fixed count is a single committed selection.
+    // An un-counted pick resolves its own empty pool by short-circuiting (the
+    // controller is still offered the option), and a dynamic count is not
+    // known until resolution, so neither is declined here.
+    let Some(spec) = ability.multi_target.as_ref() else {
+        return false;
+    };
+    let (QuantityExpr::Fixed { value: required }, Some(QuantityExpr::Fixed { value: max })) =
+        (&spec.min, &spec.max)
+    else {
+        return false;
+    };
+    if required != max {
+        return false;
+    }
+    let Ok(required) = usize::try_from(*required) else {
         return false;
     };
     if required == 0 {
@@ -1102,22 +1131,26 @@ pub(crate) fn optional_counted_zone_pick_is_infeasible(
 /// no cardinality and no optionality of its own. A follow-up sentence would be
 /// a `SequentialSibling` and is therefore never absorbed.
 pub(crate) fn absorbed_self_move_member(ability: &ResolvedAbility) -> Option<ObjectId> {
+    is_committed_source_exile_continuation(ability).then_some(ability.source_id)
+}
+
+/// CR 608.2c + CR 118.12: a `ContinuationStep` self-exile with no condition and
+/// no optionality of its own is part of the optional instruction above it, so
+/// accepting that instruction commits it. Shared by the pick-resume absorption
+/// and the conjunction head that revalidates the source at acceptance.
+pub(crate) fn is_committed_source_exile_continuation(ability: &ResolvedAbility) -> bool {
     let Effect::ChangeZone {
         destination: Zone::Exile,
         target: TargetFilter::SelfRef,
         ..
     } = &ability.effect
     else {
-        return None;
+        return false;
     };
-    if ability.multi_target.is_some()
-        || ability.condition.is_some()
-        || ability.optional
-        || ability.sub_link != crate::types::ability::SubAbilityLink::ContinuationStep
-    {
-        return None;
-    }
-    Some(ability.source_id)
+    ability.multi_target.is_none()
+        && ability.condition.is_none()
+        && !ability.optional
+        && ability.sub_link == crate::types::ability::SubAbilityLink::ContinuationStep
 }
 
 // PLAN §7 Phase A: the zone-change pipeline (result enums, delivery tail,

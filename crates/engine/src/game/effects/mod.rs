@@ -22735,6 +22735,27 @@ fn optional_conjunction_head(
             prefix.record_move(departed, destination);
             Some((prefix, ConjunctionHeadFunding::Unfunded))
         }
+        // CR 608.2c + CR 608.2f + CR 118.12: the counted pick head of "you may
+        // exile this spell and four cards named …" (Sphinx's Approach). The
+        // pick gathers the controller's selection first; the committed source
+        // exile is the next step, so the shared walk below judges whether the
+        // source can still be moved when the option is accepted (a spell whose
+        // owner left the game can no longer be exiled, CR 800.4a, so a stale
+        // acceptance resolves declined instead of committing the pick).
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(_),
+            up_to: false,
+            ..
+        } if ability.multi_target.is_some()
+            && ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(change_zone::is_committed_source_exile_continuation) =>
+        {
+            Some((prefix, ConjunctionHeadFunding::Unfunded))
+        }
         // CR 118.12 + CR 119.4: "you may pay N life and <B>" — paying life
         // moves no object.
         Effect::PayCost {
