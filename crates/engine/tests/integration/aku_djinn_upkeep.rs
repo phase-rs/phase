@@ -37,7 +37,13 @@ fn upkeep_counters_all_opposing_creatures_without_targeting_them() {
     assert_eq!(runner.state().phase, Phase::Upkeep);
     let recipients = [djinn, teammate, protected, other_creature, land];
     assert_eq!(
-        recipients.map(|id| runner.counters(id, CounterType::Plus1Plus1)),
+        recipients.map(|id| {
+            runner.state().objects[&id]
+                .counters
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or_default()
+        }),
         [0, 0, 1, 1, 0]
     );
 }
