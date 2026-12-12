@@ -10128,16 +10128,32 @@ fn gather_transient_continuous_effects_with(
             // an ability on the recipient; combat reads the live TCE directly.
             // CR 613.11: Direct transient object rules and opponent-relative
             // combat restrictions apply after characteristic and ability changes.
-            // The skip is keyed on the INSTALLATION SHAPE, not the modification
-            // kind alone: a filter-scoped live rule is read directly off the TCE
-            // so later entrants qualify, but a `SpecificObject`-bound live rule
-            // (Exert's and Kashi-Tribe Warriors' `CantUntap` restrictions, bound
-            // to one incarnation at resolution) grafts like any other
-            // recipient-bound effect — the grafted definition stamped with
-            // `Resolution` origin is what survives removal of the recipient's
-            // printed abilities (e.g. Dress Down).
+            // The skip is keyed on the INSTALLATION SHAPE and the rule kind:
+            // a filter-scoped live rule is read directly off the TCE so later
+            // entrants qualify, and a `SpecificObject`-bound targeting,
+            // countering, or legend-rule prohibition likewise stays on its
+            // transient authority (`transient_cant_be_targeted_prohibits` /
+            // `transient_cant_be_countered_prohibits`), which anchors "you"
+            // to the effect's controller (CR 109.5). Grafting those onto the
+            // recipient as `SelfRef` re-anchors the same words to the
+            // recipient's controller and prohibits the wrong player (Vines of
+            // Vastwood). Only a `SpecificObject`-bound `CantUntap` grafts
+            // (Exert's and Kashi-Tribe Warriors' restrictions, bound to one
+            // incarnation at resolution): `transient_grants_static_mode_to_object`
+            // deliberately skips `SpecificObject` affecteds, so the untap
+            // step reads that restriction through the intrinsic static — the
+            // grafted definition stamped with `Resolution` origin is what
+            // survives removal of the recipient's printed abilities (e.g.
+            // Dress Down). `CantUntap` has no player-relative scope, so the
+            // recipient-relative graft is exact.
             if (is_live_object_rule_effect(modification)
-                && !matches!(tce.affected, TargetFilter::SpecificObject { .. }))
+                && !(matches!(tce.affected, TargetFilter::SpecificObject { .. })
+                    && matches!(
+                        modification,
+                        ContinuousModification::AddStaticMode {
+                            mode: StaticMode::CantUntap,
+                        }
+                    )))
                 || transient_relative_blocker_filter(modification).is_some()
                 || matches!(
                     modification,

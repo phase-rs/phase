@@ -2280,7 +2280,6 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::triggers::AttackTargetFilter;
     use crate::types::zones::Zone;
-    use crate::types::TypeFilter;
 
     /// CR 508.1c: the subtype-defended scope is controller-anchored
     /// (the matcher compares against `source_controller`), not
