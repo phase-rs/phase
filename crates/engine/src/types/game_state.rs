@@ -24962,12 +24962,11 @@ impl GameState {
     /// CR 611.2c + CR 707.2 + CR 400.7: refuse a save written before step
     /// transitions kept the donor values a live grant names
     /// (`retain_readable_lki_at_step_change`). A live grant of an ability whose
-    /// copy effect keeps "this ability" needs, at announcement, the copiable
-    /// values of an incarnation its stamps name (`become_copy::granted_definition`).
-    /// A current state keeps them from each named donor's departure on, so a
-    /// grant any of whose stamps is neither the live object nor has last-known
-    /// values is a save from before that (the stamp that lost its values may be
-    /// the only one whose values hold the text). Never re-derived from the board.
+    /// copy effect keeps "this ability" can consult its donors' copiable values
+    /// to distinguish intrinsic restrictions from those added by the grant
+    /// (`become_copy::granted_definition`). A current state keeps those values
+    /// from each named donor's departure on. A grant with a stamp that names
+    /// neither the live object nor last-known values is from the older format.
     fn refuse_unreadable_granted_ability_donor(&self) -> Result<(), PersistedRestoreError> {
         use crate::game::effects::become_copy::definition_retains_activated_this_ability;
         use crate::game::effects::token_copy::last_known_copiable_values;
@@ -48990,10 +48989,9 @@ impl GameState {
 
     /// CR 611.2c + CR 707.2 + CR 400.7: every donor incarnation a live grant
     /// names (the head stamp and the re-donation lineage of each granted
-    /// definition). "This ability" of a granted activated ability is read from
-    /// that donor's copiable values when the ability is announced
-    /// (`become_copy::granted_definition`), the last-known ones once it has left,
-    /// for as long as the grant gives the ability.
+    /// definition). For a copy effect that retains the activated ability,
+    /// `become_copy::granted_definition` can consult those values to identify
+    /// which activation restrictions belong to the ability itself.
     fn granted_ability_donor_incarnations(
         &self,
     ) -> impl Iterator<Item = ObjectIncarnationRef> + '_ {
@@ -49011,11 +49009,10 @@ impl GameState {
     /// (`token_copy::CopySource::last_known` takes the token image from
     /// `lki_by_incarnation`), so both tables keep the incarnations in
     /// `own_copy_sources`. CR 611.2c + CR 400.7: a live grant still gives its
-    /// holder an ability whose "this ability" text is read from the stamped
-    /// donor's copiable values at announcement, so the copiable-values table
-    /// also keeps every donor incarnation a live grant names, until the first
-    /// step transition after the grant ends. Everything else is history. The
-    /// loop-normalisation clone prunes the values table by
+    /// holder an ability whose intrinsic restrictions can come from the stamped
+    /// donor's copiable values, so the table also keeps every donor incarnation
+    /// a live grant names until the first step transition after the grant ends.
+    /// Everything else is history. The loop-normalisation clone prunes the values table by
     /// `retain_own_copy_source_values` alone and `lki_by_incarnation` by
     /// `retain_carrier_referenced_lki` (comparison only: the donor's values are
     /// fixed by the compared grant stamp, and the dropped display data has no

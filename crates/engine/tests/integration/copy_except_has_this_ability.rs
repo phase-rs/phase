@@ -2455,12 +2455,9 @@ fn quicksilver_gain_ability(runner: &GameRunner, quicksilver: ObjectId) -> usize
 /// Elemental ("{U}: This creature gains all activated abilities of target
 /// creature until end of turn.") gains it from Kraj; Murder ("Destroy target
 /// creature.") destroys the Doppelganger. Quicksilver then announces the
-/// Doppelganger ability, in the same step, on Grizzly Bears: its text is read at
-/// announcement from the Doppelganger's last-known copiable values (CR 602.2a,
-/// CR 707.9a), so Quicksilver becomes Grizzly Bears with the ability and uses
-/// it again on Centaur Courser.
-///
-/// GUARD: green at b1e46f386f (last-known values read at resolution); it pins that the announcement-time binding keeps reading last-known values for a stamp whose donor has left (plan review r3, B1).
+/// Doppelganger ability, in the same step, on Grizzly Bears. Quicksilver
+/// becomes Grizzly Bears with the selected ability (CR 602.2a, CR 707.9a) and
+/// uses it again on Centaur Courser.
 #[test]
 fn quicksilver_elemental_keeps_a_doppelganger_ability_it_gained_through_kraj_after_the_doppelganger_died(
 ) {
@@ -2520,8 +2517,7 @@ fn quicksilver_elemental_keeps_a_doppelganger_ability_it_gained_through_kraj_aft
         .expect("Quicksilver still has the ability until end of turn");
 
     announce_targeted_activation(&mut runner, quicksilver, index, bears);
-    // Reach-guard: the key names the departed incarnation, so only the
-    // last-known values can answer for its text.
+    // The selected grant still names the departed incarnation.
     assert_eq!(
         stacked_activation_key(&runner, quicksilver).provenance,
         Some(old)
@@ -2669,13 +2665,10 @@ fn quicksilver_kraj_board_in_main_2() -> QuicksilverKrajBoard {
 /// activated abilities of target creature until end of turn.") gains it from
 /// Kraj, and Murder ("Destroy target creature.") destroys the Doppelganger. The
 /// grant is fixed in main 1 and lasts until cleanup, so in main 2 Quicksilver
-/// still has the ability; its text is the departed Doppelganger's last-known
-/// copiable values, which the step transitions keep while the grant names
-/// them. Quicksilver becomes Grizzly Bears with the ability and uses it again
-/// on Centaur Courser. In the next turn the grant has ended and the kept values
-/// are gone.
-///
-/// REVERT DISCRIMINATOR: at b1e46f386f the step transition after Murder drops the Doppelganger's last-known copiable values (only own-copy sources are kept), so in main 2 the binding finds no text and Quicksilver becomes Grizzly Bears without the Doppelganger ability. At the merge base aea086271d the copy keeps the holder's own printed slot 0 instead, Quicksilver's "{U}: This creature gains all activated abilities of target creature until end of turn" (read from that commit's RetainPrintedAbilityFromSource fold, not run). Both fail the retained-ability assertion.
+/// still has and can announce the ability. Quicksilver becomes Grizzly Bears
+/// with the ability and uses it again on Centaur Courser. The donor's last-known
+/// values remain available while the grant names it and are dropped after the
+/// grant ends.
 #[test]
 fn quicksilver_elemental_keeps_a_doppelganger_ability_from_kraj_in_main_2_after_the_doppelganger_died_in_main_1(
 ) {
@@ -2703,7 +2696,7 @@ fn quicksilver_elemental_keeps_a_doppelganger_ability_from_kraj_in_main_2_after_
     assert_ne!(
         runner.state().objects[&doppelganger].incarnation,
         old.incarnation,
-        "only the last-known values can answer for the stamp"
+        "the live object is a different incarnation from the stamped donor"
     );
     assert!(
         has_become_copy(&stacked_this_ability(&runner, quicksilver)),
@@ -2826,4 +2819,268 @@ fn a_raw_save_from_before_the_step_keep_is_refused_by_the_live_grant() {
 
     // Positive pair: the unstripped raw save restores.
     restore_checked(save).expect("a current raw save restores");
+}
+
+fn fund_mana_pool(runner: &mut GameRunner, kinds: [ManaType; 3]) {
+    for kind in kinds {
+        runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .expect("P0 receives the test mana");
+    }
+}
+
+/// CR 602.2a + CR 611.2c + CR 707.9a: a snapshot still has the selected
+/// ability's text when its original donor has different copiable values.
+#[test]
+fn quicksilver_keeps_the_snapshot_ability_after_the_doppelganger_changes() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Blue, 3),
+            pool(ManaType::Black, 1),
+            pool(ManaType::Colorless, 2),
+        ]
+        .concat(),
+    );
+    let kraj = printed(&mut scenario, P0, "Experiment Kraj", Zone::Battlefield);
+    let quicksilver = printed(
+        &mut scenario,
+        P0,
+        "Quicksilver Elemental",
+        Zone::Battlefield,
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    scenario.with_counter(doppelganger, CounterType::Plus1Plus1, 1);
+    let alteration = printed(&mut scenario, P0, "Metamorphic Alteration", Zone::Hand);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+
+    evaluate_layers(runner.state_mut());
+    let donor = stamp(&runner, doppelganger);
+    let gain = quicksilver_gain_ability(&runner, quicksilver);
+    runner
+        .activate(quicksilver, gain)
+        .target_object(kraj)
+        .resolve();
+    assert_completed(&runner);
+    assert!(stamped_copy_ability(&runner, quicksilver, donor).is_some());
+
+    runner
+        .cast(alteration)
+        .target_object(doppelganger)
+        .copy_target(quicksilver)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(stamp(&runner, doppelganger), donor);
+    assert_eq!(
+        runner.state().objects[&doppelganger].name,
+        "Quicksilver Elemental"
+    );
+    assert_eq!(copy_ability_count(&runner, doppelganger), 0);
+
+    let borrowed = stamped_copy_ability(&runner, quicksilver, donor)
+        .expect("Quicksilver can still announce the selected snapshot");
+    runner
+        .activate(quicksilver, borrowed)
+        .target_object(bears)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Grizzly Bears");
+
+    runner.advance_to_combat();
+    runner.declare_attackers(&[]).expect("no attackers");
+    runner.advance_to_phase(Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    assert_priority(&runner, P1);
+    assert!(stamped_copy_ability(&runner, quicksilver, donor).is_none());
+    let retained = retained_copy_ability(&runner, quicksilver)
+        .expect("the Grizzly Bears copy keeps the selected ability after the snapshot expires");
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes to P0");
+    assert_priority(&runner, P0);
+    fund_mana_pool(
+        &mut runner,
+        [ManaType::Colorless, ManaType::Blue, ManaType::Black],
+    );
+    runner
+        .activate(quicksilver, retained)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Centaur Courser");
+}
+
+/// CR 609.4b + CR 707.9a: Grell's payment permission belongs to the loan,
+/// while Mizzium's permanent copy retains its activated ability.
+#[test]
+fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
+    use engine::ai_support::legal_actions_full;
+    use engine::game::engine::EngineError;
+    use engine::types::ability::AbilityCost;
+    use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+    const GRELL: &str = "Aberrant Tinkering — When this creature enters and at the beginning of your upkeep, each Horror you control gains all activated abilities of target artifact an opponent controls until end of turn. You may spend blue mana as though it were mana of any color to activate those abilities.";
+    const MIZZIUM: &str = "{3}: This artifact becomes a copy of target artifact until end of turn.\n{1}{U}{R}: This artifact becomes a copy of target artifact, except it has this ability.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Blue, 1), pool(ManaType::Colorless, 1)].concat(),
+    );
+    let grell = scenario
+        .add_creature_to_hand_from_oracle(P0, "Grell Philosopher", 1, 4, GRELL)
+        .with_subtypes(vec!["Horror", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id();
+    let mizzium = scenario
+        .add_artifact_from_oracle(P1, "Mizzium Transreliquat", MIZZIUM)
+        .id();
+    let mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let burst = printed(&mut scenario, P0, "Burst of Energy", Zone::Hand);
+    let ring = printed(&mut scenario, P1, "Sol Ring", Zone::Battlefield);
+    let ingot = printed(&mut scenario, P1, "Darksteel Ingot", Zone::Battlefield);
+    let mut runner = scenario.build();
+
+    let tap_mountain = |runner: &mut GameRunner| {
+        let tap = legal_actions_full(runner.state())
+            .2
+            .get(&mountain)
+            .into_iter()
+            .flatten()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .cloned()
+            .expect("Mountain offers red mana");
+        runner.act(tap).expect("Mountain produces red mana");
+    };
+    // Mountain pays part of Grell's cost and stays tapped through P1's upkeep.
+    tap_mountain(&mut runner);
+    cast_spell_action(&mut runner, grell);
+    runner.resolve_top();
+    let prompt = choose_trigger_target(&mut runner, mizzium);
+    assert_eq!(prompt.source, Some(grell));
+    runner.resolve_top();
+    assert_completed(&runner);
+    let borrowed = runner.state().objects[&grell]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(
+                ability.cost.as_ref(),
+                Some(AbilityCost::Mana {
+                    cost: ManaCost::Cost { shards, generic: 1 },
+                }) if shards.as_slice() == [ManaCostShard::Blue, ManaCostShard::Red]
+            ) && has_become_copy(ability)
+        })
+        .expect("Grell gains Mizzium's permanent copy ability");
+    assert!(runner.state().objects[&grell].abilities[borrowed]
+        .granted_activation_mana_spending(stamp(&runner, grell))
+        .is_some());
+    fund_mana_pool(
+        &mut runner,
+        [ManaType::Colorless, ManaType::Blue, ManaType::Blue],
+    );
+    runner
+        .activate(grell, borrowed)
+        .target_object(ring)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&grell].name, "Sol Ring");
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "the second blue paid for red"
+    );
+
+    // After Grell becomes an artifact, P0 has no creatures to attack with.
+    runner.advance_to_phase(Phase::Upkeep);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    assert_priority(&runner, P1);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes to P0");
+    assert_priority(&runner, P0);
+    assert_eq!(
+        copy_ability_count(&runner, grell),
+        1,
+        "the temporary grant expired"
+    );
+    let retained = retained_copy_ability(&runner, grell).expect("Sol Ring has the retained slot");
+
+    fund_mana_pool(
+        &mut runner,
+        [ManaType::Colorless, ManaType::Blue, ManaType::Blue],
+    );
+    assert!(runner.state().objects[&mountain].tapped);
+    let activation = GameAction::ActivateAbility {
+        source_id: grell,
+        ability_index: retained,
+        payment_mode: CastPaymentMode::Manual,
+    };
+    runner
+        .act(activation.clone())
+        .expect("the retained ability can be announced");
+    choose_announced_target(&mut runner, ingot);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let blue_payment = runner.act(GameAction::PassPriority);
+    assert!(
+        matches!(blue_payment, Err(EngineError::ActionNotAllowed(ref reason))
+        if reason == "Cannot pay mana cost"),
+        "blue cannot pay for red: {:?}",
+        blue_payment.err()
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::CancelCast)
+        .expect("the unpaid activation can be cancelled");
+    assert_completed(&runner);
+    assert_priority(&runner, P0);
+
+    runner.cast(burst).target_object(mountain).resolve();
+    assert_completed(&runner);
+    assert!(!runner.state().objects[&mountain].tapped);
+    assert_priority(&runner, P1);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes to P0 after Burst of Energy");
+    assert_priority(&runner, P0);
+    runner
+        .act(activation)
+        .expect("the retained ability can be announced again");
+    choose_announced_target(&mut runner, ingot);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    tap_mountain(&mut runner);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the same activation accepts the red payment");
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&grell].name, "Darksteel Ingot");
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
+    assert!(runner.state().players[0]
+        .mana_pool
+        .units()
+        .all(|unit| unit.color != ManaType::Red));
 }

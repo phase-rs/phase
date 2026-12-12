@@ -684,12 +684,15 @@ pub(crate) fn definition_retains_activated_this_ability(definition: &AbilityDefi
     .is_break()
 }
 
-/// CR 602.2a + CR 707.9a: bind "this ability" for an activation whose copy
-/// effect keeps it, at the activation's announcement, from the characteristic
-/// set or donor the announced slot names (`activated_definition`). Needs the
-/// announced usage key and provenance, which the announcement binds first. An
-/// existing binding is never overwritten.
-pub(crate) fn bind_announced_this_ability(state: &GameState, ability: &mut ResolvedAbility) {
+/// CR 602.2a + CR 707.9a: bind "this ability" at announcement. A granted
+/// slot supplies its selected definition, including when a snapshot outlives
+/// the donor's original ability. The announced key and provenance identify the
+/// characteristic set or grant. An existing binding stays fixed.
+pub(crate) fn bind_announced_this_ability(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    selected: Option<&AbilityDefinition>,
+) {
     if ability.context.announced_this_ability.is_some()
         || !chain_retains_activated_this_ability(ability)
     {
@@ -699,7 +702,7 @@ pub(crate) fn bind_announced_this_ability(state: &GameState, ability: &mut Resol
         .announced_usage_key
         .as_deref()
         .zip(ability.context.source_ability_provenance)
-        .and_then(|(key, provenance)| activated_definition(state, key, provenance));
+        .and_then(|(key, provenance)| activated_definition(state, key, provenance, selected));
     ability.set_announced_this_ability_recursive(Some(match definition {
         Some(definition) => AnnouncedThisAbility::Definition(Box::new(definition)),
         None => AnnouncedThisAbility::Unnamed,
@@ -811,9 +814,8 @@ fn occurrence_printed_origin(
     }
 }
 
-/// CR 707.9a + CR 602.2a: at the activation's announcement, the activated
-/// ability the announced key names, read from the characteristic set its
-/// provenance names, or from the granting donor.
+/// CR 707.9a + CR 602.2a: bind the characteristic set named by the announced
+/// key, or retain the selected granted definition without its acquisition data.
 ///
 /// The key was built from the announced definition after cost concretization
 /// (`SelfManaCost` / `SelfManaValue` placeholders); no class ability's cost
@@ -822,6 +824,7 @@ fn activated_definition(
     state: &GameState,
     key: &AbilityUsageKey,
     provenance: AbilityProvenance,
+    selected: Option<&AbilityDefinition>,
 ) -> Option<AbilityDefinition> {
     match provenance {
         AbilityProvenance::Characteristic(CharacteristicSetRef::Own) => {
@@ -834,7 +837,9 @@ fn activated_definition(
         AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(copy_effect)) => {
             definition_for_usage_key(copy_effect_abilities(state, copy_effect)?, key)
         }
-        AbilityProvenance::Granted => granted_definition(state, key),
+        AbilityProvenance::Granted => selected
+            .cloned()
+            .map(|definition| granted_definition(state, key, definition)),
     }
 }
 
@@ -886,41 +891,45 @@ fn copy_effect_abilities(
     Some(values.abilities.as_slice())
 }
 
-/// CR 707.9a + CR 602.5c + CR 201.5a: the copy keeps the ability's text, not the layer-6 acquisition: no granter stamp, no lineage, and no use restriction the granting effect added.
-///
-/// Read at the activation's announcement. The donated definition is read from
-/// the object named by the key's granter stamp (the layer-6 expansion stamps
-/// every donated definition with its immediate provider's incarnation), then
-/// from each stamp of the key's grant lineage. Only when no stamp's copiable
-/// values hold the ability (its lineage began with a quoted grant) is the
-/// donor's live list read. An unstamped key names the holder itself as the
-/// text source.
-fn granted_definition(state: &GameState, key: &AbilityUsageKey) -> Option<AbilityDefinition> {
-    let mut definition = match key.provenance {
-        None => {
-            let holder = state.objects.get(&key.source)?;
-            definition_for_usage_key(&holder.abilities, key)?
+/// CR 707.9a + CR 602.5c + CR 609.4b: retain the selected ability with its
+/// own restrictions. The donor lineage can identify restrictions that came
+/// from the ability itself, such as a printed limit on when it can be used.
+/// A temporary payment permission belongs to the acquisition.
+fn granted_definition(
+    state: &GameState,
+    key: &AbilityUsageKey,
+    mut definition: AbilityDefinition,
+) -> AbilityDefinition {
+    let restricted_donor = key
+        .provenance
+        .filter(|_| !definition.activation_restrictions.is_empty());
+    if let Some(donor) = restricted_donor {
+        let donor_definition = std::iter::once(donor)
+            .chain(key.grant_chain.iter().copied())
+            .find_map(|stamp| {
+                copiable_values_at(state, stamp)
+                    .and_then(|values| definition_for_key_text(&values.abilities, key))
+            })
+            .or_else(|| {
+                let donor_object = state
+                    .objects
+                    .get(&donor.object_id)
+                    .filter(|object| object.incarnation == donor.incarnation)?;
+                definition_for_key_text(&donor_object.abilities, key)
+            });
+        if let Some(donor_definition) = donor_definition {
+            definition.activation_restrictions.retain(|restriction| {
+                donor_definition
+                    .activation_restrictions
+                    .contains(restriction)
+            });
         }
-        Some(donor) => {
-            // CR 602.2a + CR 707.9a: read at announcement from the donor's copiable values at the stamped incarnation, live or last known, then through the key's grant lineage; the text is then fixed, so removing or stripping the donor in response cannot change it (CR 113.7a).
-            std::iter::once(donor)
-                .chain(key.grant_chain.iter().copied())
-                .find_map(|stamp| {
-                    copiable_values_at(state, stamp)
-                        .and_then(|values| definition_for_key_text(&values.abilities, key))
-                })
-                .or_else(|| {
-                    let donor_object = state
-                        .objects
-                        .get(&donor.object_id)
-                        .filter(|object| object.incarnation == donor.incarnation)?;
-                    definition_for_key_text(&donor_object.abilities, key)
-                })?
-        }
-    };
+    }
     definition.granting_object = None;
     definition.grant_chain.clear();
-    Some(definition)
+    definition.activated_ability_grant = None;
+    definition.activation_mana_spend_concession = None;
+    definition
 }
 
 /// CR 707.2 + CR 400.7: an object's copiable values at one incarnation, read at
@@ -1283,7 +1292,7 @@ mod tests {
             crate::game::restrictions::ability_usage_key_for_definition(source, definition),
         ));
         ability.set_source_ability_provenance_recursive(Some(provenance));
-        bind_announced_this_ability(state, ability);
+        bind_announced_this_ability(state, ability, Some(definition));
     }
 
     /// CR 113.7a + CR 603.3: latch the identity trigger instantiation gives a
