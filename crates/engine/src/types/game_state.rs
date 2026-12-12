@@ -19205,6 +19205,37 @@ mod legacy_unrecognized_static_condition_tests {
     }
 }
 
+/// Lift the old single-object removal prompt into the current budget format.
+fn migrate_legacy_remove_counters_choice(value: &mut serde_json::Value) {
+    let Some(waiting) = value.get_mut("waiting_for") else {
+        return;
+    };
+    if waiting.get("type").and_then(serde_json::Value::as_str) != Some("RemoveCountersChoice") {
+        return;
+    }
+    let Some(data) = waiting
+        .get_mut("data")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let Some(object_id) = data.get("source_id").cloned() else {
+        return;
+    };
+    let Some(counters) = data.get_mut("available").filter(|available| {
+        available
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(serde_json::Value::is_array))
+    }) else {
+        return;
+    };
+    let counters = std::mem::take(counters);
+    data.insert(
+        "available".into(),
+        serde_json::json!([{ "object_id": object_id, "counters": counters }]),
+    );
+}
+
 /// Strips the pre-route `"AsThoughHadFlash"` timing value from every serialized
 /// `PendingCast` and lists those casts' objects in `legacy_unrouted_pending_casts`,
 /// where restore recovers their route from the board.
@@ -39527,6 +39558,7 @@ impl GameStateDecode {
         migrate_legacy_batched_zone_change_trigger_fired(&mut value)?;
         migrate_legacy_unrecognized_static_conditions(&mut value);
         migrate_legacy_pending_cast_timing(&mut value);
+        migrate_legacy_remove_counters_choice(&mut value);
         flag_legacy_unmarked_placement_queue(&mut value);
         migrate_legacy_as_though_flash_grants(&mut value);
         if let Some(config) = value.get_mut("format_config") {

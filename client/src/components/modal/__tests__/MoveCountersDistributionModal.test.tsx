@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ViewerInteraction } from "../../../adapter/generated/interaction";
-import type { WaitingFor } from "../../../adapter/types.ts";
+import { HIDDEN_CARD_NAME, type AmountAssignmentControls, type WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   counterRemovalInteraction,
   counterRemovalInteractionId,
@@ -15,10 +17,17 @@ import {
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
 const dispatchInteractionMock = vi.fn();
+const controlsMock = vi.fn<(rows: [number, number][], cap?: number) => Promise<AmountAssignmentControls>>();
+
+vi.mock("../../../services/engineRuntime.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../services/engineRuntime.ts")>(),
+  getAmountAssignmentControls: (rows: [number, number][], cap?: number) => controlsMock(rows, cap),
+}));
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
@@ -33,27 +42,56 @@ function renderRemoval(
   viewerInteraction: ViewerInteraction | null = null,
   player = 0,
   optionality?: Extract<WaitingFor, { type: "RemoveCountersChoice" }>["data"]["optionality"],
+  faceDown = false,
 ) {
-  const first = gameObjectFactory.creature(2, 2).onBattlefield().withId(7).named("Grizzly Bears").build();
-  const second = gameObjectFactory.creature(2, 2).onBattlefield().withId(9).named("Runeclaw Bear").build();
+  const controller = faceDown ? 1 : 0;
+  const first = gameObjectFactory.creature(2, 2).onBattlefield().withId(7)
+    .ownedBy(controller).controlledBy(controller)
+    .named(faceDown ? HIDDEN_CARD_NAME : "Grizzly Bears")
+    .params({ face_down: faceDown, tapped: faceDown }).build();
+  const second = gameObjectFactory.creature(2, 2).onBattlefield().withId(9)
+    .ownedBy(controller).controlledBy(controller)
+    .named(faceDown ? HIDDEN_CARD_NAME : "Runeclaw Bear")
+    .params({ face_down: faceDown }).build();
   const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 })
     .withObjects(first, second)
     .removeCounters({
       player,
       available: [
         { object_id: first.id, counters: [["P1P1", 1]] },
-        { object_id: second.id, counters: [["P1P1", 2]] },
+        { object_id: second.id, counters: [["P1P1", faceDown ? 1 : 2]] },
       ],
       max_total: maxTotal,
       optionality,
     })
     .build();
   setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction });
-  render(<CardChoiceModal />);
+  return render(
+    <>
+      {faceDown && (
+        <>
+          <PermanentCard objectId={first.id} />
+          <PermanentCard objectId={second.id} />
+        </>
+      )}
+      <CardChoiceModal />
+    </>,
+  );
 }
 
 function plusButtons(): HTMLElement[] {
   return screen.getAllByRole("button", { name: "+" });
+}
+
+async function increment(index: number) {
+  await waitFor(() => expect(plusButtons()[index]).toBeEnabled());
+  fireEvent.click(plusButtons()[index]);
+}
+
+async function remove() {
+  const button = screen.getByRole("button", { name: "Remove" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(button);
 }
 
 afterEach(() => {
@@ -64,6 +102,17 @@ afterEach(() => {
 describe("RemoveCountersModal", () => {
   beforeEach(() => {
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
+    controlsMock.mockReset().mockImplementation(async (rows, cap) => {
+      const selectedTotal = rows.reduce((total, [, amount]) => total + amount, 0);
+      return {
+        remaining: cap == null ? null : cap - selectedTotal,
+        confirmable: true,
+        rows: rows.map(([max, amount]) => ({
+          canIncrement: amount < max && (cap == null || selectedTotal < cap),
+          canDecrement: amount > 0,
+        })),
+      };
+    });
     dispatchMock.mockReset().mockResolvedValue(undefined);
     dispatchInteractionMock.mockReset().mockResolvedValue({ status: "applied" });
   });
@@ -74,37 +123,57 @@ describe("RemoveCountersModal", () => {
     expect(screen.queryByRole("dialog", { name: "Remove counters" })).not.toBeInTheDocument();
   });
 
-  it("applies the shared max_total across objects", () => {
+  it("applies the shared max_total across objects", async () => {
     renderRemoval(1);
 
-    expect(screen.getByText(/Remaining: 1/)).toBeInTheDocument();
-    fireEvent.click(plusButtons()[0]);
+    expect(await screen.findByText(/Remaining: 1/)).toBeInTheDocument();
+    await increment(0);
 
-    expect(screen.getByText(/Remaining: 0/)).toBeInTheDocument();
+    expect(await screen.findByText(/Remaining: 0/)).toBeInTheDocument();
     for (const button of plusButtons()) expect(button).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await remove();
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseCountersToRemove",
       data: { response: { type: "Remove", rows: [{ object_id: 7, counter_type: "P1P1", count: 1 }] } },
     });
   });
 
-  it("applies each object's uncapped budget and submits both +1/+1 rows", () => {
+  it.each([null, counterRemovalInteraction()])("renders engine control state for the current draft", async (interaction) => {
+    controlsMock.mockResolvedValue({
+      remaining: 42,
+      confirmable: false,
+      rows: [
+        { canIncrement: false, canDecrement: false },
+        { canIncrement: true, canDecrement: false },
+      ],
+    });
+    renderRemoval(2, interaction);
+
+    expect(await screen.findByText(/Remaining: 42/)).toBeInTheDocument();
+    expect(controlsMock).toHaveBeenCalledWith([[1, 0], [2, 0]], 2);
+    expect(plusButtons()[0]).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+    await increment(1);
+    await waitFor(() => expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2));
+  });
+
+  it("applies each object's uncapped budget and submits both +1/+1 rows", async () => {
     renderRemoval();
 
     expect(screen.getByText("Grizzly Bears")).toBeInTheDocument();
     expect(screen.getByText("Runeclaw Bear")).toBeInTheDocument();
     expect(screen.getAllByText("+1/+1")).toHaveLength(2);
     expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
-    fireEvent.click(plusButtons()[0]);
+    await increment(0);
     expect(plusButtons()[0]).toBeDisabled();
-    expect(plusButtons()[1]).toBeEnabled();
-    fireEvent.click(plusButtons()[1]);
-    fireEvent.click(plusButtons()[1]);
+    await waitFor(() => expect(plusButtons()[1]).toBeEnabled());
+    await increment(1);
+    await increment(1);
 
+    await waitFor(() => expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled());
     expect(plusButtons()[1]).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await remove();
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseCountersToRemove",
       data: {
@@ -119,21 +188,21 @@ describe("RemoveCountersModal", () => {
     });
   });
 
-  it("submits an empty elected removal", () => {
+  it("submits an empty elected removal", async () => {
     renderRemoval();
 
     expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await remove();
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseCountersToRemove",
       data: { response: { type: "Remove", rows: [] } },
     });
   });
 
-  it("dispatches Decline for an optional raw removal prompt", () => {
+  it("dispatches Decline for an optional raw removal prompt", async () => {
     renderRemoval(undefined, null, 0, "Optional");
 
-    fireEvent.click(plusButtons()[0]);
+    await increment(0);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
 
     expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
@@ -143,13 +212,13 @@ describe("RemoveCountersModal", () => {
     expect(dispatchInteractionMock).not.toHaveBeenCalled();
   });
 
-  it("submits both +1/+1 rows using their distinct interaction choice IDs", () => {
+  it("submits both +1/+1 rows using their distinct interaction choice IDs", async () => {
     renderRemoval(2, counterRemovalInteraction());
 
     expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
-    fireEvent.click(plusButtons()[0]);
-    fireEvent.click(plusButtons()[1]);
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await increment(0);
+    await increment(1);
+    await remove();
 
     expect(dispatchInteractionMock).toHaveBeenCalledWith({
       interactionId: counterRemovalInteractionId,
@@ -163,20 +232,55 @@ describe("RemoveCountersModal", () => {
     });
   });
 
-  it("elects zero through the schema even when decline is offered", () => {
+  it("labels each masked row with its public ID and inspects the corresponding board object", async () => {
+    const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
+    usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
+    try {
+      const { container } = renderRemoval(2, counterRemovalInteraction(false, true), 0, undefined, true);
+
+      const tapped = screen.getByText("Object #7");
+      const untapped = screen.getByText("Object #9");
+      const tappedPermanent = container.querySelector('[data-permanent-card="7"]');
+      const untappedPermanent = container.querySelector('[data-permanent-card="9"]');
+      expect(screen.getAllByText("Tapped")).toHaveLength(1);
+      expect(screen.queryByText(HIDDEN_CARD_NAME)).not.toBeInTheDocument();
+
+      fireEvent.pointerEnter(tapped, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(7);
+      expect(tappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
+      expect(untappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+      fireEvent.pointerLeave(tapped, { pointerType: "mouse" });
+      fireEvent.pointerEnter(untapped, { pointerType: "mouse" });
+      expect(useUiStore.getState().inspectedObjectId).toBe(9);
+      expect(untappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
+      expect(tappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+
+      await increment(1);
+      await remove();
+      expect(dispatchInteractionMock).toHaveBeenCalledWith({
+        interactionId: counterRemovalInteractionId,
+        response: { type: "assignAmounts", data: { assignments: [{ choiceId: secondCounterChoice, amount: 1 }] } },
+      });
+    } finally {
+      useUiStore.getState().dismissPreview();
+      usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs });
+    }
+  });
+
+  it("elects zero through the schema even when decline is offered", async () => {
     renderRemoval(2, counterRemovalInteraction(true));
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await remove();
     expect(dispatchInteractionMock).toHaveBeenCalledWith({
       interactionId: counterRemovalInteractionId,
       response: { type: "assignAmounts", data: { assignments: [] } },
     });
   });
 
-  it("submits the provided decline choice even with an amount selected", () => {
+  it("submits the provided decline choice even with an amount selected", async () => {
     renderRemoval(2, counterRemovalInteraction(true));
 
-    fireEvent.click(plusButtons()[0]);
+    await increment(0);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     expect(dispatchInteractionMock).toHaveBeenCalledExactlyOnceWith({
       interactionId: counterRemovalInteractionId,

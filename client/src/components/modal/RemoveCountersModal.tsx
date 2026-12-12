@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   HIDDEN_CARD_NAME,
+  type AmountAssignmentControls,
   type CounterCostChoice,
   type ObjectId,
   type WaitingFor,
@@ -10,6 +11,7 @@ import {
 import { dispatchInteraction } from "../../game/dispatch.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { getAmountAssignmentControls } from "../../services/engineRuntime.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getAmountAssignmentView } from "../../viewmodel/gameStateView.ts";
@@ -21,7 +23,8 @@ type RemovalData = Extract<WaitingFor, { type: "RemoveCountersChoice" }>["data"]
 interface RemovalRow {
   key: string;
   objectId?: ObjectId;
-  name: string;
+  name?: string;
+  tapped?: boolean;
   counterType: string;
   max: number;
 }
@@ -30,20 +33,34 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
   const dispatch = useGameDispatch();
   const viewerInteraction = useGameStore((s) => s.viewerInteraction);
   const objects = useGameStore((s) => s.gameState?.objects);
-  const assignment = getAmountAssignmentView(viewerInteraction);
-
-  if (assignment) {
-    const { interactionId, maxTotal, declineChoice, rows } = assignment;
-    const removalRows: RemovalRow[] = rows.flatMap(({ choiceId, max, object, counter }) => {
+  const assignment = useMemo(() => getAmountAssignmentView(viewerInteraction), [viewerInteraction]);
+  const removalRows = useMemo(() => assignment?.rows.flatMap(
+    ({ choiceId, max, object, counter }): RemovalRow[] => {
       if (!counter) return [];
       return [{
         key: choiceId,
         objectId: object && Number(object.reference),
-        name: object ? (object.name ?? `#${object.reference}`) : HIDDEN_CARD_NAME,
+        name: object?.name ?? undefined,
+        tapped: object?.tapped ?? undefined,
         counterType: counter.counterType,
         max,
       }];
-    });
+    },
+  ), [assignment]);
+  const budgets = useMemo(() => data.available.flatMap(({ object_id, counters }) => {
+    const object = objects?.[object_id];
+    return counters.map(([counter_type, max]) => ({
+      key: JSON.stringify([object_id, counter_type]),
+      objectId: object_id,
+      name: object?.name === HIDDEN_CARD_NAME ? undefined : object?.name,
+      tapped: object?.tapped,
+      counterType: counter_type,
+      max,
+    }));
+  }), [data.available, objects]);
+
+  if (assignment && removalRows) {
+    const { interactionId, maxTotal, declineChoice, rows } = assignment;
     return (
       <RemovalStepper
         key={interactionId}
@@ -69,15 +86,6 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
     );
   }
 
-  const budgets = data.available.flatMap(({ object_id, counters }) =>
-    counters.map(([counter_type, max]) => ({
-      key: JSON.stringify([object_id, counter_type]),
-      objectId: object_id,
-      name: objects?.[object_id]?.name ?? `#${object_id}`,
-      counterType: counter_type,
-      max,
-    })),
-  );
   return (
     <RemovalStepper
       rows={budgets}
@@ -116,28 +124,37 @@ function RemovalStepper({
   const { t } = useTranslation("game");
   const hoverProps = useInspectHoverProps();
   const [amounts, setAmounts] = useState<Record<string, number>>({});
-  const remaining = maxTotal === undefined
-    ? undefined
-    : maxTotal - rows.reduce((sum, { key }) => sum + (amounts[key] ?? 0), 0);
-  const exceedsBounds = (remaining !== undefined && remaining < 0) || rows.some(({ key, max }) => (amounts[key] ?? 0) > max);
+  const requestRows = useMemo(
+    () => rows.map(({ key, max }): [number, number] => [max, amounts[key] ?? 0]),
+    [amounts, rows],
+  );
+  const [projection, setProjection] = useState<{
+    rows: typeof requestRows;
+    maxTotal: typeof maxTotal;
+    controls: AmountAssignmentControls;
+  }>();
+  const controls = projection?.rows === requestRows && projection.maxTotal === maxTotal
+    ? projection.controls
+    : undefined;
 
-  function changeAmount(row: RemovalRow, delta: number) {
-    setAmounts((current) => {
-      const amount = current[row.key] ?? 0;
-      let maximum = row.max;
-      if (maxTotal !== undefined) {
-        const selectedTotal = rows.reduce((sum, { key }) => sum + (current[key] ?? 0), 0);
-        maximum = Math.min(maximum, maxTotal - selectedTotal + amount);
-      }
-      const next = Math.max(0, Math.min(amount + delta, maximum));
-      return { ...current, [row.key]: next };
-    });
+  useEffect(() => {
+    let active = true;
+    void getAmountAssignmentControls(requestRows, maxTotal)
+      .then((controls) => {
+        if (active) setProjection({ rows: requestRows, maxTotal, controls });
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [requestRows, maxTotal]);
+
+  function changeAmount(row: RemovalRow, amount: number) {
+    setAmounts({ ...amounts, [row.key]: amount });
   }
 
   return (
     <ChoiceOverlay
       title={t("counterRemoval.title")}
-      subtitle={remaining === undefined ? undefined : t("counterRemoval.remaining", { remaining })}
+      subtitle={controls?.remaining == null ? undefined : t("counterRemoval.remaining", { remaining: controls.remaining })}
       footer={
         <div className={onDecline ? "mx-auto grid w-full max-w-lg grid-cols-2 gap-2" : undefined}>
           {onDecline && (
@@ -150,7 +167,7 @@ function RemovalStepper({
           )}
           <ConfirmButton
             label={t("counterRemoval.removeLabel")}
-            disabled={exceedsBounds}
+            disabled={!controls?.confirmable}
             onClick={() => {
               void onRemove(amounts).catch(() => undefined);
             }}
@@ -159,8 +176,9 @@ function RemovalStepper({
       }
     >
       <div className="mb-4 space-y-2">
-        {rows.map((row) => {
+        {rows.map((row, index) => {
           const amount = amounts[row.key] ?? 0;
+          const rowControls = controls?.rows[index];
           return (
             <StepperRow
               key={row.key}
@@ -168,12 +186,19 @@ function RemovalStepper({
               value={amount}
               decrementLabel="-"
               incrementLabel="+"
-              onDecrement={() => changeAmount(row, -1)}
-              onIncrement={() => changeAmount(row, 1)}
-              decrementDisabled={amount === 0}
-              incrementDisabled={amount >= row.max || (remaining !== undefined && remaining <= 0)}
+              onDecrement={() => changeAmount(row, amount - 1)}
+              onIncrement={() => changeAmount(row, amount + 1)}
+              decrementDisabled={!rowControls?.canDecrement}
+              incrementDisabled={!rowControls?.canIncrement}
             >
-              <span className="text-sm font-medium text-gray-200">{row.name}</span>
+              <span className="text-sm font-medium text-gray-200">
+                {row.name ?? (row.objectId === undefined
+                  ? HIDDEN_CARD_NAME
+                  : t("priorZoneChoices.object", { id: row.objectId }))}
+              </span>
+              {row.name === undefined && row.tapped && (
+                <span className="text-xs text-gray-400">{t("card.tapped")}</span>
+              )}
               <span className="text-xs text-gray-400">{formatCounterType(row.counterType)}</span>
             </StepperRow>
           );

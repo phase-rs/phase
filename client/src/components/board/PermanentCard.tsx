@@ -1038,7 +1038,7 @@ export const PermanentCard = memo(function PermanentCard({
   } else if (isUndoableTap) {
     glowClass =
       "ring-1 ring-amber-400/40 shadow-[0_0_6px_1px_rgba(201,176,55,0.3)]";
-  } else if (isSelected) {
+  } else if (isSelected || (isInspected && obj.face_down && waitingFor?.type === "RemoveCountersChoice")) {
     glowClass =
       "ring-2 ring-white shadow-[0_0_8px_2px_rgba(255,255,255,0.6)]";
   }

@@ -80,6 +80,7 @@ use super::engine::{
 };
 use super::game_object::{AttachTarget, RoomDoor};
 use super::merge::MergeSide;
+use super::play_trace::AnswerOptionality;
 use super::{mana_sources, turn_control, visibility};
 
 pub const MAX_INTERACTION_STRING_LEN: usize = 256;
@@ -1437,7 +1438,7 @@ enum AmountAssignmentAction {
     BlockerDamage,
     DistributeAmong,
     MoveCounters,
-    RemoveCounters { optional: bool },
+    RemoveCounters { optionality: AnswerOptionality },
 }
 
 #[derive(Debug, Clone)]
@@ -3027,7 +3028,7 @@ fn amount_assignment_projection(
         WaitingFor::RemoveCountersChoice {
             available,
             max_total,
-            pending_effect,
+            optionality,
             ..
         } => {
             let available_total = available
@@ -3051,9 +3052,7 @@ fn amount_assignment_projection(
                 exact_total: None,
                 require_all: false,
                 action: AmountAssignmentAction::RemoveCounters {
-                    optional: super::effects::counters::removal_owns_optional_choice(
-                        pending_effect,
-                    ),
+                    optionality: *optionality,
                 },
             }
         }
@@ -5957,16 +5956,19 @@ fn object_surface(
     object_id: ObjectId,
     role: impl Into<SurfaceRole>,
 ) -> Option<InteractionPresentationSurface> {
-    if !visibility::interaction_object_identity_is_visible(state, object_id) {
+    let object = state.objects.get(&object_id)?;
+    let identity_visible = visibility::interaction_object_identity_is_visible(state, object_id);
+    // CR 708.5 + CR 708.6: preserve the public battlefield reference so the
+    // chooser can distinguish face-down permanents while their faces stay hidden.
+    if !(identity_visible || (object.zone == Zone::Battlefield && object.face_down)) {
         return None;
     }
-    let object = state.objects.get(&object_id)?;
     let role = role.into();
     Some(InteractionPresentationSurface::Object {
         role: role.code,
         index: role.index,
         reference: object_id.0.to_string(),
-        name: Some(object.name.clone()),
+        name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
         power: object.power,
@@ -12157,15 +12159,72 @@ fn decoded_total(decoded: &[(usize, u32)]) -> Result<u32, InteractionReasonCode>
         .ok_or(InteractionReasonCode::PayloadTooLarge)
 }
 
+fn amount_assignment_capacity(
+    amounts: impl IntoIterator<Item = u32>,
+    max_total: u32,
+) -> Result<(u32, u32), InteractionReasonCode> {
+    let total = crate::game::ability_utils::checked_division_total(amounts)
+        .ok_or(InteractionReasonCode::PayloadTooLarge)?;
+    let remaining = max_total
+        .checked_sub(total)
+        .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
+    Ok((total, remaining))
+}
+
+/// Control state for an amount editor with a zero minimum and optional shared cap.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentControls {
+    pub remaining: Option<u32>,
+    pub confirmable: bool,
+    pub rows: Vec<AmountAssignmentRowControls>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentRowControls {
+    pub can_increment: bool,
+    pub can_decrement: bool,
+}
+
+/// Project the controls against the published row limits and shared cap.
+/// Both the opaque amount interaction and the raw removal prompt carry these
+/// bounds. This stateless projection never submits or mutates a game action.
+pub fn project_amount_assignment_controls(
+    rows: &[(u32, u32)],
+    max_total: Option<u32>,
+) -> AmountAssignmentControls {
+    let capacity = amount_assignment_capacity(
+        rows.iter().map(|(_, amount)| *amount),
+        max_total.unwrap_or(u32::MAX),
+    )
+    .ok()
+    .map(|(_, remaining)| remaining);
+    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    AmountAssignmentControls {
+        remaining: max_total.and(capacity),
+        confirmable,
+        rows: rows
+            .iter()
+            .map(|(max, amount)| AmountAssignmentRowControls {
+                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_decrement: *amount > 0,
+            })
+            .collect(),
+    }
+}
+
 fn amount_assignment_decline_choice(
     interaction_id: &InteractionId,
     action: AmountAssignmentAction,
 ) -> Option<InteractionChoiceId> {
     match action {
-        AmountAssignmentAction::RemoveCounters { optional: true } => {
-            Some(interaction_choice_id(interaction_id, 'd', 0))
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Optional,
+        } => Some(interaction_choice_id(interaction_id, 'd', 0)),
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Mandatory,
         }
-        AmountAssignmentAction::RemoveCounters { optional: false }
         | AmountAssignmentAction::BlockerDamage
         | AmountAssignmentAction::DistributeAmong
         | AmountAssignmentAction::MoveCounters => None,
@@ -12202,11 +12261,11 @@ fn materialize_amount_assignment_response(
     if projection.require_all && decoded.len() != projection.candidates.len() {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let total = decoded_total(&decoded)?;
-    if total < projection.min_total
-        || total > projection.max_total
-        || projection.exact_total.is_some_and(|exact| total != exact)
-    {
+    let (total, _) = amount_assignment_capacity(
+        decoded.iter().map(|(_, amount)| *amount),
+        projection.max_total,
+    )?;
+    if total < projection.min_total || projection.exact_total.is_some_and(|exact| total != exact) {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let action = match projection.action {

@@ -13,8 +13,10 @@ export const declineCounterChoice = "decline-removal" as InteractionChoiceId;
 function counterChoice(
   id: InteractionChoiceId,
   objectId: number,
-  name: string,
+  name: string | null,
   max: number,
+  controller: number,
+  tapped: boolean,
 ): InteractionChoice {
   return {
     id,
@@ -28,9 +30,9 @@ function counterChoice(
           name,
           index: null,
           zone: "battlefield",
-          controller: 0,
+          controller,
           power: 2,
-          tapped: false,
+          tapped,
         },
       },
       { type: "counter", data: { counterType: "P1P1", available: max } },
@@ -39,7 +41,8 @@ function counterChoice(
   };
 }
 
-export function counterRemovalInteraction(optional = false): ViewerInteraction {
+export function counterRemovalInteraction(optional = false, faceDown = false): ViewerInteraction {
+  const controller = faceDown ? 1 : 0;
   return {
     waitingForKind: { code: "assignAmounts", simultaneous: null, terminal: false },
     authorizedSubmitters: [0],
@@ -65,8 +68,8 @@ export function counterRemovalInteraction(optional = false): ViewerInteraction {
             },
           },
           candidates: [
-            counterChoice(firstCounterChoice, 7, "Grizzly Bears", 1),
-            counterChoice(secondCounterChoice, 9, "Runeclaw Bear", 2),
+            counterChoice(firstCounterChoice, 7, faceDown ? null : "Grizzly Bears", 1, controller, faceDown),
+            counterChoice(secondCounterChoice, 9, faceDown ? null : "Runeclaw Bear", faceDown ? 1 : 2, controller, false),
           ],
         },
       },

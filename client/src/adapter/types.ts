@@ -1667,6 +1667,12 @@ export type CounterCostChoice = {
   count: number;
 };
 
+export interface AmountAssignmentControls {
+  remaining: number | null;
+  confirmable: boolean;
+  rows: { canIncrement: boolean; canDecrement: boolean }[];
+}
+
 export type CounterRemovalBudget = {
   object_id: ObjectId;
   counters: [CounterType, number][];

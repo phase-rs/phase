@@ -1,5 +1,9 @@
 use engine::game::combat::AttackTarget;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{EffectKind, ReplacementDefinition, ReplacementMode, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -8,6 +12,11 @@ use engine::types::game_state::{
     CounterCostChoice, CounterRemovalBudget, CounterRemovalResponse, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    AmountAssignment, InteractionOpportunityResponse, InteractionPresentationSurface,
+    InteractionResponse, InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
+    InteractionSubmission, InteractionZoneCode,
+};
 use engine::types::phase::Phase;
 use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
@@ -84,6 +93,111 @@ fn assert_finished(runner: &GameRunner) {
         "{:?}",
         runner.state().waiting_for
     );
+}
+
+// CR 708.5 + CR 708.6: the opponent can distinguish both permanents without
+// looking at either printed face.
+#[test]
+fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Plains"; 3]);
+    let second = scenario.add_land_to_library_top(P1, "Forest").id();
+    let first = scenario.add_land_to_library_top(P1, "Island").id();
+    let ambush = scenario
+        .add_spell_to_hand_from_oracle(
+            P1,
+            "Ethereal Ambush",
+            true,
+            "Manifest the top two cards of your library.",
+        )
+        .id();
+    let eventide = scenario
+        .add_spell_to_hand_from_oracle(P0, "Eventide's Shadow", false, EVENTIDE)
+        .id();
+    let mut runner = scenario.build();
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.cast(ambush).commit();
+    resolve_one(&mut runner);
+    for (id, tapped) in [(first, true), (second, false)] {
+        let object = runner.state_mut().objects.get_mut(&id).unwrap();
+        assert_eq!((object.controller, object.zone), (P1, Zone::Battlefield));
+        assert!(object.face_down && object.back_face.is_some());
+        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object.tapped = tapped;
+    }
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("eventide-face-down".into()),
+    )
+    .unwrap();
+    runner.cast(eventide).commit();
+    resolve_one(&mut runner);
+    assert_eq!(removal_prompt(&runner).0.len(), 2);
+
+    let filtered = filter_state_for_viewer(runner.state(), P0);
+    let view = derive_viewer_interaction(runner.state(), &filtered, P0);
+    let [opportunity] = view.opportunities.as_slice() else {
+        panic!("expected one removal opportunity");
+    };
+    let InteractionOpportunityResponse::Schema {
+        spec:
+            InteractionResponseSpec::AssignAmounts {
+                min_total: 0,
+                decline_choice: None,
+                ..
+            },
+        candidates,
+    } = &opportunity.response
+    else {
+        panic!("Eventide requires an election, with zero allowed");
+    };
+    assert_eq!(candidates.len(), 2);
+    let [first_choice, second_choice] = [(first, true), (second, false)].map(|(id, tapped)| {
+        let object = &filtered.objects[&id];
+        assert!(object.face_down && object.back_face.is_none() && object.printed_ref.is_none());
+        assert_eq!(object.name, engine::game::visibility::HIDDEN_CARD_NAME);
+        let reference = id.0.to_string();
+        let choice = candidates
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Object {
+                            role: InteractionRoleCode::Source,
+                            reference: candidate,
+                            name: None,
+                            zone: Some(InteractionZoneCode::Battlefield),
+                            controller: Some(1),
+                            tapped: Some(candidate_tapped),
+                            ..
+                        } if candidate == &reference && *candidate_tapped == tapped
+                    )
+                })
+            })
+            .expect("the public board reference and tap state identify the row");
+        choice.id.clone()
+    });
+    assert_ne!(first_choice, second_choice);
+    submit_interaction(
+        runner.state_mut(),
+        P0,
+        InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::AssignAmounts {
+                assignments: vec![AmountAssignment {
+                    choice_id: first_choice,
+                    amount: 1,
+                }],
+            },
+        },
+    )
+    .expect("remove from the tapped permanent through its public row");
+
+    assert_finished(&runner);
+    assert_eq!(counters(&runner, first, CounterType::Plus1Plus1), 0);
+    assert_eq!(counters(&runner, second, CounterType::Plus1Plus1), 1);
 }
 
 struct EventideRun {
@@ -399,16 +513,55 @@ fn galloping_lizrog_distinguishes_decline_elected_zero_and_three() {
             .act(remove(vec![row(opposing, CounterType::Plus1Plus1, 1)]))
             .is_err());
         assert_eq!(runner.state().waiting_for, prompt);
-        let action = if !elect {
-            answer(CounterRemovalResponse::Decline)
-        } else if amount == 0 {
-            remove(vec![])
-        } else {
-            remove(vec![row(bearer, CounterType::Plus1Plus1, amount)])
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId("lizrog-removal".into()),
+        )
+        .unwrap();
+        let filtered = filter_state_for_viewer(runner.state(), P0);
+        let view = derive_viewer_interaction(runner.state(), &filtered, P0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one removal opportunity");
         };
-        let result = runner
-            .act(action)
-            .expect("answer Lizrog's single payment prompt");
+        let InteractionOpportunityResponse::Schema {
+            spec:
+                InteractionResponseSpec::AssignAmounts {
+                    decline_choice: Some(decline),
+                    ..
+                },
+            candidates,
+        } = &opportunity.response
+        else {
+            panic!("Lizrog publishes a separate decline choice");
+        };
+        let response = if elect {
+            let assignments = if amount == 0 {
+                vec![]
+            } else {
+                let [candidate] = candidates.as_slice() else {
+                    panic!("expected the eligible bearer's removal row");
+                };
+                vec![AmountAssignment {
+                    choice_id: candidate.id.clone(),
+                    amount,
+                }]
+            };
+            InteractionResponse::AssignAmounts { assignments }
+        } else {
+            InteractionResponse::Choose {
+                choice_id: decline.clone(),
+            }
+        };
+        let result = submit_interaction(
+            runner.state_mut(),
+            P0,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response,
+            },
+        )
+        .expect("answer Lizrog's single payment prompt")
+        .result;
         assert_finished(&runner);
         assert_eq!(
             result
