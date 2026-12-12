@@ -858,17 +858,17 @@ fn definition_for_usage_key(
         .cloned()
 }
 
-/// The first definition with the key's rules text and fingerprint, whatever
-/// grant stamp it carries.
-fn definition_for_key_text(
+/// The first donor definition with the selected ability's rules text.
+fn donor_definition_for_text(
     abilities: &[AbilityDefinition],
-    key: &AbilityUsageKey,
+    description: Option<&str>,
+    fingerprint: &str,
 ) -> Option<AbilityDefinition> {
     abilities
         .iter()
         .find(|definition| {
-            definition.description == key.description
-                && crate::game::restrictions::ability_fingerprint(definition) == key.fingerprint
+            definition.description.as_deref() == description
+                && crate::game::restrictions::ability_text_fingerprint(definition) == fingerprint
         })
         .cloned()
 }
@@ -904,18 +904,23 @@ fn granted_definition(
         .provenance
         .filter(|_| !definition.activation_restrictions.is_empty());
     if let Some(donor) = restricted_donor {
+        // The acquired copy's separate budget identifies the grant, while the
+        // text identifies the donor definition that supplies its restrictions.
+        let fingerprint = crate::game::restrictions::ability_text_fingerprint(&definition);
+        let matching_text = |abilities: &[AbilityDefinition]| {
+            donor_definition_for_text(abilities, definition.description.as_deref(), &fingerprint)
+        };
         let donor_definition = std::iter::once(donor)
             .chain(key.grant_chain.iter().copied())
             .find_map(|stamp| {
-                copiable_values_at(state, stamp)
-                    .and_then(|values| definition_for_key_text(&values.abilities, key))
+                copiable_values_at(state, stamp).and_then(|values| matching_text(&values.abilities))
             })
             .or_else(|| {
                 let donor_object = state
                     .objects
                     .get(&donor.object_id)
                     .filter(|object| object.incarnation == donor.incarnation)?;
-                definition_for_key_text(&donor_object.abilities, key)
+                matching_text(&donor_object.abilities)
             });
         if let Some(donor_definition) = donor_definition {
             definition.activation_restrictions.retain(|restriction| {

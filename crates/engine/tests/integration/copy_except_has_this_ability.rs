@@ -2396,7 +2396,8 @@ fn a_save_parked_before_the_announcement_still_restores_and_keeps_this_ability()
             runner.state().waiting_for
         );
     };
-    // Reach-guards: this is the record-less root that keeps "this ability".
+    // Reach-guards: this is the unstamped proposal that keeps "this ability".
+    assert!(pending_cast.ability.ability_index.is_none());
     assert!(pending_cast.ability.activation_record.is_none());
     assert!(pending_cast.ability.announced_usage_key.is_none());
     assert!(pending_cast
@@ -2821,12 +2822,54 @@ fn a_raw_save_from_before_the_step_keep_is_refused_by_the_live_grant() {
     restore_checked(save).expect("a current raw save restores");
 }
 
-fn fund_mana_pool(runner: &mut GameRunner, kinds: [ManaType; 3]) {
+const GRELL: &str = "Aberrant Tinkering — When this creature enters and at the beginning of your upkeep, each Horror you control gains all activated abilities of target artifact an opponent controls until end of turn. You may spend blue mana as though it were mana of any color to activate those abilities.";
+const MIZZIUM: &str = "{3}: This artifact becomes a copy of target artifact until end of turn.\n{1}{U}{R}: This artifact becomes a copy of target artifact, except it has this ability.";
+
+fn add_grell(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    scenario
+        .add_creature_to_hand_from_oracle(player, "Grell Philosopher", 1, 4, GRELL)
+        .with_subtypes(vec!["Horror", "Wizard"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id()
+}
+
+fn mizzium_permanent_copy_ability(runner: &GameRunner, holder: ObjectId) -> Option<usize> {
+    use engine::types::ability::AbilityCost;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    runner.state().objects[&holder]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(
+                ability.cost.as_ref(),
+                Some(AbilityCost::Mana {
+                    cost: ManaCost::Cost { shards, generic: 1 },
+                }) if shards.as_slice() == [ManaCostShard::Blue, ManaCostShard::Red]
+            ) && has_become_copy(ability)
+        })
+}
+
+fn cast_grell_and_grant(runner: &mut GameRunner, grell: ObjectId, donor: ObjectId) {
+    cast_spell_action(runner, grell);
+    runner.resolve_top();
+    let prompt = choose_trigger_target(runner, donor);
+    assert_eq!(prompt.source, Some(grell));
+    runner.resolve_top();
+    assert_completed(runner);
+}
+
+fn fund_mana_pool(runner: &mut GameRunner, player: PlayerId, kinds: [ManaType; 3]) {
     for kind in kinds {
         runner
             .state_mut()
-            .add_mana_to_pool(P0, ManaUnit::new(kind, ObjectId(0), false, vec![]))
-            .expect("P0 receives the test mana");
+            .add_mana_to_pool(player, ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .expect("the test player receives mana");
     }
 }
 
@@ -2907,6 +2950,7 @@ fn quicksilver_keeps_the_snapshot_ability_after_the_doppelganger_changes() {
     assert_priority(&runner, P0);
     fund_mana_pool(
         &mut runner,
+        P0,
         [ManaType::Colorless, ManaType::Blue, ManaType::Black],
     );
     runner
@@ -2924,11 +2968,7 @@ fn quicksilver_keeps_the_snapshot_ability_after_the_doppelganger_changes() {
 fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
     use engine::ai_support::legal_actions_full;
     use engine::game::engine::EngineError;
-    use engine::types::ability::AbilityCost;
-    use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
-
-    const GRELL: &str = "Aberrant Tinkering — When this creature enters and at the beginning of your upkeep, each Horror you control gains all activated abilities of target artifact an opponent controls until end of turn. You may spend blue mana as though it were mana of any color to activate those abilities.";
-    const MIZZIUM: &str = "{3}: This artifact becomes a copy of target artifact until end of turn.\n{1}{U}{R}: This artifact becomes a copy of target artifact, except it has this ability.";
+    use engine::types::mana::ManaColor;
 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2936,14 +2976,7 @@ fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
         P0,
         [pool(ManaType::Blue, 1), pool(ManaType::Colorless, 1)].concat(),
     );
-    let grell = scenario
-        .add_creature_to_hand_from_oracle(P0, "Grell Philosopher", 1, 4, GRELL)
-        .with_subtypes(vec!["Horror", "Wizard"])
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Blue],
-            generic: 2,
-        })
-        .id();
+    let grell = add_grell(&mut scenario, P0);
     let mizzium = scenario
         .add_artifact_from_oracle(P1, "Mizzium Transreliquat", MIZZIUM)
         .id();
@@ -2967,29 +3000,15 @@ fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
     };
     // Mountain pays part of Grell's cost and stays tapped through P1's upkeep.
     tap_mountain(&mut runner);
-    cast_spell_action(&mut runner, grell);
-    runner.resolve_top();
-    let prompt = choose_trigger_target(&mut runner, mizzium);
-    assert_eq!(prompt.source, Some(grell));
-    runner.resolve_top();
-    assert_completed(&runner);
-    let borrowed = runner.state().objects[&grell]
-        .abilities
-        .iter()
-        .position(|ability| {
-            matches!(
-                ability.cost.as_ref(),
-                Some(AbilityCost::Mana {
-                    cost: ManaCost::Cost { shards, generic: 1 },
-                }) if shards.as_slice() == [ManaCostShard::Blue, ManaCostShard::Red]
-            ) && has_become_copy(ability)
-        })
+    cast_grell_and_grant(&mut runner, grell, mizzium);
+    let borrowed = mizzium_permanent_copy_ability(&runner, grell)
         .expect("Grell gains Mizzium's permanent copy ability");
     assert!(runner.state().objects[&grell].abilities[borrowed]
         .granted_activation_mana_spending(stamp(&runner, grell))
         .is_some());
     fund_mana_pool(
         &mut runner,
+        P0,
         [ManaType::Colorless, ManaType::Blue, ManaType::Blue],
     );
     runner
@@ -3021,6 +3040,7 @@ fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
 
     fund_mana_pool(
         &mut runner,
+        P0,
         [ManaType::Colorless, ManaType::Blue, ManaType::Blue],
     );
     assert!(runner.state().objects[&mountain].tapped);
@@ -3083,4 +3103,261 @@ fn grell_keeps_mizziums_copy_ability_without_its_blue_mana_permission() {
         .mana_pool
         .units()
         .all(|unit| unit.color != ManaType::Red));
+}
+
+/// CR 602.5c + CR 609.4b + CR 707.9a: a Grell loan of a Locus ability
+/// has both a per-turn use limit and a mana concession. Making that ability
+/// part of a copy leaves the use limit and payment permission with the grant.
+#[test]
+fn grell_retains_the_locus_copy_ability_without_the_acquisition_limit() {
+    use engine::types::ability::AbilityCost;
+    use engine::types::game_state::PayCostKind;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P1, &["Island"]);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Blue, 5), pool(ManaType::Colorless, 4)].concat(),
+    );
+    let jewel = printed(&mut scenario, P0, "The Enigma Jewel", Zone::Battlefield);
+    let ensoul = printed(&mut scenario, P0, "Ensoul Artifact", Zone::Hand);
+    let changeling = printed(&mut scenario, P0, "Amoeboid Changeling", Zone::Battlefield);
+    let p0_grell = add_grell(&mut scenario, P0);
+    let p1_grell = add_grell(&mut scenario, P1);
+    let net = printed(&mut scenario, P1, "Braided Net", Zone::Battlefield);
+    let mizzium = scenario
+        .add_artifact_from_oracle(P0, "Mizzium Transreliquat", MIZZIUM)
+        .id();
+    let ring = printed(&mut scenario, P0, "Sol Ring", Zone::Battlefield);
+    let ingot = printed(&mut scenario, P1, "Darksteel Ingot", Zone::Battlefield);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Horror", "Wizard"].map(str::to_owned).to_vec();
+
+    runner.cast(ensoul).target_object(jewel).resolve();
+    assert_completed(&runner);
+    runner
+        .activate(changeling, 0)
+        .target_object(jewel)
+        .resolve();
+    assert_completed(&runner);
+    assert!(runner.state().objects[&jewel]
+        .card_types
+        .subtypes
+        .iter()
+        .any(|subtype| subtype == "Horror"));
+    cast_grell_and_grant(&mut runner, p0_grell, net);
+    let craft = runner.state().objects[&jewel].abilities.iter().position(|ability| {
+        matches!(
+            ability.cost.as_ref(),
+            Some(AbilityCost::Composite { costs }) if costs.iter().any(|cost| matches!(cost, AbilityCost::ExileMaterials { .. }))
+        )
+    }).expect("the animated Horror borrows Braided Net's Craft");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: jewel,
+            ability_index: craft,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Jewel can activate the borrowed Craft");
+    let WaitingFor::PayCost {
+        kind: PayCostKind::ExileMaterials { .. },
+        choices,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("Craft must ask for an artifact material");
+    };
+    assert!(choices.contains(&mizzium));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![mizzium],
+        })
+        .expect("Mizzium can be exiled as Craft material");
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(
+        runner.state().objects[&jewel].name,
+        "Locus of Enlightenment"
+    );
+    assert_eq!(runner.state().objects[&mizzium].zone, Zone::Exile);
+
+    runner.advance_to_phase(Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_priority(&runner, P1);
+
+    fund_mana_pool(
+        &mut runner,
+        P1,
+        [ManaType::Colorless, ManaType::Colorless, ManaType::Blue],
+    );
+    cast_grell_and_grant(&mut runner, p1_grell, jewel);
+    let original = stamp(&runner, mizzium);
+    let borrowed = mizzium_permanent_copy_ability(&runner, p1_grell)
+        .expect("Grell borrows the Craft material's permanent copy ability");
+    let borrowed_definition = &runner.state().objects[&p1_grell].abilities[borrowed];
+    assert_eq!(borrowed_definition.granting_object, Some(original));
+    assert!(borrowed_definition
+        .activation_restrictions
+        .contains(&ActivationRestriction::OnlyOnceEachTurn));
+    assert!(borrowed_definition
+        .granted_activation_mana_spending(stamp(&runner, p1_grell))
+        .is_some());
+    fund_mana_pool(
+        &mut runner,
+        P1,
+        [ManaType::Colorless, ManaType::Blue, ManaType::Blue],
+    );
+    runner
+        .activate(p1_grell, borrowed)
+        .target_object(ring)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&p1_grell].name, "Sol Ring");
+
+    let retained =
+        retained_copy_ability(&runner, p1_grell).expect("Sol Ring has the retained slot");
+    assert!(
+        !runner.state().objects[&p1_grell].abilities[retained]
+            .activation_restrictions
+            .contains(&ActivationRestriction::OnlyOnceEachTurn),
+        "the retained slot must not carry Locus's once-per-turn limit"
+    );
+    for (target, name) in [(ingot, "Darksteel Ingot"), (net, "Braided Net")] {
+        let retained =
+            retained_copy_ability(&runner, p1_grell).expect("the copy keeps the ability");
+        fund_mana_pool(
+            &mut runner,
+            P1,
+            [ManaType::Colorless, ManaType::Blue, ManaType::Red],
+        );
+        runner
+            .activate(p1_grell, retained)
+            .target_object(target)
+            .resolve();
+        assert_completed(&runner);
+        assert_eq!(runner.state().objects[&p1_grell].name, name);
+    }
+}
+
+fn assert_legacy_unbound_cost_prompt_is_refused(runner: &GameRunner, root: &str) {
+    let save = raw_save(runner);
+    restore_checked(save.clone()).expect("the saved announcement with its bound text restores");
+    let mut legacy = save;
+    let pending = legacy
+        .pointer_mut(root)
+        .expect("the raw save holds the pending activation");
+
+    for field in [
+        "announced_this_ability",
+        "announced_usage_key",
+        "activation_record",
+    ] {
+        assert!(
+            strip_field(pending, field) > 0,
+            "the current root carries {field}"
+        );
+    }
+    assert_eq!(
+        restore_refusal(legacy),
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
+}
+
+/// v0.94.0 wrote the selected slot before X was chosen. The cost-order
+/// election after X therefore owns an already-announced retaining activation.
+#[test]
+fn legacy_lazav_cost_order_after_x_is_refused() {
+    const TORTOISE: &str = "Whenever this creature enters or attacks, mill three cards, then return a land card from your graveyard to the battlefield tapped.\nActivated abilities of lands you control cost {1} less to activate.\nLand creatures you control get +1/+1.";
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 2));
+    let lazav = printed(
+        &mut scenario,
+        P0,
+        "Lazav, the Multifarious",
+        Zone::Battlefield,
+    );
+    printed(
+        &mut scenario,
+        P0,
+        "Ashaya, Soul of the Wild",
+        Zone::Battlefield,
+    );
+    printed(&mut scenario, P0, "Training Grounds", Zone::Battlefield);
+    scenario.add_creature_from_oracle(P0, "Blossoming Tortoise", 3, 3, TORTOISE);
+    printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = copy_ability_index(&runner, lazav).expect("Lazav's copy ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: lazav,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Lazav can announce its ability");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { .. }
+    ));
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("X=2 reaches the cost-order election");
+    let WaitingFor::OrderCostReductions { pending_cast, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the post-X cost-order election, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(pending_cast.ability.ability_index, Some(index));
+    assert_legacy_unbound_cost_prompt_is_refused(&runner, "/waiting_for");
+}
+
+/// v0.94.0 offered K'rrik's payment choice after the Doppelganger's target
+/// was chosen. This parked activation already had the released slot stamp.
+#[test]
+fn legacy_doppelganger_phyrexian_payment_is_refused() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [pool(ManaType::Colorless, 1), pool(ManaType::Blue, 1)].concat(),
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    printed(
+        &mut scenario,
+        P0,
+        "K'rrik, Son of Yawgmoth",
+        Zone::Battlefield,
+    );
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = copy_ability_index(&runner, doppelganger).expect("the copy ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: doppelganger,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Doppelganger can announce its activation");
+    choose_announced_target(&mut runner, bears);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PhyrexianPayment { .. }
+        ),
+        "expected the post-target payment prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    let pending = runner
+        .state()
+        .pending_cast
+        .as_ref()
+        .expect("the payment owns the pending activation");
+    assert_eq!(pending.ability.ability_index, Some(index));
+    assert_legacy_unbound_cost_prompt_is_refused(&runner, "/pending_cast");
 }

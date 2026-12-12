@@ -24878,12 +24878,13 @@ impl GameState {
     /// Every activated ability on the stack, resolving, staged as a copy or
     /// departed was announced, or is a copy of one that was and carries its
     /// binding (CR 707.10), so one whose copy effect keeps "this ability" and
-    /// lacks the text is refused whatever its usage key says (a save from
-    /// before the key has none). An in-flight activation is refused once its
-    /// announcement record or key, or the prompt it is parked at, shows it was
-    /// announced; only a root parked before its announcement is admitted, and
-    /// answering its prompt announces and binds a fresh chain. Never
-    /// re-derived from the board.
+    /// lacks the text is refused whatever its usage key says. An in-flight
+    /// activation is refused once its selected slot, announcement record, key
+    /// or prompt shows it was announced. Released writers including v0.94.0
+    /// stamped the inner resolved ability's slot before costs. The stamp
+    /// distinguishes a save already past announcement at a prompt also used
+    /// before announcement. A pre-announcement root has only the proposal's
+    /// index and binds a fresh chain on its answer.
     fn refuse_unbound_announced_this_ability(&self) -> Result<(), PersistedRestoreError> {
         use crate::game::effects::become_copy::chain_retains_activated_this_ability;
 
@@ -24905,13 +24906,14 @@ impl GameState {
                 | StackEntryKind::CombatDamage { .. } => None,
             });
         // CR 601.2b + CR 602.2a: an in-flight root was announced when it carries
-        // the announcement's record or key, or when the prompt it is parked at
-        // is only ever raised after the announcement.
+        // its resolved ability's slot, record or key, or when the prompt
+        // it is parked at is only ever raised after the announcement.
         let in_flight = self
             .in_flight_activation_roots()
             .filter(|(pending, stage)| {
                 pending.activation_ability_index.is_some()
-                    && (pending.ability.activation_record.is_some()
+                    && (pending.ability.ability_index.is_some()
+                        || pending.ability.activation_record.is_some()
                         || pending.ability.announced_usage_key.is_some()
                         || *stage == ActivationAnnouncementStage::FollowsAnnouncement)
             })
