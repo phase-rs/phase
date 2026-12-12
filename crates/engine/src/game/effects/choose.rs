@@ -214,6 +214,10 @@ pub fn resolve(
         // and the exact-object source binding is preserved unchanged.
         persist_player,
     };
+    // CR 800.4g: a queued seat can leave before its choice comes due.
+    if ability.context.table_quality_choice_seat.is_some() {
+        crate::game::elimination::reconcile_table_quality_choice(state);
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

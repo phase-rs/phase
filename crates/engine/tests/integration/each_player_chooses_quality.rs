@@ -232,6 +232,47 @@ fn selective_obliteration_resumes_when_pending_seat_concedes() {
     zone(&runner, candidate, Zone::Exile);
 }
 
+#[test]
+fn selective_obliteration_elects_a_substitute_when_a_queued_seat_concedes() {
+    let fixture = shared_card_db().unwrap();
+    let mut scenario = setup(3);
+    let spell = scenario.add_real_card(P0, "Selective Obliteration", Zone::Hand, fixture);
+    let green = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, fixture);
+    let white = scenario.add_real_card(P1, "Elite Vanguard", Zone::Battlefield, fixture);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, .. }
+    ));
+    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+    choose(&mut runner, P0, "Black");
+    choose(&mut runner, P1, "Green");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::NamedChoice {
+            player: P0,
+            options,
+            persist_player: Some(P2),
+            substituted_quality: Some(_),
+            ..
+        } if options == &["0", "1"]
+    ));
+    choose(&mut runner, P0, "1");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::NamedChoice {
+            player: P1,
+            persist_player: Some(P2),
+            ..
+        }
+    ));
+    choose(&mut runner, P1, "White");
+    settled(&runner, spell);
+    zone(&runner, green, Zone::Battlefield);
+    zone(&runner, white, Zone::Exile);
+}
+
 // CR 701.19c + CR 702.73a: the destroy rider bypasses a live shield, and changeling matches either answer.
 #[test]
 fn harsh_mercy_spares_the_union_and_bypasses_regeneration() {
@@ -285,16 +326,19 @@ fn patriarchs_bidding_returns_types_absent_from_the_selecting_seats_graveyard() 
 #[test]
 fn patriarchs_bidding_returns_duplicate_type_choices_in_one_entry_batch() {
     let fixture = shared_card_db().unwrap();
-    let mut scenario = setup(2);
-    let spell = scenario.add_real_card(P0, "Patriarch's Bidding", Zone::Hand, fixture);
-    let priest = scenario.add_real_card(P0, "Containment Priest", Zone::Graveyard, fixture);
-    let human = scenario.add_real_card(P1, "Elite Vanguard", Zone::Graveyard, fixture);
-    let mut runner = scenario.build();
-    runner.cast(spell).resolve();
-    choose(&mut runner, P0, "Human");
-    zone(&runner, priest, Zone::Graveyard);
-    choose(&mut runner, P1, "Human");
-    settled(&runner, spell);
-    zone(&runner, priest, Zone::Battlefield);
-    zone(&runner, human, Zone::Battlefield);
+    for (priest_owner, human_owner) in [(P0, P1), (P1, P0)] {
+        let mut scenario = setup(2);
+        let spell = scenario.add_real_card(P0, "Patriarch's Bidding", Zone::Hand, fixture);
+        let priest =
+            scenario.add_real_card(priest_owner, "Containment Priest", Zone::Graveyard, fixture);
+        let human = scenario.add_real_card(human_owner, "Elite Vanguard", Zone::Graveyard, fixture);
+        let mut runner = scenario.build();
+        runner.cast(spell).resolve();
+        choose(&mut runner, P0, "Human");
+        zone(&runner, priest, Zone::Graveyard);
+        choose(&mut runner, P1, "Human");
+        settled(&runner, spell);
+        zone(&runner, priest, Zone::Battlefield);
+        zone(&runner, human, Zone::Battlefield);
+    }
 }

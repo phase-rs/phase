@@ -1224,7 +1224,7 @@ pub(crate) fn eliminate_players(
             tracing::error!(%refusal, "per-player zone choice was not reconciled after a departure");
         }
 
-        reconcile_table_quality_choice_after_departure(state);
+        reconcile_table_quality_choice(state);
 
         // CR 800.4a + CR 101.4 + CR 401.4: an open owner library arrangement is
         // reconciled with the players and objects still in the game — a departed
@@ -4185,7 +4185,7 @@ fn retire_suppressors_of_controlled_sources_that_left(
 
 /// CR 800.4g: keep the pending seat's choice and let the spell controller
 /// designate a living player to answer it. Later seats keep their own prompts.
-fn reconcile_table_quality_choice_after_departure(state: &mut GameState) {
+pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
     use crate::types::ability::ChoiceType;
     use crate::types::game_state::SubstitutedQualityChoice;
 
