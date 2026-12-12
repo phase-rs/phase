@@ -22,11 +22,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_validation::validate_player_deck_for_format;
 use engine::types::format::FormatConfig;
-use engine::types::match_config::{MatchConfig, MatchType};
+use engine::types::game_state::WaitingFor;
+use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
 use engine::types::player::PlayerId;
 use lobby_broker::protocol::TournamentView;
 use lobby_broker::tournament::{HostablePairing, PairingId, TournamentManager, TournamentMeta};
@@ -34,7 +36,19 @@ use seat_reducer::types::DeckChoice;
 use tracing::warn;
 
 use crate::deck_resolve::{self, deck_data_from_payload};
+use crate::reconnect::{ReconnectManager, SeatAbsence};
 use crate::session::{FullSessionKey, GameSession, SessionManager};
+
+/// How long a hosted table may stand with no entrant ever attaching before it
+/// is reclaimed. Long enough for players polling between rounds to find their
+/// table, short enough that a no-show pairing does not hold one of the shared
+/// game slots.
+pub const UNCLAIMED_TABLE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// How far past a seat's grace the sweep waits before it costs a match. A
+/// return is admitted by the time it was received, so one that arrived just in
+/// time may still be waiting for the session when its grace runs out.
+const RETURN_IN_FLIGHT: Duration = Duration::from_secs(5);
 
 /// Binds hosted tournament pairings to the game sessions serving them. The
 /// tournament core is deliberately `game_code`-free (see `tournament.rs`
@@ -45,8 +59,18 @@ use crate::session::{FullSessionKey, GameSession, SessionManager};
 pub struct TournamentHostingManager {
     /// `(tournament_code, pairing_id) -> the live game serving it`.
     active_matches: HashMap<(String, PairingId), HostedMatch>,
-    /// Pairings for which the server removed a live binding without a result.
+    /// Pairings the background worker should host: the server removed their
+    /// live binding without a result, or a ready pairing has no table yet.
+    /// An entry leaves on [`Self::bind`], when its decks are refused
+    /// ([`Self::drop_refused`]), or when it stops being ready.
     pending_rehosts: HashMap<String, HashSet<PairingId>>,
+    /// Pairings whose last table was reclaimed because no entrant ever
+    /// attached. The background re-host never serves these, so a no-show
+    /// pairing cannot refill the slot it just freed. An entrant's claim
+    /// ([`Self::reopen_reclaimed`]) or an accepted tournament action opens the
+    /// next table. There is deliberately no timed retry: hosting refreshes the
+    /// event's inactivity clock, so one would keep an abandoned event alive.
+    reclaimed: HashMap<String, HashSet<PairingId>>,
 }
 
 /// One live binding: the exact Full lifetime serving a pairing, and which
@@ -57,6 +81,132 @@ pub struct TournamentHostingManager {
 struct HostedMatch {
     key: FullSessionKey,
     seats: Vec<TournamentMatchSeat>,
+    hosted_at: Instant,
+}
+
+/// One live hosted table as the maintenance sweep examines it.
+#[derive(Debug, Clone)]
+pub struct HostedTable {
+    pub code: String,
+    pub pairing_id: PairingId,
+    pub key: FullSessionKey,
+    pub hosted_at: Instant,
+}
+
+/// Where one seat of a hosted table stands with its entrant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatPresence {
+    /// A socket holds the seat.
+    Attached,
+    /// The entrant left; their absence says when their grace runs out.
+    Away(SeatAbsence),
+    /// No socket has held the seat since the table was created.
+    NeverAttached,
+}
+
+impl SeatPresence {
+    /// Read under `session`'s guard and the registry guard. A seat that leaves
+    /// always gets a disconnect record, and only a return consumes it, so a
+    /// disconnected seat without a record has never been attached.
+    fn read(session: &GameSession, reconnect: &ReconnectManager, player: PlayerId) -> Self {
+        if session
+            .connected
+            .get(usize::from(player.0))
+            .copied()
+            .unwrap_or(false)
+        {
+            return Self::Attached;
+        }
+        reconnect
+            .absence(&session.game_code, player)
+            .map_or(Self::NeverAttached, Self::Away)
+    }
+}
+
+/// What the maintenance sweep does with a live hosted table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableDisposition {
+    Keep,
+    /// The match is already over; its result still has to be recorded.
+    Decided {
+        winner: Option<PlayerId>,
+    },
+    /// `loser`'s grace ran out while their opponent was at the table.
+    Forfeit {
+        loser: PlayerId,
+    },
+    /// Everyone who attached is gone for good. No result; host it again.
+    Deserted,
+    /// Nobody attached in time. No result, and no background re-host.
+    Unclaimed,
+}
+
+impl TableDisposition {
+    /// Judge `session`, the game of a `table` whose pairing is still being
+    /// played. Call with both the session and registry guards held, so no seat
+    /// changes hands during the decision.
+    pub fn judge(
+        session: &GameSession,
+        reconnect: &ReconnectManager,
+        table: &HostedTable,
+        now: Instant,
+    ) -> Self {
+        if session.state.match_phase == MatchPhase::Completed {
+            let winner = match session.state.waiting_for {
+                WaitingFor::GameOver { winner } => winner,
+                _ => None,
+            };
+            return Self::Decided { winner };
+        }
+        let seats = [PlayerId(0), PlayerId(1)].map(|p| SeatPresence::read(session, reconnect, p));
+        Self::for_seats(seats, table.hosted_at, now)
+    }
+
+    /// Both seats, in `PlayerId` order. An entrant whose grace ran out forfeits
+    /// to an opponent who was still at the table when it did, and that
+    /// opponent leaving afterwards changes nothing. An opponent who had already
+    /// left by then may yet return to win or lapse too. One who never came has
+    /// not won, unless they turn up before the sweep closes the table.
+    fn for_seats(seats: [SeatPresence; 2], hosted_at: Instant, now: Instant) -> Self {
+        use SeatPresence::{Attached, Away, NeverAttached};
+        let lapsed = |absence: SeatAbsence| now > absence.lapses_at + RETURN_IN_FLIGHT;
+        let forfeits_to = |absence: SeatAbsence, opponent: SeatAbsence| {
+            lapsed(absence) && opponent.left_at >= absence.lapses_at
+        };
+        match seats {
+            [Attached, Attached] | [Attached, NeverAttached] | [NeverAttached, Attached] => {
+                Self::Keep
+            }
+            [Away(absence), Attached] if lapsed(absence) => Self::Forfeit { loser: PlayerId(0) },
+            [Attached, Away(absence)] if lapsed(absence) => Self::Forfeit { loser: PlayerId(1) },
+            [Away(_), Attached] | [Attached, Away(_)] => Self::Keep,
+            [Away(first), Away(second)] => {
+                if forfeits_to(first, second) {
+                    Self::Forfeit { loser: PlayerId(0) }
+                } else if forfeits_to(second, first) {
+                    Self::Forfeit { loser: PlayerId(1) }
+                } else if lapsed(first) && lapsed(second) {
+                    Self::Deserted
+                } else {
+                    Self::Keep
+                }
+            }
+            [Away(absence), NeverAttached] | [NeverAttached, Away(absence)] => {
+                if lapsed(absence) {
+                    Self::Deserted
+                } else {
+                    Self::Keep
+                }
+            }
+            [NeverAttached, NeverAttached] => {
+                if now.saturating_duration_since(hosted_at) > UNCLAIMED_TABLE_TTL {
+                    Self::Unclaimed
+                } else {
+                    Self::Keep
+                }
+            }
+        }
+    }
 }
 
 /// The game seat a tournament entrant holds in their live hosted match: what a
@@ -97,6 +247,31 @@ pub struct TournamentMatchSpawn {
     /// `pairing.players[i]` and game `PlayerId(i)`, the mapping the game-over
     /// handoff inverts.
     pub seats: Vec<TournamentMatchSeat>,
+}
+
+/// What one pass over the ready pairings produced.
+#[derive(Debug, Default)]
+pub struct SpawnOutcome {
+    pub spawns: Vec<TournamentMatchSpawn>,
+    /// Pairings whose submitted decks cannot be played.
+    pub refused: Vec<PairingId>,
+}
+
+/// Why a pairing got no game.
+#[derive(Debug)]
+enum SpawnError {
+    /// A submitted deck is illegal or does not resolve.
+    Decks(String),
+    /// The server could not create or start the game.
+    Game(String),
+}
+
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Decks(reason) | Self::Game(reason) => f.write_str(reason),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -208,14 +383,105 @@ impl TournamentHostingManager {
         key: FullSessionKey,
         seats: Vec<TournamentMatchSeat>,
     ) {
-        self.active_matches
-            .insert((code.to_string(), pairing_id), HostedMatch { key, seats });
-        if let Some(pending) = self.pending_rehosts.get_mut(code) {
-            pending.remove(&pairing_id);
-            if pending.is_empty() {
-                self.pending_rehosts.remove(code);
-            }
+        self.active_matches.insert(
+            (code.to_string(), pairing_id),
+            HostedMatch {
+                key,
+                seats,
+                hosted_at: Instant::now(),
+            },
+        );
+        remove_pairing(&mut self.pending_rehosts, code, pairing_id);
+        remove_pairing(&mut self.reclaimed, code, pairing_id);
+    }
+
+    /// How many more tables may be hosted. Tournaments share the server with
+    /// ordinary rooms, and one event can ready many pairings at once, so hosted
+    /// tables take at most half of the game ceiling. The floor of one lets a
+    /// server capped at a single game still run an event, at the cost of its
+    /// only slot.
+    pub fn open_table_slots(&self, max_games: usize) -> usize {
+        (max_games / 2)
+            .max(1)
+            .saturating_sub(self.active_matches.len())
+    }
+
+    /// Queue ready pairings before any attempt to host them, so one that gets
+    /// no table, whatever the reason, is left to the background worker. An
+    /// entry that stops being ready, for example because the players reported
+    /// the result themselves, is dropped by [`Self::pending_rehost_matches`].
+    /// A reclaimed pairing is skipped: only its entrants reopen it
+    /// ([`Self::reopen_reclaimed`]).
+    pub fn queue_waiting(&mut self, code: &str, pairings: impl IntoIterator<Item = PairingId>) {
+        let reclaimed = self.reclaimed.get(code);
+        let waiting: Vec<_> = pairings
+            .into_iter()
+            .filter(|id| !reclaimed.is_some_and(|held| held.contains(id)))
+            .collect();
+        if !waiting.is_empty() {
+            self.pending_rehosts
+                .entry(code.to_string())
+                .or_default()
+                .extend(waiting);
         }
+    }
+
+    /// Stop retrying pairings whose submitted decks cannot be played. Retrying
+    /// the same decks cannot succeed, and a replacement deck is an accepted
+    /// tournament action, which queues the pairing again.
+    pub fn drop_refused(&mut self, code: &str, refused: &[PairingId]) {
+        for pairing_id in refused {
+            remove_pairing(&mut self.pending_rehosts, code, *pairing_id);
+        }
+    }
+
+    /// Every live hosted table, for the maintenance sweep.
+    pub fn tables(&self) -> Vec<HostedTable> {
+        self.active_matches
+            .iter()
+            .map(|((code, pairing_id), hosted)| HostedTable {
+                code: code.clone(),
+                pairing_id: *pairing_id,
+                key: hosted.key.clone(),
+                hosted_at: hosted.hosted_at,
+            })
+            .collect()
+    }
+
+    /// The seat `player_key` was given in the exact table `key`.
+    pub fn player_in_session(&self, key: &FullSessionKey, player_key: &str) -> Option<PlayerId> {
+        self.active_matches
+            .values()
+            .find(|hosted| hosted.key == *key)?
+            .seats
+            .iter()
+            .find(|seat| seat.player_key == player_key)
+            .map(|seat| seat.game_player)
+    }
+
+    /// Release the exact binding of a table nobody ever attached to, and hold
+    /// its pairing back from the background re-host.
+    pub fn reclaim_unclaimed(&mut self, retired: &FullSessionKey) -> Option<(String, PairingId)> {
+        let key = self.tournament_for_session(retired)?;
+        self.active_matches.remove(&key);
+        self.reclaimed
+            .entry(key.0.clone())
+            .or_default()
+            .insert(key.1);
+        Some(key)
+    }
+
+    /// An authenticated entrant of a reclaimed pairing has turned up: queue
+    /// the pairing for re-hosting. `false` when it was not reclaimed.
+    pub fn reopen_reclaimed(&mut self, code: &str, pairing_id: PairingId) -> bool {
+        if !remove_pairing(&mut self.reclaimed, code, pairing_id) {
+            return false;
+        }
+        self.pending_rehosts
+            .entry(code.to_string())
+            .or_default()
+            .insert(pairing_id);
+        true
     }
 
     /// Release the exact binding of a game retired without a reported result.
@@ -256,6 +522,9 @@ impl TournamentHostingManager {
         code: &str,
         tournaments: &TournamentManager,
     ) -> Vec<HostablePairing> {
+        if !self.pending_rehosts.contains_key(code) {
+            return Vec::new();
+        }
         let mut ready = self.unserved_ready_matches(code, tournaments);
         let Some(pending) = self.pending_rehosts.get_mut(code) else {
             return Vec::new();
@@ -268,18 +537,25 @@ impl TournamentHostingManager {
         ready
     }
 
-    /// Drop every binding for a whole tournament and return the freed game
-    /// runtime keys, so a lifecycle teardown (tournament expiry/deletion) can remove
-    /// their sessions. The core's durable `hosted` provenance is untouched —
+    /// Drop every binding for a whole tournament, except the tables in `keep`,
+    /// and return the freed game runtime keys, so a lifecycle teardown
+    /// (tournament expiry/deletion) can remove their sessions. A kept table is
+    /// one whose retirement has not landed yet: it stays bound, so the hosted
+    /// sweep retries it. The core's durable `hosted` provenance is untouched —
     /// this only releases the server-layer bindings and hands back the games to
     /// reap.
-    pub fn forget_tournament(&mut self, code: &str) -> Vec<FullSessionKey> {
+    pub fn forget_tournament(
+        &mut self,
+        code: &str,
+        keep: &[FullSessionKey],
+    ) -> Vec<FullSessionKey> {
         self.pending_rehosts.remove(code);
+        self.reclaimed.remove(code);
         let keys: Vec<(String, PairingId)> = self
             .active_matches
-            .keys()
-            .filter(|(c, _)| c == code)
-            .cloned()
+            .iter()
+            .filter(|((c, _), hosted)| c == code && !keep.contains(&hosted.key))
+            .map(|(pairing, _)| pairing.clone())
             .collect();
         keys.into_iter()
             .filter_map(|key| self.active_matches.remove(&key))
@@ -295,8 +571,8 @@ impl TournamentHostingManager {
     /// The returned spawns are NOT yet hosted or bound — the caller interposes
     /// the Full-runtime binding, then marks each hosted and calls [`Self::bind`]
     /// (or rolls the game back). A pairing whose decks are illegal or fail to
-    /// resolve, or whose game fails to spawn, is skipped (logged) and produces
-    /// no spawn, so a later tick retries it.
+    /// resolve is logged and returned as refused. One whose game fails to
+    /// spawn, or that finds the server full, produces neither and stays queued.
     ///
     /// Capacity is enforced here against the live registry, before each
     /// insertion (mirroring the lobby create path): tournament hosting can never
@@ -308,8 +584,8 @@ impl TournamentHostingManager {
         db: &Arc<CardDatabase>,
         combos: &ComboTable,
         max_games: usize,
-    ) -> Vec<TournamentMatchSpawn> {
-        let mut spawns = Vec::new();
+    ) -> SpawnOutcome {
+        let mut outcome = SpawnOutcome::default();
         for hostable in ready {
             // Capacity gate, checked against the live registry before each
             // create (each spawn increments `game_count`). Stop the whole tick
@@ -323,8 +599,11 @@ impl TournamentHostingManager {
                 break;
             }
             match spawn_one(code, &hostable, game_mgr, db, combos) {
-                Ok(spawn) => spawns.push(spawn),
+                Ok(spawn) => outcome.spawns.push(spawn),
                 Err(error) => {
+                    if matches!(error, SpawnError::Decks(_)) {
+                        outcome.refused.push(hostable.pairing_id);
+                    }
                     warn!(
                         tournament = %code,
                         pairing = hostable.pairing_id,
@@ -334,8 +613,24 @@ impl TournamentHostingManager {
                 }
             }
         }
-        spawns
+        outcome
     }
+}
+
+/// Remove one pairing from a per-tournament set, dropping an emptied set.
+fn remove_pairing(
+    sets: &mut HashMap<String, HashSet<PairingId>>,
+    code: &str,
+    pairing_id: PairingId,
+) -> bool {
+    let Some(set) = sets.get_mut(code) else {
+        return false;
+    };
+    let removed = set.remove(&pairing_id);
+    if set.is_empty() {
+        sets.remove(code);
+    }
+    removed
 }
 
 /// Legality-check → resolve decks → create → join → start the game for one
@@ -349,7 +644,7 @@ fn spawn_one(
     game_mgr: &mut SessionManager,
     db: &Arc<CardDatabase>,
     combos: &ComboTable,
-) -> Result<TournamentMatchSpawn, String> {
+) -> Result<TournamentMatchSpawn, SpawnError> {
     // Hosted v1 is Swiss + head-to-head + Bo3 (the core's `is_hosted_eligible`
     // guarantees the two-seat shape), played on a standard constructed table.
     let match_config = MatchConfig {
@@ -375,12 +670,12 @@ fn spawn_one(
             hostable.seats.len(),
         )
         .map_err(|reasons| {
-            format!(
+            SpawnError::Decks(format!(
                 "seat {} deck is not legal for {}: {}",
                 seat.player_key,
                 format_config.format.label(),
                 reasons.join("; ")
-            )
+            ))
         })?;
     }
 
@@ -388,7 +683,8 @@ fn spawn_one(
         .seats
         .iter()
         .map(|seat| deck_resolve::resolve_deck(db, combos, &seat.deck))
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(SpawnError::Decks)?;
 
     // A submitted deck arrives as raw `DeckData`; each seat's provenance is
     // recovered from its resolved payload against the same database (mirrors the
@@ -396,33 +692,43 @@ fn spawn_one(
     let choice0 = DeckChoice::DeckList(Box::new(deck_data_from_payload(db, &decks[0])));
     let choice1 = DeckChoice::DeckList(Box::new(deck_data_from_payload(db, &decks[1])));
 
-    let (game_code, _token0) = game_mgr.create_game_n_players(
-        decks[0].clone(),
-        Some(choice0),
-        hostable.seats[0].display_name.clone(),
-        None,
-        2,
-        match_config,
-        Some(format_config),
-    )?;
+    let (game_code, _token0) = game_mgr
+        .create_game_n_players(
+            decks[0].clone(),
+            Some(choice0),
+            hostable.seats[0].display_name.clone(),
+            None,
+            2,
+            match_config,
+            Some(format_config),
+        )
+        .map_err(SpawnError::Game)?;
 
     // The manager created this game moments ago and no handle has been handed
     // out, so the synchronous exclusive accessor is the right one — `server-core`
     // stays free of `async` (mirrors the draft spawn).
-    let token1 = {
-        let session = game_mgr
-            .session_exclusive(&game_code)
-            .ok_or_else(|| format!("spawned game missing: {game_code}"))?;
-        let (token, _) = session.join_with_reservation(
-            decks[1].clone(),
-            Some(choice1),
-            hostable.seats[1].display_name.clone(),
-            None,
-        )?;
-        session
-            .start_game(db)
-            .map_err(|e| format!("start_game failed for {game_code}: {e:?}"))?;
-        token
+    let started = game_mgr
+        .session_exclusive(&game_code)
+        .ok_or_else(|| format!("spawned game missing: {game_code}"))
+        .and_then(|session| {
+            let (token, _) = session.join_with_reservation(
+                decks[1].clone(),
+                Some(choice1),
+                hostable.seats[1].display_name.clone(),
+                None,
+            )?;
+            session
+                .start_game(db)
+                .map_err(|e| format!("start_game failed for {game_code}: {e:?}"))?;
+            Ok(token)
+        });
+    let token1 = match started {
+        Ok(token) => token,
+        Err(error) => {
+            // The pairing is retried, so a half-made game must not stay behind.
+            game_mgr.remove_game(&game_code);
+            return Err(SpawnError::Game(error));
+        }
     };
     game_mgr.index_token(token1, &game_code);
 
@@ -520,6 +826,171 @@ mod tests {
         mgr
     }
 
+    /// Every shape of seat pair, in both seat orders. Times are minutes since
+    /// the table was hosted; an absence is `(left, lapses)`.
+    #[test]
+    fn a_table_is_judged_by_both_seats() {
+        use SeatPresence::{Attached, NeverAttached};
+
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Verdict {
+            Keep,
+            FirstForfeits,
+            Deserted,
+            Unclaimed,
+        }
+        use Verdict::{Deserted, FirstForfeits, Keep, Unclaimed};
+
+        let start = Instant::now();
+        let at = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        let away = |left: u64, lapses: u64| {
+            SeatPresence::Away(SeatAbsence {
+                left_at: at(left),
+                lapses_at: at(lapses),
+            })
+        };
+        for (first, second, now, expected) in [
+            (Attached, Attached, 60, Keep),
+            // Waiting for a no-show, however long, is not a result.
+            (Attached, NeverAttached, 60, Keep),
+            (away(10, 12), Attached, 11, Keep),
+            (away(10, 12), Attached, 13, FirstForfeits),
+            // The opponent left only after the win was theirs, whether they
+            // are still in their own grace or past it.
+            (away(10, 12), away(12, 14), 13, FirstForfeits),
+            (away(10, 12), away(13, 15), 20, FirstForfeits),
+            // The opponent had already left: they may return, or lapse too.
+            (away(10, 12), away(11, 13), 11, Keep),
+            (away(10, 12), away(11, 14), 13, Keep),
+            (away(10, 12), away(11, 13), 14, Deserted),
+            // An opponent who never came has not won.
+            (away(10, 12), NeverAttached, 11, Keep),
+            (away(10, 12), NeverAttached, 13, Deserted),
+            (NeverAttached, NeverAttached, 10, Keep),
+            (NeverAttached, NeverAttached, 11, Unclaimed),
+        ] {
+            let verdict = |loser: u8| match expected {
+                Keep => TableDisposition::Keep,
+                FirstForfeits => TableDisposition::Forfeit {
+                    loser: PlayerId(loser),
+                },
+                Deserted => TableDisposition::Deserted,
+                Unclaimed => TableDisposition::Unclaimed,
+            };
+            assert_eq!(
+                TableDisposition::for_seats([first, second], start, at(now)),
+                verdict(0),
+                "{first:?} / {second:?} at {now}"
+            );
+            assert_eq!(
+                TableDisposition::for_seats([second, first], start, at(now)),
+                verdict(1),
+                "swapped: {first:?} / {second:?} at {now}"
+            );
+        }
+        // A return received in time may still be waiting for the session.
+        assert_eq!(
+            TableDisposition::for_seats([away(10, 12), Attached], start, at(12) + RETURN_IN_FLIGHT),
+            TableDisposition::Keep
+        );
+    }
+
+    #[test]
+    fn hosted_tables_take_at_most_half_the_game_ceiling() {
+        let mut hosting = TournamentHostingManager::new();
+        assert_eq!(hosting.open_table_slots(1), 1);
+        assert_eq!(hosting.open_table_slots(4), 2);
+        for pairing_id in 0..2 {
+            hosting.bind(
+                "T",
+                pairing_id,
+                FullSessionKey {
+                    game_code: format!("GAME0{pairing_id}"),
+                    generation: 1,
+                },
+                Vec::new(),
+            );
+        }
+        assert_eq!(hosting.open_table_slots(4), 0);
+        assert_eq!(hosting.open_table_slots(1), 0);
+    }
+
+    /// A reclaimed pairing stays out of the background re-host until an
+    /// entrant reopens it, and a bind or the event's end clears the mark.
+    #[test]
+    fn a_reclaimed_pairing_is_rehosted_only_once_reopened() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 2);
+        let pairing_id = tournaments.get("T").expect("t").pairings[0].id;
+        let key = |generation: u64| FullSessionKey {
+            game_code: "GAME01".to_string(),
+            generation,
+        };
+        let mut hosting = TournamentHostingManager::new();
+
+        hosting.bind("T", pairing_id, key(1), Vec::new());
+        assert!(!hosting.reopen_reclaimed("T", pairing_id));
+        assert_eq!(hosting.reclaim_unclaimed(&key(2)), None);
+        assert_eq!(
+            hosting.reclaim_unclaimed(&key(1)),
+            Some(("T".to_string(), pairing_id))
+        );
+        assert_eq!(hosting.game_code_for("T", pairing_id), None);
+        assert!(hosting.pending_rehost_tournaments().is_empty());
+        // An accepted action may still host it, but does not queue it.
+        assert_eq!(hosting.unserved_ready_matches("T", &tournaments).len(), 1);
+        hosting.queue_waiting("T", [pairing_id]);
+        assert!(hosting.pending_rehost_tournaments().is_empty());
+
+        assert!(hosting.reopen_reclaimed("T", pairing_id));
+        assert!(
+            !hosting.reopen_reclaimed("T", pairing_id),
+            "reopened only once"
+        );
+        assert_eq!(hosting.pending_rehost_matches("T", &tournaments).len(), 1);
+
+        hosting.bind("T", pairing_id, key(3), Vec::new());
+        hosting.reclaim_unclaimed(&key(3));
+        hosting.bind("T", pairing_id, key(4), Vec::new());
+        assert!(
+            !hosting.reopen_reclaimed("T", pairing_id),
+            "a new table clears the mark"
+        );
+        hosting.reclaim_unclaimed(&key(4));
+        hosting.forget_tournament("T", &[]);
+        assert!(!hosting.reopen_reclaimed("T", pairing_id));
+    }
+
+    /// Forgetting a tournament keeps exactly the tables it is told to, still
+    /// bound under their pairings, and frees the rest.
+    #[test]
+    fn forgetting_a_tournament_keeps_the_tables_it_is_told_to() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 4);
+        let pairings = &tournaments.get("T").expect("t").pairings;
+        let (kept, freed) = (pairings[0].id, pairings[1].id);
+        let key = |generation: u64| FullSessionKey {
+            game_code: format!("GAME0{generation}"),
+            generation,
+        };
+        let mut hosting = TournamentHostingManager::new();
+        hosting.bind("T", kept, key(1), Vec::new());
+        hosting.bind("T", freed, key(2), Vec::new());
+        hosting.bind("U", freed, key(3), Vec::new());
+
+        assert_eq!(hosting.forget_tournament("T", &[key(1)]), vec![key(2)]);
+        assert_eq!(
+            hosting.tournament_for_session(&key(1)),
+            Some(("T".to_string(), kept))
+        );
+        assert_eq!(hosting.tournament_for_session(&key(2)), None);
+        assert_eq!(
+            hosting.tournament_for_session(&key(3)),
+            Some(("U".to_string(), freed)),
+            "another tournament's tables are untouched"
+        );
+    }
+
     /// An empty card database cannot legality-check or resolve the submitted
     /// decks, so the ready pairing is skipped — no game is created. Because this
     /// layer no longer marks the pairing hosted (the caller does, only after a
@@ -539,7 +1010,7 @@ mod tests {
         let mut game_mgr = SessionManager::new();
         let db = Arc::new(CardDatabase::default());
         let combos = ComboTable::default();
-        let spawns = TournamentHostingManager::spawn_ready_matches(
+        let outcome = TournamentHostingManager::spawn_ready_matches(
             "T",
             hosting.unserved_ready_matches("T", &tournaments),
             &mut game_mgr,
@@ -548,7 +1019,11 @@ mod tests {
             100,
         );
 
-        assert!(spawns.is_empty(), "unresolvable decks spawn no game");
+        assert!(
+            outcome.spawns.is_empty(),
+            "unresolvable decks spawn no game"
+        );
+        assert_eq!(outcome.refused, [pairing_id]);
         assert_eq!(game_mgr.game_count(), 0);
         assert_eq!(
             tournaments.hosting_generation("T", pairing_id),
@@ -593,7 +1068,11 @@ mod tests {
             .deck
             .sticker_sheets
             .push("Unknown sheet".into());
-        let refusal = spawn_one("T", &pairing, &mut games, &db, &combos).unwrap_err();
+        let SpawnError::Decks(refusal) =
+            spawn_one("T", &pairing, &mut games, &db, &combos).unwrap_err()
+        else {
+            panic!("an illegal deck is the entrant's to fix")
+        };
         assert!(
             refusal.contains(&pairing.seats[1].player_key)
                 && refusal.contains("Sticker sheets: unknown sheet"),
@@ -649,7 +1128,8 @@ mod tests {
                 &db,
                 &combos,
                 1,
-            );
+            )
+            .spawns;
             let [spawn] = spawns.as_slice() else {
                 panic!("expected one hosted pairing")
             };
@@ -682,7 +1162,7 @@ mod tests {
         let combos = ComboTable::default();
         for (limit, expected_count) in [(0, 0), (1, 1), (3, 2)] {
             let mut game_mgr = SessionManager::new();
-            let spawns = TournamentHostingManager::spawn_ready_matches(
+            let SpawnOutcome { spawns, refused } = TournamentHostingManager::spawn_ready_matches(
                 "T",
                 hosting.unserved_ready_matches("T", &tournaments),
                 &mut game_mgr,
@@ -690,6 +1170,7 @@ mod tests {
                 &combos,
                 limit,
             );
+            assert!(refused.is_empty(), "a full server refuses no deck");
             assert_eq!(spawns.len(), expected_count, "spawn count at limit {limit}");
             assert_eq!(
                 game_mgr.game_count(),
@@ -723,13 +1204,15 @@ mod tests {
         let db = forest_db();
         let combos = ComboTable::default();
         let spawns =
-            TournamentHostingManager::spawn_ready_matches("T", retry, &mut games, &db, &combos, 0);
+            TournamentHostingManager::spawn_ready_matches("T", retry, &mut games, &db, &combos, 0)
+                .spawns;
         assert!(spawns.is_empty());
         assert_eq!(games.game_count(), 0);
         assert_eq!(hosting.pending_rehost_tournaments(), ["T"]);
         let retry = hosting.pending_rehost_matches("T", &tournaments);
         let replacements =
-            TournamentHostingManager::spawn_ready_matches("T", retry, &mut games, &db, &combos, 1);
+            TournamentHostingManager::spawn_ready_matches("T", retry, &mut games, &db, &combos, 1)
+                .spawns;
         assert_eq!(replacements.len(), 1);
         assert_eq!(replacements[0].pairing_id, pairing);
         assert_eq!(games.game_count(), 1);
@@ -874,7 +1357,8 @@ mod tests {
         let db = forest_db();
         let combos = ComboTable::default();
         let spawns =
-            TournamentHostingManager::spawn_ready_matches("T", ready, &mut games, &db, &combos, 4);
+            TournamentHostingManager::spawn_ready_matches("T", ready, &mut games, &db, &combos, 4)
+                .spawns;
         assert_eq!(spawns.len(), 1);
         let spawn = &spawns[0];
         let session = games

@@ -48,6 +48,15 @@ pub struct GameDb {
     #[cfg(test)]
     full_save_io_hook: Mutex<Option<FullSaveIoHook>>,
     #[cfg(test)]
+    terminal_prepare_hook: Mutex<Option<TerminalPrepareHook>>,
+    /// How many of the next terminal delivery reads fail, as transient I/O
+    /// errors.
+    #[cfg(test)]
+    failing_delivery_reads: Mutex<usize>,
+    /// How many of the next expired-table record writes fail.
+    #[cfg(test)]
+    failing_expired_records: Mutex<usize>,
+    #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
 
@@ -66,6 +75,10 @@ type FullSaveHook = std::sync::Arc<dyn Fn(&FullPersistSnapshot) + Send + Sync>;
 #[cfg(test)]
 type FullSaveIoHook = std::sync::Arc<dyn Fn(&FullSessionKey, u64) + Send + Sync>;
 
+/// Runs as a terminal commit begins, before it takes the connection.
+#[cfg(test)]
+type TerminalPrepareHook = std::sync::Arc<dyn Fn(&FullSessionKey) + Send + Sync>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RatingDelta {
     pub player_key: String,
@@ -75,6 +88,15 @@ pub struct RatingDelta {
     pub rating_before: i32,
     pub rating_after: i32,
     pub rating_delta: i32,
+}
+
+/// A hosted table whose tournament expired before its generation could be
+/// retired: see [`GameDb::record_expired_hosted_table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredHostedTable {
+    pub key: FullSessionKey,
+    pub tournament_code: String,
+    pub pairing_id: lobby_broker::tournament::PairingId,
 }
 
 /// Server-private terminal artifact supplied by the future Full finalizer.
@@ -160,6 +182,12 @@ impl GameDb {
             #[cfg(test)]
             full_save_io_hook: Mutex::new(None),
             #[cfg(test)]
+            terminal_prepare_hook: Mutex::new(None),
+            #[cfg(test)]
+            failing_delivery_reads: Mutex::new(0),
+            #[cfg(test)]
+            failing_expired_records: Mutex::new(0),
+            #[cfg(test)]
             full_currency_entry: Mutex::new(None),
         })
     }
@@ -172,6 +200,31 @@ impl GameDb {
     #[cfg(test)]
     pub(crate) fn set_full_save_io_hook(&self, hook: FullSaveIoHook) {
         *self.full_save_io_hook.lock().unwrap() = Some(hook);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_terminal_prepare_hook(&self, hook: TerminalPrepareHook) {
+        *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Test fault: the next `count` expired-table record writes fail.
+    #[cfg(test)]
+    pub(crate) fn fail_next_expired_records(&self, count: usize) {
+        *self.failing_expired_records.lock().unwrap() = count;
+    }
+
+    /// Test fault: how many of the planted expired-table record failures are
+    /// still to come, so a test can prove a write was attempted.
+    #[cfg(test)]
+    pub(crate) fn expired_record_faults_left(&self) -> usize {
+        *self.failing_expired_records.lock().unwrap()
+    }
+
+    /// Test fault: the next `count` recipient delivery reads fail. Zero
+    /// clears the fault.
+    #[cfg(test)]
+    pub(crate) fn fail_next_delivery_reads(&self, count: usize) {
+        *self.failing_delivery_reads.lock().unwrap() = count;
     }
 
     #[cfg(test)]
@@ -278,6 +331,25 @@ impl GameDb {
             params![game_code],
         )?;
         Ok(())
+    }
+
+    /// Restart the retention window of live sessions that may have gone a long
+    /// time without a save. A retired or replaced lifetime is left alone.
+    pub fn renew_full_sessions<'a>(
+        &self,
+        keys: impl IntoIterator<Item = &'a FullSessionKey>,
+    ) -> rusqlite::Result<()> {
+        let now = now_epoch();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for key in keys {
+            tx.execute(
+                "UPDATE game_sessions SET updated_at = ?1
+                 WHERE game_code = ?2 AND generation = ?3 AND retired = 0",
+                params![now, key.game_code, key.generation],
+            )?;
+        }
+        tx.commit()
     }
 
     /// Delete Multiplayer session rows older than `max_age_secs` seconds and
@@ -863,6 +935,13 @@ impl GameDb {
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         }
         let digest = terminal_artifact_digest(artifact, &display_json);
+        #[cfg(test)]
+        {
+            let hook = self.terminal_prepare_hook.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook(&artifact.key);
+            }
+        }
         let now = now_epoch();
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
@@ -959,9 +1038,89 @@ impl GameDb {
             "DELETE FROM full_active_session WHERE game_code = ?1 AND generation = ?2",
             params![artifact.key.game_code, artifact.key.generation],
         )?;
+        // A retirement owed to an expired event is discharged with the
+        // generation it was owed by.
+        tx.execute(
+            "DELETE FROM expired_hosted_tables WHERE game_code = ?1 AND generation = ?2",
+            params![artifact.key.game_code, artifact.key.generation],
+        )?;
         tx.commit()?;
         self.full_saves.cancel(&artifact.key);
         Ok(PrepareFullTerminalDisposition::Prepared)
+    }
+
+    /// Record that the hosted table `key` of pairing `pairing_id` belongs to
+    /// tournament `tournament_code`, which has ended (expired), so the generation must
+    /// end with no result. Written before each attempt at that retirement, the
+    /// expiry's and every retry's, so a restart before it lands still knows:
+    /// startup binds the table again and the hosted sweep retries it. The
+    /// record lasts exactly as long as the generation is active; the terminal
+    /// commit removes it.
+    pub fn record_expired_hosted_table(
+        &self,
+        key: &FullSessionKey,
+        tournament_code: &str,
+        pairing_id: lobby_broker::tournament::PairingId,
+    ) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        {
+            let mut remaining = self.failing_expired_records.lock().unwrap();
+            if let Some(left) = remaining.checked_sub(1) {
+                *remaining = left;
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO expired_hosted_tables
+                (game_code, generation, tournament_code, pairing_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                key.game_code,
+                key.generation,
+                tournament_code,
+                pairing_id,
+                now_epoch()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The expired hosted tables whose generation is still active, each still
+    /// owed its no-result retirement. Records of a generation no longer active
+    /// are discharged here too.
+    pub fn load_expired_hosted_tables(&self) -> rusqlite::Result<Vec<ExpiredHostedTable>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM expired_hosted_tables
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM game_sessions
+                 WHERE game_sessions.game_code = expired_hosted_tables.game_code
+                   AND game_sessions.generation = expired_hosted_tables.generation
+                   AND game_sessions.retired = 0
+             )",
+            [],
+        )?;
+        let tables = {
+            let mut statement = tx.prepare(
+                "SELECT game_code, generation, tournament_code, pairing_id
+                 FROM expired_hosted_tables ORDER BY created_at, game_code",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(ExpiredHostedTable {
+                    key: FullSessionKey {
+                        game_code: row.get(0)?,
+                        generation: row.get(1)?,
+                    },
+                    tournament_code: row.get(2)?,
+                    pairing_id: row.get(3)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        Ok(tables)
     }
 
     /// Returns a recipient's currently prepared terminal delivery after
@@ -973,6 +1132,14 @@ impl GameDb {
         player_id: PlayerId,
         pre_terminal_player_token: &str,
     ) -> rusqlite::Result<Option<CurrentTerminalDelivery>> {
+        #[cfg(test)]
+        {
+            let mut remaining = self.failing_delivery_reads.lock().unwrap();
+            if let Some(left) = remaining.checked_sub(1) {
+                *remaining = left;
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
         let conn = self.conn.lock().unwrap();
         current_terminal_delivery(&conn, key, player_id, pre_terminal_player_token)
     }
@@ -1365,6 +1532,14 @@ fn create_full_game_session_schema(conn: &Connection) -> rusqlite::Result<()> {
              generation INTEGER NOT NULL,
              player_id INTEGER NOT NULL,
              created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS expired_hosted_tables (
+             game_code TEXT NOT NULL,
+             generation INTEGER NOT NULL,
+             tournament_code TEXT NOT NULL,
+             pairing_id INTEGER NOT NULL,
+             created_at INTEGER NOT NULL,
+             PRIMARY KEY (game_code, generation)
          );",
     )?;
     // Every `migrate_game_sessions` exit converges here, so a fresh database
@@ -3108,6 +3283,36 @@ mod tests {
         let all = db.load_all().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].0, "NEW001");
+    }
+
+    /// Renewal keeps exactly the named live lifetime past the next cleanup.
+    #[test]
+    fn renewed_sessions_survive_stale_cleanup() {
+        let db = test_db();
+        for (code, generation, retired) in [("KEEP01", 3, 0), ("OTHER1", 1, 0), ("REPL01", 2, 0)] {
+            db.conn
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO game_sessions (game_code, generation, retired, updated_at)
+                     VALUES (?1, ?2, ?3, 1000)",
+                    params![code, generation, retired],
+                )
+                .unwrap();
+        }
+        let key = |game_code: &str, generation: u64| FullSessionKey {
+            game_code: game_code.to_string(),
+            generation,
+        };
+        db.renew_full_sessions([&key("KEEP01", 3), &key("REPL01", 1)])
+            .unwrap();
+
+        assert_eq!(db.delete_stale(PERSISTED_SESSION_MAX_AGE_SECS).unwrap(), 2);
+        assert_eq!(
+            db.load_active_full_key("KEEP01").unwrap(),
+            Some(key("KEEP01", 3))
+        );
+        assert_eq!(db.load_active_full_key("REPL01").unwrap(), None);
     }
 
     #[test]
