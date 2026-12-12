@@ -48,6 +48,8 @@ export function useLongPress(
     (e: React.PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return;
       firedRef.current = false;
+      // A second contact before the first ended takes over: the first press's timer must not fire.
+      if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
       startPos.current = { x: e.clientX, y: e.clientY };
       // Capture keeps the rest of the press on this element, but it also sends

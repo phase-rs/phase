@@ -770,6 +770,7 @@
     "fillHint": "(shift+klik dodaje wszystkie z jednego źródła)"
   },
   "hand": {
+    "reorderCard": "Przeciągnij {{card}}, aby zmienić kolejność",
     "viewFullHand_one": "Zobacz całą rękę ({{count}} karta)",
     "viewFullHand_other": "Zobacz całą rękę ({{count}} kart)",
     "handLabel": "Ręka {{count}}",
@@ -1556,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Przeciągnij, aby zmienić kolejność · karta na wierzchu jest dobierana pierwsza",
+    "moveCardEarlier": "Przesuń {{card}} wcześniej",
+    "moveCardLater": "Przesuń {{card}} później",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Spójrz na {{count}} kartę z wierzchu swojej biblioteki",

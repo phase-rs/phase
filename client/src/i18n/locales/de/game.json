@@ -770,6 +770,7 @@
     "fillHint": "(Umschalt+Klick fügt alle einer Quelle hinzu)"
   },
   "hand": {
+    "reorderCard": "{{card}} zum Umsortieren ziehen",
     "viewFullHand_one": "Volle Hand ansehen ({{count}} Karte)",
     "viewFullHand_other": "Volle Hand ansehen ({{count}} Karten)",
     "handLabel": "Hand {{count}}",
@@ -1556,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Zum Umsortieren ziehen · die oberste Karte wird zuerst gezogen",
+    "moveCardEarlier": "{{card}} nach vorne verschieben",
+    "moveCardLater": "{{card}} nach hinten verschieben",
     "scry": {
       "title": "Hellsicht",
       "subtitle_one": "Sieh dir die oberste {{count}} Karte deiner Bibliothek an",

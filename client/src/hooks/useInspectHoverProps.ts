@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import type React from "react";
 
-import { useUiStore } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../stores/uiStore.ts";
 import type { PreviewPlacement } from "../stores/uiStore.ts";
 import { useLongPress } from "./useLongPress.ts";
 import type { ObjectId } from "../adapter/types.ts";
@@ -35,6 +35,8 @@ import type { ObjectId } from "../adapter/types.ts";
  */
 export function useInspectHoverProps() {
   const inspectObject = useUiStore((s) => s.inspectObject);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
   // Which card most recently began a press — lets the single shared long-press
   // timer resolve the correct target on fire (one active pointer at a time).
@@ -42,19 +44,20 @@ export function useInspectHoverProps() {
   const pressedPlacementRef = useRef<PreviewPlacement>("cursor");
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback((pointerType: string) => {
-      if (pressedTargetRef.current != null) {
-        // Long-press is explicit intent (a hold past the timer), so bypass hover
-        // latency and show the sticky preview immediately, mirroring useCardHover.
-        inspectObject(
-          pressedTargetRef.current,
+      const target = pressedTargetRef.current;
+      if (target != null) {
+        // Owners and leaves name game objects; a published card name has neither.
+        inspectObjectSticky(
+          target,
           undefined,
-          "sticky",
           pressedPlacementRef.current,
           undefined,
+          undefined,
+          typeof target === "number" ? hoverOwner(target) : undefined,
           pointerType,
         );
       }
-    }, [inspectObject]),
+    }, [inspectObjectSticky]),
   );
 
   // `useLongPress` returns a fresh object literal every render, so capture the
@@ -96,7 +99,8 @@ export function useInspectHoverProps() {
         // On touch the finger-lift fires a leave, which would wipe the sticky
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
-        inspectObject(null);
+        if (typeof target === "number") leaveInspect(target);
+        else inspectObject(null);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a
       // stopPropagation here swallows the post-long-press click without the
@@ -112,6 +116,6 @@ export function useInspectHoverProps() {
       // still over the card (choice modals, zone lists).
       "data-card-hover": true,
     }),
-    [armLongPress, cancelLongPress, firedRef, inspectObject, longPressHandlers],
+    [armLongPress, cancelLongPress, firedRef, inspectObject, leaveInspect, longPressHandlers],
   );
 }

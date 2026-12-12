@@ -5,12 +5,17 @@ import type { ArtChainEntry, CardArtOverride } from "../../stores/preferencesSto
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import type { FormatConfig } from "../../adapter/types";
+import { createInstance } from "i18next";
+import germanGame from "../../i18n/locales/de/game.json";
 
 const art = vi.hoisted(() => ({
   face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), activeDeck: vi.fn(),
   hostPayloads: [] as unknown[], guestArguments: [] as unknown[][],
   joinRoom: vi.fn(), loadP2PSession: vi.fn(),
   preferences: { nativeEngineEnabled: false, artChain: [] as ArtChainEntry[], artOverrides: {} as Record<string, CardArtOverride> },
+}));
+const draftMatch = vi.hoisted(() => ({
+  matchPairing: null as { type: "HumanHost"; opponentName: string } | null,
 }));
 vi.mock("../../services/scryfall", async (original) => ({
   ...await original<typeof Scryfall>(), getCardPrintings: art.printings,
@@ -82,6 +87,7 @@ const {
   const takeActiveP2PHost = vi.fn<() => TestP2PHostAdapter | null>();
   const multiplayerStore = {
     displayName: "Host",
+    playerNames: new Map<number, string>(),
     setActivePlayerId: vi.fn(),
     setStateWithheld: vi.fn(),
     takeActiveP2PHost,
@@ -252,12 +258,12 @@ vi.mock("../../stores/gameStore", () => ({
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: Object.assign(vi.fn(), {
     getState: () => multiplayerStore,
-    setState: vi.fn(),
+    setState: vi.fn((state: Partial<typeof multiplayerStore>) => Object.assign(multiplayerStore, state)),
   }),
 }));
 
 vi.mock("../../stores/multiplayerDraftStore", () => ({
-  useMultiplayerDraftStore: { getState: () => ({ matchPairing: null }) },
+  useMultiplayerDraftStore: { getState: () => draftMatch },
 }));
 
 vi.mock("../../stores/preferencesStore", () => ({
@@ -272,6 +278,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { GameProvider } from "../GameProvider";
+import { P2PHostAdapter, type P2PAdapterEvent } from "../../adapter/p2p-adapter";
 
 const CATALOG: PrintingEntry[] = ["aaa", "bbb", "ccc"].map((set, index) => ({
   id: set, set, set_name: set, collector_number: `00${index + 1}`, released_at: `200${index}-01-01`,
@@ -317,6 +324,36 @@ describe("GameProvider P2P host lifecycle", () => {
   });
 
   afterEach(cleanup);
+
+  it.each([undefined, "Previous opponent"])("installs the pairing name before replaying a draft pause (old name: %s)", async (previousName) => {
+    const locale = createInstance();
+    await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
+    multiplayerStore.playerNames = new Map(previousName ? [[1, previousName]] : []);
+    draftMatch.matchPairing = { type: "HumanHost", opponentName: "Current opponent" };
+    const host = createAdapter();
+    Object.setPrototypeOf(host, P2PHostAdapter.prototype);
+    Object.assign(host, {
+      publishPendingDisconnect(listener: (event: P2PAdapterEvent) => void) {
+        listener({ type: "opponentDisconnectedWithChoice", playerId: 1, gracePeriodMs: 20_000 });
+      },
+    });
+    useGameStore.setState({ adapter: host, gameId: "draft-match-proof", gameState: {} });
+    const pause = vi.fn();
+    try {
+      render(<GameProvider gameId="draft-match-proof" mode="draft-match" onP2PEvent={(event) => {
+        if (event.type === "opponentDisconnectedWithChoice") {
+          pause(locale.t("game:gamePage.toasts.playerDisconnected", {
+            name: multiplayerStore.playerNames.get(event.playerId)
+              ?? locale.t("game:player.opponent", { seat: event.playerId + 1 }),
+          }));
+        }
+      }}><div /></GameProvider>);
+      expect(pause.mock.calls).toEqual([["Current opponent getrennt"]]);
+    } finally {
+      draftMatch.matchPairing = null;
+      multiplayerStore.playerNames = new Map();
+    }
+  });
 
   it("claims a pre-game host once, then resumes with a fresh host after remount", async () => {
     const firstAdapter = createAdapter();
