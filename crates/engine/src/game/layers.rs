@@ -1137,7 +1137,11 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 // Keep the effect if NOT controlled by active player (not their untap step yet)
                 !is_active_controlled
             }
-            _ => true,
+            // Broadcast (filter-scoped) form, e.g. "Lands you control don't
+            // untap during your next untap step": the affected filter is
+            // player-relative ("you" = the effect's controller, CR
+            // 611.2c), so the deadline keys on the effect's controller.
+            _ => e.controller != active_player,
         }
     });
     if state.transient_continuous_effects.len() != before {
@@ -29950,6 +29954,32 @@ mod tests {
         assert!(
             state.transient_continuous_effects.is_empty(),
             "a turn-agnostic untap deadline expires at the first untap step"
+        );
+    }
+
+    /// A broadcast ("lands you control" style) `UntilNextStepOf { Untap,
+    /// Controller }` deadline expires at the effect controller's untap
+    /// step, mirroring the SpecificObject arm of
+    /// `prune_controller_untap_step_effects` (CR 502.3).
+    #[test]
+    fn controller_untap_step_broadcast_expires_at_the_controllers_untap_step() {
+        let mut state = setup();
+        state.add_transient_continuous_effect(
+            ObjectId(0),
+            PlayerId(0),
+            Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player: PlayerScope::Controller,
+            },
+            TargetFilter::SelfRef,
+            vec![],
+            None,
+        );
+
+        prune_controller_untap_step_effects(&mut state, PlayerId(0));
+        assert!(
+            state.transient_continuous_effects.is_empty(),
+            "a broadcast deadline must expire at the controller's untap step"
         );
     }
 

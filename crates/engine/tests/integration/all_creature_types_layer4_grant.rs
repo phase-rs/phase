@@ -1331,14 +1331,8 @@ fn volatile_claws_later_forest_does_not_create_false_dependency() {
         .contains(&CoreType::Creature));
     assert_eq!(pt(&runner, forest2), (Some(1), Some(1)));
     // Forest is a land type (not a creature type), so check all subtypes
-    assert!(forest2_obj
-        .card_types
-        .subtypes
-        .contains(&"Forest".to_string()));
-    assert!(forest2_obj
-        .card_types
-        .subtypes
-        .contains(&"Saproling".to_string()));
+    assert!(has_subtype(&runner, forest2, "Forest"));
+    assert!(has_subtype(&runner, forest2, "Saproling"));
     // Should not have all creature types from Claws
     let forest2_creature_subtypes: Vec<_> = forest2_obj
         .card_types
@@ -1367,12 +1361,6 @@ fn volatile_claws_later_forest_does_not_create_false_dependency() {
         "forest1 should still have all creature types"
     );
     // forest1 should still have Forest (land type) and Saproling
-    assert!(runner.state().objects[&forest1]
-        .card_types
-        .subtypes
-        .contains(&"Forest".to_string()));
-    assert!(runner.state().objects[&forest1]
-        .card_types
-        .subtypes
-        .contains(&"Saproling".to_string()));
+    assert!(has_subtype(&runner, forest1, "Forest"));
+    assert!(has_subtype(&runner, forest1, "Saproling"));
 }
