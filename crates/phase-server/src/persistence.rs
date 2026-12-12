@@ -49,9 +49,10 @@ pub struct GameDb {
     full_save_io_hook: Mutex<Option<FullSaveIoHook>>,
     #[cfg(test)]
     terminal_prepare_hook: Mutex<Option<TerminalPrepareHook>>,
-    /// Fails the next terminal delivery read once, as a transient I/O error.
+    /// How many of the next terminal delivery reads fail, as transient I/O
+    /// errors.
     #[cfg(test)]
-    fail_next_delivery_read: std::sync::atomic::AtomicBool,
+    failing_delivery_reads: Mutex<usize>,
     #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
@@ -171,7 +172,7 @@ impl GameDb {
             #[cfg(test)]
             terminal_prepare_hook: Mutex::new(None),
             #[cfg(test)]
-            fail_next_delivery_read: std::sync::atomic::AtomicBool::new(false),
+            failing_delivery_reads: Mutex::new(0),
             #[cfg(test)]
             full_currency_entry: Mutex::new(None),
         })
@@ -192,10 +193,11 @@ impl GameDb {
         *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
     }
 
+    /// Test fault: the next `count` recipient delivery reads fail. Zero
+    /// clears the fault.
     #[cfg(test)]
-    pub(crate) fn fail_next_delivery_read(&self) {
-        self.fail_next_delivery_read
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+    pub(crate) fn fail_next_delivery_reads(&self, count: usize) {
+        *self.failing_delivery_reads.lock().unwrap() = count;
     }
 
     #[cfg(test)]
@@ -1024,11 +1026,12 @@ impl GameDb {
         pre_terminal_player_token: &str,
     ) -> rusqlite::Result<Option<CurrentTerminalDelivery>> {
         #[cfg(test)]
-        if self
-            .fail_next_delivery_read
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(rusqlite::Error::InvalidQuery);
+            let mut remaining = self.failing_delivery_reads.lock().unwrap();
+            if let Some(left) = remaining.checked_sub(1) {
+                *remaining = left;
+                return Err(rusqlite::Error::InvalidQuery);
+            }
         }
         let conn = self.conn.lock().unwrap();
         current_terminal_delivery(&conn, key, player_id, pre_terminal_player_token)

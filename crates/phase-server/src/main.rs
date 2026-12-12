@@ -7198,6 +7198,26 @@ fn terminal_artifact(
     reason: String,
     ranked_result: Option<Vec<RankedPlayerResult>>,
 ) -> Result<persistence::FullTerminalArtifact, String> {
+    terminal_artifact_at(
+        session,
+        &session.state,
+        session.state_revision,
+        winner,
+        reason,
+        ranked_result,
+    )
+}
+
+/// [`terminal_artifact`] for `session`'s seats with the match as `state` at
+/// session revision `revision`, which the session has not taken yet.
+fn terminal_artifact_at(
+    session: &GameSession,
+    state: &GameState,
+    revision: u64,
+    winner: Option<PlayerId>,
+    reason: String,
+    ranked_result: Option<Vec<RankedPlayerResult>>,
+) -> Result<persistence::FullTerminalArtifact, String> {
     let runtime = session
         .full_runtime
         .as_ref()
@@ -7211,12 +7231,12 @@ fn terminal_artifact(
         recipients.push(persistence::TerminalRecipient {
             player_id,
             pre_terminal_player_token: token.clone(),
-            final_view_json: recipient_terminal_final_view_json(&session.state, player_id)?,
+            final_view_json: recipient_terminal_final_view_json(state, player_id)?,
         });
     }
     Ok(persistence::FullTerminalArtifact {
         key: runtime.key.clone(),
-        terminal_revision: session.state_revision,
+        terminal_revision: revision,
         display: server_core::TerminalMatchDisplay {
             winner,
             reason,
@@ -8646,16 +8666,20 @@ struct TerminalCommit {
 /// expiry change the standing under the lobby guard too. So either lands wholly
 /// before the handoff or wholly after it:
 ///
-/// - Before: the pairing is settled. The session's match is ended with the
-///   settled outcome (the bracket's winner, or none for an event that ended)
-///   before the artifact is built, so the terminal, its final views and the
-///   completion frame the caller publishes all carry that one outcome; the
-///   tournament only forgets the table.
+/// - Before: the pairing is settled. The settled outcome (the bracket's
+///   winner, or none for an event that ended) is staged on a copy of the
+///   session's match, and the terminal built from it. Once that terminal is
+///   durable the session takes the settlement, so the terminal, its final
+///   views and the completion frame the caller publishes all carry that one
+///   outcome, and the tournament only forgets the table. If the commit fails
+///   while the game is still active, the session is left untouched and the
+///   table stays bound.
 /// - After: the bracket holds this result, which a later drop does not
 ///   replace, and an expiry finds no table left to retire.
 ///
-/// `artifact` is rebuilt from the settled session when a settlement applies;
-/// it is left as committed, so a caller that retries commits exactly this.
+/// `artifact` is replaced by the settled terminal once that is committed.
+/// Otherwise it is left as it was, and a caller that retries goes through the
+/// handoff again, which stages the settlement afresh.
 ///
 /// Callers hold the game's session guard (session → lobby is in the lock
 /// order) but never the registry. A game that is not a hosted table takes no
@@ -8681,17 +8705,29 @@ async fn commit_full_terminal(
         };
     };
     let key = artifact.key.clone();
-    let (closure, settled) = match pairing_standing(&broker, &hosting, &code, pairing_id, &key) {
+    // A settlement is staged, and its terminal built from the staged match:
+    // the session takes it only once the terminal is durable, so a commit
+    // that fails leaves the match exactly as the database still has it.
+    let (closure, staged) = match pairing_standing(&broker, &hosting, &code, pairing_id, &key) {
         PairingStanding::Playing => (closure, None),
         PairingStanding::Settled { winner, by } => {
-            let settled = match session.settle_match(winner).and_then(|settled| {
-                terminal_artifact(session, winner, by.reason().to_string(), None)
-                    .map(|rebuilt| (settled, rebuilt))
-            }) {
-                Ok((settled, rebuilt)) => {
-                    *artifact = rebuilt;
-                    settled
-                }
+            let reason = by.reason().to_string();
+            let staged = session.stage_settlement(winner).and_then(|staged| {
+                let rebuilt = match &staged {
+                    Some(staged) => terminal_artifact_at(
+                        session,
+                        staged.state(),
+                        staged.revision(),
+                        winner,
+                        reason,
+                        None,
+                    ),
+                    None => terminal_artifact(session, winner, reason, None),
+                }?;
+                Ok((staged, rebuilt))
+            });
+            match staged {
+                Ok(staged) => (TableClosure::Forget, Some(staged)),
                 Err(error) => {
                     return TerminalCommit {
                         deliveries: Err(TerminalPreparationFailure::BeforeTerminalCommit(format!(
@@ -8700,11 +8736,14 @@ async fn commit_full_terminal(
                         settled: None,
                     };
                 }
-            };
-            (TableClosure::Forget, settled)
+            }
         }
     };
-    let deliveries = prepare_full_terminal_with_commit_status(game_db, artifact.clone()).await;
+    let committing = match &staged {
+        Some((_, rebuilt)) => rebuilt.clone(),
+        None => artifact.clone(),
+    };
+    let deliveries = prepare_full_terminal_with_commit_status(game_db, committing).await;
     let retired = match &deliveries {
         Ok(_) | Err(TerminalPreparationFailure::AfterTerminalCommit(_)) => true,
         // A commit error can be indeterminate: only the database can say
@@ -8715,8 +8754,15 @@ async fn commit_full_terminal(
             Ok(active) if active.as_ref() != Some(&key)
         ),
     };
-    if retired && apply_table_closure(&mut broker, &mut hosting, &key, closure) {
-        broadcast_hosted_tournament(&broker, &hosting, lobby_subscribers, &code).await;
+    let mut settled = None;
+    if retired {
+        if let Some((staged, rebuilt)) = staged {
+            *artifact = rebuilt;
+            settled = staged.map(|staged| session.apply_settlement(staged));
+        }
+        if apply_table_closure(&mut broker, &mut hosting, &key, closure) {
+            broadcast_hosted_tournament(&broker, &hosting, lobby_subscribers, &code).await;
+        }
     }
     TerminalCommit {
         deliveries,
@@ -8789,10 +8835,12 @@ fn apply_table_closure(
 
 /// The deliveries of a terminal commit whose outcome a caller must act on. A
 /// commit that landed (only reading its deliveries back failed), or one the
-/// database shows is no longer active, has ended this game for good: its
-/// stored deliveries are returned, so the caller retires the session rather
-/// than strand it. Only a commit that did not land, with the key still
-/// active, is an error the caller reports while keeping the game.
+/// database shows is no longer active, has ended this game for good: `Ok`,
+/// with whatever stored deliveries can be read, so the caller retires the
+/// session rather than strand it. `Ok` decides retirement, never whether the
+/// list is empty: every read can fail, and a later reconnect reads the stored
+/// result. Only a commit that did not land, with the key still active, is an
+/// error the caller reports while keeping the game.
 fn recover_committed_terminal(
     game_db: &SharedGameDb,
     key: &server_core::FullSessionKey,
@@ -12489,7 +12537,7 @@ async fn handle_full_concession(
                 result = settled.result;
             }
             match recover_committed_terminal(game_db, &artifact.key, &lease, committed.deliveries) {
-                Ok(deliveries) => deliveries,
+                Ok(deliveries) => Some(deliveries),
                 Err(message) => {
                     let message = match scope {
                         ConcessionScope::Game => ServerMessage::ActionFailed { message },
@@ -12500,9 +12548,12 @@ async fn handle_full_concession(
                 }
             }
         }
-        None => Vec::new(),
+        None => None,
     };
-    let retire = !deliveries.is_empty() || matches!(scope, ConcessionScope::Match);
+    // Whether a terminal was committed, not whether its deliveries could be
+    // read back: a committed terminal has retired this exact lifetime.
+    let retire = deliveries.is_some() || matches!(scope, ConcessionScope::Match);
+    let deliveries = deliveries.unwrap_or_default();
     let mut publisher = game_executor::StateUpdatePublisher::capture(
         connections,
         Some(game_spectators),
@@ -12877,14 +12928,14 @@ async fn finish_full_ai_continuation(
             settled = committed.settled;
             match recover_committed_terminal(game_db, &artifact.key, &session, committed.deliveries)
             {
-                Ok(deliveries) => deliveries,
+                Ok(deliveries) => Some(deliveries),
                 Err(message) => {
                     let _ = reply.send(ServerMessage::ActionFailed { message });
                     return;
                 }
             }
         }
-        None => Vec::new(),
+        None => None,
     };
     // A settled hosted match is published as settled, in place of the
     // completion frames the game produced: one outcome in every frame.
@@ -12892,7 +12943,10 @@ async fn finish_full_ai_continuation(
         Some((settled_revision, settled)) => (settled.result, settled_revision, false, Vec::new()),
         None => (human_result, revision, has_followup, ai.transitions),
     };
-    let terminal_prepared = !deliveries.is_empty();
+    // Whether a terminal was committed, not whether its deliveries could be
+    // read back: a committed terminal has retired this exact lifetime.
+    let terminal_prepared = deliveries.is_some();
+    let deliveries = deliveries.unwrap_or_default();
     #[cfg(test)]
     executor.before_historical_publication().await;
     let code = game_code.clone();
@@ -28783,7 +28837,7 @@ mod game_submission_tests {
             }
             play_opening_decisions(&app, &game_code, &mut seats).await;
 
-            app.game_db.fail_next_delivery_read();
+            app.game_db.fail_next_delivery_reads(1);
             send_test_message(&mut seats[1], &ClientMessage::ConcedeMatch, false).await;
             for seat in &mut seats {
                 completion_seen(seat)
@@ -28804,6 +28858,244 @@ mod game_submission_tests {
         .await;
         server.abort();
         result.expect("a committed result must retire its table");
+    }
+
+    /// An expiry whose terminal cannot be written, with the game still active,
+    /// leaves the match exactly as the database has it: still being played in
+    /// memory, by a returning entrant, and after a restart. The table is no
+    /// longer the event's, so it goes on as an ordinary game.
+    #[tokio::test]
+    async fn a_failed_expiry_leaves_the_match_in_play() {
+        use engine::types::game_state::WaitingFor;
+        use engine::types::match_config::MatchPhase;
+        use lobby_broker::tournament::TournamentStatus;
+
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let event = host_one_pairing(&app, &url, code, &deck).await;
+            let game_code = hosted_game_code(&app, code, event.pairing_id)
+                .await
+                .expect("hosted");
+            let mut seats = Vec::new();
+            for key in &event.players {
+                seats.push(claim_and_attach(&app, &url, code, &event, key).await);
+            }
+            play_opening_decisions(&app, &game_code, &mut seats).await;
+            let (key, token0, before_revision) = {
+                let session = lock_session(&app.sessions, &game_code)
+                    .await
+                    .expect("session");
+                (
+                    session.full_runtime.as_ref().expect("runtime").key.clone(),
+                    session.player_tokens[0].clone(),
+                    session.state_revision,
+                )
+            };
+
+            app.game_db
+                .plant_terminal_conflict(&key)
+                .expect("plant the terminal conflict");
+            expire_events(&app).await;
+            assert_eq!(
+                app.lobby
+                    .lock()
+                    .await
+                    .tournaments()
+                    .get(code)
+                    .expect("kept")
+                    .status,
+                TournamentStatus::Abandoned,
+                "reach guard: the event expired"
+            );
+            assert_eq!(
+                app.game_db.load_active_full_key(&game_code).unwrap(),
+                Some(key.clone()),
+                "reach guard: the terminal was not written"
+            );
+
+            // In memory: the match the database still has, unsettled.
+            {
+                let session = lock_session(&app.sessions, &game_code)
+                    .await
+                    .expect("the game stays");
+                assert_eq!(session.state_revision, before_revision);
+                assert_eq!(session.state.match_phase, MatchPhase::InGame);
+                assert!(matches!(
+                    session.state.waiting_for,
+                    WaitingFor::Priority { .. }
+                ));
+            }
+            assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
+
+            // After a restart: the same match.
+            let snapshot = app
+                .game_db
+                .load_active_full_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|restored| restored.key == key)
+                .expect("the active game is restorable");
+            let restored = GameSession::from_persisted(
+                snapshot.persisted,
+                &Arc::new(CardDatabase::default()),
+                &ComboTable::default(),
+            )
+            .expect("the snapshot restores");
+            assert_eq!(restored.state.match_phase, MatchPhase::InGame);
+            assert!(!matches!(
+                restored.state.waiting_for,
+                WaitingFor::GameOver { .. }
+            ));
+
+            // A returning entrant attaches to it and plays on.
+            let mut seats = seats.into_iter();
+            leave_table(&app, &game_code, seats.next().unwrap(), PlayerId(0)).await;
+            let mut other = seats.next().unwrap();
+            let mut back = connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut back,
+                &ClientMessage::Reconnect {
+                    game_code: game_code.clone(),
+                    player_token: token0,
+                    full_key: key,
+                },
+                false,
+            )
+            .await;
+            loop {
+                match recv_server_message(&mut back).await {
+                    ServerMessage::GameStarted { state, .. } => {
+                        assert_eq!(state.match_phase, MatchPhase::InGame);
+                        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+                        break;
+                    }
+                    ServerMessage::Error { message, .. } => panic!("reattach refused: {message}"),
+                    _ => continue,
+                }
+            }
+            let handle = app
+                .sessions
+                .lock()
+                .await
+                .session(&game_code)
+                .expect("session");
+            let (holder, revision) = {
+                let session = handle.lock().await;
+                let WaitingFor::Priority { player } = session.state.waiting_for else {
+                    panic!("the match is being played");
+                };
+                (player, session.state_revision)
+            };
+            let socket = if holder == PlayerId(0) {
+                &mut back
+            } else {
+                &mut other
+            };
+            send_test_message(
+                socket,
+                &ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+                false,
+            )
+            .await;
+            while handle.lock().await.state_revision == revision {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        server.abort();
+        result.expect("a failed expiry must leave the match playable");
+    }
+
+    /// A game action or a game concession that ends a match commits its
+    /// terminal, but none of its deliveries can be read back: the committed
+    /// terminal still retires the exact session with its routes, and an
+    /// entrant who returns reads the stored result.
+    #[tokio::test]
+    async fn a_committed_game_end_with_no_readable_delivery_still_retires_the_table() {
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let ends = [
+                (
+                    "ACTION",
+                    ClientMessage::Action {
+                        action: GameAction::Concede {
+                            player_id: PlayerId(1),
+                        },
+                    },
+                ),
+                ("GAME", ClientMessage::Concede),
+            ];
+            for (code, end) in ends {
+                let mut event = host_one_pairing(&app, &url, code, &deck).await;
+                let game_code = hosted_game_code(&app, code, event.pairing_id)
+                    .await
+                    .expect("hosted");
+                let mut seats = Vec::new();
+                for key in &event.players {
+                    seats.push(claim_and_attach(&app, &url, code, &event, key).await);
+                }
+                play_opening_decisions(&app, &game_code, &mut seats).await;
+                let (key, token0) = {
+                    let mut session = lock_session(&app.sessions, &game_code)
+                        .await
+                        .expect("session");
+                    // Seat 0 has taken the first game of the best-of-three, so
+                    // the game seat 1 concedes ends the match.
+                    session.state.match_score.p0_wins = 1;
+                    (
+                        session.full_runtime.as_ref().expect("runtime").key.clone(),
+                        session.player_tokens[0].clone(),
+                    )
+                };
+
+                app.game_db.fail_next_delivery_reads(usize::MAX);
+                send_test_message(&mut seats[1], &end, false).await;
+                while app.sessions.lock().await.contains_game(&game_code) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                app.game_db.fail_next_delivery_reads(0);
+                assert!(
+                    !app.connections.lock().await.contains_key(&game_code),
+                    "{code}: the routes retire with the session"
+                );
+                assert_eq!(app.game_db.load_active_full_key(&game_code).unwrap(), None);
+                assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
+                let view = get_tournament_view(&mut event.actor, code).await;
+                assert_eq!(
+                    view.pairings[0].outcome,
+                    decisive(&event.players[0], &event.players[1], 0),
+                    "{code}: the pairing is settled once"
+                );
+
+                let mut back = connect_and_hello(url.clone()).await;
+                send_test_message(
+                    &mut back,
+                    &ClientMessage::BootstrapTerminalDelivery {
+                        request: server_core::protocol::TerminalBootstrapRequest {
+                            key,
+                            player_token: token0,
+                            request_id: format!("{code}-return"),
+                        },
+                    },
+                    false,
+                )
+                .await;
+                match recv_server_message(&mut back).await {
+                    ServerMessage::TerminalBootstrapResult {
+                        delivery: Some(delivery),
+                    } => assert_eq!(delivery.display.winner, Some(PlayerId(0)), "{code}"),
+                    other => panic!("{code}: expected the stored result, got {other:?}"),
+                }
+            }
+        })
+        .await;
+        server.abort();
+        result.expect("a committed terminal must retire its table");
     }
 
     /// When an event expires with a table still in play, the table's exact Full

@@ -572,6 +572,26 @@ impl std::fmt::Display for StartGameError {
 
 impl std::error::Error for StartGameError {}
 
+/// A match end an organized event settled, staged on a copy of a session's
+/// match by [`GameSession::stage_settlement`] and not yet applied to it.
+pub struct StagedSettlement {
+    state: GameState,
+    events: Vec<GameEvent>,
+    revision: u64,
+}
+
+impl StagedSettlement {
+    /// The match as it stands once the settlement is applied.
+    pub fn state(&self) -> &GameState {
+        &self.state
+    }
+
+    /// The session revision the settlement will be applied at.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 pub struct GameSession {
     pub game_code: String,
     /// Per-game JSON debug log sink (issue #7978), copied from the owning
@@ -2339,20 +2359,41 @@ impl GameSession {
         Ok(self.finish_trusted_match_end(events))
     }
 
-    /// End this session's match with the outcome its organized event settled:
-    /// `winner`, or no result. The caller is the transport boundary holding
-    /// the event's settlement. Unlike [`Self::forfeit_match`] it also replaces
-    /// the outcome of a match the games already completed. `None` when the
-    /// match already shows this outcome, so there is nothing new to publish.
-    pub fn settle_match(
-        &mut self,
+    /// The match end this session's organized event settled, `winner` or no
+    /// result, computed on a copy of the match: the session itself is not
+    /// changed until [`Self::apply_settlement`]. The caller is the transport
+    /// boundary holding the event's settlement, which records the staged
+    /// outcome durably first, so a failed write leaves the match as it was.
+    /// Unlike [`Self::forfeit_match`] it also replaces the outcome of a match
+    /// the games already completed. `None` when the match already shows this
+    /// outcome, so there is nothing new to apply or publish.
+    pub fn stage_settlement(
+        &self,
         winner: Option<PlayerId>,
-    ) -> Result<Option<(u64, HandledAction)>, String> {
-        let events = apply_trusted_match_settlement(&mut self.state, winner)?;
+    ) -> Result<Option<StagedSettlement>, String> {
+        let mut state = self.state.clone();
+        let events = apply_trusted_match_settlement(&mut state, winner)?;
         if events.is_empty() {
             return Ok(None);
         }
-        Ok(Some(self.finish_trusted_match_end(events)))
+        Ok(Some(StagedSettlement {
+            state,
+            events,
+            revision: self.state_revision.saturating_add(1),
+        }))
+    }
+
+    /// Apply a settlement staged from this session, once its outcome is
+    /// recorded. The session must not have changed since it was staged; the
+    /// caller holds it throughout.
+    pub fn apply_settlement(&mut self, staged: StagedSettlement) -> (u64, HandledAction) {
+        self.state = staged.state;
+        let applied = self.finish_trusted_match_end(staged.events);
+        debug_assert_eq!(
+            applied.0, staged.revision,
+            "a staged settlement is applied to the session it was staged from"
+        );
+        applied
     }
 
     /// The session half of a match ended outside `apply`: withdraw any
@@ -6162,6 +6203,51 @@ mod tests {
             .handle_match_concede_outcome(&token1)
             .expect("a match concession with no vote");
         assert_eq!(handled.takeback, None);
+    }
+
+    /// A staged settlement leaves the session's match untouched until it is
+    /// applied, and is applied at the revision it was staged for.
+    #[test]
+    fn a_staged_settlement_changes_nothing_until_applied() {
+        use engine::types::game_state::WaitingFor;
+        use engine::types::match_config::{MatchForfeitCause, MatchPhase};
+
+        let (mgr, code, _token0, _token1) = started_bo3_duel();
+        let mut session = mgr.try_session(&code).unwrap();
+        let before_revision = session.state_revision;
+        let before_wait = session.state.waiting_for.clone();
+
+        let staged = session
+            .stage_settlement(Some(PlayerId(1)))
+            .expect("a two-seat match can be settled")
+            .expect("a match in progress has an outcome to settle");
+        assert_eq!(session.state_revision, before_revision);
+        assert_eq!(session.state.waiting_for, before_wait);
+        assert_eq!(session.state.match_phase, MatchPhase::InGame);
+        assert_eq!(
+            staged.state().waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        );
+        assert_eq!(staged.revision(), before_revision + 1);
+
+        let (revision, handled) = session.apply_settlement(staged);
+        assert_eq!(revision, before_revision + 1);
+        assert_eq!(session.state_revision, revision);
+        assert_eq!(session.state.match_phase, MatchPhase::Completed);
+        assert_eq!(
+            session
+                .state
+                .match_forfeit_result
+                .map(|result| result.cause),
+            Some(MatchForfeitCause::EventSettlement)
+        );
+        assert_eq!(handled.result.0.waiting_for, session.state.waiting_for);
+        assert!(session
+            .stage_settlement(Some(PlayerId(1)))
+            .expect("settling again is accepted")
+            .is_none());
     }
 
     /// Bolt-AI: three seats at P0's precombat main. P0 (human) holds a Mountain
