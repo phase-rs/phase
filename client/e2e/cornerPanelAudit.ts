@@ -92,6 +92,8 @@ export function measurePanel() {
     viewport: { w: window.innerWidth, h: window.innerHeight },
     panel: rect(panel), right: rect(right), rows,
     // The panel's own content edges (inside its border and padding), measured on the panel, not on any band or button.
+    // How much the rail's transform scale paints the panel larger than its layout size (1 when it is not scaled).
+    scale: panel && (panel as HTMLElement).offsetWidth > 0 ? panel.getBoundingClientRect().width / (panel as HTMLElement).offsetWidth : 1,
     inner: panel ? (() => {
       const r = panel.getBoundingClientRect(), c = getComputedStyle(panel);
       // The rail can sit under a transform scale, which scales the box but not the computed border and padding.
@@ -231,8 +233,9 @@ export function expectBandsFillPanel(m: PanelMeasure) {
     expect(band.box!.x, `the ${band.kind} band starts at the panel's left inner edge`).toBeGreaterThanOrEqual(m.inner!.left - 1);
     expect(band.box!.x + band.box!.w, `the ${band.kind} band reaches the panel's right inner edge`).toBeGreaterThanOrEqual(m.inner!.right - 1);
     expect(band.box!.x + band.box!.w, `the ${band.kind} band ends at the panel's right inner edge`).toBeLessThanOrEqual(m.inner!.right + 1);
-    // Buttons share the secondary band side by side, so only the primary's and the offers' buttons each span it.
-    if (band.kind === "secondary") continue;
+    // The primary band is its own button, so it is covered by the edge checks above. Buttons share the secondary band side by
+    // side, so only the offers' buttons are held to the band's width, each on its own row.
+    if (band.kind !== "offers") continue;
     for (const button of band.buttons.filter((entry) => seen(entry))) {
       expect(button.box!.w, `"${button.name}" fills the ${band.kind} band's width`).toBeGreaterThanOrEqual(band.box!.w - 1.5);
     }

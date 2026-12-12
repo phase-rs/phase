@@ -1855,16 +1855,19 @@ async function offersReachable(page: Page) {
 // The rail is a box-scalable widget: under a transform scale the panel's border and padding scale with it, and the
 // bands must still reach its inner edges. A check that mixed scaled boxes with unscaled padding failed above 1.14x.
 for (const railScale of [0.7, 1.5, 2]) {
-  test.describe(`corner panel at rail scale ${railScale}`, () => {
-    test.use({ viewport: { width: 1920, height: 1080 } });
-    test(`the primary and secondary bands reach the panel's inner edges`, async ({ page }) => {
-      await loadBoard(page, { layout: "split", logPanelLastChoice: "closed", scene: "tapped", railScale });
-      await expect(page.locator("[data-action-button-panel]")).toBeVisible();
-      const m = await measureCornerPanel(page);
-      expect(m.panel!.w / 270, "the panel is painted at the rail's scale").toBeCloseTo(railScale, 1);
-      expectBandsFillPanel(m);
+  for (const [windowName, options] of [["empty-stack window", { scene: "tapped" }], ["spell window with two offers", { scene: "stack-creature", licidCount: 2 }]] as const) {
+    test.describe(`corner panel at rail scale ${railScale}`, () => {
+      test.use({ viewport: { width: 1920, height: 1080 } });
+      test(`${windowName}: the bands reach the panel's inner edges`, async ({ page }) => {
+        await loadBoard(page, { layout: "split", logPanelLastChoice: "closed", railScale, ...options });
+        await expect(page.locator("[data-action-button-panel]")).toBeVisible();
+        const m = await measureCornerPanel(page);
+        expect(m.scale, "the panel is painted at the rail's scale").toBeCloseTo(railScale, 1);
+        if ("licidCount" in options) expect(m.rows.map((row) => row.kind)).toEqual(["offers", "primary", "secondary"]);
+        expectBandsFillPanel(m);
+      });
     });
-  });
+  }
 }
 
 for (const view of cornerViews) {
