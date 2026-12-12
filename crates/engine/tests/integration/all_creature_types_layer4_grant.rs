@@ -74,6 +74,40 @@ fn has_keyword(runner: &GameRunner, id: ObjectId, keyword: &Keyword) -> bool {
     runner.state().objects[&id].has_keyword(keyword)
 }
 
+/// The creature subtypes (per the game's installed vocabulary) currently on
+/// `id`, sorted for exact-set comparison.
+fn creature_subtypes(runner: &GameRunner, id: ObjectId) -> Vec<String> {
+    let mut subtypes: Vec<String> = runner.state().objects[&id]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .cloned()
+        .collect();
+    subtypes.sort();
+    subtypes.dedup();
+    subtypes
+}
+
+/// CR 205.3m: `id` has exactly the game's full creature-type catalog — not
+/// merely "many" subtypes.
+fn assert_all_creature_types(runner: &GameRunner, id: ObjectId, what: &str) {
+    let mut want = runner.state().all_creature_types.clone();
+    want.sort();
+    want.dedup();
+    assert_eq!(
+        creature_subtypes(runner, id),
+        want,
+        "{what}: full creature-type set"
+    );
+}
+
+fn assert_creature_subtypes_eq(runner: &GameRunner, id: ObjectId, expected: &[&str], what: &str) {
+    let mut want: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(creature_subtypes(runner, id), want, "{what}");
+}
+
 /// Every "with … all creature types" land animation, wherever the phrase sits
 /// in the grant list, puts the land in an earlier Lord of Atlantis's set.
 #[test]
@@ -964,9 +998,10 @@ fn every_creature_type_grant_waits_for_effects_that_change_its_set_or_existence(
 }
 
 /// Drive the game until a trigger is on the stack at a priority window,
-/// handling target selection and ordering. Returns the trigger's target slot
-/// if one was chosen.
-fn pump_until_trigger_on_stack(runner: &mut GameRunner) {
+/// handling target selection and ordering. The target slot must explicitly
+/// choose `preferred` — taking the first legal target could silently pick a
+/// different permanent and void the response window under test.
+fn pump_until_trigger_on_stack(runner: &mut GameRunner, preferred: ObjectId) {
     for _ in 0..64 {
         let wf = runner.state().waiting_for.clone();
         match wf {
@@ -975,11 +1010,17 @@ fn pump_until_trigger_on_stack(runner: &mut GameRunner) {
                 selection,
                 ..
             } => {
-                // Choose the first legal target for the current slot
                 let slot = &target_slots[selection.current_slot];
-                let choice = slot.legal_targets.first().cloned();
+                let preferred_ref = TargetRef::Object(preferred);
+                assert!(
+                    slot.legal_targets.contains(&preferred_ref),
+                    "preferred trigger target must be legal for this slot: {:?}",
+                    slot.legal_targets
+                );
                 runner
-                    .act(GameAction::ChooseTarget { target: choice })
+                    .act(GameAction::ChooseTarget {
+                        target: Some(preferred_ref),
+                    })
                     .expect("choose trigger target must be accepted");
             }
             engine::types::game_state::WaitingFor::OrderTriggers { .. } => {
@@ -989,6 +1030,41 @@ fn pump_until_trigger_on_stack(runner: &mut GameRunner) {
             _ => break,
         }
     }
+}
+
+/// Advance through public priority passes (declaring no attackers or
+/// blockers) until `player` holds priority in their precombat main phase.
+/// `advance_to_phase` is not usable for untap-step checkpoints: its
+/// auto-advance passes empty priority windows and can overshoot whole turns.
+fn advance_to_main_of(runner: &mut GameRunner, player: engine::types::player::PlayerId) {
+    for _ in 0..256 {
+        if runner.state().active_player == player && runner.state().phase == Phase::PreCombatMain {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { player: p } if p == player),
+                "expected priority for {player:?} in main phase, got {:?}",
+                runner.state().waiting_for
+            );
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).unwrap();
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).unwrap();
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            ref other => {
+                panic!("unexpected prompt advancing to {player:?}'s main phase: {other:?}")
+            }
+        }
+    }
+    panic!("did not reach main phase for {player:?}");
 }
 
 /// CR 613.8b + CR 205.3d + CR 611.2c: Volatile Claws ("creatures you control
@@ -1052,7 +1128,7 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         }
     }
     // Drive until the ETB trigger is on the stack at a priority window
-    pump_until_trigger_on_stack(&mut runner);
+    pump_until_trigger_on_stack(&mut runner, life_and_limb);
 
     // Checkpoint: Life and Limb is still on battlefield, Flickerwisp's ETB trigger
     // is on the stack targeting Life and Limb
@@ -1068,9 +1144,71 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         "Flickerwisp's ETB trigger must be on stack targeting Life and Limb"
     );
 
-    // In response to the ETB trigger, cast Volatile Claws
-    runner.cast(claws).resolve();
-    // Resolve Claws, then the ETB trigger (which exiles Life and Limb)
+    // In response to the ETB trigger, cast Volatile Claws and resolve ONLY
+    // Claws: pass priority item-by-item until Claws leaves the stack while
+    // Flickerwisp's trigger is still pending (CR 117.4). A driver that drains
+    // the whole stack would exile Life and Limb first and never capture the
+    // Forest in Claws's resolution-time set (CR 611.2c).
+    let mut claws_commit = runner.cast(claws).commit();
+    let mut guard = 0;
+    while claws_commit
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == claws)
+    {
+        guard += 1;
+        assert!(
+            guard < 64,
+            "Volatile Claws never resolved; waiting_for = {:?}, stack = {:?}",
+            claws_commit.state().waiting_for,
+            claws_commit.state().stack
+        );
+        match claws_commit.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(
+                    claws_commit.state_mut(),
+                );
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                panic!("Volatile Claws must not surface a target-selection prompt")
+            }
+            _ => {
+                claws_commit
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while resolving Volatile Claws");
+            }
+        }
+    }
+    drop(claws_commit);
+
+    // Checkpoint: Claws resolved while Life and Limb was still on the
+    // battlefield and the exile trigger was still pending. The Forest —
+    // a 1/1 Saproling creature then — is in Claws's fixed set: 3/1 with
+    // every creature type.
+    assert_eq!(
+        runner.state().objects[&life_and_limb].zone,
+        Zone::Battlefield,
+        "checkpoint: Life and Limb must still be present after Claws resolves"
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            matches!(&entry.kind, StackEntryKind::TriggeredAbility { ability, .. } if ability.targets == vec![TargetRef::Object(life_and_limb)])
+        }),
+        "checkpoint: Flickerwisp's trigger must still be pending after Claws resolves"
+    );
+    assert_eq!(
+        pt(&runner, forest),
+        (Some(3), Some(1)),
+        "checkpoint: Forest 1/1 Saproling + Claws +2/+0 while trigger pending"
+    );
+    assert_all_creature_types(
+        &runner,
+        forest,
+        "checkpoint: Forest gained every creature type from Claws",
+    );
+
+    // Now resolve the ETB trigger (which exiles Life and Limb).
     runner.advance_until_stack_empty();
 
     // Checkpoint: Life and Limb is exiled, Flickerwisp is on battlefield
@@ -1087,9 +1225,13 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         "Flickerwisp must be on battlefield"
     );
 
-    // Flickerwisp should have many creature types from Claws (it was a creature when Claws resolved)
-    let flickerwisp_obj = runner.state().objects[&flickerwisp].clone();
-    assert!(flickerwisp_obj.card_types.subtypes.len() > 5);
+    // Flickerwisp has every creature type from Claws (it was a creature when
+    // Claws resolved).
+    assert_all_creature_types(
+        &runner,
+        flickerwisp,
+        "Flickerwisp gained every creature type from Claws",
+    );
 
     // Advance to end step where Life and Limb returns
     // (Flickerwisp's delayed return trigger fires at beginning of end step)
@@ -1126,11 +1268,10 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     assert_eq!(pt(&runner, forest), (Some(3), Some(1)));
 
     // Flickerwisp should have every creature type (from Volatile Claws)
-    let flickerwisp_obj = &runner.state().objects[&flickerwisp];
-    assert!(
-        flickerwisp_obj.card_types.subtypes.len() > 20,
-        "Flickerwisp should have many creature types: {:?}",
-        flickerwisp_obj.card_types.subtypes
+    assert_all_creature_types(
+        &runner,
+        flickerwisp,
+        "Flickerwisp keeps every creature type after Life and Limb returns",
     );
 }
 
@@ -1270,17 +1411,21 @@ fn volatile_claws_nonempty_fixed_set_excludes_later_entrant() {
     assert!(!has_keyword(&runner, bears2, &Keyword::Changeling));
 }
 
-/// CR 611.2c + CR 613.8a: Playing a Forest after Volatile Claws resolves
-/// should not create a false dependency loop with Life and Limb.
+/// CR 611.2c + CR 613.8a: the original recipient must be an object Life and
+/// Limb does NOT already see, or the board cannot distinguish a dependency
+/// preview that fabricates a loop. Grizzly Bears is not a Forest and not a
+/// Saproling until Volatile Claws makes it one; only then does Life and Limb
+/// apply to it (reverse dependency). A Forest played after Claws resolves
+/// must get Life and Limb's 1/1 Saproling but none of Claws's set.
 #[test]
 fn volatile_claws_later_forest_does_not_create_false_dependency() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // Life and Limb (older) + a Forest on battlefield
+    // Life and Limb + a non-Forest creature (Grizzly Bears) on the battlefield.
     let _life_and_limb = scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
-    let forest1 = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
     let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
-    let forest2 = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
         mana(
@@ -1290,77 +1435,307 @@ fn volatile_claws_later_forest_does_not_create_false_dependency() {
     );
     let mut runner = build(scenario);
 
-    // Premise: forest1 is a 1/1 Saproling land creature due to Life and Limb
-    assert!(has_subtype(&runner, forest1, "Saproling"));
-    assert_eq!(pt(&runner, forest1), (Some(1), Some(1)));
+    // Premise: the Bears is a plain 2/2 Bear. Life and Limb does not see it —
+    // it is neither a Forest nor a Saproling yet.
+    assert_eq!(pt(&runner, bears), (Some(2), Some(2)));
+    assert_creature_subtypes_eq(&runner, bears, &["Bear"], "premise: plain Bear");
+    assert!(
+        !has_subtype(&runner, bears, "Forest"),
+        "premise: not a Forest"
+    );
+    assert!(
+        !has_subtype(&runner, bears, "Saproling"),
+        "premise: not a Saproling"
+    );
 
-    // Cast Volatile Claws
     runner.cast(claws).resolve();
     runner.advance_until_stack_empty();
 
-    // forest1 should get +2/+0 and all creature types -> 3/1 with all types
-    assert_eq!(pt(&runner, forest1), (Some(3), Some(1)));
-    let forest1_subtype_count = runner.state().objects[&forest1]
-        .card_types
-        .subtypes
-        .iter()
-        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
-        .count();
+    // Claws makes the Bears every creature type — including Saproling — so
+    // Life and Limb now applies: the Bears is a 1/1 Forest Saproling land
+    // creature plus Claws's +2/+0, i.e. 3/1 with every creature type.
+    assert_eq!(pt(&runner, bears), (Some(3), Some(1)));
+    assert_all_creature_types(&runner, bears, "Bears gained every creature type");
     assert!(
-        forest1_subtype_count > 20,
-        "forest1 should have all creature types"
+        has_subtype(&runner, bears, "Forest"),
+        "Bears is a Forest land"
     );
+    assert!(has_subtype(&runner, bears, "Saproling"));
+    let bears_obj = &runner.state().objects[&bears];
+    assert!(bears_obj.card_types.core_types.contains(&CoreType::Land));
+    assert!(bears_obj
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
 
-    // Now play a second Forest from hand - it should become a 1/1 Saproling due to
-    // Life and Limb, but NOT get all creature types from Claws (fixed set)
-    let card_id = runner.state().objects[&forest2].card_id;
+    // Play a Forest AFTER Claws resolved. Life and Limb makes it a 1/1
+    // Saproling, but Claws's affected set was fixed at resolution (CR 611.2c):
+    // the later Forest gets none of Claws.
+    let card_id = runner.state().objects[&forest].card_id;
     runner
         .act(GameAction::PlayLand {
-            object_id: forest2,
+            object_id: forest,
             card_id,
         })
         .expect("the land is playable");
     runner.advance_until_stack_empty();
 
-    // forest2 should be a 1/1 Saproling land creature (only from Life and Limb)
-    let forest2_obj = &runner.state().objects[&forest2];
-    assert!(forest2_obj.card_types.core_types.contains(&CoreType::Land));
-    assert!(forest2_obj
+    let forest_obj = &runner.state().objects[&forest];
+    assert!(forest_obj.card_types.core_types.contains(&CoreType::Land));
+    assert!(forest_obj
         .card_types
         .core_types
         .contains(&CoreType::Creature));
-    assert_eq!(pt(&runner, forest2), (Some(1), Some(1)));
-    // Forest is a land type (not a creature type), so check all subtypes
-    assert!(has_subtype(&runner, forest2, "Forest"));
-    assert!(has_subtype(&runner, forest2, "Saproling"));
-    // Should not have all creature types from Claws
-    let forest2_creature_subtypes: Vec<_> = forest2_obj
-        .card_types
-        .subtypes
-        .iter()
-        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
-        .cloned()
-        .collect();
-    assert_eq!(
-        forest2_creature_subtypes,
-        vec!["Saproling".to_string()],
-        "forest2 should only have Saproling as creature subtype: {:?}",
-        forest2_obj.card_types.subtypes
+    assert_eq!(pt(&runner, forest), (Some(1), Some(1)));
+    assert!(has_subtype(&runner, forest, "Forest"));
+    assert_creature_subtypes_eq(
+        &runner,
+        forest,
+        &["Saproling"],
+        "later Forest: Saproling is its only creature subtype",
     );
 
-    // forest1 should remain 3/1 with all creature types (not revert to 2/2)
-    assert_eq!(pt(&runner, forest1), (Some(3), Some(1)));
-    let forest1_subtype_count_after = runner.state().objects[&forest1]
-        .card_types
-        .subtypes
-        .iter()
-        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
-        .count();
+    // The original recipient is unchanged by the later entrant.
+    assert_eq!(pt(&runner, bears), (Some(3), Some(1)));
+    assert_all_creature_types(&runner, bears, "Bears unchanged by later Forest");
+}
+
+/// CR 611.2a + CR 502.3: Rhonas's Last Stand ("Lands you control don't untap
+/// during your next untap step") through public actions. Tapping a land for
+/// mana is the public payment; playing a land after resolution and tapping
+/// it is the later entrant. The caster's lands — original and later entrant
+/// alike — skip exactly the caster's first untap step; the opponent's untap
+/// leaves the restriction in place; the caster's second untap proceeds.
+#[test]
+fn rhonas_last_stand_skips_only_casters_next_untap_including_later_entrant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let forest1 = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let forest2 = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let forest3 = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    let rhonas = scenario.add_real_card(P0, "Rhonas's Last Stand", Zone::Hand, db());
+    scenario.with_library_top(P0, &["Island"; 8]);
+    scenario.with_library_top(P1, &["Island"; 8]);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green, ManaType::Green], false));
+    let mut runner = build(scenario);
+    let restriction_live = |runner: &GameRunner| {
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|e| e.source_id == rhonas)
+    };
+    let tapped = |runner: &GameRunner, id: ObjectId| runner.state().objects[&id].tapped;
+
+    // Pay {G}{G} by tapping two lands through their mana abilities.
+    runner.activate(forest1, 0).resolve();
+    runner.activate(forest2, 0).resolve();
     assert!(
-        forest1_subtype_count_after > 20,
-        "forest1 should still have all creature types"
+        tapped(&runner, forest1) && tapped(&runner, forest2),
+        "premise: tapped to pay"
     );
-    // forest1 should still have Forest (land type) and Saproling
-    assert!(has_subtype(&runner, forest1, "Forest"));
-    assert!(has_subtype(&runner, forest1, "Saproling"));
+
+    runner.cast(rhonas).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&rhonas].zone,
+        Zone::Graveyard,
+        "premise: Rhonas's Last Stand resolved"
+    );
+    assert!(
+        restriction_live(&runner),
+        "premise: untap restriction installed"
+    );
+
+    // A land that enters AFTER resolution and is tapped before the caster's
+    // next untap step is covered by the same restriction.
+    let card_id = runner.state().objects[&forest3].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest3,
+            card_id,
+        })
+        .expect("the later land is playable");
+    runner.activate(forest3, 0).resolve();
+    assert!(tapped(&runner, forest3), "premise: later entrant tapped");
+
+    // P1's turn: P1's untap step happens before P1's main phase and must
+    // leave the caster's restriction in place.
+    advance_to_main_of(&mut runner, P1);
+    assert!(
+        restriction_live(&runner),
+        "opponent's untap must not retire the caster's restriction"
+    );
+    assert!(
+        tapped(&runner, forest1),
+        "caster's untap has not happened yet"
+    );
+
+    // The caster's FIRST untap step happens before P0's next main phase:
+    // all three lands skip it, and the restriction is spent.
+    advance_to_main_of(&mut runner, P0);
+    for id in [forest1, forest2, forest3] {
+        assert!(
+            tapped(&runner, id),
+            "land {id:?} must skip the caster's first untap step"
+        );
+    }
+    assert!(
+        !restriction_live(&runner),
+        "restriction must expire at the caster's untap step (CR 611.2a); live TCEs: {:?}",
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .map(|e| (
+                e.source_id,
+                e.controller,
+                e.duration.clone(),
+                e.affected.clone()
+            ))
+            .collect::<Vec<_>>()
+    );
+
+    // Through the opponent's next turn (P0's lands stay tapped — not their
+    // untap step) to the caster's SECOND untap step: every land untaps.
+    advance_to_main_of(&mut runner, P1);
+    assert!(
+        tapped(&runner, forest1),
+        "caster's lands stay tapped through the opponent's turn"
+    );
+    advance_to_main_of(&mut runner, P0);
+    for id in [forest1, forest2, forest3] {
+        assert!(
+            !tapped(&runner, id),
+            "land {id:?} must untap at the caster's second untap step"
+        );
+    }
+}
+
+#[test]
+fn stolen_rhonas_last_stand_restricts_new_controller_not_owner() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let rhonas = scenario.add_real_card(P0, "Rhonas's Last Stand", Zone::Hand, db());
+    let snatch = scenario.add_real_card(P1, "Aethersnatch", Zone::Hand, db());
+    let island1 = scenario.add_real_card(P1, "Island", Zone::Battlefield, db());
+    let island2 = scenario.add_real_card(P1, "Island", Zone::Battlefield, db());
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    scenario.with_library_top(P0, &["Island"; 8]);
+    scenario.with_library_top(P1, &["Island"; 8]);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Green, ManaType::Green], false));
+    scenario.with_mana_pool(
+        P1,
+        mana(
+            &[
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Blue,
+                ManaType::Blue,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+    // Tapped lands ready to be (or not be) restricted. Setup only — the
+    // restriction itself is exercised entirely through cast/turn actions.
+    for id in [island1, island2, forest] {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+    }
+    let restriction_live = |runner: &GameRunner| {
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .any(|e| e.source_id == rhonas)
+    };
+    let tapped = |runner: &GameRunner, id: ObjectId| runner.state().objects[&id].tapped;
+
+    // P0 casts Rhonas's Last Stand; P1 steals it in response.
+    runner.cast(rhonas).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("pass priority to P1");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    let theft = runner
+        .cast(snatch)
+        .target_object(rhonas)
+        .commit()
+        .stop_at_optional()
+        .try_resolve()
+        .expect("resolve Aethersnatch up to its optional new-targets choice");
+    assert!(matches!(
+        theft.final_waiting_for(),
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline choosing new targets (Rhonas's Last Stand has none)");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "only the stolen Rhonas's Last Stand remains on the stack"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        (
+            runner.state().objects[&rhonas].zone,
+            runner.state().objects[&rhonas].owner
+        ),
+        (Zone::Graveyard, P0),
+        "the resolving sorcery goes to its owner's graveyard (CR 608.2n)"
+    );
+    assert!(
+        restriction_live(&runner),
+        "premise: untap restriction installed under the new controller"
+    );
+
+    // P1's first untap step happens before P1's main phase: P1's lands SKIP
+    // it (the old live-source-controller binding read P0 from the owner's
+    // graveyard card and let them untap here), and the restriction is spent.
+    advance_to_main_of(&mut runner, P1);
+    assert!(
+        tapped(&runner, island1) && tapped(&runner, island2),
+        "new controller's lands must skip their first untap step"
+    );
+    assert!(
+        !restriction_live(&runner),
+        "restriction must expire at the new controller's untap step; live TCEs: {:?}",
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .map(|e| (
+                e.source_id,
+                e.controller,
+                e.duration.clone(),
+                e.affected.clone()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(tapped(&runner, forest), "P0's untap has not happened yet");
+
+    // P0's next untap step: the original caster's land is unaffected and
+    // untaps normally; P1's lands stay tapped until their own untap step.
+    advance_to_main_of(&mut runner, P0);
+    assert!(
+        !tapped(&runner, forest),
+        "original caster's land must untap normally"
+    );
+    assert!(
+        tapped(&runner, island1),
+        "P1's lands stay tapped until P1's next untap"
+    );
+
+    // P1's SECOND untap step: the islands untap normally.
+    advance_to_main_of(&mut runner, P1);
+    assert!(
+        !tapped(&runner, island1) && !tapped(&runner, island2),
+        "new controller's lands untap at their second untap step"
+    );
 }

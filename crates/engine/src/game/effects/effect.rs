@@ -634,13 +634,15 @@ fn bind_transient_effect(
     // current controller, so a Kardur that changes controller mid-window does
     // not flip the bound population onto its new controller's opponents.
     //
-    // The inherited-target guard is a shape check, not a card check: no printed
-    // card reaches it today (both members carry a broadcast `Typed` filter), but
+    // Admission is the POSITIVE population check, not a card check: both printed
+    // members carry a broadcast `Typed` filter, but
     // `subject::static_affected_for_application` returns `TargetFilter::ParentTarget`
     // whenever the subject is a chosen target, and a `ParentTarget` TCE is
     // exactly what the broadcast arm below refuses. Falling through lets the
     // chosen-targets arms bind the single named object — correct for a targeted
     // grant, where CR 611.2c's dynamic-population concern does not arise.
+    // Mirrors the `CantBeBlocked` branch below and the live-object-rule branch
+    // after it.
     if modifications.iter().any(|m| {
         matches!(
             m,
@@ -650,7 +652,7 @@ fn bind_transient_effect(
         )
     }) {
         if let Some(affected) = static_def.affected.clone() {
-            if !generic_effect_affected_uses_inherited_targets(&affected) {
+            if affected.names_enumerable_population() {
                 install_transient(
                     state,
                     end_permission,
@@ -758,8 +760,17 @@ fn bind_transient_effect(
     // so objects that enter later can qualify. CR 109.5: "you" uses the ability
     // controller stored on the TCE. A targeted version (Vines of Vastwood) takes
     // the chosen-target path below and binds the recipient's incarnation.
+    // Admission is the POSITIVE population check (mirroring the `CantBeBlocked`
+    // branch above): reference recipients name no enumerable population and
+    // fall through to their incarnation-binding arms — `EventTarget`
+    // (Kashi-Tribe Warriors' "it doesn't untap during its controller's next
+    // untap step", CR 608.2k + CR 400.7) and `SelfRef` (Exert) with a
+    // `CantUntap` modification included. The negated inherited-targets guard
+    // listed neither, so those restrictions installed intact, kept matching a
+    // blinked recipient by storage id, and lost the binding that survives
+    // ability removal.
     if let Some(affected) = static_def.affected.clone() {
-        if !generic_effect_affected_uses_inherited_targets(&affected)
+        if affected.names_enumerable_population()
             && modifications.iter().any(is_live_object_rule_effect)
         {
             // CR 611.2c: determine rule-changing and characteristic-changing
@@ -3305,12 +3316,11 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // CR 611.2c + CR 613.6: Pure broadcast effects keep the filter intact on one TCE.
-        // The layer system evaluates the filter at first application and retains the set.
+        // Should create transient effect for your_creature only
         assert_eq!(state.transient_continuous_effects.len(), 1);
         assert_eq!(
             state.transient_continuous_effects[0].affected,
-            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
+            TargetFilter::SpecificObject { id: your_creature }
         );
     }
 
@@ -3349,10 +3359,10 @@ mod tests {
                 .push(core_type);
             id
         };
-        let _creature = add(2, 0, Zone::Battlefield, CoreType::Creature);
+        let creature = add(2, 0, Zone::Battlefield, CoreType::Creature);
         let battlefield_instant = add(3, 0, Zone::Battlefield, CoreType::Instant);
         let graveyard_creature = add(4, 0, Zone::Graveyard, CoreType::Creature);
-        let _graveyard_instant = add(5, 0, Zone::Graveyard, CoreType::Instant);
+        let graveyard_instant = add(5, 0, Zone::Graveyard, CoreType::Instant);
         let opposing_instant = add(6, 1, Zone::Graveyard, CoreType::Instant);
         let hand_card = add(7, 0, Zone::Hand, CoreType::Creature);
         let exile_card = add(8, 0, Zone::Exile, CoreType::Creature);
@@ -3385,7 +3395,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GenericEffect {
                 static_abilities: vec![StaticDefinition::continuous()
-                    .affected(affected.clone())
+                    .affected(affected)
                     .modifications(vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Trample,
                     }])],
@@ -3401,25 +3411,22 @@ mod tests {
 
         resolve(&mut state, &ability, &mut Vec::new()).unwrap();
 
-        // CR 611.2c + CR 613.6: Broadcast filters are kept intact on a single TCE.
-        // The layer system evaluates the filter at first application to determine
-        // the affected set, then retains that set for the effect's duration.
-        let bound: Vec<_> = state
+        let mut bound: Vec<_> = state
             .transient_continuous_effects
             .iter()
             .map(|effect| effect.affected.clone())
             .collect();
-        assert_eq!(
-            bound.len(),
-            1,
-            "exactly one transient effect for broadcast filter"
-        );
-        assert_eq!(
-            bound[0], affected,
-            "broadcast filter kept intact: {bound:?}"
-        );
-        // The layer system will correctly evaluate the Or filter at application time,
-        // selecting only the objects that match each clause in its named zone.
+        let mut expected = vec![
+            TargetFilter::SpecificObject { id: creature },
+            TargetFilter::SpecificObject {
+                id: graveyard_instant,
+            },
+        ];
+        let key = |filter: &TargetFilter| format!("{filter:?}");
+        bound.sort_by_key(key);
+        expected.sort_by_key(key);
+        // Reach-guards: the battlefield pass and the graveyard clause both bound a card.
+        assert_eq!(bound, expected, "bound: {bound:?}");
         for unbound in [
             battlefield_instant,
             graveyard_creature,
@@ -5323,8 +5330,9 @@ mod tests {
     /// gain hexproof until end of turn. If the gift was promised, permanents you control
     /// also gain indestructible until end of turn."
     ///
-    /// The object member of the split is a pure broadcast filter (no targets), so it is
-    /// kept intact on a single TCE per CR 611.2c + CR 613.6 (like Volatile Claws).
+    /// REVERT-FAIL: with `ScopedPlayer` back among the non-player filters in
+    /// `binds_as_player`, the `Or` has no player member, the whole union is broadcast,
+    /// and no `SpecificPlayer` effect is installed.
     #[test]
     fn or_split_binds_a_scoped_player_member_as_a_player() {
         let mut state = GameState::new_two_player(42);
@@ -5382,15 +5390,14 @@ mod tests {
             .iter()
             .map(|effect| effect.affected.clone())
             .collect();
-        // Player member binds as SpecificPlayer
+        assert!(
+            affected.contains(&TargetFilter::SpecificObject { id: creature }),
+            "reach guard: the resolution reached the union and bound its object member: \
+             {affected:?}"
+        );
         assert!(
             affected.contains(&TargetFilter::SpecificPlayer { id: PlayerId(1) }),
             "the scoped-player member binds through its player arm: {affected:?}"
-        );
-        // Object member is a pure broadcast filter, kept intact on one TCE
-        assert!(
-            affected.iter().any(|f| matches!(f, TargetFilter::Typed(tf) if tf.type_filters.iter().any(|t| matches!(t, TypeFilter::Creature)) && tf.controller == Some(ControllerRef::You))),
-            "the object member's broadcast filter is kept intact: {affected:?}"
         );
     }
 

@@ -10121,7 +10121,16 @@ fn gather_transient_continuous_effects_with(
             // an ability on the recipient; combat reads the live TCE directly.
             // CR 613.11: Direct transient object rules and opponent-relative
             // combat restrictions apply after characteristic and ability changes.
-            if is_live_object_rule_effect(modification)
+            // The skip is keyed on the INSTALLATION SHAPE, not the modification
+            // kind alone: a filter-scoped live rule is read directly off the TCE
+            // so later entrants qualify, but a `SpecificObject`-bound live rule
+            // (Exert's and Kashi-Tribe Warriors' `CantUntap` restrictions, bound
+            // to one incarnation at resolution) grafts like any other
+            // recipient-bound effect — the grafted definition stamped with
+            // `Resolution` origin is what survives removal of the recipient's
+            // printed abilities (e.g. Dress Down).
+            if (is_live_object_rule_effect(modification)
+                && !matches!(tce.affected, TargetFilter::SpecificObject { .. }))
                 || transient_relative_blocker_filter(modification).is_some()
                 || matches!(
                     modification,
