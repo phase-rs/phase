@@ -1030,6 +1030,118 @@ fn an_auto_pass_pick_made_at_the_exile_prompt_is_dropped_once_the_drain_finishes
     assert_eq!(holder(&state), P0);
 }
 
+/// Three Free-for-All seats, P0 to play first, P1's opening hand holding Gemstone
+/// Caverns: P0 is on Full Control, both hands are kept and P1 has accepted the
+/// begin-game offer, so the game waits on P1's exile choice.
+fn three_seat_game_at_the_exile_prompt(db: &CardDatabase) -> GameState {
+    let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
+    let forest = db.get_face_by_name("Forest").expect("Forest");
+    let caverns = db
+        .get_face_by_name("Gemstone Caverns")
+        .expect("Gemstone Caverns");
+    create_object_from_card_face(&mut state, caverns, P1);
+    for (seat, forests) in [(P0, 7), (P1, 6), (P2, 7)] {
+        for _ in 0..forests {
+            create_object_from_card_face(&mut state, forest, seat);
+        }
+    }
+    let result = start_game_with_starting_player(&mut state, P0);
+    state.waiting_for = result.waiting_for;
+    select(&mut state, P0, FullControl);
+    keep_both_hands(&mut state);
+    decide_caverns(&mut state, true);
+    assert!(
+        matches!(state.waiting_for, WaitingFor::EffectZoneChoice { player, .. } if player == P1),
+        "reach guard: P1 owes the exile choice, got {:?}",
+        state.waiting_for
+    );
+    state
+}
+
+/// CR 103.6 + CR 104.3a + CR 800.4a: the player an accepted Gemstone Caverns
+/// waits on may concede instead of answering its exile choice. The begin-game
+/// queue still finishes, so the first turn begins and a pick made at that prompt
+/// has crossed the same boundary as when the choice is answered.
+#[test]
+fn an_auto_pass_pick_made_at_the_exile_prompt_is_dropped_when_its_chooser_concedes() {
+    let Some(db) = shared_card_db() else { return };
+    let mut state = three_seat_game_at_the_exile_prompt(db);
+    let stale = pick(&state, P0, AutoPass);
+
+    apply(&mut state, P1, GameAction::Concede { player_id: P1 }).expect("concede");
+
+    assert!(
+        !state.resolving_begin_game_abilities,
+        "the begin-game queue finished"
+    );
+    assert_eq!(
+        (state.turn_number, state.phase, holder(&state)),
+        (1, Phase::Upkeep, P0),
+        "reach guard: the first turn began and P0 holds its first window"
+    );
+    assert_dropped(&mut state, P0, stale, FullControl);
+}
+
+/// A save an earlier version wrote can hold the begin-game flag after the pregame
+/// is over. A concession in the middle of such a game must not drain the queue,
+/// which would advance the turn again.
+#[test]
+fn a_concession_in_a_started_game_does_not_resume_the_begin_game_queue() {
+    let Some(db) = shared_card_db() else { return };
+    let mut state = three_seat_game_at_the_exile_prompt(db);
+    let exiled = match &state.waiting_for {
+        WaitingFor::EffectZoneChoice { cards, .. } => cards[0],
+        other => panic!("expected the exile choice, got {other:?}"),
+    };
+    apply(
+        &mut state,
+        P1,
+        GameAction::SelectCards {
+            cards: vec![exiled],
+        },
+    )
+    .expect("exile");
+    // The opening hands were each library's whole contents: stock the libraries so
+    // the draw step does not decide the game.
+    let forest = db.get_face_by_name("Forest").expect("Forest");
+    for seat in [P0, P1, P2] {
+        for _ in 0..3 {
+            create_object_from_card_face(&mut state, forest, seat);
+        }
+    }
+    for _ in 0..40 {
+        if state.phase == Phase::Draw && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        let seat = holder(&state);
+        apply(&mut state, seat, GameAction::PassPriority).expect("pass");
+    }
+    assert_eq!(
+        state.phase,
+        Phase::Draw,
+        "reach guard: the draw step is open"
+    );
+    let open = holder(&state);
+    let conceder = if open == P2 { P1 } else { P2 };
+    state.resolving_begin_game_abilities = true;
+    let hand = state.players[0].hand.len();
+
+    apply(
+        &mut state,
+        conceder,
+        GameAction::Concede {
+            player_id: conceder,
+        },
+    )
+    .expect("concede");
+
+    assert_eq!(
+        (state.phase, state.players[0].hand.len(), holder(&state)),
+        (Phase::Draw, hand, open),
+        "the draw step must not run again"
+    );
+}
+
 /// CR 805.4 + CR 805.4a: the team's turn is each member's turn, so a pick by the
 /// member that does not represent the team crosses the same boundary.
 #[test]
