@@ -16,24 +16,41 @@ const TANGLE: &str = "Chancellor of the Tangle";
 const DROSS: &str = "Chancellor of the Dross";
 const ELVES: &str = "Llanowar Elves";
 
-fn opening_game(
-    scenario: GameScenario,
-    starter: PlayerId,
-    p0_cards: &[&str],
-    p1_cards: &[&str],
-) -> GameRunner {
+fn add_sphinx(scenario: &mut GameScenario, player: PlayerId) {
+    scenario
+        .add_creature_to_library_top(player, SPHINX, 4, 4)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}{U}"))
+        .with_subtypes(vec!["Sphinx"])
+        .from_oracle_text_with_keywords(
+            &["flying"],
+            "You may reveal this card from your opening hand. If you do, scry 3 at the beginning of your first upkeep.\nFlying\nAt the beginning of your upkeep, scry 1.",
+        );
+}
+
+fn add_tangle(scenario: &mut GameScenario, player: PlayerId) {
+    scenario
+        .add_creature_to_library_top(player, TANGLE, 6, 7)
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}{G}{G}{G}"))
+        .with_subtypes(vec!["Phyrexian", "Beast"])
+        .from_oracle_text_with_keywords(
+            &["reach", "vigilance"],
+            "You may reveal this card from your opening hand. If you do, at the beginning of your first main phase of the game, add {G}.\nReach, vigilance",
+        );
+}
+
+fn opening_game(scenario: GameScenario, starter: PlayerId, p1_cards: &[&str]) -> GameRunner {
     let db = shared_card_db().expect("printed card fixture");
     let forest = db.get_face_by_name("Forest").expect("Forest fixture");
     let mut runner = scenario.build();
     let state = runner.state_mut();
+    for name in p1_cards {
+        let face = db
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("missing {name} fixture"));
+        create_object_from_card_face(state, face, P1);
+    }
     // Draw the entire initial libraries to guarantee the relevant opening hands.
-    for (player, names) in [(P0, p0_cards), (P1, p1_cards)] {
-        for name in names {
-            let face = db
-                .get_face_by_name(name)
-                .unwrap_or_else(|| panic!("missing {name} fixture"));
-            create_object_from_card_face(state, face, player);
-        }
+    for player in [P0, P1] {
         while state.players[player.0 as usize].library.len() < 7 {
             create_object_from_card_face(state, forest, player);
         }
@@ -121,7 +138,9 @@ fn assert_idle_priority(runner: &GameRunner, player: PlayerId) {
 
 #[test]
 fn sphinx_waits_for_the_revealing_players_first_upkeep() {
-    let mut runner = opening_game(GameScenario::new(), P0, &[], &[SPHINX]);
+    let mut scenario = GameScenario::new();
+    add_sphinx(&mut scenario, P1);
+    let mut runner = opening_game(scenario, P0, &[]);
     reveal(&mut runner, P1, SPHINX, true);
     reach_phase(&mut runner, P0, Phase::Upkeep);
     assert_idle_priority(&runner, P0);
@@ -140,7 +159,9 @@ fn sphinx_waits_for_the_revealing_players_first_upkeep() {
 
 #[test]
 fn declining_the_sphinx_reveal_skips_the_scry() {
-    let mut runner = opening_game(GameScenario::new(), P0, &[], &[SPHINX]);
+    let mut scenario = GameScenario::new();
+    add_sphinx(&mut scenario, P1);
+    let mut runner = opening_game(scenario, P0, &[]);
     reveal(&mut runner, P1, SPHINX, false);
     reach_phase(&mut runner, P1, Phase::Upkeep);
     assert_idle_priority(&runner, P1);
@@ -149,7 +170,9 @@ fn declining_the_sphinx_reveal_skips_the_scry() {
 
 #[test]
 fn tangle_adds_spendable_mana_when_its_main_phase_trigger_resolves() {
-    let mut runner = opening_game(GameScenario::new(), P0, &[], &[TANGLE, ELVES]);
+    let mut scenario = GameScenario::new();
+    add_tangle(&mut scenario, P1);
+    let mut runner = opening_game(scenario, P0, &[ELVES]);
     reveal(&mut runner, P1, TANGLE, true);
     reach_phase(&mut runner, P0, Phase::PreCombatMain);
     assert_idle_priority(&runner, P0);
@@ -193,7 +216,7 @@ fn dross_fires_on_the_starters_first_upkeep() {
         &["flying", "lifelink"],
         "You may reveal this card from your opening hand. If you do, at the beginning of the first upkeep, each opponent loses 3 life, then you gain life equal to the life lost this way.\nFlying, lifelink",
     );
-    let mut runner = opening_game(scenario, P0, &[], &[]);
+    let mut runner = opening_game(scenario, P0, &[]);
     reveal(&mut runner, P1, DROSS, true);
     reach_phase(&mut runner, P0, Phase::Upkeep);
     assert_eq!(runner.state().stack.len(), 1);
@@ -206,7 +229,10 @@ fn dross_fires_on_the_starters_first_upkeep() {
 
 #[test]
 fn two_sphinxes_scry_separately_using_the_updated_library() {
-    let mut runner = opening_game(GameScenario::new(), P0, &[], &[SPHINX, SPHINX]);
+    let mut scenario = GameScenario::new();
+    add_sphinx(&mut scenario, P1);
+    add_sphinx(&mut scenario, P1);
+    let mut runner = opening_game(scenario, P0, &[]);
     reveal(&mut runner, P1, SPHINX, true);
     reveal(&mut runner, P1, SPHINX, true);
     assert_eq!(runner.state().delayed_triggers.len(), 2);
@@ -234,7 +260,10 @@ fn two_sphinxes_scry_separately_using_the_updated_library() {
 #[test]
 fn pregame_reveal_offers_start_with_the_starting_seat() {
     // P1 starts to distinguish starter-first ordering from seat-index ordering.
-    let mut runner = opening_game(GameScenario::new(), P1, &[SPHINX], &[TANGLE]);
+    let mut scenario = GameScenario::new();
+    add_sphinx(&mut scenario, P0);
+    add_tangle(&mut scenario, P1);
+    let mut runner = opening_game(scenario, P1, &[]);
     reveal(&mut runner, P1, TANGLE, false);
     reveal(&mut runner, P0, SPHINX, false);
     assert_eq!(runner.state().phase, Phase::Upkeep);
