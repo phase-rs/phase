@@ -4305,10 +4305,14 @@ fn validate_blockers_core(
             ));
         }
 
-        // CR 702.14c: Landwalk — attacker can't be blocked as long as the
-        // defending player (blocker's controller per CR 509.1a) controls a land
-        // of the specified type.
-        if is_landwalk_unblockable(state, attacker, blocker.controller) {
+        // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
+        // attacking, not the blocking creature's controller — a teammate's
+        // matching land does not forbid the block (CR 805.10d allows it).
+        if is_landwalk_unblockable(
+            state,
+            attacker,
+            defending_player_for_landwalk(state, attacker_id, blocker.controller),
+        ) {
             return Err(format!(
                 "{:?} cannot block {:?} (landwalk: defending player controls a matching land)",
                 blocker_id, attacker_id
@@ -8914,6 +8918,29 @@ fn land_matches_landwalk_qualifier(land: &GameObject, qualifier: &str) -> bool {
     }
 }
 
+/// CR 702.14c + CR 805.10e: the player a landwalk check reads is the player the
+/// attacking creature is attacking — not the controller of the creature that is
+/// trying to block it. In Two-Headed Giant a blocker may block an attacker aimed
+/// at its teammate (CR 805.10d), and only the attacked player's lands can satisfy
+/// the landwalk; a teammate's matching land must not lift the block.
+///
+/// The declare-blockers relation answers this for every attacker through the
+/// latched `AttackerInfo.defending_player` (for a planeswalker/battle attack, that
+/// permanent's controller/protector — the CR 805.10e collapse). The pairwise path
+/// also runs before any declare-attackers relation exists (precombat and AI
+/// advice), where the blocker's controller is the only defensible answer; there it
+/// is also the single-defender answer, so 1v1 behavior is unchanged.
+///
+/// Single authority for that resolution: both landwalk gates call this, neither
+/// re-derives it.
+fn defending_player_for_landwalk(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blocker_controller: PlayerId,
+) -> PlayerId {
+    defending_player_for_attacker(state, attacker_id).unwrap_or(blocker_controller)
+}
+
 /// Check per-pair blocking legality (evasion abilities, CR 509.1b).
 /// Does NOT check menace (which is a multi-blocker constraint).
 /// CR 509.1a–b: Check if a specific blocker can legally block a specific attacker,
@@ -9021,9 +9048,14 @@ pub fn can_block_pair_with_precomputed(
     {
         return false;
     }
-    // CR 702.14c: Landwalk — unblockable as long as defending player (blocker's
-    // controller per CR 509.1a) controls a land of the matching type.
-    if is_landwalk_unblockable(state, attacker, blocker.controller) {
+    // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
+    // attacking, not the blocking creature's controller — a teammate's matching
+    // land does not forbid the block (CR 805.10d allows it).
+    if is_landwalk_unblockable(
+        state,
+        attacker,
+        defending_player_for_landwalk(state, attacker_id, blocker.controller),
+    ) {
         return false;
     }
     // CR 509.1b: blocker-side "can block only <filter>" restrictions.
