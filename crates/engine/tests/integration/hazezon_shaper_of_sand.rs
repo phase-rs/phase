@@ -15,6 +15,7 @@
 use engine::game::combat::{can_block_pair, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
@@ -183,41 +184,134 @@ fn desert_entry_creates_two_three_color_sand_warrior_tokens() {
     }
 }
 
+const GODSIRE_ORACLE: &str =
+    "Vigilance\n{T}: Create an 8/8 Beast creature token that's red, green, and white.";
+
+/// CR 111.3 + CR 105.1: Godsire's complete printed activated ability is the
+/// witness that the relative-pronoun colour list survives *dispatch* from a
+/// full printed ability line — not only the token reader called in isolation —
+/// and reaches the created object through the production activation pipeline
+/// (CR 602.2a–b announcement, CR 601.2h cost payment, resolution).
+///
+/// CR 111.3: the creating ability defines the token's characteristics; CR 105.1:
+/// "red, green, and white" is a three-colour list, so those words are colours,
+/// never type-line words. Removing the suffix colour read in
+/// `oracle_effect/token.rs` makes this test fail with an empty colour list while
+/// the token is still an 8/8 Beast.
+#[test]
+fn godsire_activation_creates_an_eight_eight_beast_exactly_red_green_white() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let godsire = scenario
+        .add_creature_from_oracle(P0, "Godsire", 8, 8, GODSIRE_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+
+    // Reach-guard: the printed line dispatched to exactly one ability, and it is
+    // the activated token-maker. `Vigilance` is a keyword line, so it must not
+    // occupy an ability slot.
+    let abilities = runner.state().objects[&godsire].abilities.clone();
+    assert_eq!(
+        abilities.len(),
+        1,
+        "the printed text is one activated ability plus a keyword — got {:?}",
+        abilities.iter().map(|a| a.kind).collect::<Vec<_>>()
+    );
+    assert_eq!(abilities[0].kind, AbilityKind::Activated);
+    let Effect::Token {
+        colors: parsed_colors,
+        ..
+    } = &*abilities[0].effect
+    else {
+        panic!(
+            "the full printed ability must dispatch to Effect::Token, got {:?}",
+            abilities[0].effect
+        );
+    };
+    assert_eq!(
+        parsed_colors,
+        &vec![ManaColor::Red, ManaColor::Green, ManaColor::White],
+        "CR 105.1: the parsed ability must name the three colours before resolution"
+    );
+
+    let outcome = runner.activate(godsire, 0).resolve();
+    let state = outcome.state();
+    let tokens: Vec<_> = state
+        .objects
+        .values()
+        .filter(|object| object.is_token)
+        .collect();
+    assert_eq!(tokens.len(), 1, "the activation must create one token");
+    let beast = tokens[0];
+
+    assert_eq!(beast.name, "Beast", "CR 111.4: the ability names the token");
+    assert_eq!(
+        beast.card_types.core_types,
+        vec![CoreType::Creature],
+        "the colour words must not reach the type line — got {:?}",
+        beast.card_types.core_types
+    );
+    assert_eq!(
+        beast.card_types.subtypes,
+        vec!["Beast".to_string()],
+        "the token keeps its printed subtype"
+    );
+    assert_eq!(beast.power, Some(8));
+    assert_eq!(beast.toughness, Some(8));
+    assert_eq!(
+        beast.color.len(),
+        3,
+        "CR 105.1: exactly three colours were named — got {:?}",
+        beast.color
+    );
+    for color in [ManaColor::Red, ManaColor::Green, ManaColor::White] {
+        assert!(
+            beast.color.contains(&color),
+            "CR 105.1: the Beast must be {color:?} — got {:?}",
+            beast.color
+        );
+    }
+}
+
 /// CR 509.1b + CR 702.14c: pass the declare-attackers priority window and read
 /// the legal attacker set the engine offers for `blocker` at the defending
 /// player's declare-blockers prompt, where blocking restrictions are checked.
-/// `None` means the engine never offers a block for that creature — the attacker
-/// is unblockable, so no declaration is posed.
-fn offered_block_targets(runner: &mut GameRunner, blocker: ObjectId) -> Option<Vec<ObjectId>> {
+/// A board whose attacker set includes a second, independently blockable
+/// attacker must reach this prompt, so failing to reach it is a test bug, not
+/// an observation.
+fn offered_block_targets(runner: &mut GameRunner, blocker: ObjectId) -> Vec<ObjectId> {
     for _ in 0..8 {
         match runner.state().waiting_for.clone() {
             WaitingFor::DeclareBlockers {
                 valid_block_targets,
                 ..
             } => {
-                return Some(
-                    valid_block_targets
-                        .get(&blocker)
-                        .cloned()
-                        .unwrap_or_default(),
-                )
+                return valid_block_targets
+                    .get(&blocker)
+                    .cloned()
+                    .unwrap_or_default();
             }
             WaitingFor::Priority { .. } => {
                 runner
                     .act(GameAction::PassPriority)
                     .expect("passing priority before blockers must succeed");
             }
-            WaitingFor::DeclareAttackers { .. } | WaitingFor::GameOver { .. } => return None,
             other => panic!("expected DeclareBlockers or Priority, got {other:?}"),
         }
     }
-    None
+    panic!("the declare-blockers prompt was never reached");
 }
 
 /// CR 702.14c: a creature with landwalk can't be blocked as long as the
 /// defending player controls at least one land with the specified land type.
 /// Asserted in both directions so neither a permanently-unblockable attacker
 /// nor an ignored qualifier can pass.
+///
+/// A second, independently blockable attacker is declared alongside Hazezon in
+/// both boards. It guarantees the engine reaches the real block-declaration
+/// boundary either way, so the offered set is a live prompt's set and not the
+/// absence of a prompt read as "not offered". The other attacker must appear in
+/// both sets; Hazezon must appear only in the board without the Desert.
 #[test]
 fn desertwalk_is_unblockable_only_while_the_defender_controls_a_desert() {
     let Some(db) = shared_card_db() else {
@@ -230,6 +324,7 @@ fn desertwalk_is_unblockable_only_while_the_defender_controls_a_desert() {
         let hazezon = scenario
             .add_creature_from_oracle(P0, HAZEZON, 3, 3, HAZEZON_ORACLE)
             .id();
+        let other_attacker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
         let blocker = scenario.add_creature(P1, "Shield Bearer", 0, 4).id();
         if defender_has_desert {
             scenario.add_real_card(P1, "Desert", Zone::Battlefield, db);
@@ -242,35 +337,38 @@ fn desertwalk_is_unblockable_only_while_the_defender_controls_a_desert() {
             "desert under defender = {defender_has_desert}: `can_block_pair` \
              must read the Desertwalk qualifier against the defending player's lands"
         );
+        assert!(
+            can_block_pair(runner.state(), blocker, other_attacker),
+            "desert under defender = {defender_has_desert}: the second attacker \
+             must stay blockable, so the prompt is presented in both boards"
+        );
 
         runner.advance_to_combat();
         runner
-            .declare_attackers(&[(hazezon, AttackTarget::Player(P1))])
-            .expect("Hazezon must be able to attack the defending player");
-        let offered = offered_block_targets(&mut runner, blocker);
+            .declare_attackers(&[
+                (hazezon, AttackTarget::Player(P1)),
+                (other_attacker, AttackTarget::Player(P1)),
+            ])
+            .expect("both attackers must be able to attack the defending player");
 
-        match (block_legal, offered) {
-            (true, Some(targets)) => {
-                assert!(
-                    targets.contains(&hazezon),
-                    "desert under defender = false: the blocker must be offered \
-                     Hazezon as a legal block — got {targets:?}"
-                );
-                runner
-                    .declare_blockers(&[(blocker, hazezon)])
-                    .expect("the legal block must be accepted");
-            }
-            (false, offered) => assert!(
-                offered
-                    .as_ref()
-                    .is_none_or(|targets| !targets.contains(&hazezon)),
-                "desert under defender = true: the engine must never offer the \
-                 block — got {offered:?}"
-            ),
-            (true, None) => panic!(
-                "desert under defender = false: the block must be legal, but no \
-                 declare-blockers prompt was ever posed for the blocker"
-            ),
+        let offered = offered_block_targets(&mut runner, blocker);
+        assert!(
+            offered.contains(&other_attacker),
+            "desert under defender = {defender_has_desert}: the live \
+             declare-blockers prompt must offer the independently blockable \
+             attacker — got {offered:?}"
+        );
+        assert_eq!(
+            offered.contains(&hazezon),
+            block_legal,
+            "desert under defender = {defender_has_desert}: the engine must offer \
+             Hazezon exactly when no Desert stops the block — got {offered:?}"
+        );
+
+        if block_legal {
+            runner
+                .declare_blockers(&[(blocker, hazezon)])
+                .expect("the legal block must be accepted");
         }
     }
 }
