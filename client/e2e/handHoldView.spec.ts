@@ -180,7 +180,7 @@ const screens = [
   { name: "phone portrait", width: 390, height: 844, fraction: 0.56 },
   { name: "phone landscape", width: 844, height: 390, fraction: 0.86 },
   { name: "touch tablet portrait", width: 820, height: 1180, fraction: 0.42 },
-  { name: "touch tablet landscape", width: 1180, height: 820, fraction: 0.86 },
+  { name: "touch tablet landscape", width: 1180, height: 820, fraction: 0.7 },
 ];
 
 for (const screen of screens) {

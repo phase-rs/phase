@@ -376,14 +376,16 @@ const PREVIEW_BORDER_PX = 2;
 
 /**
  * The centred touch hold's card size. The percentage is the card's LONG edge,
- * taken from the viewport height: 86% in landscape, 56% on a portrait phone and
- * 42% on a portrait tablet (shorter side >= 600). A rotated (landscape-art)
+ * taken from the viewport height: 86% on a landscape phone, 70% on a landscape
+ * tablet, 56% on a portrait phone and 42% on a portrait tablet (a tablet's
+ * shorter side is >= 600). A rotated (landscape-art)
  * face swaps which edge that long side is, so its width carries the percentage.
  * The short edge follows the card's 5:7 ratio and the width never exceeds 90vw.
  */
 function touchHoldCardSize(viewportWidth: number, viewportHeight: number, rotated: boolean) {
   const shortSide = Math.min(viewportWidth, viewportHeight);
-  const fraction = viewportWidth > viewportHeight ? 0.86 : shortSide >= 600 ? 0.42 : 0.56;
+  const tablet = shortSide >= 600;
+  const fraction = viewportWidth > viewportHeight ? (tablet ? 0.7 : 0.86) : tablet ? 0.42 : 0.56;
   // The hold never shrinks below what the old bottom-anchored Zoom showed on a
   // narrow viewport: a 190px-wide fan card (266px tall, 5:7), or 80vh when that
   // is shorter still.

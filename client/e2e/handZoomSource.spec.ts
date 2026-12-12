@@ -250,11 +250,11 @@ test.describe("iPad landscape, touch hold", () => {
       return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, width: r.width, height: r.height };
     });
     expect(box).not.toBeNull();
-    // Centred; 86% of the 768px height with the 5:7 card ratio.
+    // Centred; 70% of the 768px height with the 5:7 card ratio.
     expect(Math.abs(box!.cx - 512)).toBeLessThanOrEqual(2);
     expect(Math.abs(box!.cy - 384)).toBeLessThanOrEqual(2);
-    expect(Math.abs(box!.height - 660.48)).toBeLessThanOrEqual(2);
-    expect(Math.abs(box!.width - (660.48 * 5) / 7)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.height - 537.6)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.width - (537.6 * 5) / 7)).toBeLessThanOrEqual(2);
 
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await page.mouse.move(2, 2);

@@ -79,7 +79,7 @@ describe("CardPreview touch hold", () => {
     { name: "portrait phone", width: 390, height: 844, drawn: 337.6, long: 472.64 },
     { name: "portrait tablet", width: 820, height: 1180, drawn: 354, long: 495.6 },
     { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286, long: 335.4 },
-    { name: "landscape tablet", width: 1180, height: 820, drawn: 503.7142857, long: 705.2 },
+    { name: "landscape tablet", width: 1180, height: 820, drawn: 410, long: 574 },
   ])("centres and sizes a $name hold from the viewport", ({ width, height, drawn, long }) => {
     setViewport(width, height);
     const object = cardIn("Hand");
