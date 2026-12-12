@@ -10521,7 +10521,7 @@ fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
     );
 }
 
-/// CR 732.2a: the test-support cascade receipt belongs to the offer the engine installed. A
+/// The test-support cascade receipt belongs to the offer the engine installed. A
 /// confirmer probe that installs nothing records none, and a game standing on no offer of its
 /// own reads none even while another game's receipt is outstanding — so a control scenario
 /// cannot pass on an earlier scenario's measurement.
