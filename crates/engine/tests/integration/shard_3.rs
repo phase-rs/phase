@@ -112,6 +112,7 @@ mod draw_cost_payment_authority;
 mod draw_delivery_preview;
 mod draw_preflight_matches_live_pipeline;
 mod dreadhorde_invasion_amass;
+mod dream_devourer_foretell_trigger;
 mod dream_salvage_target_opponent_discards;
 mod dredgers_insight_mill_from_among;
 mod drown_in_the_loch;
