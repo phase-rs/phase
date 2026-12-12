@@ -5800,7 +5800,7 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
         "the locked chosen set keeps both vanished pairs though nothing survived"
     );
     assert!(
-        combat.blocker_assignments.get(&brute).is_none(),
+        !combat.blocker_assignments.contains_key(&brute),
         "no block is recorded for the vanished blockers"
     );
     assert!(

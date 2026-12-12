@@ -5092,7 +5092,7 @@ fn team_max_search(
         // Both vectors swap so the legality accessor reads the joint set
         // whether or not a chosen set is locked.
         let saved_pairs = std::mem::replace(&mut combat.declared_block_pairs, combined.clone());
-        let saved_chosen = std::mem::replace(&mut combat.chosen_block_pairs, Some(combined));
+        let saved_chosen = combat.chosen_block_pairs.replace(combined);
         let saved_assignments = combat.blocker_assignments.clone();
         let saved_to_attacker = combat.blocker_to_attacker.clone();
         let mut legal = true;
