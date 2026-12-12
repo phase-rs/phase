@@ -27,11 +27,13 @@
 //! - Full-size hand that passes all checks → `Score { +3.0 }`.
 
 use engine::game::game_object::GameObject;
-use engine::types::ability::AbilityDefinition;
+use engine::types::ability::{AbilityDefinition, AbilityKind};
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::ManaCost;
+use engine::types::player::PlayerId;
 
 use crate::features::mana_ramp::is_mana_dork_parts;
 use crate::features::DeckFeatures;
@@ -39,7 +41,8 @@ use crate::plan::PlanSnapshot;
 use crate::policies::registry::{PolicyId, PolicyReason};
 
 use super::{
-    has_spell_face, is_land_source, modal_back_face, MulliganPolicy, MulliganScore, TurnOrder,
+    has_spell_face, is_land_source, modal_back_face, HandProjection, MulliganPolicy, MulliganScore,
+    TurnOrder,
 };
 
 pub struct KeepablesByLandCount;
@@ -85,51 +88,23 @@ fn keep_retains_whole_hand(state: &GameState, hand_size: usize, mulligans_taken:
     engine::game::mulligan::kept_hand_size_after(mulligans_taken, free_first) >= hand_size
 }
 
-/// The mana a hand's own land sources can produce. Each land source contributes
-/// one unit of any one of its colors, so the budget is a count, not a set:
-/// `{R}{R}` needs two red sources, and one any-color source cannot pay `{U}{B}`.
-#[derive(Debug, Clone, Copy, Default)]
-struct LandMana {
-    /// How many land sources in the hand can produce each color.
-    color_sources: [u32; 5],
-    /// How many land sources the hand holds.
-    source_total: u32,
-    has_two_or_more_color_source: bool,
+/// The player whose hand is being evaluated: the controller of its cards.
+fn hand_player(hand: &[ObjectId], state: &GameState) -> Option<PlayerId> {
+    hand.iter()
+        .find_map(|id| state.objects.get(id).map(|object| object.controller))
 }
 
-impl LandMana {
-    /// Add one land source that can produce any of `produced` (one unit per
-    /// activation, whichever color is chosen).
-    fn add_source(&mut self, produced: &[ManaType]) {
-        self.source_total += 1;
-        for color in produced {
-            if let Some(index) = mana_color_index(*color) {
-                self.color_sources[index] += 1;
-            }
-        }
-        if produced.len() >= 2 {
-            self.has_two_or_more_color_source = true;
-        }
-    }
-
-    fn sources_of(&self, color: ManaType) -> u32 {
-        mana_color_index(color).map_or(0, |index| self.color_sources[index])
-    }
-
-    fn can_produce(&self, color: ManaType) -> bool {
-        self.sources_of(color) > 0
-    }
+fn land_cards(hand: &[ObjectId], state: &GameState) -> Vec<ObjectId> {
+    hand.iter()
+        .copied()
+        .filter(|id| state.objects.get(id).is_some_and(is_land_source))
+        .collect()
 }
 
-fn mana_color_index(color: ManaType) -> Option<usize> {
-    match color {
-        ManaType::White => Some(0),
-        ManaType::Blue => Some(1),
-        ManaType::Black => Some(2),
-        ManaType::Red => Some(3),
-        ManaType::Green => Some(4),
-        ManaType::Colorless => None,
-    }
+fn is_creature_face(obj: &GameObject) -> bool {
+    obj.card_types.core_types.contains(&CoreType::Creature)
+        || modal_back_face(obj)
+            .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Creature))
 }
 
 /// Which spell faces a castability count admits.
@@ -173,10 +148,19 @@ impl MulliganPolicy for KeepablesByLandCount {
     ) -> MulliganScore {
         let hand_size = hand.len();
 
+        let Some(player) = hand_player(hand, state) else {
+            return MulliganScore::Score {
+                delta: 0.0,
+                reason: PolicyReason::new("hand_no_controller"),
+            };
+        };
+        let lands = HandProjection::for_cards(state, player, land_cards(hand, state));
+        let early_lands = HandProjection::for_cards(state, player, land_cards(hand, state))
+            .with_progression_mana();
+
         let mut land_count: i64 = 0;
         let mut land_only_count: i64 = 0;
         let mut spell_count: i64 = 0;
-        let mut land_mana = LandMana::default();
 
         for &oid in hand.iter() {
             let Some(obj) = state.objects.get(&oid) else {
@@ -184,7 +168,6 @@ impl MulliganPolicy for KeepablesByLandCount {
             };
             if is_land_source(obj) {
                 land_count += 1;
-                land_mana.add_source(&land_produced_color_types(obj));
             }
             if has_spell_face(obj) {
                 spell_count += 1;
@@ -212,11 +195,13 @@ impl MulliganPolicy for KeepablesByLandCount {
                 nonland_cards()
                     .filter(|obj| {
                         has_castable_face(
+                            &lands,
                             state,
+                            hand,
+                            player,
                             obj,
                             land_count as u32,
                             SpellFaceRole::ManaSource,
-                            &land_mana,
                         )
                     })
                     .count() as i64
@@ -271,11 +256,13 @@ impl MulliganPolicy for KeepablesByLandCount {
             .filter_map(|oid| state.objects.get(oid))
             .filter(|obj| {
                 has_castable_face(
+                    &early_lands,
                     state,
+                    hand,
+                    player,
                     obj,
                     land_count as u32 + 1,
                     SpellFaceRole::AnySpell,
-                    &land_mana,
                 )
             })
             .count();
@@ -300,7 +287,15 @@ impl MulliganPolicy for KeepablesByLandCount {
             let cheap = |role| {
                 nonland_cards()
                     .filter(|obj| {
-                        has_castable_face(state, obj, CHEAP_PLAY_MAX_MANA_VALUE, role, &land_mana)
+                        has_castable_face(
+                            &lands,
+                            state,
+                            hand,
+                            player,
+                            obj,
+                            CHEAP_PLAY_MAX_MANA_VALUE,
+                            role,
+                        )
                     })
                     .count()
             };
@@ -328,155 +323,17 @@ impl MulliganPolicy for KeepablesByLandCount {
     }
 }
 
-/// Check whether a spell's mana cost can be paid by the hand's land sources.
-/// Not a rule-bearing function — a castability heuristic used only by this
-/// policy. Each land source contributes one unit of one of its colors, so a
-/// repeated symbol needs that many sources and two different colors cannot
-/// share one any-color source.
-fn spell_colors_available(cost: &ManaCost, land_mana: &LandMana) -> bool {
-    let ManaCost::Cost { shards, .. } = cost else {
-        return true; // SelfManaCost; NoCost is rejected before this is reached
-    };
-
-    let mut required = [0u32; 5];
-    let mut required_total = 0u32;
-    for shard in shards {
-        // (fixed color demand, hybrid color pair, units of demand)
-        let (fixed, hybrid, units): (Option<ManaType>, Option<(ManaType, ManaType)>, u32) =
-            match shard {
-                ManaCostShard::White | ManaCostShard::PhyrexianWhite => {
-                    (Some(ManaType::White), None, 1)
-                }
-                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
-                // two mana of any type; within this colour heuristic it owes one
-                // generic unit rather than two colored ones.
-                ManaCostShard::TwoWhite => (None, None, 1),
-                ManaCostShard::Blue | ManaCostShard::PhyrexianBlue => {
-                    (Some(ManaType::Blue), None, 1)
-                }
-                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
-                // two mana of any type; within this colour heuristic it owes one
-                // generic unit rather than two colored ones.
-                ManaCostShard::TwoBlue => (None, None, 1),
-                ManaCostShard::Black | ManaCostShard::PhyrexianBlack => {
-                    (Some(ManaType::Black), None, 1)
-                }
-                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
-                // two mana of any type; within this colour heuristic it owes one
-                // generic unit rather than two colored ones.
-                ManaCostShard::TwoBlack => (None, None, 1),
-                ManaCostShard::Red | ManaCostShard::PhyrexianRed => (Some(ManaType::Red), None, 1),
-                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
-                // two mana of any type; within this colour heuristic it owes one
-                // generic unit rather than two colored ones.
-                ManaCostShard::TwoRed => (None, None, 1),
-                ManaCostShard::Green | ManaCostShard::PhyrexianGreen => {
-                    (Some(ManaType::Green), None, 1)
-                }
-                // CR 107.4e: a monocolored hybrid symbol is one mana of that color OR
-                // two mana of any type; within this colour heuristic it owes one
-                // generic unit rather than two colored ones.
-                ManaCostShard::TwoGreen => (None, None, 1),
-                ManaCostShard::WhiteBlue | ManaCostShard::PhyrexianWhiteBlue => {
-                    (None, Some((ManaType::White, ManaType::Blue)), 1)
-                }
-                ManaCostShard::BlueBlack | ManaCostShard::PhyrexianBlueBlack => {
-                    (None, Some((ManaType::Blue, ManaType::Black)), 1)
-                }
-                ManaCostShard::BlackRed | ManaCostShard::PhyrexianBlackRed => {
-                    (None, Some((ManaType::Black, ManaType::Red)), 1)
-                }
-                ManaCostShard::RedGreen | ManaCostShard::PhyrexianRedGreen => {
-                    (None, Some((ManaType::Red, ManaType::Green)), 1)
-                }
-                ManaCostShard::GreenWhite | ManaCostShard::PhyrexianGreenWhite => {
-                    (None, Some((ManaType::Green, ManaType::White)), 1)
-                }
-                ManaCostShard::WhiteBlack | ManaCostShard::PhyrexianWhiteBlack => {
-                    (None, Some((ManaType::White, ManaType::Black)), 1)
-                }
-                ManaCostShard::BlueRed | ManaCostShard::PhyrexianBlueRed => {
-                    (None, Some((ManaType::Blue, ManaType::Red)), 1)
-                }
-                ManaCostShard::BlackGreen | ManaCostShard::PhyrexianBlackGreen => {
-                    (None, Some((ManaType::Black, ManaType::Green)), 1)
-                }
-                ManaCostShard::RedWhite | ManaCostShard::PhyrexianRedWhite => {
-                    (None, Some((ManaType::Red, ManaType::White)), 1)
-                }
-                ManaCostShard::GreenBlue | ManaCostShard::PhyrexianGreenBlue => {
-                    (None, Some((ManaType::Green, ManaType::Blue)), 1)
-                }
-                ManaCostShard::TwoOrMoreColorSource => {
-                    if !land_mana.has_two_or_more_color_source {
-                        return false;
-                    }
-                    (None, None, 0)
-                }
-                // {C}, snow, {X} and the colorless hybrids add no colored demand,
-                // as before: the heuristic is about colors, not exact mana.
-                ManaCostShard::Colorless
-                | ManaCostShard::Snow
-                | ManaCostShard::X
-                | ManaCostShard::ColorlessWhite
-                | ManaCostShard::ColorlessBlue
-                | ManaCostShard::ColorlessBlack
-                | ManaCostShard::ColorlessRed
-                | ManaCostShard::ColorlessGreen => (None, None, 0),
-            };
-        if let Some(color) = fixed {
-            required[mana_color_index(color).expect("a colored shard")] += units;
-            required_total += units;
-        } else if let Some((a, b)) = hybrid {
-            if !land_mana.can_produce(a) && !land_mana.can_produce(b) {
-                return false;
-            }
-            required_total += units;
-        } else {
-            // `{2/X}` and the colorless/snow/{X} leaves demand no named color; a
-            // mono-hybrid symbol still counts as one unit of capacity.
-            required_total += units;
-        }
-    }
-    required_total <= land_mana.source_total
-        && required
-            .iter()
-            .zip(land_mana.color_sources.iter())
-            .all(|(demand, sources)| demand <= sources)
-}
-
-fn land_produced_color_types(obj: &engine::game::game_object::GameObject) -> Vec<ManaType> {
-    let mut colors = Vec::new();
-    if obj.card_types.core_types.contains(&CoreType::Land) {
-        colors.extend(crate::mana_colors::land_produced_color_types(
-            &obj.card_types.subtypes,
-            &obj.abilities,
-        ));
-    }
-    if let Some(face) = modal_back_face(obj) {
-        if face.card_types.core_types.contains(&CoreType::Land) {
-            for color in crate::mana_colors::land_produced_color_types(
-                &face.card_types.subtypes,
-                &face.abilities,
-            ) {
-                if !colors.contains(&color) {
-                    colors.push(color);
-                }
-            }
-        }
-    }
-    colors
-}
-
 /// Whether `obj` has a spell face of `role` (its front, or an MDFC's back
-/// face) with mana value at most `max_mana_value` whose colors the hand's land
-/// sources can produce.
+/// face) with mana value at most `max_mana_value` that the engine's payment
+/// authority can pay from the projected hand lands.
 fn has_castable_face(
+    lands: &HandProjection,
     state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
     obj: &GameObject,
     max_mana_value: u32,
     role: SpellFaceRole,
-    land_mana: &LandMana,
 ) -> bool {
     // CR 202.1b + CR 118.6: a card with no mana cost cannot be cast for it.
     // CR 702.62a: a suspend card is usable from hand by paying its suspend cost
@@ -487,32 +344,45 @@ fn has_castable_face(
     };
     front_cost.is_some_and(|cost| {
         spell_face_is_castable(
+            lands,
+            state,
+            hand,
+            player,
+            obj.id,
             &obj.card_types.core_types,
             &obj.abilities,
             &cost,
             max_mana_value,
             role,
-            land_mana,
         )
     }) || modal_back_face(obj).is_some_and(|face| {
         spell_face_is_castable(
+            lands,
+            state,
+            hand,
+            player,
+            obj.id,
             &face.card_types.core_types,
             &face.abilities,
             &face.mana_cost,
             max_mana_value,
             role,
-            land_mana,
         )
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spell_face_is_castable(
+    lands: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    source_id: ObjectId,
     core_types: &[CoreType],
     abilities: &[AbilityDefinition],
     mana_cost: &ManaCost,
     max_mana_value: u32,
     role: SpellFaceRole,
-    land_mana: &LandMana,
 ) -> bool {
     // CR 202.1b + CR 118.6: a face with no mana cost has an unpayable cost and
     // cannot be cast for it.
@@ -520,10 +390,73 @@ fn spell_face_is_castable(
         || matches!(mana_cost, ManaCost::NoCost)
         || mana_cost.mana_value() > max_mana_value
         || !role.admits(core_types, abilities)
+        || !lands.can_pay_cost(source_id, mana_cost)
     {
         return false;
     }
-    spell_colors_available(mana_cost, land_mana)
+    match role {
+        SpellFaceRole::AnySpell => true,
+        SpellFaceRole::ManaSource => {
+            renewable_source_activatable(lands, state, hand, player, source_id, max_mana_value)
+        }
+    }
+}
+
+/// CR 602.2b + CR 601.2h: the engine's activation authority decides whether the
+/// projected hand can pay the source's activation cost. Springleaf Drum's
+/// "{T}, Tap an untapped creature you control" needs a creature the hand can
+/// actually deploy; a hand without one does not count the Drum as a source.
+fn renewable_source_activatable(
+    lands: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    source_id: ObjectId,
+    max_mana_value: u32,
+) -> bool {
+    let Some(object) = state.objects.get(&source_id) else {
+        return false;
+    };
+    let Some(ability_index) = object.abilities.iter().position(|ability| {
+        ability.kind == AbilityKind::Activated
+            && engine::game::mana_abilities::is_renewable_mana_ability(ability)
+    }) else {
+        return false;
+    };
+    let mut cards: Vec<ObjectId> = land_cards(hand, state);
+    cards.push(source_id);
+    for &id in hand {
+        if cards.contains(&id) {
+            continue;
+        }
+        let Some(candidate) = state.objects.get(&id) else {
+            continue;
+        };
+        if is_creature_face(candidate)
+            && has_castable_face(
+                lands,
+                state,
+                hand,
+                player,
+                candidate,
+                max_mana_value,
+                SpellFaceRole::AnySpell,
+            )
+        {
+            cards.push(id);
+        }
+    }
+    let mut projection = HandProjection::for_cards(state, player, cards);
+    engine::game::apply(
+        projection.state_mut(),
+        player,
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .is_ok()
 }
 
 #[cfg(test)]
@@ -876,19 +809,54 @@ mod tests {
         }
     }
 
-    /// CR 107.4e: `{2/W}` is one white mana or two mana of any type. The colour
-    /// heuristic must not demand two white sources; one source (or generic-only
-    /// capacity) is enough.
+    /// The projected lands answer through the engine's own payment authority:
+    /// one Plains pays a white cost and no land does not.
     #[test]
-    fn mono_hybrid_symbol_owes_one_unit_not_two_colored() {
+    fn projected_lands_pay_through_the_engine() {
+        let state = setup_game(vec![
+            land("Plains", "Plains"),
+            spell_costing("White One", ManaCostShard::White, 0),
+        ]);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let projection = HandProjection::for_cards(&state, PlayerId(0), [hand[0]]);
+        let cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        };
+        assert!(projection.can_pay_cost(hand[1], &cost));
+        let empty = HandProjection::for_cards(&state, PlayerId(0), []);
+        assert!(!empty.can_pay_cost(hand[1], &cost));
+    }
+
+    /// CR 107.4e: `{2/W}` is one white mana or two mana of any type, so a single
+    /// Plains pays it and no land does not. The engine's payment authority owns
+    /// the answer.
+    #[test]
+    fn mono_hybrid_symbol_is_payable_from_one_white_source() {
         let cost = ManaCost::Cost {
             shards: vec![ManaCostShard::TwoWhite],
             generic: 0,
         };
-        let mut one_white = LandMana::default();
-        one_white.add_source(&[ManaType::White]);
-        assert!(spell_colors_available(&cost, &one_white));
-        assert!(!spell_colors_available(&cost, &LandMana::default()));
+        let mut cards = vec![land("Plains", "Plains")];
+        cards.push(HandCard {
+            name: "Mono Hybrid".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: cost.clone(),
+        });
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let spell_id = hand[1];
+        let lands = HandProjection::for_cards(
+            &state,
+            PlayerId(0),
+            hand.iter()
+                .copied()
+                .filter(|id| is_land_source(&state.objects[id])),
+        );
+        assert!(lands.can_pay_cost(spell_id, &cost));
+        let no_lands = HandProjection::for_cards(&state, PlayerId(0), []);
+        assert!(!no_lands.can_pay_cost(spell_id, &cost));
     }
 
     /// A five-Plains hand holding Spectral Procession
@@ -1543,6 +1511,185 @@ mod tests {
         );
         assert_eq!(
             reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+    // -----------------------------------------------------------------------
+    // F1: the engine's own payability. A dual land supplies one unit, so it
+    // cannot pay two symbols; a land that makes two mana can.
+    // -----------------------------------------------------------------------
+
+    fn stone_rains(count: usize) -> Vec<HandCard> {
+        (0..count)
+            .map(|i| spell_costing(&format!("Stone Rain {i}"), ManaCostShard::Red, 2))
+            .collect()
+    }
+
+    fn dual_land(name: &str, subtypes: &[&str]) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Land],
+            subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
+            mana_cost: ManaCost::NoCost,
+        }
+    }
+
+    fn strix() -> HandCard {
+        HandCard {
+            name: "Baleful Strix".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
+                generic: 0,
+            },
+        }
+    }
+
+    fn ash_zealot() -> HandCard {
+        HandCard {
+            name: "Ash Zealot".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 0,
+            },
+        }
+    }
+
+    /// Underground Sea ({T}: Add {U} or {B}.) plus a Mountain cannot pay
+    /// Baleful Strix's {U}{B}: one source supplies one symbol, and the Mountain
+    /// supplies neither. The hand has no cheap play and mulligans.
+    #[test]
+    fn a_dual_land_cannot_pay_two_symbols_from_one_source() {
+        let mut cards = vec![
+            dual_land("Underground Sea", &["Island", "Swamp"]),
+            land("Mountain", "Mountain"),
+            strix(),
+        ];
+        cards.extend(stone_rains(4));
+        let state = setup_game(cards);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+    }
+
+    /// Separate blue and black sources pay the Strix, so the same shell keeps.
+    #[test]
+    fn separate_blue_and_black_sources_pay_the_strix() {
+        let mut cards = vec![land("Island", "Island"), land("Swamp", "Swamp"), strix()];
+        cards.extend(stone_rains(4));
+        let state = setup_game(cards);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+
+    /// Dwarven Ruins' "{T}, Sacrifice this land: Add {R}{R}" pays both symbols
+    /// of Ash Zealot, so the two-lander keeps on the draw.
+    #[test]
+    fn a_land_that_makes_two_mana_pays_a_two_symbol_cost() {
+        let mut cards = vec![
+            land("Dwarven Ruins", "Ruins"),
+            land("Island", "Island"),
+            ash_zealot(),
+        ];
+        cards.extend(stone_rains(4));
+        let mut state = setup_game(cards);
+        let ruins = state.players[0].hand[0];
+        give_ability(
+            &mut state,
+            ruins,
+            mana_ability(
+                ManaProduction::Fixed {
+                    colors: vec![ManaColor::Red, ManaColor::Red],
+                    contribution: ManaContribution::Base,
+                },
+                AbilityCost::Composite {
+                    costs: vec![
+                        AbilityCost::Tap,
+                        AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+                    ],
+                },
+            ),
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // F2: a renewable source counts only when its activation cost is payable.
+    // -----------------------------------------------------------------------
+
+    fn springleaf_drum_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { value: 1 },
+                color_options: vec![
+                    ManaColor::White,
+                    ManaColor::Blue,
+                    ManaColor::Black,
+                    ManaColor::Red,
+                    ManaColor::Green,
+                ],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::TapCreatures {
+                        requirement: engine::types::ability::TapCreaturesRequirement::count(1),
+                        filter: TargetFilter::Typed(
+                            engine::types::ability::TypedFilter::creature()
+                                .controller(engine::types::ability::ControllerRef::You),
+                        ),
+                    },
+                ],
+            },
+        )
+    }
+
+    /// Springleaf Drum ("{T}, Tap an untapped creature you control") needs a
+    /// creature. Without one it is not a bridge on the play, even though the
+    /// Drum itself is a cheap play.
+    #[test]
+    fn springleaf_drum_without_a_creature_is_not_a_bridge() {
+        let mut cards = vec![
+            land("Mountain 1", "Mountain"),
+            land("Mountain 2", "Mountain"),
+            artifact("Springleaf Drum", 1),
+        ];
+        cards.extend(stone_rains(4));
+        let mut state = setup_game(cards);
+        let drum = state.players[0].hand[2];
+        give_ability(&mut state, drum, springleaf_drum_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+    }
+
+    /// With a deployable one-drop creature, the same Drum counts and the hand
+    /// keeps on the play.
+    #[test]
+    fn springleaf_drum_with_a_creature_counts_as_a_bridge() {
+        let mut cards = vec![
+            land("Mountain 1", "Mountain"),
+            land("Mountain 2", "Mountain"),
+            artifact("Springleaf Drum", 1),
+            spell_cheap("Goblin One Drop", ManaCostShard::Red),
+        ];
+        cards.extend(stone_rains(3));
+        let mut state = setup_game(cards);
+        let drum = state.players[0].hand[2];
+        give_ability(&mut state, drum, springleaf_drum_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
             "hand_has_land_range"
         );
     }

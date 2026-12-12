@@ -190,6 +190,103 @@ impl OpeningHandActionForecast {
     }
 }
 
+/// The hand's mana development projected onto the battlefield, so the engine's
+/// own payment and activation authority answers payability. Bounded: only the
+/// ids the caller names are moved; the rest of the state is untouched.
+pub(super) struct HandProjection {
+    state: GameState,
+    player: PlayerId,
+}
+
+impl HandProjection {
+    pub(super) fn for_cards(
+        state: &GameState,
+        player: PlayerId,
+        cards: impl IntoIterator<Item = ObjectId>,
+    ) -> Self {
+        let mut projected = state.clone();
+        projected.pending_cast = None;
+        projected.pending_cost_move_resume = None;
+        projected.waiting_for = WaitingFor::Priority { player };
+        for id in cards {
+            project_hand_card(&mut projected, id, player);
+        }
+        engine::game::layers::flush_layers(&mut projected);
+        Self {
+            state: projected,
+            player,
+        }
+    }
+
+    pub(super) fn state_mut(&mut self) -> &mut GameState {
+        &mut self.state
+    }
+
+    /// Model the next land drop as one colourless mana: the forecast assumes one
+    /// more land by the third turn, but not a colour the hand does not hold.
+    pub(super) fn with_progression_mana(mut self) -> Self {
+        self.state.players[self.player.0 as usize].mana_pool.add(
+            engine::types::mana::ManaUnit::new(
+                engine::types::mana::ManaType::Colorless,
+                ObjectId(0),
+                false,
+                Vec::new(),
+            ),
+        );
+        self
+    }
+
+    /// CR 601.2h: the engine's Auto payer answers whether this projected board
+    /// can pay `cost` for `source_id`.
+    pub(super) fn can_pay_cost(
+        &self,
+        source_id: ObjectId,
+        cost: &engine::types::mana::ManaCost,
+    ) -> bool {
+        engine::game::casting::can_pay_cost_after_auto_tap(
+            &self.state,
+            self.player,
+            source_id,
+            cost,
+        )
+    }
+}
+
+fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
+    if state
+        .objects
+        .get(&id)
+        .is_none_or(|object| object.zone != engine::types::zones::Zone::Hand)
+    {
+        return;
+    }
+    state.players[player.0 as usize]
+        .hand
+        .retain(|candidate| *candidate != id);
+    state.battlefield.push_back(id);
+    let turn = state.turn_number;
+    if let Some(object) = state.objects.get_mut(&id) {
+        // An MDFC played as a land uses its land face's types and mana abilities.
+        if !object.card_types.core_types.contains(&CoreType::Land) {
+            if let Some(face) = object.back_face.as_ref().filter(|face| {
+                face.layout_kind == Some(LayoutKind::Modal)
+                    && face.card_types.core_types.contains(&CoreType::Land)
+            }) {
+                let card_types = face.card_types.clone();
+                let abilities = face.abilities.clone();
+                object.card_types = card_types;
+                object.abilities = abilities.into();
+            }
+        }
+        object.zone = engine::types::zones::Zone::Battlefield;
+        object.controller = player;
+        object.base_controller = Some(player);
+        object.tapped = false;
+        object.summoning_sick = false;
+        object.entered_battlefield_turn = Some(turn.saturating_sub(1));
+    }
+}
+
 fn is_normal_opening_hand_action(action: &GameAction, hand: &[ObjectId]) -> bool {
     match action {
         GameAction::CastSpell { object_id, .. }
