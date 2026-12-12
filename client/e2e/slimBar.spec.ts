@@ -1480,3 +1480,39 @@ for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2
     });
   });
 }
+
+test("a press where the neighbour showed before the end card lifted still selects the neighbour", async ({ page }) => {
+  // The end card is tilted, so a strip of its neighbour is painted inside the
+  // end card's upright box. Lifting the end card must not take that strip.
+  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent());
+  await page.waitForTimeout(1500);
+  const points = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+    const end = cards[cards.length - 1];
+    const before = cards[cards.length - 2];
+    const layer = end.closest<HTMLElement>("[data-hand-peek]")!;
+    const uprightLeft = layer.getBoundingClientRect().left + end.offsetLeft;
+    const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
+    for (let y = barTop - 4; y > barTop - 80; y -= 4) {
+      const x = uprightLeft + 3;
+      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") !== before) continue;
+      for (let across = 30; across <= end.offsetWidth - 10; across += 6) {
+        const rest = { x: uprightLeft + across, y };
+        if (document.elementFromPoint(rest.x, rest.y)?.closest("[data-hand-card]") === end) {
+          return { rest, press: { x, y }, id: before.getAttribute("data-object-id") };
+        }
+      }
+    }
+    return null;
+  });
+  expect(points).not.toBeNull();
+
+  await page.mouse.move(points!.rest.x, points!.rest.y);
+  await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
+  await page.mouse.move(points!.press.x, points!.press.y);
+  await page.mouse.down();
+  await page.mouse.up();
+
+  await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
+  await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
+});
