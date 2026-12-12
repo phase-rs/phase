@@ -865,16 +865,19 @@ fn accept_combat_tax(
                 }
                 combat.chosen_block_pairs = Some(merged);
             }
-            // CR 509.1g + CR 400.7: the mana-ability window (CR 509.1e) can
-            // move a chosen blocker — a sacrifice-for-mana payment leaves a
-            // new graveyard object behind — so the pre-payment restore is
-            // stale. Re-resolve the same snapshot refs now, keeping only
-            // still-live incarnations; the settled payment stands (CR 509.1f
-            // forbids partial payments, so a fully-paid tax is never
-            // refunded or voided). An empty survivor list commits as an
-            // empty declaration through the existing path below.
-            let assignments = super::combat::block_declaration_from_snapshot(state, &snapshot);
-            resume_declare_blockers(state, player, &assignments, events)
+            // CR 509.1b-f + CR 509.1g + CR 400.7: the mana-ability window
+            // (CR 509.1e) can move a chosen blocker — a sacrifice-for-mana
+            // payment leaves a new graveyard object behind — but restrictions
+            // were already checked BEFORE costs were paid, so the paid
+            // declaration commits from the validated snapshot without
+            // revalidation (mirroring the attack arm above): surviving pairs
+            // land, vanished ones establish nothing, and the settled payment
+            // stands (CR 509.1f forbids partial payments, so a fully-paid
+            // tax is never refunded or voided). An empty survivor list lands
+            // as an empty declaration — never back through validation, where
+            // a live floor (e.g. menace gained mid-payment) would see the
+            // frozen pair and strand the paid tax.
+            resume_declare_blockers(state, player, &snapshot, events)
         }
     }
 }
@@ -906,30 +909,24 @@ pub(super) fn resume_combat_tax_payment(
 fn resume_declare_blockers(
     state: &mut GameState,
     player: PlayerId,
-    assignments: &[(ObjectId, ObjectId)],
+    snapshot: &[(
+        crate::types::identifiers::ObjectIncarnationRef,
+        crate::types::identifiers::ObjectIncarnationRef,
+    )],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if assignments.is_empty() {
-        return handle_empty_blockers(state, player, events);
-    }
-    // Commit the validated snapshot: payment may only have tapped mana
-    // sources, spent counters, or moved them between zones, none of which
-    // re-opens block legality. Incarnations were already verified when the
-    // caller resolved the snapshot; only the declarer's own creatures may
-    // land, so a control change fails the commit instead of landing a
-    // partial declaration.
-    for &(blocker, _) in assignments {
-        let owned = state
-            .objects
-            .get(&blocker)
-            .is_some_and(|object| object.controller == player);
-        if !owned {
-            return Err(EngineError::InvalidAction(format!(
-                "Blocker {blocker:?} left {player:?}'s control during tax payment"
-            )));
-        }
-    }
-    super::combat::land_block_declaration(state, player, assignments, events)
+    // Commit the validated snapshot with NO revalidation: the declaration was
+    // already judged before the tax pause (CR 509.1b-f), and payment may only
+    // have tapped mana sources, spent counters, or moved blockers between
+    // zones — none of which re-opens block legality. Vanished pairs resolve
+    // to nothing and establish nothing (CR 509.1g); a blocker that left the
+    // declaring player's control during payment (CR 509.1g "still
+    // controlled") is dropped by the land filter below, never an Err against
+    // the settled payment. An empty survivor list lands as an empty
+    // declaration — never back through validation, where a live floor (e.g.
+    // menace gained mid-payment) would see the frozen pair and strand the
+    // paid tax. Mirrors the attack arm's snapshot commit above.
+    super::combat::commit_block_declaration_from_snapshot(state, snapshot, player, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)

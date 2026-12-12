@@ -83,6 +83,7 @@ const COURTLY_PROVOCATEUR: &str =
 const BOGGART_BRUTE: &str = "Menace";
 const KOZILEKS_PREDATOR: &str = "When this creature enters, create two 0/1 colorless Eldrazi Spawn creature tokens. They have \"Sacrifice this token: Add {C}.\"";
 const ELDRAZI_SPAWN: &str = "Sacrifice this token: Add {C}.";
+const NIMANA_SKITTER_SNEAK: &str = "As long as an opponent has eight or more cards in their graveyard, this creature gets +1/+0 and has menace.";
 
 fn team_board() -> GameScenario {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -199,6 +200,62 @@ fn hold_declare_blockers_prompt(runner: &mut GameRunner, seat: PlayerId) {
             scope: PhaseStopScope::AllTurns,
         }],
     );
+}
+
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+
+/// Flicker `predator` with a printed Cloudshift at P2's first precombat-main
+/// priority so the blockers enter through Kozilek's Predator's printed ETB
+/// ("create two 0/1 colorless Eldrazi Spawn creature tokens") — real tokens
+/// (CR 111.10a), not creature cards. The `cloudshift` spell must already sit
+/// in P2's hand with its {W} seeded in P2's mana pool. Returns the two
+/// spawned token ids in ascending order.
+fn flicker_predator_for_spawn(
+    runner: &mut GameRunner,
+    cloudshift: ObjectId,
+    predator: ObjectId,
+) -> (ObjectId, ObjectId) {
+    for _ in 0..40 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => {
+                panic!("reached attackers before P2 could flicker the Predator")
+            }
+            WaitingFor::Priority { player } if *player == P2 => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .pass_holding_team()
+                    .expect("the holding team passes priority");
+            }
+            other => panic!("expected priority before attackers, got {other:?}"),
+        }
+    }
+    let predator_before = runner.state().objects[&predator].incarnation;
+    runner.cast(cloudshift).target_object(predator).resolve();
+    // Reach-guards: the flicker returned the Predator as a new object and
+    // the printed ETB created exactly two real tokens on the battlefield.
+    assert_ne!(
+        runner.state().objects[&predator].incarnation,
+        predator_before,
+        "Cloudshift returned the Predator as a new incarnation"
+    );
+    let mut spawn: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .iter()
+        .filter(|(_, obj)| obj.is_token && obj.controller == P2 && obj.zone == Zone::Battlefield)
+        .map(|(id, _)| *id)
+        .collect();
+    spawn.sort_by_key(|id| id.0);
+    assert_eq!(
+        spawn.len(),
+        2,
+        "the printed ETB created exactly two Spawn tokens"
+    );
+    assert!(
+        runner.state().objects[&spawn[0]].is_token && runner.state().objects[&spawn[1]].is_token,
+        "both blockers are real tokens, not creature cards"
+    );
+    (spawn[0], spawn[1])
 }
 
 /// Create a Treasure token on `owner`'s battlefield (mirrors the
@@ -3276,6 +3333,246 @@ fn sole_sacrificed_block_tax_payer_commits_empty() {
     drive_damage_and_assert_life_delta(&mut runner, P2, 5);
 }
 
+/// CR 805.10d (one declaration) + CR 509.1b-f + CR 509.1g/h (F1 witness):
+/// P0 attacks P2 with Nimana Skitter-Sneak + Archangel of Tithes (block tax
+/// {1} per blocker); P2's graveyard sits at 7. P2 legally blocks Nimana with
+/// Blood Pet alone (no menace yet at 7 cards), then pays the {1} by
+/// sacrificing the Pet itself (7->8). Menace engages mid-payment, but
+/// restrictions were already checked BEFORE costs were paid (CR 509.1b-f)
+/// and the vanished blocker simply establishes nothing (CR 509.1g): Nimana
+/// ends UNBLOCKED (CR 509.1h), P3's empty is accepted, and combat reaches
+/// priority with no strand. Pre-fix the empty-survivor branch routed the
+/// paid declaration back through validation, where the live menace floor
+/// saw the one frozen pair and rejected the payment.
+#[test]
+fn menace_gained_during_tax_payment_leaves_attacker_unblocked() {
+    let mut sc = team_board();
+    let nimana = sc
+        .add_creature_from_oracle(P0, "Nimana Skitter-Sneak", 3, 4, NIMANA_SKITTER_SNEAK)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    // Seed P2's graveyard at exactly 7 so the Pet's self-sacrifice (7->8)
+    // engages menace mid-payment.
+    for i in 0..7 {
+        sc.add_creature_to_graveyard(P2, &format!("Fodder {i}"), 1, 1);
+    }
+    let mut runner = sc.build();
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|obj| obj.zone == Zone::Graveyard && obj.owner == P2)
+            .count(),
+        7,
+        "P2's graveyard starts at 7: menace is not yet engaged"
+    );
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (nimana, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // Hold P3's prompt so the creatureless seat submits explicitly through
+    // the staged split (the default auto-submit path is covered by
+    // default_completion_for_creatureless_teammate below).
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(pet, nimana)])
+        .expect("the single block is legal: no menace at 7 cards");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1} by sacrificing the Pet");
+    let mut events = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3's empty is accepted: the chosen blocker vanished, leaving Nimana unblocked")
+        .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Reach-guards: the tax prompt was seen (above), the Pet paid (below),
+    // and the menace static is LIVE (the +1/+0 clause shares Nimana's
+    // threshold condition), so the unblocked end state cannot hide behind
+    // an unpaid tax or an unengaged menace.
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "the Pet sacrificed itself to pay"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|obj| obj.zone == Zone::Graveyard && obj.owner == P2)
+            .count(),
+        8,
+        "P2's graveyard went 7->8 mid-payment"
+    );
+    assert_eq!(
+        runner.state().objects[&nimana].power,
+        Some(4),
+        "Nimana's threshold static is live (+1/+0 engaged at 8 cards)"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        !combat.blocker_assignments.contains_key(&nimana),
+        "no block is recorded for the vanished blocker"
+    );
+    assert!(
+        combat.declared_block_pairs.is_empty(),
+        "no declared pairs survive the vanished block"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::BlockersDeclared { assignments, .. }
+            if assignments.contains(&(pet, nimana))
+        )),
+        "no declaration event names the sacrificed blocker"
+    );
+    let nimana_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == nimana)
+        .expect("Nimana attacks");
+    assert!(
+        !nimana_info.blocked,
+        "Nimana is unblocked after its only blocker vanished mid-payment"
+    );
+    assert!(
+        combat.attackers.iter().all(|info| !info.blocked),
+        "both attackers are unblocked"
+    );
+
+    // CR 510.2: menaced Nimana (3+1) plus Archangel (3) deal 7 to the defender.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 7);
+}
+
+/// Default completion for a creatureless teammate (F2g companion to
+/// `menace_gained_during_tax_payment_leaves_attacker_unblocked`): the same
+/// mid-payment menace witness WITHOUT holding P3's prompt, so P3 completes
+/// through the default auto-submit route (`run_auto_pass_loop`) rather than
+/// an explicit phase-stop submission. Both P3-completion modes must reach
+/// the identical correct end state.
+#[test]
+fn default_completion_for_creatureless_teammate() {
+    let mut sc = team_board();
+    let nimana = sc
+        .add_creature_from_oracle(P0, "Nimana Skitter-Sneak", 3, 4, NIMANA_SKITTER_SNEAK)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    for i in 0..7 {
+        sc.add_creature_to_graveyard(P2, &format!("Fodder {i}"), 1, 1);
+    }
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (nimana, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // No phase stop: P3 is creatureless, so the default auto-submit route
+    // completes its declaration.
+    declare_blockers_as(&mut runner, P2, &[(pet, nimana)])
+        .expect("the single block is legal: no menace at 7 cards");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1} by sacrificing the Pet");
+    let mut events = Vec::new();
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Identical correct end state to the explicit phase-stop mode.
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "the Pet sacrificed itself to pay"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .values()
+            .filter(|obj| obj.zone == Zone::Graveyard && obj.owner == P2)
+            .count(),
+        8,
+        "P2's graveyard went 7->8 mid-payment"
+    );
+    assert_eq!(
+        runner.state().objects[&nimana].power,
+        Some(4),
+        "Nimana's threshold static is live (+1/+0 engaged at 8 cards)"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        !combat.blocker_assignments.contains_key(&nimana),
+        "no block is recorded for the vanished blocker"
+    );
+    assert!(
+        combat.declared_block_pairs.is_empty(),
+        "no declared pairs survive the vanished block"
+    );
+    let nimana_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == nimana)
+        .expect("Nimana attacks");
+    assert!(
+        !nimana_info.blocked,
+        "Nimana is unblocked after its only blocker vanished mid-payment"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "no staged split orphans past the finished declaration"
+    );
+
+    // CR 510.2: menaced Nimana (3+1) plus Archangel (3) deal 7 to the defender.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 7);
+}
+
 /// Stacked lures keep effect identity in the team maximum (CodeRabbit
 /// round-4 Q3): attacker A carries one Lure, attacker B two, and each
 /// defender holds one Bear that can block either. Both Bears on B
@@ -5564,11 +5861,14 @@ fn completion_lookahead_builds_at_the_sum_boundary() {
 /// witness): combined legality judges the CHOSEN pre-payment pairs while
 /// only surviving incarnations block. P0 attacks P2 with Archangel of
 /// Tithes (block tax {1} while attacking) + Boggart Brute (menace); P2
-/// blocks Brute with Kozilek's Predator + one Eldrazi Spawn and pays the
-/// {2} by sacrificing BOTH Spawn (the declared one plus an undeclared
-/// second — P2's only mana). P3 holds no creatures and submits empty:
-/// ACCEPTED — menace was satisfied by the 2-pair chosen declaration —
-/// with only Predator blocking and receiving damage.
+/// first flickers Kozilek's Predator with a printed Cloudshift so two real
+/// Eldrazi Spawn tokens enter through the Predator's printed ETB, then
+/// blocks Brute with Predator + one Spawn token and pays the {2} by
+/// sacrificing BOTH tokens (the declared one plus an undeclared second —
+/// P2's only mana; CR 704.5d removes them from the game, not the
+/// graveyard). P3 holds no creatures and submits empty: ACCEPTED — menace
+/// was satisfied by the 2-pair chosen declaration — with only Predator
+/// blocking and receiving damage.
 #[test]
 fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
     let mut sc = team_board();
@@ -5581,17 +5881,20 @@ fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
     let predator = sc
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
-    let spawn1 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
+    // No Spawn on the setup board: both blockers enter through the
+    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // creature cards.
+    let cloudshift = sc
+        .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
         .id();
-    let spawn2 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
-        .id();
+    sc.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+    );
     // P3 deliberately creatureless: its empty submission is the judgement
     // under test.
     let mut runner = sc.build();
+    let (spawn1, spawn2) = flicker_predator_for_spawn(&mut runner, cloudshift, predator);
 
     drive_to_declare_attackers(&mut runner);
     declare_attackers_as(
@@ -5641,12 +5944,13 @@ fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
 
     // Reach-guard: the tax prompt was seen (above) and both Spawn were
     // consumed paying the {2}, so the survivor-only state below cannot
-    // hide behind an unpaid tax.
+    // hide behind an unpaid tax. Real tokens never reach the graveyard as
+    // cards: state-based actions remove them from the game (CR 704.3/
+    // CR 704.5d), so the objects are gone entirely.
     for spawn in [spawn1, spawn2] {
-        assert_eq!(
-            runner.state().objects[&spawn].zone,
-            Zone::Graveyard,
-            "both Spawn are consumed paying the {{2}}"
+        assert!(
+            runner.state().objects.get(&spawn).is_none(),
+            "both sacrificed Spawn tokens ceased to exist (CR 704.5d)"
         );
     }
     let combat = runner.state().combat.as_ref().expect("combat state");
@@ -5722,9 +6026,12 @@ fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
 /// CR 509.1b "or not at all" + CR 509.1g (F1 hostile corner): when the
 /// ONLY declared blockers sacrifice themselves to pay, the attacker ends
 /// UNBLOCKED (nothing survived to block) and the teammate's empty is
-/// accepted. P2 declares only the two Spawn on Brute and sacrifices both
-/// for the {2}; P3 (creatureless) submits empty. Pins that the fix judges
-/// legality on the chosen pairs without marking the attacker blocked.
+/// accepted. P2 first flickers a sidelined Predator with a printed
+/// Cloudshift so two real Spawn tokens enter through the printed ETB, then
+/// declares only the two tokens on Brute and sacrifices both for the {2}
+/// (CR 704.5d removes them from the game); P3 (creatureless) submits empty.
+/// Pins that the fix judges legality on the chosen pairs without marking
+/// the attacker blocked.
 #[test]
 fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
     let mut sc = team_board();
@@ -5734,15 +6041,21 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
     let brute = sc
         .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
         .id();
-    let spawn1 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
+    // No Spawn on the setup board: both blockers enter through a
+    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // creature cards. The Predator itself sits out the block.
+    let cloudshift_predator = sc
+        .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
-    let spawn2 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
+    let cloudshift = sc
+        .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
         .id();
+    sc.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+    );
     let mut runner = sc.build();
+    let (spawn1, spawn2) = flicker_predator_for_spawn(&mut runner, cloudshift, cloudshift_predator);
 
     drive_to_declare_attackers(&mut runner);
     declare_attackers_as(
@@ -5785,12 +6098,13 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
 
     // Reach-guards: the tax prompt was seen (above) and both declared
     // Spawn were consumed, so the unblocked end state cannot hide behind
-    // an unpaid tax or an undeclared blocker.
+    // an unpaid tax or an undeclared blocker. Real tokens never reach the
+    // graveyard as cards: state-based actions remove them from the game
+    // (CR 704.3/CR 704.5d), so the objects are gone entirely.
     for spawn in [spawn1, spawn2] {
-        assert_eq!(
-            runner.state().objects[&spawn].zone,
-            Zone::Graveyard,
-            "both declared Spawn are consumed paying the {{2}}"
+        assert!(
+            runner.state().objects.get(&spawn).is_none(),
+            "both declared Spawn tokens ceased to exist (CR 704.5d)"
         );
     }
     let combat = runner.state().combat.as_ref().expect("combat state");
@@ -5826,10 +6140,12 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
 }
 
 /// CR 509.1d + CR 733.1 + CR 805.10d (F1 staged-split inheritance): the
-/// witness board driven through an explicit staged split — P2's accept
-/// stages via `begin_block_split` (live descriptor, canonical base
-/// uncommitted) and the replay commit inherits the chosen pairs, so
-/// P3's empty is accepted on the 2-pair menace and only Predator lands.
+/// witness board driven through an explicit staged split — P2 first flickers
+/// Predator with a printed Cloudshift so two real Spawn tokens enter through
+/// the printed ETB, then P2's accept stages via `begin_block_split` (live
+/// descriptor, canonical base uncommitted) and the replay commit inherits
+/// the chosen pairs, so P3's empty is accepted on the 2-pair menace and only
+/// Predator lands (the sacrificed tokens cease to exist, CR 704.5d).
 #[test]
 fn staged_split_inherits_chosen_pairs_through_replay_commit() {
     let mut sc = team_board();
@@ -5842,15 +6158,18 @@ fn staged_split_inherits_chosen_pairs_through_replay_commit() {
     let predator = sc
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
-    let spawn1 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
+    // No Spawn on the setup board: both blockers enter through the
+    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // creature cards.
+    let cloudshift = sc
+        .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
         .id();
-    let spawn2 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
-        .id();
+    sc.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+    );
     let mut runner = sc.build();
+    let (spawn1, spawn2) = flicker_predator_for_spawn(&mut runner, cloudshift, predator);
 
     drive_to_declare_attackers(&mut runner);
     declare_attackers_as(
@@ -5926,12 +6245,13 @@ fn staged_split_inherits_chosen_pairs_through_replay_commit() {
     );
 
     // Reach-guards: the staged descriptor was seen (above) and the replay
-    // commit consumed both Spawn for real.
+    // commit consumed both Spawn for real. Real tokens never reach the
+    // graveyard as cards: state-based actions remove them from the game
+    // (CR 704.3/CR 704.5d), so the objects are gone entirely.
     for spawn in [spawn1, spawn2] {
-        assert_eq!(
-            runner.state().objects[&spawn].zone,
-            Zone::Graveyard,
-            "the finished split consumes both Spawn for real"
+        assert!(
+            runner.state().objects.get(&spawn).is_none(),
+            "the finished split consumes both Spawn tokens for real (CR 704.5d)"
         );
     }
     let combat = runner.state().combat.as_ref().expect("combat state");
@@ -6033,10 +6353,12 @@ fn old_save_without_chosen_falls_back_to_declared() {
 }
 
 /// CR 805.10d multi-authority (F1): P2 AND P3 are each taxed and each
-/// sacrifice — P2 declares Predator + Spawn on Brute and pays the {2}
-/// with both Spawn, P3 declares Blood Pet on Brute and pays the {1}
-/// with the Pet itself. The chosen set accumulates across both seats
-/// while only Predator survives blocking.
+/// sacrifices — P2 first flickers Predator with a printed Cloudshift so two
+/// real Spawn tokens enter through the printed ETB, then declares Predator
+/// plus one Spawn token on Brute and pays two with both tokens (CR 704.5d
+/// removes them from the game); P3 declares Blood Pet on Brute and pays one
+/// with the Pet itself (a card: graveyard). The chosen set accumulates
+/// across both seats while only Predator survives blocking.
 #[test]
 fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
     let mut sc = team_board();
@@ -6049,18 +6371,21 @@ fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
     let predator = sc
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
-    let spawn1 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
+    // No Spawn on the setup board: both blockers enter through the
+    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // creature cards.
+    let cloudshift = sc
+        .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
         .id();
-    let spawn2 = sc
-        .add_creature_from_oracle(P2, "Eldrazi Spawn", 0, 1, ELDRAZI_SPAWN)
-        .with_subtypes(vec!["Eldrazi", "Spawn"])
-        .id();
+    sc.with_mana_pool(
+        P2,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+    );
     let pet = sc
         .add_creature_from_oracle(P3, "Blood Pet", 1, 1, BLOOD_PET)
         .id();
     let mut runner = sc.build();
+    let (spawn1, spawn2) = flicker_predator_for_spawn(&mut runner, cloudshift, predator);
 
     drive_to_declare_attackers(&mut runner);
     declare_attackers_as(
@@ -6111,14 +6436,20 @@ fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
 
     // Reach-guards: both seats' tax prompts were seen (above) and every
     // sacrificing payer was consumed, so the survivor-only state below
-    // cannot hide behind an unpaid tax.
-    for sacrificed in [spawn1, spawn2, pet] {
-        assert_eq!(
-            runner.state().objects[&sacrificed].zone,
-            Zone::Graveyard,
-            "every sacrificing payer is consumed"
+    // cannot hide behind an unpaid tax. The Pet is a card (graveyard); real
+    // Spawn tokens never reach the graveyard as cards — state-based actions
+    // remove them from the game (CR 704.3/CR 704.5d).
+    for spawn in [spawn1, spawn2] {
+        assert!(
+            runner.state().objects.get(&spawn).is_none(),
+            "every sacrificed Spawn token ceased to exist (CR 704.5d)"
         );
     }
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "the sacrificing Pet card is consumed"
+    );
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert_eq!(
         combat.chosen_block_pairs,

@@ -5763,7 +5763,26 @@ fn validate_blockers_core(
         let required =
             min_blockers_required_from_precomputed(state, *attacker_id, &block_restriction);
         let count = combined.len() as u32;
-        if count > 0 && count < required {
+        // CR 509.1g + CR 509.1h "or not at all": a floor engages only while
+        // the attacker is still blocked by a surviving creature. A chosen
+        // pair whose blocker vanished paying the block tax (CR 509.1e-f)
+        // establishes nothing, so an attacker with no surviving blockers is
+        // unblocked and the floor stays vacuous — even though the vanished
+        // pair remains in the locked legality set above and still counts
+        // toward `count` once the floor engages. Survivors union the
+        // already-landed blockers with this declaration's pairs (which land
+        // if the declaration is accepted).
+        let surviving = state
+            .combat
+            .as_ref()
+            .and_then(|combat| combat.blocker_assignments.get(attacker_id))
+            .map(|blockers| blockers.len())
+            .unwrap_or(0)
+            + blockers_per_attacker
+                .get(attacker_id)
+                .map(|blockers| blockers.len())
+                .unwrap_or(0);
+        if count > 0 && surviving > 0 && count < required {
             shortfalls.push((*attacker_id, required, required - count));
         }
         // CR 509.1b: "can't be blocked by more than N creatures" — a per-creature
@@ -9505,6 +9524,31 @@ pub(super) fn commit_attack_declaration_from_snapshot(
         .collect();
     commit_attack_declaration(state, &attacks, &bands, events);
     attacks
+}
+
+/// CR 509.1b-f + CR 509.1g + CR 400.7 + CR 805.10d: commit a paid block
+/// declaration from its `ObjectIncarnationRef` snapshot after the combat tax
+/// is accepted. Each proposed pair is resolved against the live objects,
+/// keeping ONLY pairs whose two incarnations still match (CR 400.7: a blocker
+/// the payment itself moved — e.g. sacrificed for mana — is a new object).
+/// The declaration was already validated before the pause, so requirements,
+/// restrictions, and taxes are NOT re-evaluated — mirroring
+/// [`commit_attack_declaration_from_snapshot`]. An empty survivor list lands
+/// as an empty declaration through [`land_block_declaration`] (which drops
+/// vanished, non-controlled, and non-creature blockers per CR 509.1g and
+/// still lands tapped survivors per CR 509.1f) — this function never routes
+/// through validation.
+pub(super) fn commit_block_declaration_from_snapshot(
+    state: &mut GameState,
+    snapshot: &[(
+        crate::types::identifiers::ObjectIncarnationRef,
+        crate::types::identifiers::ObjectIncarnationRef,
+    )],
+    player: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), String> {
+    let assignments = block_declaration_from_snapshot(state, snapshot);
+    land_block_declaration(state, player, &assignments, events)
 }
 
 /// Snapshot `(ObjectId, AttackTarget)` attacks and `ObjectId` bands to
