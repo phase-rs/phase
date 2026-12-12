@@ -1,5 +1,5 @@
 import {
-  Component, Suspense, type ComponentProps, type CSSProperties, type RefObject, useCallback, useEffect,
+  Component, Suspense, type ComponentProps, useCallback, useEffect,
   useLayoutEffect, useRef, useState, type ReactNode,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -107,10 +107,11 @@ function hasWebGL(): boolean {
  * and fits itself to that row (`bannerTitle`).
  *
  * The backdrop dims the whole screen, but the roll centres horizontally on the
- * board (`boardRef`, GamePage's board column), so a game log docked beside the
+ * board column through the page's published board edges (`game-board-x`; the
+ * whole window where none are published), so a game log docked beside the
  * board does not push it off the board's centre.
  */
-export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement | null> } = {}) {
+export function DiceRollOverlay() {
   const diceRoll = useUiStore((s) => s.diceRoll);
   const diceRollStalled = useUiStore((s) => s.diceRollStalled);
   const skipDiceRoll = useUiStore((s) => s.skipDiceRoll);
@@ -134,7 +135,6 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
-  const boardBox = useBoardColumnInsets(boardRef, diceRoll !== null);
 
   // Tap-to-skip via keyboard: Escape dismisses the current roll (advancing to
   // the next queued one, or clearing the overlay). Bound only while a roll is
@@ -201,10 +201,9 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
           )}
           <div
             data-testid="dice-roll-board-box"
-            className={`absolute flex justify-center ${
+            className={`game-board-x absolute inset-y-0 flex justify-center ${
               yieldsToPrompt ? `items-start ${tightHeight ? "pt-2" : "pt-16"}` : "items-center"
             } ${BANNER_TITLE_GUTTERS}`}
-            style={boardBox ?? FULL_SCREEN}
           >
           <div className={`relative flex w-full flex-col items-center ${tightHeight ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
@@ -233,67 +232,6 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
       )}
     </AnimatePresence>
   );
-}
-
-const FULL_SCREEN: CSSProperties = { inset: 0 };
-
-/** The horizontal offset a transform adds to the element (a screen shake), so
- *  the box follows the board's layout, not a frame of its shake. */
-function translateX(element: HTMLElement): number {
-  const transform = getComputedStyle(element).transform;
-  if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
-  return new DOMMatrixReadOnly(transform).m41;
-}
-
-/**
- * The element's left and right edges as insets from the viewport's, full
- * height, kept current while `active`: the board column narrows when the game
- * log docks beside it and widens when it closes. Only the horizontal edges
- * follow the board, as the board's choice buttons do; vertical placement stays
- * the viewport's, so a log docked below a short board never pushes the roll
- * off the top of the screen. Null without an element, so the caller falls back
- * to the whole screen; an element attached after the roll starts is picked up
- * on the next frame.
- */
-function useBoardColumnInsets(ref: RefObject<HTMLElement | null> | undefined, active: boolean): CSSProperties | null {
-  const [insets, setInsets] = useState<CSSProperties | null>(null);
-  useLayoutEffect(() => {
-    if (!active || !ref) {
-      setInsets(null);
-      return;
-    }
-    let frame = 0;
-    let detach = () => {};
-    const attach = () => {
-      const element = ref.current;
-      if (!element) {
-        frame = requestAnimationFrame(attach);
-        return;
-      }
-      const measure = () => {
-        const box = element.getBoundingClientRect();
-        const shift = translateX(element);
-        const left = box.left - shift;
-        const right = window.innerWidth - (box.right - shift);
-        setInsets((prev) => (prev && prev.left === left && prev.right === right
-          ? prev : { top: 0, bottom: 0, left, right }));
-      };
-      measure();
-      const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-      observer?.observe(element);
-      window.addEventListener("resize", measure);
-      detach = () => {
-        observer?.disconnect();
-        window.removeEventListener("resize", measure);
-      };
-    };
-    attach();
-    return () => {
-      cancelAnimationFrame(frame);
-      detach();
-    };
-  }, [ref, active]);
-  return insets;
 }
 
 /**

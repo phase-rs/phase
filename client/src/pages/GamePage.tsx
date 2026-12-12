@@ -49,6 +49,7 @@ import { useNudgeYieldsToOpponentRows } from "../hooks/useNudgeYieldsToOpponentR
 import { useResolvedGridRows, useResolvedSplitGridRows } from "../hooks/useResolvedGridRows.ts";
 import { observeViewportSize, screenScale } from "../utils/screenScale.ts";
 import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
+import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
@@ -1041,6 +1042,11 @@ function GamePageContent({
   const { t } = useTranslation("game");
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
+  // The body portal below spans the window; the board column is narrower when
+  // the game log docks beside it. Board cues centre on the column through the
+  // edges published on this wrapper (`game-board-x`, `game-board-center-x`).
+  const overlayRootRef = useRef<HTMLDivElement>(null);
+  usePublishBoardInsets(containerRef, overlayRootRef);
   // The board paints its table wash into this background layer, behind the
   // hand row and every rail, instead of inside the battlefield row (which
   // stacks above the hand). A callback ref re-renders once when it mounts.
@@ -2178,7 +2184,7 @@ function GamePageContent({
       {/* Share the viewport stacking order with arrow portals while keeping
           the board's paint containment and the overlay subtree mounted. */}
       {createPortal(
-        <div className="game-no-select text-white" style={gamePageStyle}>
+        <div ref={overlayRootRef} className="game-no-select text-white" style={gamePageStyle}>
           <HelpSheet />
           <CardReportDialog returnFocusRef={gameMenuTriggerRef} />
 
@@ -2292,7 +2298,7 @@ function GamePageContent({
           <AnimatePresence>
             {resumeResetReason && (
               <motion.div
-                className="fixed top-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-amber-950 px-4 py-3 shadow-2xl ring-1 ring-amber-700/50"
+                className="game-board-center-x fixed top-4 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-amber-950 px-4 py-3 shadow-2xl ring-1 ring-amber-700/50"
                 initial={{ opacity: 0, y: -20 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -20 }}
@@ -2358,7 +2364,7 @@ function GamePageContent({
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
-          <DiceRollOverlay boardRef={containerRef} />
+          <DiceRollOverlay />
           <ScryOutcomeOverlay />
           <UnActionsHost />
 
@@ -2742,8 +2748,8 @@ function GamePageContent({
                     key={pid}
                     className={`fixed z-30 text-xs font-mono font-bold ${
                       Number(pid) === playerId
-                        ? "bottom-40 left-1/2 -translate-x-1/2 text-amber-400"
-                        : "top-16 left-1/2 -translate-x-1/2 text-red-400"
+                        ? "game-board-center-x bottom-40 -translate-x-1/2 text-amber-400"
+                        : "game-board-center-x top-16 -translate-x-1/2 text-red-400"
                     }`}
                   >
                     {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}
@@ -3643,7 +3649,7 @@ export function GameOverScreen({
       <div
         role="region"
         aria-label={t("gamePage.gameOver.reviewBanner")}
-        className={`fixed left-1/2 ${GAME_Z_LAYER.dialogHost} flex max-w-[calc(100vw-7rem)] -translate-x-1/2 items-center gap-3 rounded-[10px] border border-white/10 bg-slate-950/90 py-1.5 pl-4 pr-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.38)] backdrop-blur-sm`}
+        className={`game-board-center-x fixed ${GAME_Z_LAYER.dialogHost} flex max-w-[calc(100vw_-_var(--game-board-left,0px)_-_var(--game-board-right,0px)_-_7rem)] -translate-x-1/2 items-center gap-3 rounded-[10px] border border-white/10 bg-slate-950/90 py-1.5 pl-4 pr-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.38)] backdrop-blur-sm`}
         // Placed where the targeting prompt is: the page's top offset clears
         // the split layout's seat panes. The width cap keeps clear of the game
         // menu trigger at the top left, which stays usable beside it. In a
@@ -4536,7 +4542,7 @@ function SayPhrasePanel({ phrase, effect }: { phrase: string; effect?: string })
   return (
     <AnimatePresence>
       <motion.div
-        className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-2 pb-4"
+        className="game-board-x fixed bottom-0 z-40 flex justify-center px-2 pb-4"
         initial={{ y: 80, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 80, opacity: 0 }}
@@ -4648,7 +4654,7 @@ function UnlessPaymentPanel() {
   return (
     <AnimatePresence>
       <motion.div
-        className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-2 pb-4"
+        className="game-board-x fixed bottom-0 z-40 flex justify-center px-2 pb-4"
         initial={{ y: 80, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 80, opacity: 0 }}

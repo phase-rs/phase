@@ -59,7 +59,7 @@ export function TurnBanner() {
       <AnimatePresence>
         {showTurnBanner && (
           <motion.div
-            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+            className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
             role="status"
             aria-live="polite"
             initial={{ opacity: 0 }}
@@ -95,7 +95,7 @@ export function TurnBanner() {
     <AnimatePresence>
       {showTurnBanner && (
         <motion.div
-          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
+          className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}
@@ -112,19 +112,24 @@ export function TurnBanner() {
             transition={{ duration: 0.2 }}
           />
 
-          {/* Horizontal light ray burst from center */}
-          <motion.div
-            className="absolute inset-0"
-            style={{
-              background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
-            }}
-            initial={{ opacity: 0, scaleX: 0.3 }}
-            animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.6, ease: "easeOut" }}
-          />
+          {/* Horizontal light ray burst from center. The burst scales past its
+              resting width, so it is clipped to the board column (the log docked
+              beside it sits under this layer); the dimming above still covers
+              the whole window. */}
+          <div className="game-board-x pointer-events-none absolute inset-y-0 overflow-hidden">
+            <motion.div
+              className="absolute inset-0"
+              style={{
+                background: `radial-gradient(ellipse 120% 40% at 50% 50%, ${colors.ray}, transparent)`,
+              }}
+              initial={{ opacity: 0, scaleX: 0.3 }}
+              animate={{ opacity: [0, 1, 0.7], scaleX: [0.3, 1.2, 1] }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.6, ease: "easeOut" }}
+            />
+          </div>
 
-          {/* Banner band: spans the screen and is as tall as the title, so the
+          {/* Banner band: spans the board column (the whole window with no log docked) and is as tall as the title, so the
               strip, lines and subtitle frame a long name that wraps instead of
               cutting through it. One line keeps the original geometry: 12px of
               padding around the 48px title puts each line 36px from the centre,
