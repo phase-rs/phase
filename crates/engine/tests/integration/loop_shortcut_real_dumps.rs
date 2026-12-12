@@ -2680,6 +2680,186 @@ fn a_seat_with_nothing_to_do_or_a_standing_auto_pass_is_batched_through_resolve_
     }
 }
 
+/// Two-Headed Giant (P0 and P1 one team, P2 and P3 the other) in P0's team's main phase: P0
+/// controls Kiki-Jiki, Mirror Breaker and Deceiver Exarch and makes three hasty Exarch copies,
+/// then passes to the end step, where each copy's "Sacrifice it at the beginning of the next end
+/// step." triggers. The first two copies untap Kiki-Jiki; the last untaps Kiki-Jiki when
+/// `last_untaps_kiki`, else the original Deceiver Exarch. `seat` holds Boomerang and `islands`
+/// Islands. Returns the board at P0's priority over the sacrifices, Boomerang, and the
+/// sacrifices, top first.
+fn two_headed_giant_sacrifices(
+    seat: PlayerId,
+    islands: usize,
+    last_untaps_kiki: bool,
+) -> (GameState, ObjectId, Vec<ObjectId>) {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    let db = crate::support::shared_card_db().expect("card db");
+    let mut scenario = engine::game::scenario::GameScenario::new_with_format(
+        engine::types::format::FormatConfig::two_headed_giant(),
+        4,
+        42,
+    );
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Deceiver Exarch", Zone::Battlefield, db);
+    let boomerang = scenario.add_real_card(seat, "Boomerang", Zone::Hand, db);
+    for _ in 0..islands {
+        scenario.add_real_card(seat, "Island", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P0;
+    state.priority_player = P0;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    let mut state = runner.state().clone();
+    for _ in 0..600 {
+        match &state.waiting_for {
+            WaitingFor::OrderTriggers { triggers, player }
+                if *player == P0 && state.phase == Phase::End =>
+            {
+                let order = (0..triggers.len()).collect();
+                apply(&mut state, P0, GameAction::OrderTriggers { order })
+                    .expect("P0 orders the sacrifices");
+            }
+            WaitingFor::Priority { player: P0 }
+                if state.phase == Phase::End && state.stack.len() >= 2 =>
+            {
+                let members: Vec<ObjectId> = state.stack.iter().rev().map(|e| e.id).collect();
+                return (state, boomerang, members);
+            }
+            _ if state.phase == Phase::PreCombatMain
+                && (exarch_copies(&state) < 3 || !state.stack.is_empty()) =>
+            {
+                if last_untaps_kiki || !untap_the_original_exarch(&mut state) {
+                    kiki_beat(&mut state);
+                }
+            }
+            _ => mill_step(&mut state),
+        }
+    }
+    panic!("no end-step sacrifices: {:?}", state.waiting_for);
+}
+
+/// Once three copies exist, an Exarch copy's "Untap target permanent you control." targets the
+/// original, nontoken Deceiver Exarch. Returns whether it applied.
+fn untap_the_original_exarch(state: &mut GameState) -> bool {
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) || exarch_copies(state) < 3 {
+        return false;
+    }
+    let who = state.waiting_for.acting_player().expect("an acting player");
+    let actions = engine::ai_support::legal_actions_for_viewer(state, who).0;
+    let Some(action) = actions.into_iter().find(|action| {
+        matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
+            if name_of(state, *id) == "Deceiver Exarch" && !state.objects[id].is_token)
+    }) else {
+        return false;
+    };
+    let actor = engine::game::turn_control::authorized_submitter_for_player(state, who);
+    apply(state, actor, action).expect("the last copy untaps the Exarch");
+    true
+}
+
+/// What a drain under P0's Resolve All showed: the sacrifice `seat` cast Boomerang over,
+/// Boomerang's zone, the batch counters, each seat's windows over a later sacrifice, and whether
+/// Kiki-Jiki was tapped at the end step.
+type TeamDrain = (Option<usize>, Zone, u64, u64, [usize; 4], bool);
+
+/// P0 presses Resolve All over the first sacrifice and P1, P2 and P3 pass it, P1 under `p1_mode`;
+/// the stack then drains, `seat` casting Boomerang at P0's Kiki-Jiki at its first window over a
+/// later sacrifice when it has Islands.
+fn drain_under_resolve_all(
+    seat: PlayerId,
+    islands: usize,
+    p1_mode: PriorityPassingMode,
+    last_untaps_kiki: bool,
+) -> TeamDrain {
+    let (mut state, boomerang, members) =
+        two_headed_giant_sacrifices(seat, islands, last_untaps_kiki);
+    let kiki = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| name_of(&state, *id) == "Kiki-Jiki, Mirror Breaker")
+        .expect("Kiki-Jiki");
+    let kiki_tapped = state.objects[&kiki].tapped;
+    apply(
+        &mut state,
+        P1,
+        GameAction::SetPriorityPassingMode { mode: p1_mode },
+    )
+    .expect("P1 sets its passing mode");
+    engine::game::perf_counters::reset();
+    resolve_all(&mut state);
+    for passer in [P1, P2, P3] {
+        if state.waiting_for == (WaitingFor::Priority { player: passer }) {
+            apply(&mut state, passer, GameAction::PassPriority).expect("the first pass applies");
+        }
+    }
+    let mut cast_at = None;
+    let mut windows = [0usize; 4];
+    for _ in 0..400 {
+        let WaitingFor::Priority { player } = state.waiting_for else {
+            break;
+        };
+        let Some(top) = state.stack.back().map(|entry| entry.id) else {
+            break;
+        };
+        if let Some(at) = members[1..].iter().position(|m| *m == top) {
+            windows[player.0 as usize] += 1;
+            if player == seat && cast_at.is_none() && islands > 0 {
+                cast_at = Some(at + 1);
+                let mut runner = GameRunner::from_state(state.clone());
+                runner.cast(boomerang).target_object(kiki).commit();
+                state = runner.state().clone();
+                continue;
+            }
+        }
+        let actor = engine::game::turn_control::authorized_submitter_for_player(&state, player);
+        apply(&mut state, actor, GameAction::PassPriority).expect("the pass applies");
+    }
+    let counters = engine::game::perf_counters::snapshot();
+    (
+        cast_at,
+        state.objects[&boomerang].zone,
+        counters.stack_batch_plans,
+        counters.stack_batched_entries,
+        windows,
+        kiki_tapped,
+    )
+}
+
+/// CR 805.5a + CR 805.5b + CR 117.3d: under P0's Resolve All over Kiki-Jiki, Mirror Breaker's
+/// sacrifices ("{T}: Create a token that's a copy of target nonlegendary creature you control,
+/// except it has haste. Sacrifice it at the beginning of the next end step."), a member of either
+/// team holding Boomerang ("Return target permanent to its owner's hand.") and two Islands casts
+/// it at its window over the second sacrifice, P0's teammate P1 included. With P1 on a standing
+/// AutoPass, or with Kiki-Jiki left tapped so no seat has a meaningful action, every team passes
+/// and the three sacrifices batch; with Kiki-Jiki untapped, P1 holds as its team can act.
+#[test]
+fn two_headed_giant_teammates_keep_their_windows_over_delayed_sacrifices() {
+    use PriorityPassingMode::{AutoPass, Standard};
+    let cast = |seat| {
+        let (cast_at, zone, plans, batched, ..) = drain_under_resolve_all(seat, 2, Standard, true);
+        (cast_at, zone, plans, batched)
+    };
+    assert_eq!(cast(P3), (Some(1), Zone::Graveyard, 1, 1), "P3");
+    assert_eq!(cast(P1), (Some(1), Zone::Graveyard, 1, 1), "P1");
+
+    let (cast_at, zone, plans, batched, ..) = drain_under_resolve_all(P3, 0, AutoPass, true);
+    assert_eq!((cast_at, zone, plans, batched), (None, Zone::Hand, 1, 3));
+
+    let (.., windows, kiki_tapped) = drain_under_resolve_all(P3, 0, Standard, true);
+    assert!(!kiki_tapped && windows[1] > 0, "{windows:?}");
+
+    let (cast_at, zone, plans, batched, windows, kiki_tapped) =
+        drain_under_resolve_all(P3, 0, Standard, false);
+    assert!(kiki_tapped, "reach: the last copy untapped the Exarch");
+    assert_eq!(
+        (cast_at, zone, plans, batched, windows),
+        (None, Zone::Hand, 1, 3, [0; 4])
+    );
+}
+
 /// Drains the stack as `drain_counting` does, P1 casting `spell` (at `target`, when it has one) at
 /// its first window whose top is in `tops`. Returns that window's top.
 fn drain_casting_at_p1s_first_window(

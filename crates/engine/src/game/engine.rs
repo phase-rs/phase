@@ -11817,8 +11817,9 @@ pub(crate) fn stack_resolution_session_authorized_limit(state: &GameState) -> Op
     Some(limit.min(remaining_budget))
 }
 
-/// CR 117.3b + CR 117.4: whether every participant that did not consent to the
-/// session passes its window over the top of `board`, the board that window sees.
+/// CR 117.3b + CR 117.4 + CR 805.5b: whether every living member of each participant's
+/// team that did not consent to the session passes its window over the top of `board`,
+/// the board that window sees.
 /// Asked only between members of a run of delayed triggers (CR 603.7c), which
 /// one-at-a-time resolution would separate with a window apiece: a standing
 /// `AutoPass`, or no meaningful action, as a non-representative's live window.
@@ -11831,6 +11832,7 @@ pub(crate) fn stack_resolution_session_passes_delayed_member_window(board: &Game
         .is_none_or(|session| {
             super::topology::priority_pass_participants(board)
                 .into_iter()
+                .flat_map(|participant| super::topology::team_members(board, participant))
                 .filter(|seat| !session.representatives.contains(seat))
                 .all(|seat| {
                     standing_auto_pass_passes(board, seat)
