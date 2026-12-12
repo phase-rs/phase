@@ -1516,3 +1516,35 @@ test("a press where the neighbour showed before the end card lifted still select
   await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
   await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
 });
+
+test("a press low on the end card's tilted edge stays with the end card after it lifts", async ({ page }) => {
+  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent(15));
+  await page.waitForTimeout(1500);
+  // Both points show the end card before it lifts: one well inside and higher,
+  // one low and just inside its tilted left edge.
+  const points = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+    const end = cards[cards.length - 1];
+    const layer = end.closest<HTMLElement>("[data-hand-peek]")!;
+    const uprightLeft = layer.getBoundingClientRect().left + end.offsetLeft;
+    const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
+    const owns = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]") === end;
+    let edge = uprightLeft - 30;
+    while (edge < uprightLeft + end.offsetWidth && !owns(edge, barTop - 4)) edge += 1;
+    const press = { x: edge + 3, y: barTop - 4 };
+    const rest = { x: uprightLeft + 40, y: barTop - 50 };
+    return owns(press.x, press.y) && owns(rest.x, rest.y)
+      ? { press, rest, id: end.getAttribute("data-object-id") }
+      : null;
+  });
+  expect(points).not.toBeNull();
+
+  await page.mouse.move(points!.rest.x, points!.rest.y);
+  await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
+  await page.mouse.move(points!.press.x, points!.press.y);
+  await page.mouse.down();
+  await page.mouse.up();
+
+  await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
+  await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
+});

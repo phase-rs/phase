@@ -128,6 +128,42 @@ export function slimHandTiltOverhang(rotation: number): { x: number; y: number }
  *  stays on it. */
 const HOLD_PATCH_ABOVE_PX = 4;
 
+/** The run of `card` that the page shows on one row, around `start`, in layer
+ *  coordinates; null when another element is on top there. */
+function paintedRun(
+  card: HTMLElement,
+  originX: number,
+  start: number,
+  y: number,
+  reach: number,
+): [number, number] | null {
+  const paints = (at: number) => card.contains(document.elementFromPoint(originX + at, y));
+  if (!paints(start)) return null;
+  let first = start;
+  while (start - first < reach && paints(first - 1)) first -= 1;
+  let last = start;
+  while (last - start < reach && paints(last + 1)) last += 1;
+  return [first, last + 1];
+}
+
+/** The card's painted run at the pointer's height and just above the bar. */
+function paintedShape(
+  card: HTMLElement,
+  originX: number,
+  x: number,
+  upperY: number,
+  lowerY: number,
+  reach: number,
+) {
+  const upper = paintedRun(card, originX, x, upperY, reach);
+  if (!upper) return null;
+  // Near a tilted edge the pointer's column can leave the card lower down.
+  const lower = paintedRun(card, originX, x, lowerY, reach)
+    ?? paintedRun(card, originX, (upper[0] + upper[1]) / 2, lowerY, reach)
+    ?? upper;
+  return { upper, lower, upperY, lowerY };
+}
+
 /** The one transparent strip that keeps a lifted card under the pointer.
  *
  *  It is positioned in the CARD LAYER's coordinates (the layer is untransformed
@@ -161,29 +197,32 @@ export function handHoldPatchGeometry(
   const top = point.y - HOLD_PATCH_ABOVE_PX;
   const height = bar.top - top;
   if (!(height > 0)) return undefined;
-  // A tilted card paints less than its upright box on one side, where the card
-  // under it still shows. The hovered card has not lifted yet, so ask the page
-  // which part of the strip is its own, at the pointer and at the bar, and keep
-  // the narrower answer: too small only re-lifts, too large takes a press that
-  // belongs to the neighbour.
-  let from = cardLeft;
-  let to = cardLeft + strip;
-  if (card && typeof document.elementFromPoint === "function") {
-    const paints = (at: number, y: number) => card.contains(document.elementFromPoint(layerRect.left + at, y));
-    for (const y of [point.y, bar.top - 2]) {
-      let first = from;
-      while (first < to && !paints(first, y)) first += 2;
-      let end = to;
-      while (end > first && !paints(end - 1, y)) end -= 2;
-      // A row that shows nothing of the card says nothing about its edges.
-      if (first < end) {
-        from = first;
-        to = end;
-      }
-    }
+  // A tilted card's painted edges are not its upright box. The hovered card has
+  // not lifted yet, so ask the page what it paints at the pointer and at the bar;
+  // the edges are straight, so the shape between them is exactly the card's own.
+  const painted = card && typeof document.elementFromPoint === "function"
+    ? paintedShape(card, layerRect.left, x, point.y, bar.top - 2, cardWidth)
+    : null;
+  if (painted) {
+    const edgeAt = (y: number, side: 0 | 1) => {
+      const { upper, lower, upperY, lowerY } = painted;
+      const share = lowerY > upperY ? (y - upperY) / (lowerY - upperY) : 0;
+      return upper[side] + (lower[side] - upper[side]) * share;
+    };
+    const corners = [edgeAt(top, 0), edgeAt(top, 1), edgeAt(bar.top, 1), edgeAt(bar.top, 0)];
+    const left = Math.min(...corners);
+    const [a, b, c, d] = corners.map((corner) => corner - left);
+    return {
+      left,
+      top: top - layerRect.top,
+      width: Math.max(...corners) - left,
+      height,
+      clipPath: `polygon(${a}px 0px, ${b}px 0px, ${c}px 100%, ${d}px 100%)`,
+    };
   }
-  const left = Math.min(from, x - 2);
-  const right = Math.max(to, x + 2);
+  // Nothing to hit-test against: the upright strip, widened to the pointer.
+  const left = Math.min(cardLeft, x - 2);
+  const right = Math.max(cardLeft + strip, x + 2);
   return {
     left,
     top: top - layerRect.top,
