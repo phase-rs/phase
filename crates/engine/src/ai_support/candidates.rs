@@ -1159,13 +1159,35 @@ pub fn candidate_actions_broad_with_probe(
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
-        } => attacker_actions(
-            state,
-            *player,
-            valid_attacker_ids,
-            valid_attack_targets,
-            valid_attack_targets_by_attacker.as_ref(),
-        ),
+        } => {
+            // CR 805.10b: the combined attack declaration is team-owned —
+            // every living member needs the proposals with their own
+            // semantic owner, mirroring the Priority arm. Holder-stamped
+            // declarations are dropped from a teammate's contract by the
+            // owner filter, leaving an AI teammate no legal action (the
+            // driver then faults and wedges the game).
+            if crate::game::topology::side_takes_shared_turn(state, *player) {
+                let mut actions = Vec::new();
+                for member in crate::game::topology::team_members(state, *player) {
+                    actions.extend(attacker_actions(
+                        state,
+                        member,
+                        valid_attacker_ids,
+                        valid_attack_targets,
+                        valid_attack_targets_by_attacker.as_ref(),
+                    ));
+                }
+                actions
+            } else {
+                attacker_actions(
+                    state,
+                    *player,
+                    valid_attacker_ids,
+                    valid_attack_targets,
+                    valid_attack_targets_by_attacker.as_ref(),
+                )
+            }
+        }
         WaitingFor::DeclareBlockers {
             player,
             valid_blocker_ids,
@@ -8301,6 +8323,55 @@ mod tests {
             .filter(|action| matches!(action, GameAction::PassPriority))
             .count();
         assert_eq!(pass_actions, 2);
+    }
+
+    /// CR 805.10b: the combined attack declaration is team-owned — every
+    /// proposal is stamped for every living member, mirroring the Priority
+    /// owners above. Pre-fix every declaration carried the holder alone, so
+    /// the owner filter dropped them all from a teammate's contract and an
+    /// AI teammate faulted instead of declaring.
+    #[test]
+    fn two_hg_declare_attackers_actions_offer_every_proposal_per_living_teammate() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareAttackers;
+        let make_attacker = |state: &mut GameState, card: u64| -> ObjectId {
+            let id = create_object(
+                state,
+                CardId(card),
+                PlayerId(0),
+                format!("Attacker {card}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.summoning_sick = false;
+            id
+        };
+        let a1 = make_attacker(&mut state, 1);
+        let a2 = make_attacker(&mut state, 2);
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: PlayerId(0),
+            valid_attacker_ids: vec![a1, a2],
+            valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+
+        let mut owners: Vec<Option<PlayerId>> = candidate_actions(&state)
+            .iter()
+            .filter(|candidate| matches!(candidate.action, GameAction::DeclareAttackers { .. }))
+            .map(|candidate| candidate.metadata.semantic_owner)
+            .collect();
+        assert!(
+            !owners.is_empty(),
+            "the window must yield declaration candidates"
+        );
+        owners.sort();
+        owners.dedup();
+        assert_eq!(owners, vec![Some(PlayerId(0)), Some(PlayerId(1))]);
     }
 
     // CR 702.xxx: Prepare (Strixhaven) — the AI candidate enumerator must

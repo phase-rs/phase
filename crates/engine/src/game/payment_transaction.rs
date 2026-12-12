@@ -18,9 +18,9 @@ use crate::types::ability::{EffectError, ResolvedAbility};
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActionResult, GameState, PaymentRecoveryCheckpoint, ResolutionPaymentOrigin,
-    ResolutionPaymentTransaction, ResolutionPaymentTranscriptEntry, ResolvingTriggerContext,
-    WaitingFor,
+    ActionResult, BlockSplitRoot, GameState, PaymentRecoveryCheckpoint, PaymentTransactionRoot,
+    ResolutionPaymentOrigin, ResolutionPaymentTransaction, ResolutionPaymentTranscriptEntry,
+    ResolvingTriggerContext, WaitingFor,
 };
 use crate::types::log::GameLogEntry;
 use crate::types::player::PlayerId;
@@ -168,7 +168,7 @@ pub(crate) fn begin(
     let transaction = ResolutionPaymentTransaction {
         wire_version: 1,
         owner,
-        root: Box::new(ability.clone()),
+        root: PaymentTransactionRoot::Resolution(Box::new(ability.clone())),
         transcript: Vec::new(),
         base_waiting_for: base.waiting_for.clone(),
         resolving_trigger_context,
@@ -182,6 +182,59 @@ pub(crate) fn begin(
     state.payment_transaction_replay = false;
     state.payment_transaction_just_handled = true;
     Ok(())
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d: stage a shared-turn taxed block split
+/// from the opener's accepted tax payment.
+///
+/// The caller (the combat-tax accept path) has not yet committed any payment
+/// mutation. The opener's accept becomes transcript entry zero against the
+/// untouched base; every later seat's answers extend the transcript, and the
+/// split commits only when [`split_is_complete`] judges the replayed shadow
+/// finished. A void (tax-decline strand, departure) drops the descriptor, so
+/// CR 733.1 cancels every provisional payment instead of refunding it.
+///
+/// The descriptor owner is the opener, the base prompt is the live tax
+/// prompt, and no trigger context or recovery checkpoint is captured (splits
+/// capture neither by construction). An opener accept that cannot be paid
+/// fails the replay with the entry rejected and no descriptor stored.
+pub(crate) fn begin_block_split(
+    state: &mut GameState,
+    opener: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    debug_assert!(
+        matches!(
+            &state.waiting_for,
+            WaitingFor::CombatTaxPayment { player, .. } if *player == opener
+        ),
+        "a block split stages from the opener's live tax prompt"
+    );
+    let base = state.clone();
+    let authenticated_actor =
+        crate::game::turn_control::authorized_submitter_for_player(&base, opener);
+    let transaction = ResolutionPaymentTransaction {
+        wire_version: 2,
+        owner: opener,
+        root: PaymentTransactionRoot::BlockSplit(BlockSplitRoot { opener }),
+        transcript: vec![ResolutionPaymentTranscriptEntry {
+            authenticated_actor,
+            semantic_owner: opener,
+            action: GameAction::PayCombatTax { accept: true },
+        }],
+        base_waiting_for: base.waiting_for.clone(),
+        resolving_trigger_context: None,
+        recovered: None,
+    };
+    // An opener accept that cannot be paid fails here with the entry rejected
+    // and no descriptor stored: `state` below is untouched on this path.
+    let outcome = replay(&base, &transaction)?;
+    let result = settle_replay_outcome(state, transaction, outcome)?;
+    events.extend(result.events);
+    // Combat reducers carry no log-entry channel (they return `WaitingFor`,
+    // not `ActionResult`), so replayed log lines stop here — the same as
+    // every other combat declaration path.
+    Ok(state.waiting_for.clone())
 }
 
 /// The life, player-counter or energy change a payment shadow could not
@@ -211,6 +264,119 @@ fn replay(
     state: &GameState,
     transaction: &ResolutionPaymentTransaction,
 ) -> Result<ReplayOutcome, EngineError> {
+    match &transaction.root {
+        PaymentTransactionRoot::Resolution(_) => replay_resolution_payment(state, transaction),
+        PaymentTransactionRoot::BlockSplit(_) => replay_block_split(state, transaction),
+    }
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d: whether the replayed split shadow is a
+/// finished combined block: every living defender decided (a seat eliminated
+/// mid-transcript drops out of `defending_players_in_turn_order`, so the dead
+/// are excluded by construction) and the shadow left the declaration prompts.
+/// Unlike a resolution payment there is no base prompt to return to — the
+/// opener's own tax prompt is the base, and only a void returns there.
+fn split_is_complete(shadow: &GameState) -> bool {
+    let declared_by = shadow
+        .combat
+        .as_ref()
+        .map(|combat| combat.blockers_declared_by.as_slice())
+        .unwrap_or(&[]);
+    crate::game::combat::defending_players_in_turn_order(shadow)
+        .iter()
+        .all(|seat| declared_by.contains(seat))
+        && !matches!(
+            shadow.waiting_for,
+            WaitingFor::DeclareBlockers { .. } | WaitingFor::CombatTaxPayment { .. }
+        )
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d: re-materialize a staged block split.
+/// The transcript IS the split — no ability root resolves first, so there
+/// are no initial emissions to collect — and each accepted answer runs in an
+/// action boundary of its own, exactly as the resolution path replays its
+/// transcript. A shadow that survives every answer is judged by
+/// [`split_is_complete`]: finished shadows commit at settle, the rest stay
+/// staged with their current prompt.
+fn replay_block_split(
+    state: &GameState,
+    transaction: &ResolutionPaymentTransaction,
+) -> Result<ReplayOutcome, EngineError> {
+    // Splits never park a recovery checkpoint: a departure voids the staged
+    // split outright (`settle_after_outside_action`), so a checkpoint here
+    // would be foreign — replay from the base instead of trusting it.
+    debug_assert!(
+        transaction.recovered.is_none(),
+        "a block split never parks a recovery checkpoint"
+    );
+    let mut shadow = state.clone();
+    shadow.payment_transaction = None;
+    shadow.payment_transaction_replay = true;
+    shadow.payment_transaction_just_handled = false;
+    shadow.cost_payment_failed_flag = false;
+    shadow.waiting_for = transaction.base_waiting_for.clone();
+    // No trigger context to restore: splits capture none by construction.
+
+    let mut buffered_events = Vec::new();
+    let mut buffered_log_entries = Vec::new();
+    // Each transcript answer runs in an action boundary of its own, whose
+    // transient cleanup closes the window the prefix recorded in; a failure the
+    // prefix recorded is carried past them.
+    let prefix_failure = recorded_failure(&shadow);
+    for entry in &transaction.transcript {
+        let result = engine::apply_admitted_recorded_action(
+            &mut shadow,
+            entry.authenticated_actor,
+            entry.semantic_owner,
+            entry.action.clone(),
+        )?;
+        buffered_events.extend(result.events);
+        buffered_log_entries.extend(result.log_entries);
+        if shadow.cost_payment_failed_flag {
+            return Ok(ReplayOutcome::Failed {
+                recorded_failure: prefix_failure,
+            });
+        }
+        shadow.payment_transaction_replay = true;
+    }
+
+    shadow.payment_transaction_replay = false;
+    if let Some(player) = prefix_failure {
+        shadow
+            .ingress_life_window
+            .get_or_insert_with(Default::default)
+            .failed_player
+            .get_or_insert(player);
+    }
+
+    if split_is_complete(&shadow) {
+        Ok(ReplayOutcome::Completed {
+            shadow,
+            events: buffered_events,
+            log_entries: buffered_log_entries,
+        })
+    } else {
+        Ok(ReplayOutcome::Paused {
+            shadow,
+            events: buffered_events,
+            log_entries: buffered_log_entries,
+        })
+    }
+}
+
+fn replay_resolution_payment(
+    state: &GameState,
+    transaction: &ResolutionPaymentTransaction,
+) -> Result<ReplayOutcome, EngineError> {
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        debug_assert!(
+            false,
+            "replay_resolution_payment reached with a block-split root"
+        );
+        return Err(EngineError::InvalidAction(
+            "staged payment replay reached with a block-split root".to_string(),
+        ));
+    };
     // CR 614.17a + CR 118.12: a recovery checkpoint is the accepted prefix and
     // its open cursor on the departure-adjusted base. Replaying the root from
     // the canonical base again would re-execute work the player already
@@ -241,7 +407,7 @@ fn replay(
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
 
             let mut buffered = Vec::new();
-            let payment_root = payment_only_root(&transaction.root);
+            let payment_root = payment_only_root(root);
             // CR 118.12 + CR 614.17a: `begin` judged the root's choice fresh; every
             // replay re-materializes that choice against canonical state, which
             // outside-transaction actions such as another player's concession
@@ -401,6 +567,34 @@ pub(crate) fn apply_pending_action(
     actor: crate::types::player::PlayerId,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
+    // CR 509.1c + CR 733.1 + CR 805.10d: a decline against a staged split
+    // never enters the transcript blind. Peek at the staged position first: a
+    // tax-free way forward means the decline was a choice, so it records
+    // normally below; a strand voids the whole provisional split (payments
+    // canceled, CR 733.1) instead of replaying a decline the shadow cannot
+    // advance past.
+    if matches!(action, GameAction::PayCombatTax { accept: false }) {
+        if let Some(transaction) = state.payment_transaction.as_deref() {
+            if matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_)) {
+                let staged = project(state);
+                let decliner = state
+                    .waiting_for
+                    .acting_players()
+                    .first()
+                    .copied()
+                    .unwrap_or(transaction.owner);
+                if !super::combat::block_tax_decline_can_advance(&staged, decliner) {
+                    let mut events = Vec::new();
+                    let waiting_for = super::engine_combat::void_shared_block_split(
+                        state,
+                        super::engine_combat::BlockSplitVoidCause::TaxDecline { decliner },
+                        &mut events,
+                    )?;
+                    return Ok(ActionResult::applied(events, waiting_for));
+                }
+            }
+        }
+    }
     let mut transaction = state
         .payment_transaction
         .as_ref()
@@ -436,30 +630,40 @@ fn settle_replay_outcome(
     outcome: ReplayOutcome,
 ) -> Result<ActionResult, EngineError> {
     match outcome {
-        ReplayOutcome::Failed { recorded_failure } => {
-            record_failure(state, recorded_failure);
-            let mut restored = state.clone();
-            restored.payment_transaction = None;
-            restored.payment_transaction_replay = false;
-            restored.payment_transaction_just_handled = false;
-            restored.waiting_for = transaction.base_waiting_for;
-            restored.cost_payment_failed_flag = true;
-            *state = restored;
-            let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
-            let mut continuation_events = Vec::new();
-            resolve_root_continuation(
-                state,
-                &transaction.root,
-                false,
-                transaction.resolving_trigger_context.as_ref(),
-                &mut continuation_events,
-            )?;
-            settle_canonical_tail(state, &mut continuation_events, 0, carrier)?;
-            Ok(ActionResult::applied(
-                continuation_events,
-                state.waiting_for.clone(),
-            ))
-        }
+        ReplayOutcome::Failed { recorded_failure } => match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => {
+                record_failure(state, recorded_failure);
+                let mut restored = state.clone();
+                restored.payment_transaction = None;
+                restored.payment_transaction_replay = false;
+                restored.payment_transaction_just_handled = false;
+                restored.waiting_for = transaction.base_waiting_for;
+                restored.cost_payment_failed_flag = true;
+                *state = restored;
+                let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
+                let mut continuation_events = Vec::new();
+                resolve_root_continuation(
+                    state,
+                    root,
+                    false,
+                    transaction.resolving_trigger_context.as_ref(),
+                    &mut continuation_events,
+                )?;
+                settle_canonical_tail(state, &mut continuation_events, 0, carrier)?;
+                Ok(ActionResult::applied(
+                    continuation_events,
+                    state.waiting_for.clone(),
+                ))
+            }
+            // CR 509.1d + CR 733.1: a staged split answer that cannot be paid
+            // rejects the ENTRY, not the split. The pushed answer is dropped
+            // by never storing it, the canonical base (with its pre-entry
+            // descriptor) is untouched, and the payer stays at their prompt
+            // to decline or answer differently. No failed flag, no void.
+            PaymentTransactionRoot::BlockSplit(_) => Err(EngineError::InvalidAction(
+                "staged block-split answer cannot be paid; the split is unchanged".to_string(),
+            )),
+        },
         ReplayOutcome::Paused {
             shadow,
             events,
@@ -490,30 +694,50 @@ fn settle_replay_outcome(
             mut shadow,
             mut events,
             log_entries,
-        } => {
-            shadow.payment_transaction = None;
-            shadow.payment_transaction_replay = false;
-            shadow.payment_transaction_just_handled = false;
-            let carrier = shadow.resolving_stack_entry.as_ref().map(|entry| entry.id);
-            let continuation_event_start = events.len();
-            // The runtime-only authorities (card DB, names, host stream,
-            // interaction binding, session) belong to the live state.
-            hydrate_runtime_authorities(&mut shadow, state);
-            // The payment is committed. Continue the printed rider through the
-            // ordinary chain walker, now outside the transaction, so a later
-            // pause/failure cannot restore the pre-payment base.
-            resolve_root_continuation(
-                &mut shadow,
-                &transaction.root,
-                true,
-                transaction.resolving_trigger_context.as_ref(),
-                &mut events,
-            )?;
-            settle_canonical_tail(&mut shadow, &mut events, continuation_event_start, carrier)?;
-            let waiting_for = shadow.waiting_for.clone();
-            *state = shadow;
-            Ok(ActionResult::applied(events, waiting_for).with_log_entries(log_entries))
-        }
+        } => match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => {
+                shadow.payment_transaction = None;
+                shadow.payment_transaction_replay = false;
+                shadow.payment_transaction_just_handled = false;
+                let carrier = shadow.resolving_stack_entry.as_ref().map(|entry| entry.id);
+                let continuation_event_start = events.len();
+                // The runtime-only authorities (card DB, names, host stream,
+                // interaction binding, session) belong to the live state.
+                hydrate_runtime_authorities(&mut shadow, state);
+                // The payment is committed. Continue the printed rider through the
+                // ordinary chain walker, now outside the transaction, so a later
+                // pause/failure cannot restore the pre-payment base.
+                resolve_root_continuation(
+                    &mut shadow,
+                    root,
+                    true,
+                    transaction.resolving_trigger_context.as_ref(),
+                    &mut events,
+                )?;
+                settle_canonical_tail(&mut shadow, &mut events, continuation_event_start, carrier)?;
+                let waiting_for = shadow.waiting_for.clone();
+                *state = shadow;
+                Ok(ActionResult::applied(events, waiting_for).with_log_entries(log_entries))
+            }
+            // CR 509.1d + CR 733.1 + CR 805.10d: the split finished on the
+            // shadow — every living defender decided. Commit the swept shadow
+            // wholesale (declarations, payments, and any mid-transcript
+            // elimination alike) and publish the staged events exactly once.
+            // No root continuation or canonical tail: the split's own finish
+            // path already ran inside replay. The reopen backup dies with the
+            // finished split, as at any other block finish.
+            PaymentTransactionRoot::BlockSplit(_) => {
+                shadow.payment_transaction = None;
+                shadow.payment_transaction_replay = false;
+                shadow.payment_transaction_just_handled = false;
+                shadow.cost_payment_failed_flag = false;
+                shadow.block_declaration_backup = None;
+                hydrate_runtime_authorities(&mut shadow, state);
+                let waiting_for = shadow.waiting_for.clone();
+                *state = shadow;
+                Ok(ActionResult::applied(events, waiting_for).with_log_entries(log_entries))
+            }
+        },
     }
 }
 
@@ -538,6 +762,21 @@ pub(crate) fn settle_after_outside_action(
     let Some(mut transaction) = state.payment_transaction.as_deref().cloned() else {
         return Ok(None);
     };
+
+    // CR 104.3a + CR 800.4a + CR 733.1: a departure voids a staged split
+    // outright. The canonical base never staged anything, so there is no
+    // accepted prefix to preserve and no replay across the departure — the
+    // survivors re-declare from the swept base. The backup is dropped, never
+    // restored: restoring it would resurrect departed combat state.
+    if matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_)) {
+        let mut events = Vec::new();
+        let waiting_for = super::engine_combat::void_shared_block_split(
+            state,
+            super::engine_combat::BlockSplitVoidCause::Departure,
+            &mut events,
+        )?;
+        return Ok(Some(ActionResult::applied(events, waiting_for)));
+    }
 
     // A checkpoint parked on a prompt outside the checkpoint contract
     // ([`departure_can_change_parked_prompt`]) is dropped: the payment
@@ -995,6 +1234,38 @@ fn departure_can_change_parked_prompt(shadow: &GameState) -> bool {
 /// its printed rider fails. Retire the transaction and its prompt, and publish a
 /// valid priority boundary; the canonical departure stays.
 pub(crate) fn abandon_failed_recovery(state: &mut GameState) {
+    // CR 104.3a + CR 800.4a + CR 733.1: a staged split whose departure
+    // recovery failed is voided, never restored: drop the descriptor and the
+    // backup, then re-drive the survivors from the swept base. A re-drive
+    // failure leaves the live prompt standing (a debug assert fires) — a
+    // split mid-step must never be answered with a fabricated Priority — and
+    // a finished game is left terminal. The re-drive emits into a local
+    // buffer: the only reachable re-drive re-prompts a survivor (which emits
+    // nothing); the finish path runs solely when no living defender remains
+    // to prompt.
+    if matches!(
+        state
+            .payment_transaction
+            .as_deref()
+            .map(|transaction| &transaction.root),
+        Some(PaymentTransactionRoot::BlockSplit(_))
+    ) {
+        state.payment_transaction = None;
+        state.payment_transaction_replay = false;
+        state.payment_transaction_just_handled = false;
+        state.cost_payment_failed_flag = false;
+        state.block_declaration_backup = None;
+        if state.game_end.is_none() && !matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+            let mut events = Vec::new();
+            match super::engine_combat::next_blocker_or_finish_declaration(state, &mut events) {
+                Ok(waiting_for) => state.waiting_for = waiting_for,
+                Err(error) => {
+                    debug_assert!(false, "abandoned block-split re-drive failed: {error:?}")
+                }
+            }
+        }
+        return;
+    }
     state.payment_transaction = None;
     state.payment_transaction_replay = false;
     state.payment_transaction_just_handled = false;
@@ -1138,13 +1409,27 @@ pub(crate) fn resolve_abandoned_continuation(
     transaction: &ResolutionPaymentTransaction,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    resolve_root_continuation(
-        state,
-        &transaction.root,
-        false,
-        transaction.resolving_trigger_context.as_ref(),
-        events,
-    )
+    match &transaction.root {
+        PaymentTransactionRoot::Resolution(root) => resolve_root_continuation(
+            state,
+            root,
+            false,
+            transaction.resolving_trigger_context.as_ref(),
+            events,
+        ),
+        // CR 800.4a + CR 733.1: the split opener left the game, so the staged
+        // split is voided from the swept base: the survivors re-declare and
+        // departed combat state stays gone (the backup is dropped, never
+        // restored).
+        PaymentTransactionRoot::BlockSplit(_) => {
+            super::engine_combat::void_shared_block_split(
+                state,
+                super::engine_combat::BlockSplitVoidCause::Departure,
+                events,
+            )?;
+            Ok(())
+        }
+    }
 }
 
 /// Actions outside the staged payment boundary never enter its transcript.
@@ -1263,22 +1548,90 @@ mod tests {
     // The behavioral T1–T4 fixtures live beside the payment authority in the
     // engine test suite; this module keeps one small persistence witness close
     // to the descriptor implementation itself.
+    /// CR 509.1d + CR 733.1 + CR 805.10d: the transaction root kinds share
+    /// one untagged wire with `Resolution` first, so a v1 descriptor (bare
+    /// ability JSON, version defaulting to 1) keeps parsing as `Resolution`
+    /// while v2 split descriptors parse as `BlockSplit` and round-trip.
+    #[test]
+    fn transaction_root_kinds_share_one_untagged_wire() {
+        let resolution = ResolutionPaymentTransaction {
+            wire_version: 1,
+            owner: PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            ))),
+            transcript: vec![],
+            base_waiting_for: WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            resolving_trigger_context: None,
+            recovered: None,
+        };
+        let mut legacy_wire = serde_json::to_value(&resolution).expect("the descriptor serializes");
+        legacy_wire
+            .as_object_mut()
+            .expect("object")
+            .remove("wire_version");
+        let legacy: ResolutionPaymentTransaction =
+            serde_json::from_value(legacy_wire).expect("a v1 descriptor parses");
+        assert!(
+            matches!(legacy.root, PaymentTransactionRoot::Resolution(_)),
+            "a versionless descriptor is a resolution payment"
+        );
+        assert_eq!(legacy.wire_version, 1, "the version defaults to 1");
+        assert_eq!(legacy.owner, PlayerId(0));
+
+        let split = ResolutionPaymentTransaction {
+            wire_version: 2,
+            owner: PlayerId(2),
+            root: PaymentTransactionRoot::BlockSplit(BlockSplitRoot {
+                opener: PlayerId(2),
+            }),
+            transcript: vec![],
+            base_waiting_for: WaitingFor::Priority {
+                player: PlayerId(2),
+            },
+            resolving_trigger_context: None,
+            recovered: None,
+        };
+        let wire = serde_json::to_value(&split).expect("the split serializes");
+        assert_eq!(
+            wire.get("wire_version"),
+            Some(&serde_json::json!(2)),
+            "split descriptors write wire version 2"
+        );
+        assert!(
+            wire.get("root")
+                .and_then(|root| root.get("opener"))
+                .is_some(),
+            "the untagged split root carries its opener"
+        );
+        let back: ResolutionPaymentTransaction =
+            serde_json::from_value(wire).expect("the split parses");
+        assert_eq!(back, split, "a split descriptor round-trips");
+    }
+
     #[test]
     fn descriptor_round_trips_without_serializing_transient_replay_flags() {
         let mut state = GameState::new_two_player(7);
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: crate::types::player::PlayerId(0),
-            root: Box::new(crate::types::ability::ResolvedAbility::new(
-                crate::types::ability::Effect::GenericEffect {
-                    static_abilities: Vec::new(),
-                    duration: None,
-                    target: None,
-                    end_cost: None,
-                },
-                Vec::new(),
-                crate::types::identifiers::ObjectId(1),
-                crate::types::player::PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(
+                crate::types::ability::ResolvedAbility::new(
+                    crate::types::ability::Effect::GenericEffect {
+                        static_abilities: Vec::new(),
+                        duration: None,
+                        target: None,
+                        end_cost: None,
+                    },
+                    Vec::new(),
+                    crate::types::identifiers::ObjectId(1),
+                    crate::types::player::PlayerId(0),
+                ),
             )),
             transcript: vec![ResolutionPaymentTranscriptEntry {
                 authenticated_actor: PlayerId(1),
@@ -1345,11 +1698,13 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(crate::types::ability::ResolvedAbility::new(
-                crate::types::ability::Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(
+                crate::types::ability::ResolvedAbility::new(
+                    crate::types::ability::Effect::NoOp,
+                    vec![],
+                    ObjectId(1),
+                    PlayerId(0),
+                ),
             )),
             transcript: vec![ResolutionPaymentTranscriptEntry {
                 authenticated_actor: PlayerId(0),
@@ -1390,11 +1745,13 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(crate::types::ability::ResolvedAbility::new(
-                crate::types::ability::Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(
+                crate::types::ability::ResolvedAbility::new(
+                    crate::types::ability::Effect::NoOp,
+                    vec![],
+                    ObjectId(1),
+                    PlayerId(0),
+                ),
             )),
             transcript: Vec::new(),
             base_waiting_for: WaitingFor::Priority {
@@ -1417,7 +1774,7 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(ResolvedAbility::new(
+            root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
                 Effect::GenericEffect {
                     static_abilities: Vec::new(),
                     duration: None,
@@ -1427,7 +1784,7 @@ mod tests {
                 Vec::new(),
                 ObjectId(1),
                 PlayerId(0),
-            )),
+            ))),
             transcript: vec![ResolutionPaymentTranscriptEntry {
                 authenticated_actor: PlayerId(0),
                 semantic_owner: PlayerId(0),
@@ -1507,11 +1864,13 @@ mod tests {
             state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
                 wire_version: 1,
                 owner: PlayerId(0),
-                root: Box::new(crate::types::ability::ResolvedAbility::new(
-                    crate::types::ability::Effect::NoOp,
-                    vec![],
-                    ObjectId(1),
-                    PlayerId(0),
+                root: PaymentTransactionRoot::Resolution(Box::new(
+                    crate::types::ability::ResolvedAbility::new(
+                        crate::types::ability::Effect::NoOp,
+                        vec![],
+                        ObjectId(1),
+                        PlayerId(0),
+                    ),
                 )),
                 transcript: Vec::new(),
                 base_waiting_for: WaitingFor::Priority {
@@ -1556,11 +1915,13 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(crate::types::ability::ResolvedAbility::new(
-                crate::types::ability::Effect::NoOp,
-                vec![],
-                ObjectId(1),
-                PlayerId(0),
+            root: PaymentTransactionRoot::Resolution(Box::new(
+                crate::types::ability::ResolvedAbility::new(
+                    crate::types::ability::Effect::NoOp,
+                    vec![],
+                    ObjectId(1),
+                    PlayerId(0),
+                ),
             )),
             transcript: vec![ResolutionPaymentTranscriptEntry {
                 authenticated_actor: PlayerId(0),
@@ -1715,7 +2076,7 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(root),
+            root: PaymentTransactionRoot::Resolution(Box::new(root)),
             transcript: Vec::new(),
             base_waiting_for: state.waiting_for.clone(),
             resolving_trigger_context: None,
@@ -1930,7 +2291,7 @@ mod tests {
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
             owner: PlayerId(0),
-            root: Box::new(root),
+            root: PaymentTransactionRoot::Resolution(Box::new(root)),
             transcript: Vec::new(),
             base_waiting_for: state.waiting_for.clone(),
             resolving_trigger_context: None,

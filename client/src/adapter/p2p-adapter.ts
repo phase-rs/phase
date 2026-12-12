@@ -1438,6 +1438,7 @@ export function aiActorFromWaitingFor(
   seats: SeatState["seats"],
   authorizedSubmitter: PlayerId,
   decisionBindings?: DecisionBinding[],
+  attackBindings?: DecisionBinding[],
 ): PlayerId | null {
   if (
     waitingFor.type === "MulliganDecision" ||
@@ -1470,6 +1471,17 @@ export function aiActorFromWaitingFor(
   if (waitingFor.type === "Priority" && decisionBindings?.length) {
     return (
       decisionBindings.find((b) => seats[b.authorized_actor]?.type === "Ai")
+        ?.authorized_actor ?? null
+    );
+  }
+  // CR 805.10b: the combined attack declaration is team-owned like
+  // priority — drive the first AI AUTHORIZED ACTOR among the
+  // engine-authored attack bindings so an AI teammate stays eligible
+  // while the window sits on its representative. Falls back to the
+  // authorized submitter when derived views are absent.
+  if (waitingFor.type === "DeclareAttackers" && attackBindings?.length) {
+    return (
+      attackBindings.find((b) => seats[b.authorized_actor]?.type === "Ai")
         ?.authorized_actor ?? null
     );
   }
@@ -2600,6 +2612,7 @@ export class P2PHostAdapter implements EngineAdapter {
         this.pregameSeatState.seats,
         state.priority_player,
         state.derived?.priority_decision_bindings,
+        state.derived?.declare_attackers_decision_bindings,
       );
       if (actor == null) {
         return advanced;

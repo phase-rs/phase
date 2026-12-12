@@ -173,6 +173,41 @@ describe("AI proposal controller", () => {
     controller.dispose();
   });
 
+  it("drives an AI teammate while the attack declaration is parked on the local representative (CR 805.10b)", async () => {
+    const attack = {
+      type: "DeclareAttackers",
+      data: { attacks: [], bands: [] },
+    } as unknown as GameAction;
+    const issued = proposal(attack);
+    const getAiActionProposal = vi.fn(async () => issued);
+    dispatchAiActionProposal.mockResolvedValue({ status: "applied" });
+    const parked = { type: "DeclareAttackers", data: { player: 0 } } as WaitingFor;
+    const state = buildGameState({
+      waiting_for: parked,
+      priority_player: 0,
+      stack: [],
+      derived: {
+        declare_attackers_decision_bindings: [
+          { semantic_owner: 0, authorized_actor: 0 },
+          { semantic_owner: 1, authorized_actor: 1 },
+        ],
+      },
+    });
+    storeState.gameState = state;
+    storeState.waitingFor = parked;
+    storeState.adapter = { getAiActionProposal };
+
+    const controller = createAIController({ seats: [{ playerId: 1, difficulty: "Medium" }] });
+    controller.start();
+    await runOnce();
+
+    // Revert-probe target: without the attack-bindings branch the parked
+    // local holder idles the controller and no proposal is requested.
+    expect(getAiActionProposal).toHaveBeenCalledWith("Medium", 1);
+    expect(dispatchAiActionProposal).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
   it("leaves a parked window alone when no decision actor is a remote seat (control)", async () => {
     const getAiActionProposal = vi.fn(async () => proposal(PASS));
     const parked = { type: "Priority", data: { player: 0 } } as WaitingFor;
