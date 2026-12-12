@@ -1480,8 +1480,9 @@ fn outcome_names_choice(
 }
 
 /// CR 706.2 + CR 705.1: the outcomes of `effect`, resolved for `source` under `controller`,
-/// whose branch names a choice. A modifier lets any natural reach any branch (CR 706.2), so a
-/// modified die one of whose branches names a choice opens it on every natural.
+/// whose branch names a choice. A branch reads the modified result (CR 706.2), which the effect
+/// alone does not fix, so a modified die one of whose branches names a choice opens it on every
+/// natural.
 fn branch_choice_outcomes(
     effect: &crate::types::ability::Effect,
     source: ObjectId,
@@ -2469,8 +2470,8 @@ fn choice_asker(replay: &GameState) -> Option<Occurrence> {
 }
 
 /// CR 603.3b + CR 608.2d: the points the every-option proof enumerates: the live classifier's, and
-/// while outcomes are admitted, the named and card choices an undrawn outcome can open with no
-/// live answer to replay.
+/// while outcomes are admitted, every named choice among several options and every exact card
+/// choice, since an undrawn outcome can open one with no live answer to replay.
 fn proof_point(replay: &GameState) -> Option<ChoicePoint> {
     replay.waiting_for.option_point().or_else(|| {
         if !outcomes_admitted() {
@@ -8619,7 +8620,7 @@ mod tests {
         };
         assert_eq!(earth_cult, (every_d20.clone(), vec![true, true, true]));
         // "Roll a d20 and subtract the number of cards in your hand.": only the 20 names a
-        // choice, and the modifier lets any natural reach it.
+        // choice, and a modified die records every natural.
         assert_eq!(
             drawing("The Deck of Many Things"),
             (every_d20, vec![false, false, true])
@@ -8637,8 +8638,8 @@ mod tests {
         );
     }
 
-    /// CR 706.7 + CR 104.4b: a step that shows several dice or coins, or rolls a die with no
-    /// numerical result, is one no forced outcome reproduces, so a recorded choice-opening
+    /// CR 104.4b: a step that shows several dice or coins, or rolls a die with no numerical result
+    /// (a planar roll, CR 706.7), is one no forced outcome reproduces, so a recorded choice-opening
     /// outcome keeps the offer's count; with none recorded the loop is still a draw.
     #[test]
     fn a_step_no_forced_outcome_reproduces_keeps_the_count() {
