@@ -8936,6 +8936,282 @@ fn spent_recurrence_follows_the_controllers_standing_mode() {
 }
 
 // ---------------------------------------------------------------------------
+// Standing priority yields under turn control (CR 723.5)
+// ---------------------------------------------------------------------------
+
+/// True when `owner`'s stored yield matches the top entry, read as the owner
+/// itself (turn control cleared on a clone), so a reach guard proves the yield
+/// exists and matches before the verdict under control is asserted. Under
+/// control `is_priority_yielded(seat, ..)` answers for the seat's window, not
+/// for storage by `seat`, so it cannot serve as this guard.
+fn stored_yield_matches_top(state: &GameState, owner: PlayerId) -> bool {
+    let mut probe = state.clone();
+    probe.turn_decision_controller = None;
+    let top = probe.stack.back().expect("a trigger is on the stack");
+    probe.is_priority_yielded(owner, top)
+}
+
+/// CR 117.3d: `owner` yields to the trigger on top of the stack, the way
+/// `SetPriorityYield` stores it (under the submitting seat). `ThisObject`
+/// always resolves for a triggered ability, so the yield cannot silently
+/// no-op; the guards prove it is stored under `owner` and matches the top.
+fn yield_to_top(state: &mut GameState, owner: PlayerId) {
+    let source_id = state
+        .stack
+        .back()
+        .expect("reach: a trigger is on the stack")
+        .source_id;
+    let target = state
+        .resolve_yield_target_from_stack(
+            source_id,
+            crate::types::game_state::YieldScope::ThisObject,
+        )
+        .expect("reach: the trigger can be yielded to");
+    state.add_priority_yield(owner, target);
+    assert!(
+        state.priority_yields.iter().any(|y| y.player == owner),
+        "reach: the yield is stored under {owner:?}"
+    );
+    assert!(
+        stored_yield_matches_top(state, owner),
+        "reach: {owner:?}'s stored yield matches the top trigger"
+    );
+}
+
+/// A free-for-all game on P1's turn that P0 controls (CR 723.5), with the
+/// window synced so `priority_player` is the submitter. The latch is set
+/// before any record is armed, so a later install is the controller's.
+fn controlled_free_for_all_state(seats: u8) -> GameState {
+    let mut state = GameState::new(
+        crate::types::format::FormatConfig::free_for_all(),
+        seats,
+        42,
+    );
+    state.turn_number = 1;
+    state.phase = Phase::PreCombatMain;
+    state.active_player = PlayerId(1);
+    state.turn_decision_controller = Some(PlayerId(0));
+    crate::game::public_state::sync_waiting_for(
+        &mut state,
+        &WaitingFor::Priority {
+            player: PlayerId(1),
+        },
+    );
+    let submitter = |seat: u8| {
+        crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(seat))
+    };
+    assert_eq!(submitter(1), PlayerId(0), "reach guard: P0 answers for P1");
+    for seat in (0..seats).filter(|seat| *seat != 1) {
+        assert_eq!(
+            submitter(seat),
+            PlayerId(seat),
+            "reach guard: seat {seat} answers for itself"
+        );
+    }
+    assert_eq!(
+        state.priority_player,
+        PlayerId(0),
+        "reach guard: the window is synced to the submitter"
+    );
+    state
+}
+
+/// The Standard ladder's standing answer for `window`'s seat over the top of
+/// the stack.
+fn ladder_over_top(state: &GameState, window: PlayerId) -> priority::StandingPriorityPass {
+    priority::standing_priority_pass(state, window, state.stack.back())
+}
+
+/// CR 723.5 + CR 117.3d: a standing yield belongs to the player who makes the
+/// decision. On P1's turn, controlled by P0, P1's window reads P0's yields and
+/// P1's own are inert; the controller's yield keeps governing the controller's
+/// own window (CR 723.8) and no other seat's. The top is Soul Warden's trigger
+/// ("Whenever another creature enters, you gain 1 life.") under P3, an opponent
+/// of every window seat read here, so the own-object rung never decides.
+#[test]
+fn a_standing_yield_on_a_controlled_window_belongs_to_the_controller() {
+    use crate::game::priority::StandingPriorityPass::{Granted, Undecided};
+
+    let rows: [(&str, u8, &[u8], priority::StandingPriorityPass); 7] = [
+        ("controlled P1, no yield", 1, &[], Undecided),
+        // The revert-failing negative: on a read keyed by seat this is Granted.
+        ("controlled P1, own yield only", 1, &[1], Undecided),
+        // The revert-failing positive: on a read keyed by seat this is Undecided.
+        ("controlled P1, controller's yield", 1, &[0], Granted),
+        ("controlled P1, both yields", 1, &[0, 1], Granted),
+        // The controller's yield does not leak to a seat it does not control.
+        ("uncontrolled P2, controller's yield", 2, &[0], Undecided),
+        ("uncontrolled P2, own yield", 2, &[2], Granted),
+        // CR 723.8: the controller's own window keeps its own yield.
+        ("controller's own window, own yield", 0, &[0], Granted),
+    ];
+    for (label, window, yielders, expected) in rows {
+        let mut state = controlled_free_for_all_state(4);
+        push_opposing_recurring_trigger(&mut state, PlayerId(3), 10_000);
+        assert_ne!(
+            PlayerId(3),
+            PlayerId(window),
+            "{label}: reach guard, the window seat does not own the top"
+        );
+        for yielder in yielders {
+            yield_to_top(&mut state, PlayerId(*yielder));
+        }
+        assert_eq!(
+            ladder_over_top(&state, PlayerId(window)),
+            expected,
+            "{label}"
+        );
+    }
+}
+
+/// CR 117.1 + CR 723.5: Full Control outranks the yield, read from the
+/// controller; and the owner's yield is inert while controlled but not deleted
+/// (control cleared), and the read follows the live latch when it is
+/// reassigned.
+#[test]
+fn a_standing_yield_read_follows_full_control_and_the_live_controller() {
+    use crate::game::priority::StandingPriorityPass::{Granted, Undecided, Withheld};
+    let submitter = |state: &GameState, seat: u8| {
+        crate::game::turn_control::authorized_submitter_for_player(state, PlayerId(seat))
+    };
+
+    // Rung order unchanged: Full Control on the controller outranks the yield.
+    let mut state = controlled_free_for_all_state(4);
+    push_opposing_recurring_trigger(&mut state, PlayerId(3), 10_000);
+    yield_to_top(&mut state, PlayerId(0));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Granted,
+        "reach guard: the controller's yield grants P1's window"
+    );
+    state
+        .priority_passing_modes
+        .insert(PlayerId(0), PriorityPassingMode::FullControl);
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Withheld,
+        "the controller's Full Control withholds P1's window over the yield"
+    );
+
+    // The owner's yield was inert, not deleted: it answers again once control
+    // is gone.
+    let mut state = controlled_free_for_all_state(4);
+    push_opposing_recurring_trigger(&mut state, PlayerId(3), 10_000);
+    yield_to_top(&mut state, PlayerId(1));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Undecided,
+        "reach guard: P1's own yield is inert while P0 controls P1"
+    );
+    state.turn_decision_controller = None;
+    assert_eq!(
+        submitter(&state, 1),
+        PlayerId(1),
+        "reach guard: control is cleared"
+    );
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Granted,
+        "with control cleared, P1's own yield answers P1's window"
+    );
+
+    // Latch reassigned: the read follows the live latch (CR 723.5), so the
+    // previous controller's yield stops applying and the new one's starts.
+    let mut state = controlled_free_for_all_state(4);
+    push_opposing_recurring_trigger(&mut state, PlayerId(3), 10_000);
+    yield_to_top(&mut state, PlayerId(0));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Granted,
+        "reach guard: P0 answers P1's window while P0 holds the latch"
+    );
+    state.turn_decision_controller = Some(PlayerId(2));
+    assert_eq!(
+        submitter(&state, 1),
+        PlayerId(2),
+        "reach guard: P2 now answers for P1"
+    );
+    assert_eq!(
+        submitter(&state, 0),
+        PlayerId(0),
+        "reach guard: P0 answers for itself"
+    );
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Undecided,
+        "the previous controller's yield no longer answers P1's window"
+    );
+    yield_to_top(&mut state, PlayerId(2));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(1)),
+        Granted,
+        "the new controller's yield answers P1's window"
+    );
+}
+
+/// A Two-Headed Giant game on P0's team's turn, controlled by P2 (CR 805.8:
+/// controlling a player controls that player's team), with Soul Warden's
+/// trigger on top under `top_controller`.
+fn controlled_two_headed_giant_state(top_controller: PlayerId) -> GameState {
+    let mut state = two_headed_giant_priority_state();
+    state.turn_decision_controller = Some(PlayerId(2));
+    push_opposing_recurring_trigger(&mut state, top_controller, 10_000);
+    for (seat, answers) in [(0, 2), (1, 2), (2, 2), (3, 3)] {
+        assert_eq!(
+            crate::game::turn_control::authorized_submitter_for_player(&state, PlayerId(seat)),
+            PlayerId(answers),
+            "reach guard: P{answers} answers for P{seat}"
+        );
+    }
+    state
+}
+
+/// CR 805.8 + CR 723.5 + CR 117.3d: controlling a player on a shared team turn
+/// controls the whole team, so each controlled member's window reads the
+/// controller's yields and the members' own are inert, while the opposing
+/// team's other seat keeps its own.
+#[test]
+fn a_standing_yield_on_a_controlled_team_turn_belongs_to_the_controller() {
+    use crate::game::priority::StandingPriorityPass::{Granted, Undecided};
+
+    // The top is under P3, so no window read here (P0, P1) owns it.
+    for member in [PlayerId(0), PlayerId(1)] {
+        let mut state = controlled_two_headed_giant_state(PlayerId(3));
+        yield_to_top(&mut state, member);
+        assert_eq!(
+            ladder_over_top(&state, member),
+            Undecided,
+            "{member:?}'s own yield is inert while P2 controls their team"
+        );
+    }
+    for member in [PlayerId(0), PlayerId(1)] {
+        let mut state = controlled_two_headed_giant_state(PlayerId(3));
+        yield_to_top(&mut state, PlayerId(2));
+        assert_eq!(
+            ladder_over_top(&state, member),
+            Granted,
+            "the controller's yield answers {member:?}'s window"
+        );
+    }
+
+    // P3 is not controlled. Its windows use a top P3 does not own (a top under
+    // P3 would reach the own-object rung and grant whatever yields exist).
+    let mut state = controlled_two_headed_giant_state(PlayerId(0));
+    yield_to_top(&mut state, PlayerId(2));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(3)),
+        Undecided,
+        "the controller's yield does not answer an uncontrolled teammate's window"
+    );
+    yield_to_top(&mut state, PlayerId(3));
+    assert_eq!(
+        ladder_over_top(&state, PlayerId(3)),
+        Granted,
+        "P3's own yield answers P3's window"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Bound Pass turn: engine-authored submission round trips
 // ---------------------------------------------------------------------------
 
