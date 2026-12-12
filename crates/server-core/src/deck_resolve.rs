@@ -4,12 +4,12 @@ use draft_core::types::AcceptedPhysicalCopy;
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::bracket_estimate::estimate_bracket;
 use engine::game::deck_loading::{
-    bind_trusted_deck_printings, normalize_deck_printings, round_trip_name, DeckEntry,
-    PlayerDeckPayload, TrustedPrintingPosition,
+    normalize_deck_printings, resolve_accepted_limited_registration, round_trip_name,
+    AcceptedLimitedCopy, AcceptedLimitedRegistration, AcceptedLimitedSlot, DeckEntry,
+    PlayerDeckPayload,
 };
 use engine::game::ComboDeclaration;
-use engine::types::card_printing::{deck_face_identity, DeckPrinting, DeckSection};
-use engine::types::format::CompanionSlot;
+use engine::types::format::FormatConfig;
 use tracing::warn;
 
 use crate::protocol::DeckData;
@@ -135,112 +135,30 @@ pub fn resolve_deck_with_trusted_printings(
     main_slots: &[Option<AcceptedPhysicalCopy>],
     sideboard_slots: &[AcceptedPhysicalCopy],
     companion_index: Option<usize>,
+    format: &FormatConfig,
 ) -> Result<PlayerDeckPayload, String> {
-    let mut payload = resolve_deck_entries(db, combos, deck)?;
-    let mut positions = Vec::new();
-    append_trusted_positions(
-        db,
-        DeckSection::MainDeck,
-        &mut payload.main_deck,
-        &deck.main_deck,
-        main_slots.iter().map(Option::as_ref),
-        None,
-        &mut positions,
-    )?;
-    if sideboard_slots.len() != deck.sideboard.len() {
-        return Err("Trusted copy count does not match submitted sideboard".into());
-    }
-    let companion = companion_index
-        .map(|index| {
-            sideboard_slots
-                .get(index)
-                .ok_or("Invalid trusted companion index")
-        })
-        .transpose()?;
-    append_trusted_positions(
-        db,
-        DeckSection::Companion,
-        &mut payload.companion,
-        &deck.companion,
-        companion.into_iter().map(Some),
-        None,
-        &mut positions,
-    )?;
-    append_trusted_positions(
-        db,
-        DeckSection::Sideboard,
-        &mut payload.sideboard,
-        &deck.sideboard,
-        sideboard_slots.iter().map(Some),
+    let to_copy = |copy: &AcceptedPhysicalCopy| AcceptedLimitedCopy {
+        name: copy.name.clone(),
+        printing: copy.printing.clone(),
+    };
+    let registration = AcceptedLimitedRegistration {
+        main_slots: main_slots
+            .iter()
+            .map(|slot| match slot {
+                Some(copy) => AcceptedLimitedSlot::Physical(to_copy(copy)),
+                None => AcceptedLimitedSlot::Virtual,
+            })
+            .collect(),
+        sideboard: sideboard_slots.iter().map(to_copy).collect(),
         companion_index,
-        &mut positions,
-    )?;
-    bind_trusted_deck_printings(db, &mut payload, CompanionSlot::LimitedPool, positions)?;
-    Ok(payload)
-}
-
-fn append_trusted_positions<'a>(
-    db: &CardDatabase,
-    section: DeckSection,
-    resolved: &mut Vec<DeckEntry>,
-    names: &[String],
-    mut slots: impl Iterator<Item = Option<&'a AcceptedPhysicalCopy>>,
-    excluded_index: Option<usize>,
-    positions: &mut Vec<TrustedPrintingPosition>,
-) -> Result<(), String> {
-    // The engine consumes one printing stream per resolved face. Coalesce
-    // aliases before binding, retaining the first occurrence of each face.
-    let mut entries = HashMap::new();
-    let mut grouped: Vec<DeckEntry> = Vec::new();
-    for entry in resolved.iter() {
-        let next_index = grouped.len();
-        let (index, _) = *entries
-            .entry(deck_face_identity(&entry.card))
-            .or_insert((next_index, 0));
-        if index == next_index {
-            grouped.push(entry.clone());
-        } else {
-            grouped[index].count += entry.count;
-        }
-    }
-    for (index, name) in names.iter().enumerate() {
-        let copy = slots
-            .next()
-            .ok_or("Trusted copy count does not match submitted section")?;
-        let face = db.get_face_by_name(name).ok_or("Missing resolved card")?;
-        let (entry_index, ordinal) = entries
-            .get_mut(&deck_face_identity(face))
-            .ok_or("Missing trusted printing entry")?;
-        if let Some(copy) = copy {
-            let copy_face = db
-                .get_face_by_name(&copy.name)
-                .ok_or("Missing trusted card")?;
-            if deck_face_identity(face) != deck_face_identity(copy_face) {
-                return Err("Trusted copy does not match submitted card".into());
-            }
-            if Some(index) == excluded_index {
-                continue;
-            }
-            if let Some(printing) = &copy.printing {
-                positions.push(TrustedPrintingPosition {
-                    entry_index: *entry_index,
-                    ordinal: *ordinal,
-                    row: DeckPrinting {
-                        section,
-                        name: copy.name.clone(),
-                        count: 1,
-                        printing: printing.clone(),
-                    },
-                });
-            }
-        }
-        *ordinal += 1;
-    }
-    if slots.next().is_some() {
-        return Err("Trusted copy count does not match submitted section".into());
-    }
-    *resolved = grouped;
-    Ok(())
+    };
+    resolve_accepted_limited_registration(
+        db,
+        combos,
+        &mut deck.clone().into(),
+        format,
+        &registration,
+    )
 }
 
 fn expand_entries(db: &CardDatabase, entries: &[DeckEntry]) -> Vec<String> {
@@ -384,7 +302,9 @@ mod tests {
         ComboProvenance, ComboRelevance, ComboResource, ComboSetup, ComboTableDoc,
     };
     use engine::game::bracket_estimate::CommanderBracketTier;
+    use engine::game::deck_loading::{bind_trusted_deck_printings, TrustedPrintingPosition};
     use engine::types::card_printing::{CardPrinting, DeckPrinting, DeckSection};
+    use engine::types::format::CompanionSlot;
     use serde_json::{json, Value};
 
     fn deck(main: &[&str], sideboard: &[&str], commander: &[&str]) -> DeckData {
@@ -442,6 +362,7 @@ mod tests {
             &main_slots,
             &[],
             None,
+            &FormatConfig::limited(),
         )
         .unwrap();
         for designated in [0, 1] {
@@ -452,6 +373,7 @@ mod tests {
                 &main_slots,
                 &copies,
                 Some(designated),
+                &FormatConfig::limited(),
             )
             .unwrap();
             let mut state = GameState::new(FormatConfig::limited(), 2, 42);
@@ -501,6 +423,7 @@ mod tests {
             &main_slots,
             &copies,
             Some(2),
+            &FormatConfig::limited(),
         )
         .is_err());
     }
@@ -606,8 +529,16 @@ mod tests {
             slots[foil_slot] = Some(physical.clone());
 
             let resolve = |source: &DeckData| {
-                resolve_deck_with_trusted_printings(&db, &combos, source, &slots, &[], None)
-                    .unwrap()
+                resolve_deck_with_trusted_printings(
+                    &db,
+                    &combos,
+                    source,
+                    &slots,
+                    &[],
+                    None,
+                    &FormatConfig::limited(),
+                )
+                .unwrap()
             };
             let mut expected = [Some(art.clone()), Some(legacy_art.clone()), None];
             if foil_slot == 0 {
@@ -679,6 +610,7 @@ mod tests {
             &[None, None, None],
             &sideboard_slots,
             None,
+            &FormatConfig::limited(),
         )
         .unwrap();
         let mut state = GameState::new(FormatConfig::limited(), 2, 4910);
@@ -704,6 +636,7 @@ mod tests {
             &[None, None, None],
             &[],
             None,
+            &FormatConfig::limited(),
         )
         .unwrap();
         assert_eq!(
@@ -828,6 +761,7 @@ mod tests {
                     ..Default::default()
                 };
                 let header = ReplayHeader {
+                    accepted_registrations: None,
                     format_config: FormatConfig::freeform(),
                     match_config: Default::default(),
                     player_count: 2,

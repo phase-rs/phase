@@ -69,6 +69,7 @@ import {
 } from "../stores/multiplayerStore";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
+  bindJoinedDraftPodVisit,
   DRAFT_OFFLINE_ERROR,
   isMultiplayerDraftPodLive,
   useMultiplayerDraftStore,
@@ -889,7 +890,9 @@ function MultiplayerPageContent({
         case "opened":
           // `entry=guest`: a reload of `/draft-pod` then recovers this guest
           // seat, never a saved hosted pod.
-          navigate("/draft-pod?entry=guest");
+          navigate("/draft-pod?entry=guest", {
+            state: { joinedDraftPodVisit: bindJoinedDraftPodVisit(join.signal) },
+          });
           return;
         case "superseded":
           return;

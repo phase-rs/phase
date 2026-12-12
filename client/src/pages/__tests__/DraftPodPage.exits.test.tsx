@@ -648,9 +648,11 @@ describe("DraftPodPage exits", () => {
     it.each([
       ["draft_kicked", "kicked"],
       ["draft_host_left", "hostLeft"],
-    ] as const)("keeps a guest revoked by %s on its own screen for a later visit", async (type, phase) => {
+    ] as const)("a failed host recovery does not revive a guest revoked by %s", async (type, phase) => {
       await openGuest();
       await act(async () => { await conn().receiveRaw(rawMessage({ type, reason: "gone" })); });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase });
+      expect(disposeSpy).toHaveBeenCalledOnce();
       await seedSavedPod();
       failPeer();
       renderApp(["/", "/draft-pod?entry=host"]);
@@ -659,19 +661,13 @@ describe("DraftPodPage exits", () => {
       await clickMenu();
 
       expect(pathname).toBe("/");
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
       expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
       expect(leaveSpy).not.toHaveBeenCalled();
-      expect(disposeSpy).not.toHaveBeenCalled();
+      expect(disposeSpy).toHaveBeenCalledOnce();
 
-      await act(async () => { navigateTo!("/draft-pod"); });
-      await settle(40);
-      expect(screen.queryByRole("button", { name: "Try Reconnecting" })).toBeNull();
-      await clickMenu();
-
-      expect(pathname).toBe("/");
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
-      expect(leaveSpy).not.toHaveBeenCalled();
+      await act(async () => { navigateTo!("/draft-pod?entry=guest"); });
+      expect(await screen.findByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
       expect(inspectActiveDraftGuest().type).toBe("absent");
       expect(rejections).toEqual([]);
     });

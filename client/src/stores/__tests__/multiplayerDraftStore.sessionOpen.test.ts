@@ -248,7 +248,7 @@ describe("session-open outcome of a superseded attempt", () => {
       expect(outcome).toEqual({ status: "superseded" });
       const after = useMultiplayerDraftStore.getState();
       expect({ role: after.role, phase: after.phase, error: after.error }).toEqual(snapshot);
-      for (const g of guests.instances) expect(g.dispose).not.toHaveBeenCalled();
+      for (const g of guests.instances) expect(g.dispose).toHaveBeenCalledTimes(newerShape === "kicked" ? 1 : 0);
     } finally {
       stale.release();
     }
@@ -524,6 +524,25 @@ describe("session-open outcome of a superseded attempt", () => {
     } finally {
       releaseLeave();
     }
+  });
+
+  it("a retired guest's terminal route cannot clear a newer installed owner", async () => {
+    const route = new AbortController();
+    const store = useMultiplayerDraftStore.getState();
+    await expect(store.joinDraft({
+      kind: "new", roomCode: "FIRST", displayName: "First", signal: route.signal,
+    })).resolves.toEqual({ status: "opened" });
+    guests.instances[0]!.emit({ type: "hostLeft", reason: "Coordinator ended the draft" });
+    expect(useMultiplayerDraftStore.getState()).toMatchObject({ phase: "hostLeft", error: "Coordinator ended the draft" });
+    expect(guests.instances[0]!.dispose).toHaveBeenCalledOnce();
+    await expect(store.resumeDraft()).resolves.toBe("absent");
+
+    await expect(store.joinDraft({
+      kind: "new", roomCode: "NEXTD", displayName: "Next",
+    })).resolves.toEqual({ status: "opened" });
+    route.abort();
+    expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase: "lobby", error: null });
+    expect(guests.instances[1]!.dispose).not.toHaveBeenCalled();
   });
 
   it("resumeDraft reports failed when its own reconnect fails", async () => {

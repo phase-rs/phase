@@ -22,6 +22,30 @@ export interface LlmDraftResponsePayload {
 /** One slot per main-deck name, with null for a virtual addable copy. */
 export type DraftDeckCopySelection = ReadonlyArray<string | null>;
 
+export interface AcceptedDraftPhysicalCopy {
+  instance_id: string;
+  name: string;
+  printing?: CardPrinting;
+}
+
+export interface AcceptedDraftCopyPartition {
+  main_slots: Array<AcceptedDraftPhysicalCopy | null>;
+  sideboard: AcceptedDraftPhysicalCopy[];
+  companion_index?: number;
+}
+
+/** Private result of the P2P coordinator's seat submission. Remove before publishing the view. */
+export type DraftSeatDeckSubmission = DraftPlayerView & {
+  accepted_deck?: {
+    mainDeck: string[];
+    commanders: string[];
+    companion: string | null;
+    printings: DeckPrinting[];
+    copySelection?: DraftDeckCopySelection;
+    sideboardCopyIds?: string[];
+  } | null;
+};
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
@@ -1113,6 +1137,8 @@ export interface DraftPlayerViewFields {
   submitted_companion?: string;
   submitted_main_deck?: string[];
   submitted_main_printings?: DeckPrinting[];
+  /** Compatibility route for a restored Cube with unsupported exact additions. */
+  p2p_deck_submission?: "NamesOnly";
   draft_effects: DraftCardInstance[];
   /** Engine-owned grouping, ordering, and duplicate counts for the pool. */
   pool_groups: DraftPoolGroups;
@@ -1299,6 +1325,7 @@ export function setPackSequence(
 
 export interface SuggestedDeck {
   main_deck: string[];
+  main_copy_ids?: string[];
   main_printings?: DeckPrinting[];
   lands: Record<string, number>;
   /**
@@ -1527,6 +1554,12 @@ export class DraftEngineOperationLease {
     return this.wasm.get_bot_deck(botSeat) as SuggestedDeck;
   }
 
+  prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): AcceptedDraftCopyPartition {
+    return this.wasm.prepare_bot_deck(
+      seat, JSON.stringify(mainDeck), JSON.stringify(selection),
+    ) as AcceptedDraftCopyPartition;
+  }
+
   loadCardDatabase(cardData: Uint8Array): number {
     return this.wasm.load_card_database(cardData);
   }
@@ -1647,20 +1680,29 @@ export class DraftEngineOperationLease {
     mainDeck: string[],
     commanders: string[] = [],
     companion?: string | null,
-  ): DraftPlayerView {
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): DraftSeatDeckSubmission {
+    if (copySelection !== undefined || printings !== undefined) {
+      return this.wasm.submit_deck_for_seat(
+        seat, JSON.stringify(mainDeck), JSON.stringify(commanders), companion,
+        copySelection === undefined ? undefined : JSON.stringify(copySelection),
+        printings === undefined ? undefined : JSON.stringify(printings),
+      ) as DraftSeatDeckSubmission;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.submit_deck_for_seat(
         seat,
         JSON.stringify(mainDeck),
         JSON.stringify(commanders),
         companion,
-      ) as DraftPlayerView;
+      ) as DraftSeatDeckSubmission;
     }
     return this.wasm.submit_deck_for_seat(
       seat,
       JSON.stringify(mainDeck),
       JSON.stringify(commanders),
-    ) as DraftPlayerView;
+    ) as DraftSeatDeckSubmission;
   }
 
   getViewForSeat(seat: number): DraftPlayerView {
@@ -2008,6 +2050,10 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.getBotDeck(botSeat));
   }
 
+  async prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): Promise<AcceptedDraftCopyPartition> {
+    return withDraftEngineOperation((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
+  }
+
   async boosterPackPoolForGame(): Promise<string[] | null> {
     return withDraftEngineOperation((lease) => lease.boosterPackPoolForGame());
   }
@@ -2099,8 +2145,10 @@ export class DraftAdapter {
     mainDeck: string[],
     commanders: string[],
     companion?: string | null,
-  ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion));
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): Promise<DraftSeatDeckSubmission> {
+    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion, copySelection, printings));
   }
 
   async getViewForSeat(seat: number): Promise<DraftPlayerView> {

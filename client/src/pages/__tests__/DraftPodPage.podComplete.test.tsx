@@ -156,6 +156,8 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
 
       const viewFor = (seat: number) => ({
         status: statusNow(),
+        deck_submission_open: statusNow() === "Deckbuilding",
+        addable_cards: ["Forest"],
         kind: stubConfig.postDraftPlay === "CompleteImmediately" ? "CommanderDraft" : "Premier",
         launch_capability: stubConfig.postDraftPlay === "CompleteImmediately"
           ? "CommanderMultiplayer"
@@ -177,7 +179,14 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // `catch` is bare — so it produces NO error event at all and the rows
         // would red through their reach-guards with nothing naming the cause.
         pool: Array.from({ length: stubConfig.poolSize }, (_, i) => ({
-          card_instance_id: `c${i}`,
+          instance_id: `c${i}`,
+          name: "Forest",
+          set_code: "M21",
+          collector_number: "272",
+          rarity: "common",
+          colors: [],
+          cmc: 0,
+          type_line: "Basic Land — Forest",
         })),
         standings: [],
         next_pairing_round: 1,
@@ -209,9 +218,21 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
         // (no seat has submitted), so `startDraftInner`'s bot-pick branch —
         // gated on `Drafting` — is not entered and neither clock moves.
         createMultiplayerDraft: vi.fn(async () => {}),
-        submitDeckForSeat: vi.fn(async (seat: number) => {
+        submitDeckForSeat: vi.fn(async (
+          seat: number, mainDeck: string[], commanders: string[], companion?: string,
+          copySelection?: Array<string | null>,
+        ) => {
           submitted.add(seat);
-          return viewFor(seat);
+          const view = viewFor(seat);
+          return {
+            ...view,
+            accepted_deck: {
+              mainDeck, commanders, companion: companion ?? null, printings: [], copySelection,
+              sideboardCopyIds: copySelection === undefined ? undefined : view.pool
+                .map((card) => card.instance_id)
+                .filter((id) => !copySelection.includes(id)),
+            },
+          };
         }),
         getViewForSeat: vi.fn(async (seat: number) => viewFor(seat)),
         generatePairings: vi.fn(async () => {
@@ -494,7 +515,9 @@ describe("DraftPodPage — a completed pod reaches its launch screen", () => {
       useMultiplayerDraftStore.setState({ phase: "deckbuilding" });
       trajectory.length = 0;
 
-      await useMultiplayerDraftStore.getState().submitDeck(["Human Legend"]);
+      useMultiplayerDraftStore.getState().addBasicLand("Forest");
+      await useMultiplayerDraftStore.getState().submitDeck();
+      expect(useMultiplayerDraftStore.getState().submittedDeck).toEqual(["Forest"]);
 
       // Reach guard, TRUE ON BOTH TREES: a harness whose `hostDraft` threw
       // (its catch SWALLOWS) yields an empty trajectory, and "does not contain

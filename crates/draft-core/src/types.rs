@@ -2227,8 +2227,7 @@ pub const MAX_DECK_COPY_SELECTION: usize = 500;
 
 /// The workspace allows 1,000 virtual basics in addition to the opened pool.
 /// A four-seat shared-stack cube can put the whole pod's cards in one pool.
-pub const MAX_LOCAL_DECK_COPY_SELECTION: usize =
-    1_000 + 4 * MAX_PACK_COUNT as usize * u8::MAX as usize;
+pub use engine::game::deck_loading::MAX_ACCEPTED_LIMITED_SLOTS as MAX_LOCAL_DECK_COPY_SELECTION;
 
 pub fn validate_copy_selection_bounds(
     selection: &[Option<String>],

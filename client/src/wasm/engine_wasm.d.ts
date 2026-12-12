@@ -1,6 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export interface DraftMatchOptions {
+    session_min_deck_size?: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+
+
+
 /**
  * Immutable exact-JSON state owned by wasm-bindgen, not an authoritative restore.
  *
@@ -541,14 +548,14 @@ export function init_panic_hook(): void;
  * still validate as an ordinary game, and `FormatConfig::
  * with_draft_session_minimum` admits Limited and Commander Draft only.
  */
-export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * The multiplayer-host sibling of [`initialize_draft_match_game`]: starts an
  * accepted draft's P2P match and claims the engine for the host session in the
  * same call.
  */
-export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * Initialize a new game for local (single-player / AI) play.
@@ -1045,8 +1052,8 @@ export interface InitOutput {
     readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
     readonly init_panic_hook: () => void;
-    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
-    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
+    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
+    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
     readonly initialize_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
     readonly initialize_multiplayer_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly isCardCommanderEligibleForFormat: (a: number, b: number, c: any) => number;

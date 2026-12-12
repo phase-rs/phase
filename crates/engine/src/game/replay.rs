@@ -24,7 +24,9 @@ use crate::types::replay::{
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
-use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
+use super::deck_loading::{
+    load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
+};
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
@@ -68,6 +70,8 @@ pub enum ReplayError {
     MissingCardDatabase,
     #[error("invalid replay format configuration: {0}")]
     InvalidFormat(String),
+    #[error("invalid replay deck registration: {0}")]
+    InvalidRegistration(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -164,9 +168,32 @@ fn reconstruct_initial_state_for_version(
         }
     }
 
+    if header.accepted_registrations.is_some()
+        && (header.deck_data.is_none()
+            || header.format_config.format != crate::types::format::GameFormat::Limited
+            || header
+                .accepted_registrations
+                .as_ref()
+                .is_some_and(|rows| rows.len() != usize::from(header.player_count)))
+    {
+        return Err(ReplayError::InvalidRegistration(
+            "expected one registration slot per Limited seat".into(),
+        ));
+    }
     match (&header.deck_data, db) {
         (Some(deck_data), Some(db)) => {
-            let payload = resolve_deck_list(db, combos, deck_data);
+            let payload = if let Some(registrations) = &header.accepted_registrations {
+                resolve_deck_list_with_accepted_registrations(
+                    db,
+                    combos,
+                    &mut deck_data.clone(),
+                    &header.format_config,
+                    registrations,
+                )
+                .map_err(ReplayError::InvalidRegistration)?
+            } else {
+                resolve_deck_list(db, combos, deck_data)
+            };
             // Compatible action logs reconstruct basic-land art using the current
             // catalog. Trusted full-state restore keeps the saved appearance.
             load_and_hydrate_decks(&mut state, &payload, Some(&**db));
@@ -621,6 +648,7 @@ mod tests {
 
     fn two_player_header(seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,
@@ -1374,6 +1402,7 @@ mod tests {
     /// A header for a game started by the engine's own d20 contest.
     fn contest_header(format_config: FormatConfig, player_count: u8, seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count,
@@ -1441,6 +1470,7 @@ mod tests {
             ..Default::default()
         };
         ReplayHeader {
+            accepted_registrations: None,
             deck_data: Some(DeckList {
                 player: deck("Plains"),
                 opponent: deck("Island"),
@@ -2264,6 +2294,7 @@ mod tests {
         // the reconstruction from the original game.
         let sandbox_config = FormatConfig::standard().with_sandbox();
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: sandbox_config,
             match_config: MatchConfig::default(),
             player_count: 2,

@@ -1481,7 +1481,7 @@ fn deck_payload_from_submission(
     submission: &DraftDeckSubmission,
     format_config: &FormatConfig,
 ) -> Result<engine::game::deck_loading::PlayerDeckPayload, String> {
-    let mut deck = DeckData {
+    let deck = DeckData {
         main_deck: submission.main_deck.clone(),
         // DEFERRED(out of scope -- the server-hosted draft launches 1v1
         // pairings only). Two independent reasons this slot stays empty rather
@@ -1510,45 +1510,14 @@ fn deck_payload_from_submission(
         ..Default::default()
     };
     if let Some(partition) = &submission.accepted_copy_partition {
-        if partition
-            .companion_index
-            .is_some_and(|index| index >= partition.sideboard.len())
-        {
-            return Err("Accepted companion index is outside the sideboard".into());
-        }
-        let mut sideboard = Vec::with_capacity(partition.sideboard.len());
-        let mut companion_index = None;
-        let excluded_from_sideboard = |name: &str| {
-            engine::database::removed_cards::is_removed_offensive_card(name)
-                || db
-                    .get_face_by_name(name)
-                    .is_some_and(|face| !engine::game::ante_policy_admits_face(format_config, face))
-        };
-        for (index, copy) in partition.sideboard.iter().enumerate() {
-            let designated = partition.companion_index == Some(index);
-            if excluded_from_sideboard(&copy.name) {
-                if designated {
-                    return Err(format!(
-                        "Excluded card designated as companion: {}",
-                        copy.name
-                    ));
-                }
-                continue;
-            }
-            if designated {
-                companion_index = Some(sideboard.len());
-            }
-            // CR 100.4b: The unused cards in the playable Limited pool form the sideboard.
-            deck.sideboard.push(copy.name.clone());
-            sideboard.push(copy.clone());
-        }
         deck_resolve::resolve_deck_with_trusted_printings(
             db,
             combos,
             &deck,
             &partition.main_slots,
-            &sideboard,
-            companion_index,
+            &partition.sideboard,
+            partition.companion_index,
+            format_config,
         )
     } else {
         deck_resolve::resolve_deck(db, combos, &deck)

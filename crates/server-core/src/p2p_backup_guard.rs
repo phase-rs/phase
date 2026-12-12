@@ -94,8 +94,12 @@ const P2P_BACKUP_SECRET_KEYS: &[&str] = &[
     "kickedTokens",
     "booster_pack_pool",
     "deckSubmissionReceipts",
+    "acceptedDeckOwners",
     "perSeatWorkspaceSnapshots",
     "launchDigests",
+    "matchBindings",
+    "settlementOutbox",
+    "settlementReceipts",
 ];
 
 /// Host snapshot field carrying a serialized [`draft_core::types::DraftSession`].
@@ -139,9 +143,8 @@ const NESTED_DRAFT_SECRET_KEYS: &[&str] = &[
     "submitted_decks",
 ];
 
-/// Launch-descriptor keys that hold a seat's deck (`DraftMatchDeckPayload` for
-/// host/bot launches, `DraftDeckPayload` for a guest launch).
-const LAUNCH_DECK_KEYS: &[&str] = &["deckPayload", "localDeck"];
+/// Private deck and authority fields on both launch descriptor shapes.
+const PRIVATE_LAUNCH_KEYS: &[&str] = &["deckPayload", "localDeck", "roomAdmission", "binding"];
 
 /// Deck contents carried by a held `SubmitSideboard` intergame command payload.
 const COMMAND_PAYLOAD_DECK_KEYS: &[&str] = &["main", "sideboard"];
@@ -256,7 +259,7 @@ fn redact_match_launch_pools(snapshot: &mut Map<String, Value>) {
 /// A launch descriptor's decks are another seat's private contents: drop the
 /// whole deck payload (which also carries the booster pool), not only the pool.
 fn remove_launch_decks(launch: &mut Map<String, Value>) {
-    for key in LAUNCH_DECK_KEYS {
+    for key in PRIVATE_LAUNCH_KEYS {
         launch.remove(*key);
     }
 }
@@ -285,6 +288,7 @@ fn redact_intergame_command_launch_pools(snapshot: &mut Map<String, Value>) {
         }
         command.remove("launchDigest");
         command.remove("payloadDigest");
+        command.remove("receiptId");
     }
 }
 
@@ -416,6 +420,56 @@ mod tests {
         assert!(parsed.get("kickedTokens").is_none());
         assert_eq!(parsed["draftCode"], "ABC123");
         assert_eq!(parsed["draftStarted"], true);
+    }
+
+    #[test]
+    fn private_launch_recovery_keeps_credentials_and_decks_out_of_backup() {
+        let registration = serde_json::json!({
+            "main": [{ "name": "Typhoid Rats", "printing": {
+                "set_code": "isd", "collector_number": "120", "finish": { "foil": "standard" }
+            }}]
+        });
+        let binding = serde_json::json!({ "lease": "private-lease", "nonce": "private-nonce" });
+        let host = serde_json::json!({
+            "type": "HumanHost", "matchId": "m1", "binding": binding,
+            "roomAdmission": { "guestVerifier": "private-verifier", "registrations": [registration, registration] },
+            "deckPayload": { "player": { "main_deck": ["Typhoid Rats"] },
+                "opponent": { "main_deck": ["Ambush Viper"] } }
+        });
+        let guest = serde_json::json!({
+            "type": "HumanGuest", "matchId": "m1", "binding": binding,
+            "roomAdmission": { "credential": "private-credential" },
+            "localDeck": { "main_deck": ["Ambush Viper"] }
+        });
+        let raw = serde_json::json!({
+            "draftStarted": true,
+            "matchBindings": [binding],
+            "settlementOutbox": [{ "binding": binding }],
+            "settlementReceipts": [{ "receiptId": "private-receipt" }],
+            "acceptedDeckOwners": [{ "mainDeck": ["Typhoid Rats"] }],
+            "deckSubmissionReceipts": [{ "payloadFingerprint": "private-intent" }],
+            "matchLaunches": [{ "launch": host }, { "launch": guest }],
+            "intergameCommands": [{
+                "status": "Receipted",
+                "launchPayload": guest,
+                "receiptId": "private-intergame-receipt"
+            }]
+        });
+        let redacted = redact_p2p_backup_snapshot_secrets(&raw.to_string()).unwrap();
+        let public: Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(
+            public,
+            serde_json::json!({
+                "draftStarted": true,
+                "matchLaunches": [
+                    { "launch": { "type": "HumanHost", "matchId": "m1" } },
+                    { "launch": { "type": "HumanGuest", "matchId": "m1" } }
+                ],
+                "intergameCommands": [{
+                    "status": "Receipted", "launchPayload": { "type": "HumanGuest", "matchId": "m1" }
+                }]
+            })
+        );
     }
 
     #[test]

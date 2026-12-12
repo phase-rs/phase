@@ -182,6 +182,7 @@ fn owned_db() -> Arc<CardDatabase> {
 
 fn header(deck_data: DeckList) -> ReplayHeader {
     ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::dandan(),
         match_config: MatchConfig::default(),
         player_count: 2,
