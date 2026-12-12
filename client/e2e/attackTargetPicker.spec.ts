@@ -238,7 +238,10 @@ test.describe("touch assignment in the narrow picker", () => {
 
     const body = dialog.locator("xpath=./div/div[2]");
     const plus = dialog.getByRole("button", { name: /^Assign one to / }).last();
-    expect(await body.evaluate((element) => element.scrollTop)).toBe(0);
+    // Tapping the stack header may already have scrolled the list to it, so the
+    // pan is measured from wherever that left it.
+    const scrolled = () => body.evaluate((element) => element.scrollTop);
+    const before = await scrolled();
     // Precondition: the assignment control exists but is out of view. It is
     // reached only by real touch panning below, never by script scrolling.
     expect(await hittable(plus)).toBe(false);
@@ -267,6 +270,7 @@ test.describe("touch assignment in the narrow picker", () => {
       await cdp.detach();
     }
     expect(await hittable(plus)).toBe(true);
+    expect(await scrolled()).toBeGreaterThan(before);
 
     const count = plus.locator("xpath=..").getByRole("button", { name: /^Send all to / });
     await expect(count).toHaveText("0");

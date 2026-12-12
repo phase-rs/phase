@@ -181,6 +181,8 @@ describe("AttackTargetPicker", () => {
     try {
       const openerRef = createRef<HTMLButtonElement>();
       openerRef.current = opener;
+      // Focused first, so restoring on every unmount would bring focus back here.
+      opener.focus();
 
       const onConfirm = vi.fn();
       const { unmount } = render(
