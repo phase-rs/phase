@@ -10,6 +10,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 type CardSizePreference = "small" | "medium" | "large";
 type CappedTrack = { pct: number; pxCap: number };
 type GridBands = { top: CappedTrack; bottom: CappedTrack };
+type WidgetOffset = { dx: number; dy: number };
+type AttachmentZone = "lands" | "support" | "battle";
 
 // Restore layout fixtures and the review's printed-card snapshots through the
 // shipped Load Game State UI and real WASM adapter. Keep the native runtime
@@ -54,10 +56,16 @@ const invasionTrigger = {
   },
 };
 
-function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: "lands" | "support" = "lands") {
+function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: AttachmentZone = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const onStack = scene === "stack" || scene === "stack-creature";
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
+  const auraIds = (seat: number) => Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index);
+  const aura = {
+    lands: { card: "wild growth", hostBase: 110 },
+    support: { card: "relic bind", hostBase: 120 },
+    battle: { card: "faith's fetters", hostBase: 130 },
+  } as const;
   const objects = [
     boardObject(scene === "bolt" ? "lightning bolt" : "forest", 1, 0, "Hand"),
     ...(scene === "planeswalker" ? opponents.map((seat) => boardObject("jace beleren", 101 + seat, seat, "Battlefield", {
@@ -78,23 +86,24 @@ function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: Review
       }))) : []),
     ...(attachmentZone === "support" || scene === "commanders" ? [] : opponents.map((seat) => boardObject(scene === "citadel" ? "darksteel citadel" : "forest", 110 + seat, seat, "Battlefield", {
       ...(scene === "tapped" || scene === "pair" ? { tapped: true } : {}),
-      attachments: attachmentZone === "lands" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
+      attachments: attachmentZone === "lands" ? auraIds(seat) : [],
     }))),
     ...(scene === "crowded" ? opponents.flatMap((seat) => Array.from({ length: 7 }, (_, index) =>
       boardObject("forest", 700 + seat * 20 + index, seat, "Battlefield", {
         counters: { P1P1: index + 1 },
       }))) : []),
-    ...opponents.flatMap((seat) => Array.from({ length: auraCount }, (_, index) =>
-      boardObject(attachmentZone === "lands" ? "wild growth" : "relic bind", 150 + seat * 10 + index, attachmentZone === "lands" ? seat : 0, "Battlefield", {
-        attached_to: { type: "Object", data: (attachmentZone === "lands" ? 110 : 120) + seat },
+    ...opponents.flatMap((seat) => auraIds(seat).map((id) =>
+      boardObject(aura[attachmentZone].card, id, attachmentZone === "lands" ? seat : 0, "Battlefield", {
+        attached_to: { type: "Object", data: aura[attachmentZone].hostBase + seat },
       }))),
     ...(scene === "linked-exile" || ((scene === "tapped" || scene === "pair" || scene === "tap-animation" || scene === "citadel" || scene === "lands-only" || scene === "commanders" || scene === "planeswalker") && !withBattle) ? [] :
       opponents.map((seat) => boardObject("pithing needle", 120 + seat, seat, "Battlefield", {
         ...(scene ? { chosen_attributes: [{ type: "CardName", value: "Forest" }] } : {}),
-        attachments: attachmentZone === "support" ? Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index) : [],
+        attachments: attachmentZone === "support" ? auraIds(seat) : [],
       }))),
     ...(withBattle ? opponents.map((seat) => boardObject("invasion of kamigawa", 130 + seat, seat, "Battlefield", {
       ...(scene ? { chosen_attributes: [{ type: "Player", value: 0 }] } : {}),
+      attachments: attachmentZone === "battle" ? auraIds(seat) : [],
     })) : []),
     ...(onStack ? [boardObject("invasion of kamigawa", 140, 0, "Battlefield", {
       chosen_attributes: [{ type: "Player", value: 1 }],
@@ -227,6 +236,7 @@ const database = {
   "birds of paradise": printedLayoutCard("birds of paradise"),
   "sol ring": printedLayoutCard("sol ring"),
   pacifism: printedLayoutCard("pacifism"),
+  "faith's fetters": printedLayoutCard("faith's fetters"),
   "baylen, the haymaker": printedLayoutCard("baylen, the haymaker"),
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" },
@@ -355,6 +365,7 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "sol ring": { cardId: 26, color: [] },
   pacifism: { cardId: 27, color: ["White"] },
   "baylen, the haymaker": { cardId: 28, color: ["Red", "Green", "White"] },
+  "faith's fetters": { cardId: 29, color: ["White"] },
 };
 
 function boardObject(
@@ -449,15 +460,18 @@ function splitFloorBoard() {
 async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
-  attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
+  attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize,
+  dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
   motion?: "normal" | "reduced";
   auraCount?: number;
-  attachmentZone?: "lands" | "support"; collapsedZone?: "lands" | "support"; summaryScale?: number;
+  attachmentZone?: AttachmentZone; collapsedZone?: "lands" | "support"; summaryScale?: number;
   railScale?: number;
+  widgets?: Partial<Record<"opponentPiles" | "actionRail", WidgetOffset>>;
+  opponentHudByTableSize?: Partial<Record<"oneVsOne" | "multiplayer", WidgetOffset>>;
   /** First-run rail hints already dismissed, so a later hint in the chain is wanted. */
   dismissedHints?: ReadonlyArray<"flow" | "sandbox" | "report">;
   commandZoneDisplay?: "inline" | "compact";
@@ -468,7 +482,7 @@ async function loadBoard(page: Page, {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay }) => {
+  await page.addInitScript(({ layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
@@ -483,8 +497,10 @@ async function loadBoard(page: Page, {
         ...(dismissedHints.includes("report") ? { dismissedReportCardNudge: true } : {}),
         ...(collapsedZone ? { [collapsedZone === "lands" ? "collapseLands" : "collapseSupport"]: "on" } : {}),
         ...(commandZoneDisplay ? { commandZoneDisplay } : {}),
-        ...(bands || summaryScale !== undefined || railScale !== undefined ? { flexLayout: {
+        ...(bands || summaryScale !== undefined || railScale !== undefined || widgets || opponentHudByTableSize ? { flexLayout: {
           ...(bands ? { gridBands: bands } : {}),
+          ...(widgets ? { widgets } : {}),
+          ...(opponentHudByTableSize ? { opponentHudByTableSize } : {}),
           ...(summaryScale !== undefined || railScale !== undefined ? { scales: {
             ...(summaryScale !== undefined ? { summaryTile: summaryScale } : {}),
             ...(railScale !== undefined ? { actionRail: railScale } : {}),
@@ -492,7 +508,7 @@ async function loadBoard(page: Page, {
         } } : {}),
       },
     }));
-  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, dismissedHints, commandZoneDisplay });
+  }, { layout, cardSize, bands, scene, display, tapRotation, motion, collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints, commandZoneDisplay });
   await page.goto("/");
   if (startAt === "menu") return;
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -3257,6 +3273,174 @@ async function measureDock(page: Page): Promise<DockMeasure> {
 }
 
 const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
+for (const [seats, anchor, dx, dy] of [
+  [4, "opponentPiles", -240, 0],
+  [4, "multiplayer", 0, -48],
+  [2, "oneVsOne", 84, 0],
+] as const) {
+  test(`opponent command dock stays inline with a saved ${anchor} offset (${seats} seats)`, async ({ page }) => {
+    // At 1180×820 the old inline dock can graze four-seat tabs even without a
+    // customization. Use the wide desktop where the inline dock clears them.
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const offset = { dx, dy };
+    await loadBoard(page, {
+      ...dockScenes, seats, scene: "dock-board",
+      ...(anchor === "opponentPiles" ? { widgets: { opponentPiles: offset } } : { opponentHudByTableSize: { [anchor]: offset } }),
+    });
+    const area = page.getByTestId("player-area-1");
+    const piles = page.locator('[data-flex-zone="opponentPiles"]');
+    const movedWidget = anchor === "opponentPiles" ? piles : page.locator('[data-flex-zone="opponentHud"]');
+    const dockSelector = '[data-command-dock="opponent"]';
+    const done = page.getByRole("button", { name: "Done", exact: true });
+    const expectInlineDock = async () => {
+      await expect.poll(() => movedWidget.evaluate((element) => {
+        const transform = getComputedStyle(element).transform;
+        const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+        return [matrix.e, matrix.f];
+      }), { message: "the saved anchor offset is applied" }).toEqual([dx, dy]);
+      await expect(area.locator(`${dockSelector} [data-object-id="161"]`), "the focused seat draws its own dock").toBeVisible();
+      const m = await measureDock(page);
+      expect(m.docks).toBe(1);
+      expect(m.card!.w, "the in-area commander has its old inline width").toBeCloseTo(m.cardWidthAt.old, 0);
+      expect(m.stripPadding, "no dock-width reservation on the seat strip").toBe(seats === 4 ? 0 : null);
+      return m;
+    };
+
+    await expectInlineDock();
+    await openCustomizeLayout(page);
+    await expect(done).toBeVisible();
+    await expectInlineDock();
+    await done.click();
+    await expect(done).toHaveCount(0);
+    await expect(area.locator('[data-permanent-card="102"]')).toBeVisible();
+    const m = await expectInlineDock();
+    const { x, y, w, h } = m.dock!;
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(x + w).toBeLessThanOrEqual(m.viewport.w);
+    expect(y + h).toBeLessThanOrEqual(m.viewport.h);
+    expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
+
+    if (anchor === "opponentPiles") {
+      expect(x + w - (m.piles!.x + m.piles!.w), "the dock's right edge did not follow the piles left").toBeGreaterThan(100);
+
+      // Drop the piles on their original anchor. Customize Layout saves a real
+      // zero offset rather than removing the entry, and the dock raises again.
+      await openCustomizeLayout(page);
+      const b = (await piles.boundingBox())!;
+      // Grab the widget's own 4px padding, not the disabled library button.
+      const grab = { x: b.x + 2, y: b.y + b.height / 2 };
+      await page.mouse.move(grab.x, grab.y);
+      await page.mouse.down();
+      await page.mouse.move(grab.x - dx, grab.y - dy, { steps: 12 });
+      await page.mouse.up();
+      await expect.poll(() => page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem("phase-preferences") ?? "null") as
+          { state?: { flexLayout?: { widgets?: { opponentPiles?: WidgetOffset } } } } | null;
+        return saved?.state?.flexLayout?.widgets?.opponentPiles;
+      })).toEqual({ dx: 0, dy: 0 });
+      await done.click();
+      await expect(piles.locator(`${dockSelector} [data-object-id="161"]`), "an explicitly saved zero offset still raises the dock").toBeVisible();
+      const raised = await measureDock(page);
+      expect(raised.card!.w, "the raised dock has its larger width").toBeCloseTo(raised.cardWidthAt.large, 0);
+    }
+  });
+}
+
+test("opponent command dock above the rows makes the first-run Flow hint yield and return live", async ({ page }) => {
+  // At 1920×1600, screen scale is 1. The saved 30% top band puts the
+  // opponent rows below y=480; the 98px pile plus 4px inset and 8px gap
+  // puts the ~146px dock at y≈110–256. Park the hint 24px into that dock.
+  await page.setViewportSize({ width: 1920, height: 1600 });
+  await loadBoard(page, {
+    ...dockScenes, seats: 2, scene: "dock-board",
+    bands: { top: { pct: 30, pxCap: 480 }, bottom: { pct: 18, pxCap: 150 } },
+    widgets: { actionRail: { dx: 0, dy: -260 } },
+    restoredState: {
+      ...boardState(2, false, "dock-board"),
+      format_config: {
+        ...("format_config" in nativeDefaults ? nativeDefaults.format_config as object : {}),
+        format: "Commander", starting_life: 40, deck_size: { type: "Exactly", data: 100 },
+        min_players: 2, max_players: 2, uses_commander: true, command_zone: true,
+        singleton: true, commander_damage_threshold: 21,
+      },
+    },
+  });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator('[data-rail-nudge="flow"]');
+  const rows = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]");
+  const raisedDock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  await expect(raisedDock.locator('[data-object-id="161"]')).toBeVisible();
+  await expect(hint).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toBeVisible();
+
+  const start = (await rail.boundingBox())!;
+  const shown = (await hint.boundingBox())!;
+  const dock = (await measureDock(page)).dock!;
+  expect(shown.y, "the first-run hint starts below the dock").toBeGreaterThan(dock.y + dock.h);
+  expect(Math.min(shown.x + shown.width, dock.x + dock.w) - Math.max(shown.x, dock.x), "the hint and dock share the right column").toBeGreaterThan(8);
+  const gap = await rail.evaluate((element) => parseFloat(getComputedStyle(element).rowGap));
+  const startBottom = start.y + start.height;
+  const rise = dock.y + 24 - shown.y;
+  await dragRail(page, rise);
+
+  // The bottom anchor is unchanged by showing/hiding the hint. Its movement
+  // reconstructs where the hint would paint, on either revision, from the
+  // measured visible footprint. Only the dock, not the rows, is in that band.
+  const movedBy = async () => {
+    const b = (await rail.boundingBox())!;
+    return b.y + b.height - startBottom;
+  };
+  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
+  const parked = await movedBy();
+  const wouldPaintAt = shown.y + parked;
+  expect(wouldPaintAt).toBeGreaterThan(dock.y + 8);
+  expect(wouldPaintAt).toBeLessThan(dock.y + dock.h - 8);
+  expect(wouldPaintAt + shown.height + gap, "even the hint's trailing gap stays above the rows").toBeLessThan((await rows.boundingBox())!.y);
+  await expect(rail.locator("[data-rail-nudge]"), "Flow yields to the raised dock, without advancing to a later hint").toHaveCount(0);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(0));
+
+  await dragRail(page, -parked);
+  await expect.poll(async () => Math.abs(await movedBy())).toBeLessThan(3);
+  await expect(hint).toBeVisible();
+  expect((await hint.boundingBox())!.y).toBeGreaterThan(dock.y + dock.h);
+});
+
+test("opponent command dock keeps its full gutter beside a zoomed Battle row", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  // The 90° sweep of six 22px peeks plus the Battle's face exceeds the
+  // opponent's half-area cap. The row fits, but its dock gutter must not fit.
+  const auraCount = 6;
+  await loadBoard(page, {
+    ...dockScenes, seats: 2, scene: "dock-board", withBattle: true,
+    attachmentZone: "battle", auraCount, tapRotation: "classic",
+  });
+  const scroller = page.getByTestId("player-area-1").locator("[data-opponent-rows-scroller]");
+  const row = scroller.locator('[data-opponent-paint-row="other"]');
+  await expect.poll(() => row.evaluate((element) => parseFloat(getComputedStyle(element).zoom)), {
+    message: "the Battle and its Auras force the other row below 1×",
+  }).toBeLessThan(1);
+
+  const raisedDock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  await expect(raisedDock).toBeVisible();
+  const dock = (await measureDock(page)).dock!;
+  await expect.poll(async () => {
+    const [port, fitted] = await Promise.all([scroller.boundingBox(), row.boundingBox()]);
+    return port!.x + port!.width - fitted!.x - fitted!.width;
+  }, { message: "the viewport-pixel gutter keeps the dock's whole width plus 8px clear" }).toBeGreaterThanOrEqual(dock.w + 8);
+
+  const battle = row.locator('[data-permanent-card="131"]');
+  await battle.dispatchEvent("click");
+  await expect(battle.locator("[data-permanent-card]")).toHaveCount(auraCount);
+  const underDock = await row.locator("[data-permanent-card]").evaluateAll((cards, d) => cards.flatMap((card) => {
+    const r = card.getBoundingClientRect();
+    return r.right > d.x && r.left < d.x + d.w && r.bottom > d.y && r.top < d.y + d.h
+      ? [card.getAttribute("data-permanent-card")] : [];
+  }), dock);
+  expect(underDock, "none of the Battle or expanded Aura boxes sit under the dock").toEqual([]);
+});
+
 for (const { width, height, touch } of [
   { width: 1920, height: 1080, touch: false }, { width: 1180, height: 820, touch: true },
   { width: 1024, height: 768, touch: true }, { width: 3840, height: 2160, touch: false },
