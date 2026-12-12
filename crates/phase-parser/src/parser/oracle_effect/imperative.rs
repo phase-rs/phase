@@ -14066,11 +14066,202 @@ fn parse_mass_zone_population_article(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// The prefix owns this object-relative use of "unless"; the full
+/// predicate is checked before building the mass move.
+fn controller_color_exile_head(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("exile "),
+            alt((tag("each "), tag("all "))),
+            alt((tag("permanents"), tag("permanent"))),
+            tag(" unless "),
+        ),
+    )
+    .parse(input)
+}
+
+pub(super) fn has_controller_color_exile_exception(input: &str) -> bool {
+    preceded(controller_color_exile_head, peek(tag("it's colorless")))
+        .parse(input)
+        .is_ok()
+}
+
+// CR 701.13a + CR 105.4 + CR 110.2: exempt colorless permanents and
+// permanents whose sole color is the answer their current controller gave.
+fn controller_color_exile_exception(input: &str) -> OracleResult<'_, TargetFilter> {
+    use crate::types::ability::{ChosenColorBy, Comparator};
+    let (rest, ()) = all_consuming(terminated(
+        preceded(
+            controller_color_exile_head,
+            value(
+                (),
+                (
+                    tag("it's "),
+                    tag("colorless"),
+                    tag(" or "),
+                    tag("it's "),
+                    tag("only "),
+                    tag("the color "),
+                    tag("its controller "),
+                    tag("chose"),
+                ),
+            ),
+        ),
+        opt(tag(".")),
+    ))
+    .parse(input)?;
+    let exact_colors = |count| FilterProp::ColorCount {
+        comparator: Comparator::EQ,
+        count,
+    };
+    Ok((
+        rest,
+        TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::permanent()),
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Or {
+                        filters: vec![
+                            TargetFilter::Typed(
+                                TypedFilter::default().properties(vec![exact_colors(0)]),
+                            ),
+                            TargetFilter::Typed(TypedFilter::default().properties(vec![
+                                exact_colors(1),
+                                FilterProp::IsChosenColor {
+                                    chosen_by: ChosenColorBy::ObjectController,
+                                },
+                            ])),
+                        ],
+                    }),
+                },
+            ],
+        },
+    ))
+}
+
+// CR 205.3e + CR 608.2f: these populations read the whole table's answers.
+// In particular, the graveyard return is one event across all owners.
+pub(super) fn parse_table_chosen_type_instruction(
+    input: &str,
+    ctx: &ParseContext,
+) -> Option<Effect> {
+    use crate::types::ability::ChosenCreatureTypeBy;
+    fn chosen_type(input: &str) -> OracleResult<'_, ()> {
+        value((), (tag("of a type "), tag("chosen this way"))).parse(input)
+    }
+    let destroy = preceded(
+        (
+            tag("destroy "),
+            alt((tag("all "), tag("each "))),
+            tag("creatures "),
+            tag("that aren't "),
+        ),
+        chosen_type,
+    );
+    let return_body = preceded(
+        (
+            alt((tag("returns "), tag("return "))),
+            tag("all "),
+            tag("creature cards "),
+        ),
+        chosen_type,
+    );
+    let (tail, destroy) =
+        if ctx.clause_player_scope == Some(crate::types::ability::PlayerFilter::All) {
+            alt((value(true, destroy), value(false, return_body)))
+                .parse(input)
+                .ok()?
+        } else {
+            alt((
+                value(true, destroy),
+                value(false, preceded(tag("each player "), return_body)),
+            ))
+            .parse(input)
+            .ok()?
+        };
+    let end = if destroy {
+        all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+            .parse(tail)
+            .is_ok()
+    } else {
+        all_consuming(terminated(
+            value(
+                (),
+                (
+                    tag::<_, _, OracleError<'_>>(" from their graveyard"),
+                    tag(" to the battlefield"),
+                ),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(tail)
+        .is_ok()
+    };
+    if !end {
+        return Some(Effect::unimplemented(
+            "unparsed_table_chosen_type_instruction",
+            input,
+        ));
+    }
+    if !matches!(
+        ctx.preceding_table_choice,
+        Some(ChoiceType::CreatureType { .. })
+    ) {
+        return Some(Effect::unimplemented(
+            "unbound_table_creature_type_choice",
+            input,
+        ));
+    }
+    let choice = TargetFilter::Typed(TypedFilter::default().properties(vec![
+        FilterProp::IsChosenCreatureType {
+            chosen_by: ChosenCreatureTypeBy::AnyPlayer,
+        },
+    ]));
+    if destroy {
+        Some(lower_zone_counter_ast(ZoneCounterImperativeAst::Destroy {
+            target: TargetFilter::And {
+                filters: vec![
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    TargetFilter::Not {
+                        filter: Box::new(choice),
+                    },
+                ],
+            },
+            all: true,
+        }))
+    } else {
+        Some(return_all_to_zone_effect(
+            Some(Zone::Graveyard),
+            Zone::Battlefield,
+            TargetFilter::And {
+                filters: vec![TargetFilter::Typed(TypedFilter::creature()), choice],
+            },
+            None,
+            crate::types::zones::EtbTapState::Unspecified,
+            vec![],
+        ))
+    }
+}
+
 pub(super) fn parse_exile_ast(
     text: &str,
     lower: &str,
     ctx: &mut ParseContext,
 ) -> Option<ZoneCounterImperativeAst> {
+    if has_controller_color_exile_exception(lower) {
+        if !matches!(ctx.preceding_table_choice, Some(ChoiceType::Color { .. })) {
+            return None;
+        }
+        let (_, target) = controller_color_exile_exception(lower).ok()?;
+        return Some(ZoneCounterImperativeAst::Exile {
+            origin: Some(Zone::Battlefield),
+            target,
+            all: true,
+            enter_with_counters: vec![],
+            multi_target: None,
+        });
+    }
     if let Some((tail, ast)) = try_parse_exile_all_but_edge(lower, ctx) {
         if terminal_punctuation_only(tail) {
             return Some(ast);

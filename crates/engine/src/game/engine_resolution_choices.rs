@@ -10481,7 +10481,9 @@ pub(super) fn handle_resolution_choice(
         }
         (
             WaitingFor::NamedChoice {
-                decision_subject_id: _,
+                substituted_quality,
+                prior_quality_choices,
+                decision_subject_id,
                 player,
                 options,
                 choice_type,
@@ -10547,6 +10549,30 @@ pub(super) fn handle_resolution_choice(
                     "Invalid choice '{}', must be one of: {:?}",
                     choice, options
                 )));
+            }
+            if let Some(original) = substituted_quality {
+                let substitute = choice
+                    .parse::<u8>()
+                    .map(crate::types::player::PlayerId)
+                    .map_err(|_| EngineError::InvalidAction("Invalid substitute chooser".into()))?;
+                if !crate::game::players::is_alive(state, substitute) {
+                    return Err(EngineError::InvalidAction(
+                        "The substitute chooser has left the game".into(),
+                    ));
+                }
+                let waiting_for = WaitingFor::NamedChoice {
+                    player: substitute,
+                    choice_type: original.choice_type,
+                    options: original.options,
+                    source,
+                    persist_player,
+                    free_entry: None,
+                    decision_subject_id,
+                    prior_quality_choices,
+                    substituted_quality: None,
+                };
+                public_state::sync_waiting_for(state, &waiting_for);
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
             if source
                 .as_ref()
@@ -10620,6 +10646,9 @@ pub(super) fn handle_resolution_choice(
             // answer back ("the highest number", "each player who didn't choose
             // the lowest number"). Additive to the source binding above.
             effects::choose::record_player_chosen_number(state, player, &choice_type, &choice);
+            if let Some(seat) = persist_player {
+                effects::choose::record_player_quality_choice(state, seat, &choice_type, &choice);
+            }
             if let Some(context) = updated_context {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
                     if matches!(choice_type, ChoiceType::CardName { .. }) {
@@ -17892,6 +17921,8 @@ mod tests {
             Zone::Battlefield,
         );
         let waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -17945,6 +17976,8 @@ mod tests {
             Zone::Battlefield,
         );
         let waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),

@@ -1775,6 +1775,8 @@ mod tests {
         );
 
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),

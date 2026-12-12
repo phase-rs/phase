@@ -12135,10 +12135,10 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     // is not recognized here and the line fails closed.
     if let Ok((rest, prop)) = alt((
         value(
-            FilterProp::IsChosenCreatureType,
+            FilterProp::CHOSEN_CREATURE_TYPE,
             tag::<_, _, OracleError<'_>>("of the chosen type"),
         ),
-        value(FilterProp::IsChosenColor, tag("of the chosen color")),
+        value(FilterProp::CHOSEN_COLOR, tag("of the chosen color")),
     ))
     .parse(tail)
     {
@@ -18354,7 +18354,7 @@ mod tests {
             // CR 607.2d: the linked chosen color (Charm School, Prismatic Ward).
             (
                 "prevent all damage that would be dealt to you by sources of the chosen color.",
-                typed(vec![], vec![FilterProp::IsChosenColor]),
+                typed(vec![], vec![FilterProp::CHOSEN_COLOR]),
             ),
             // Subjects no filter expresses under a BLANK context — a bare "it"
             // stays unbound (CR 608.2c): these are the armed-context readings
@@ -26739,7 +26739,7 @@ mod tests {
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
                 assert_eq!(tf.controller, Some(ControllerRef::You));
                 assert!(tf.properties.contains(&FilterProp::Another));
-                assert!(tf.properties.contains(&FilterProp::IsChosenCreatureType));
+                assert!(tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE));
             }
             other => panic!("Expected Typed filter, got {other:?}"),
         }
@@ -29090,7 +29090,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         match def.damage_source_filter.unwrap() {
             TargetFilter::Typed(tf) => {
                 assert_eq!(tf.controller, Some(ControllerRef::You));
-                assert!(tf.properties.contains(&FilterProp::IsChosenCreatureType));
+                assert!(tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE));
             }
             other => panic!("Expected Typed filter with IsChosenCreatureType, got {other:?}"),
         }

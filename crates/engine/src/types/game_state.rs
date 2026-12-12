@@ -1627,11 +1627,20 @@ pub struct NamedChoiceSource {
     pub prompt: PromptSourceBinding,
     pub binding: NamedChoiceSourceBinding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<TriggerSourceContext>,
+    // Keep the private snapshot off the inline WaitingFor / GameState budget.
+    pub context: Option<Box<TriggerSourceContext>>,
     /// CR 605.3b + CR 608.2d: An inline mana ability's already-paid
     /// activation, when this prompt chooses the player who receives the mana.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pending_mana_ability: Option<Box<PendingManaAbility>>,
+}
+
+/// CR 800.4g: only the chooser changes. The seat whose answer the
+/// instruction records is carried by the prompt's `persist_player`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubstitutedQualityChoice {
+    pub choice_type: ChoiceType,
+    pub options: Vec<String>,
 }
 
 impl NamedChoiceSource {
@@ -1642,7 +1651,7 @@ impl NamedChoiceSource {
         Self {
             prompt: PromptSourceBinding::from_trigger_source(&context),
             binding,
-            context: Some(context),
+            context: Some(Box::new(context)),
             pending_mana_ability: None,
         }
     }
@@ -17947,6 +17956,8 @@ impl ManaRecipientChoiceResume {
         let player = self.pending.player;
         source.pending_mana_ability = Some(Box::new(self.pending));
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             player,
             choice_type: ChoiceType::player(),
@@ -27612,6 +27623,13 @@ pub enum WaitingFor {
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
+        /// CR 101.4b: public answers from earlier seats in this instruction.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        prior_quality_choices: Vec<(PlayerId, String)>,
+        /// CR 800.4g: the original quality options parked while the resolving
+        /// spell's controller designates another player to make the choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        substituted_quality: Option<SubstitutedQualityChoice>,
         choice_type: ChoiceType,
         options: Vec<String>,
         /// Exact source authority when this choice needs one. Source-less
@@ -27623,9 +27641,9 @@ pub enum WaitingFor {
         /// PER-PLAYER persistent anchor label — the answer binds
         /// `ChosenAttribute::Label` onto `state.players[persist_player]`
         /// (`chosen_attributes`) instead of onto `source_id`'s object. Set during
-        /// a `player_scope: All` fan-out of a persisting `Effect::Choose` to the
-        /// fanned per-player value (`ability.scoped_player`). `None` preserves the
-        /// object-scoped binding used by Khans Sieges and every other named choice.
+        /// a `player_scope: All` fan-out to the fanned per-player value.
+        /// CR 101.4b: For public color and creature-type choices this seat
+        /// receives the resolution-local answer in addition to source binding.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         persist_player: Option<PlayerId>,
         /// CR 107.1a/b: the free-entry contract for `choice_type`, when its

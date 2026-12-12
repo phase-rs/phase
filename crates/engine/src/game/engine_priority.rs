@@ -2346,6 +2346,8 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),

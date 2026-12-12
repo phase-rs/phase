@@ -242,12 +242,9 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noted_number: Option<i32>,
 
-    /// CR 607.2d / CR 607.2m (by analogy): durable per-player chosen attributes —
-    /// the player-axis mirror of `GameObject.chosen_attributes`. Today this holds
-    /// the "last chose <anchor>" label (`ChosenAttribute::Label`) for planar
-    /// anchor choices (Two Streams Facility). Players never change zones, so a
-    /// per-player choice persists until it is reassigned (unlike an object's
-    /// `chosen_attributes`, which clears on zone change per CR 400.7).
+    /// CR 607.2d / CR 607.2m (by analogy): per-player anchor labels are durable.
+    /// CR 101.4b + CR 608.2c: a resolving instruction may also keep public
+    /// color and creature-type answers here until its resolution ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chosen_attributes: Vec<crate::types::ability::ChosenAttribute>,
 

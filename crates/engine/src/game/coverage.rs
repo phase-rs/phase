@@ -1226,7 +1226,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::HasSupertype { value } => {
                 parts.push(format!("{value}").to_lowercase());
             }
-            FilterProp::IsChosenCreatureType => parts.push("chosen creature type".into()),
+            FilterProp::IsChosenCreatureType { .. } => parts.push("chosen creature type".into()),
             FilterProp::MostPrevalentCreatureTypeIn { zone, scope } => {
                 let scope_str = match scope {
                     ControllerRef::You => "your",
@@ -1402,7 +1402,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
-            FilterProp::IsChosenColor => parts.push("chosen color".into()),
+            FilterProp::IsChosenColor { .. } => parts.push("chosen color".into()),
             FilterProp::PowerGTSource => parts.push("power > source".into()),
             FilterProp::AnyOf { props } => {
                 let inner_tf = TypedFilter::default().properties(props.clone());
@@ -31784,7 +31784,7 @@ mod typed_protection_fence_tests {
                 ..creature()
             },
             TypedFilter {
-                properties: vec![FilterProp::IsChosenCreatureType],
+                properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
                 ..creature()
             },
             TypedFilter {

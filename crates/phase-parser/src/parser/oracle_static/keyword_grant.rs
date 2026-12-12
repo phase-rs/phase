@@ -839,11 +839,11 @@ pub(crate) fn parse_chosen_qualifier_subject(tp: &TextPair<'_>) -> Option<Target
         .or_else(|_| nom_primitives::split_once_on(rest, "of that type"));
 
     if let Ok((_, (before, after))) = color_split {
-        chosen_prop = FilterProp::IsChosenColor;
+        chosen_prop = FilterProp::CHOSEN_COLOR;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else if let Ok((_, (before, after))) = type_split {
-        chosen_prop = FilterProp::IsChosenCreatureType;
+        chosen_prop = FilterProp::CHOSEN_CREATURE_TYPE;
         before_chosen = before.trim();
         after_chosen = after.trim();
     } else {

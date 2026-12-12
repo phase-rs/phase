@@ -7491,7 +7491,7 @@ fn compose_chosen_type_next_spell_filter(
     }
     Some(match type_prefix {
         Some(TargetFilter::Typed(mut tf)) if tf.type_filters.contains(&TypeFilter::Creature) => {
-            tf.properties.push(FilterProp::IsChosenCreatureType);
+            tf.properties.push(FilterProp::CHOSEN_CREATURE_TYPE);
             TargetFilter::Typed(tf)
         }
         Some(TargetFilter::Typed(mut tf)) => {
@@ -7499,7 +7499,7 @@ fn compose_chosen_type_next_spell_filter(
             TargetFilter::Typed(tf)
         }
         None => TargetFilter::Typed(
-            TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         Some(filter) => filter,
     })
@@ -12240,6 +12240,19 @@ fn parse_effect_clause_with_damage_context_inner(
     // CR 608.2c: "do X unless [game state]" — strip trailing unless suffix and
     // attach the negated gate before body parsing (payment-unless uses
     // `unless_pay` / `extract_resolution_unless_pay_modifier` instead).
+    let probe = strip_leading_sequence_connector(text).trim();
+    let lower = probe.to_lowercase();
+    if imperative::has_controller_color_exile_exception(&lower) {
+        return imperative::parse_exile_ast(probe, &lower, ctx)
+            .map(imperative::lower_zone_counter_ast)
+            .map_or_else(
+                || parsed_unless_unsupported_clause(text, probe),
+                parsed_clause,
+            );
+    }
+    if let Some(effect) = imperative::parse_table_chosen_type_instruction(&lower, ctx) {
+        return parsed_clause(effect);
+    }
     let (unless_strip, clause_text) = strip_unless_entered_suffix(text, ctx);
     let mut unless_pay_deferred = None;
     let (unless_condition, text) = match unless_strip {
@@ -20078,7 +20091,7 @@ fn try_parse_reveal_until_card_of_chosen_creature_type(filter_text: &str) -> Opt
     .parse(filter_text)
     .ok()?;
     Some(TargetFilter::Typed(
-        TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+        TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
     ))
 }
 
@@ -58430,6 +58443,14 @@ fn parse_effect_chain_ir_body(
             chosen_player_count: chain_chosen_player_count,
             next_declared_player_group: chain_declared_groups.max(ctx.next_declared_player_group),
             // CR 608.2c: propagate the committed `ChoiceType` to the guess clause.
+            preceding_table_choice: builder.clauses().last().and_then(|clause| {
+                match (&clause.player_scope, &clause.parsed.effect) {
+                    (Some(PlayerFilter::All), Effect::Choose { choice_type, .. }) => {
+                        Some(choice_type.clone())
+                    }
+                    _ => None,
+                }
+            }),
             pending_choice_type: chain_pending_choice_type.clone(),
             // CR 201.4a: propagate the card-name choice's dropped characteristic.
             pending_card_name_characteristic: chain_pending_card_name_characteristic.clone(),
@@ -59717,6 +59738,15 @@ fn parse_effect_chain_ir_body(
             }
         }
         lift_distributive_exile_top_scope(&mut clause.effect, &mut player_scope);
+        // CR 608.2f: the return reads the table's answers and moves every
+        // owner's matching cards in one event.
+        if matches!(&clause.effect, Effect::ChangeZoneAll {
+            origin: Some(Zone::Graveyard), destination: Zone::Battlefield, target, ..
+        } if crate::types::ability::filter_contains_filter_prop(target, &|prop| matches!(prop,
+            FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer }
+        ))) {
+            player_scope = None;
+        }
         // CR 608.2c + CR 109.4: Fold a pending player-scope lifted from a subject
         // the clause cannot carry into this chunk's `player_scope`: a fieldless
         // subject-predicate (`Effect::Investigate` — "That player investigates",

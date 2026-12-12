@@ -1101,7 +1101,12 @@ pub fn resolve(
                 .flatten()
                 .any(|filter| {
                     crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
-                        matches!(prop, crate::types::ability::FilterProp::IsChosenColor)
+                        matches!(
+                            prop,
+                            crate::types::ability::FilterProp::IsChosenColor {
+                                chosen_by: crate::types::ability::ChosenColorBy::Source
+                            }
+                        )
                     })
                 });
             if reads_chosen_color {

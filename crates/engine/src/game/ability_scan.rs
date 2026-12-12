@@ -6695,8 +6695,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -6737,6 +6737,13 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // creature types — a board/object read, no player resource.
         | FilterProp::SharesCreatureTypeWithCommander
         | FilterProp::Other { .. } => Axes::NONE,
+        // CR 101.4b + CR 110.2: compare a live candidate with this
+        // instruction's table answers. No projected resource is read.
+        FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::ObjectController }
+        | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer } => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
         // CR 608.2k: each matches against the object or spell its trigger event named.
         FilterProp::OtherThanTriggerObject | FilterProp::CouldBeTargetedByTriggeringSpell => Axes {

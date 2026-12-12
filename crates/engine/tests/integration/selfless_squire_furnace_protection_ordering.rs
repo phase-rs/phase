@@ -106,6 +106,8 @@ fn setup(db: &CardDatabase, combat: bool) -> Fixture {
     // keyed to the entering permanent; answer Creature through production.
     let named_source = exact_named_choice_source(runner.state(), emissary);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: P1,

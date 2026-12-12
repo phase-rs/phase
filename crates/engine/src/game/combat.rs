@@ -20257,7 +20257,7 @@ mod tests {
         // sub-ability resolves on its chosen creature target.
         let unresolved_mode = StaticMode::CantBeBlockedBy {
             filter: TargetFilter::Typed(
-                TypedFilter::creature().properties(vec![FilterProp::IsChosenColor]),
+                TypedFilter::creature().properties(vec![FilterProp::CHOSEN_COLOR]),
             ),
         };
         state.add_transient_continuous_effect(

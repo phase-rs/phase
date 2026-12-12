@@ -1224,6 +1224,8 @@ pub(crate) fn eliminate_players(
             tracing::error!(%refusal, "per-player zone choice was not reconciled after a departure");
         }
 
+        reconcile_table_quality_choice_after_departure(state);
+
         // CR 800.4a + CR 101.4 + CR 401.4: an open owner library arrangement is
         // reconciled with the players and objects still in the game — a departed
         // owner's cards left with them, and a member exiled with its departed
@@ -4181,6 +4183,64 @@ fn retire_suppressors_of_controlled_sources_that_left(
     }
 }
 
+/// CR 800.4g: keep the pending seat's choice and let the spell controller
+/// designate a living player to answer it. Later seats keep their own prompts.
+fn reconcile_table_quality_choice_after_departure(state: &mut GameState) {
+    use crate::types::ability::ChoiceType;
+    use crate::types::game_state::SubstitutedQualityChoice;
+
+    let Some(controller) = state
+        .resolving_stack_entry
+        .as_ref()
+        .map(|entry| entry.controller)
+        .filter(|controller| players::is_alive(state, *controller))
+    else {
+        return;
+    };
+    let WaitingFor::NamedChoice {
+        player,
+        choice_type,
+        options,
+        source,
+        persist_player: Some(seat),
+        decision_subject_id,
+        prior_quality_choices,
+        substituted_quality,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let original = match (choice_type, substituted_quality) {
+        (_, Some(original)) => original.clone(),
+        (ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }, None)
+            if !players::is_alive(state, *player) =>
+        {
+            SubstitutedQualityChoice {
+                choice_type: choice_type.clone(),
+                options: options.clone(),
+            }
+        }
+        _ => return,
+    };
+    let options = players::apnap_order(state)
+        .into_iter()
+        .map(|pid| pid.0.to_string())
+        .collect();
+    let prompt = WaitingFor::NamedChoice {
+        player: controller,
+        choice_type: ChoiceType::player(),
+        options,
+        source: source.clone(),
+        persist_player: Some(*seat),
+        free_entry: None,
+        decision_subject_id: *decision_subject_id,
+        prior_quality_choices: prior_quality_choices.clone(),
+        substituted_quality: Some(original),
+    };
+    super::public_state::sync_waiting_for(state, &prompt);
+}
+
 /// CR 800.4a: A response prompt owned by a player who left cannot retain a
 /// resolution context for a later same-ID object. The prompt, its deferred
 /// continuation, and the resolution-scoped re-latch form one atomic family.
@@ -4216,6 +4276,22 @@ fn abandon_source_bound_resolution_prompt(
             ..
         }) if frame.ability.controller == player
     );
+    // CR 800.4g: the outstanding table choice can be made by a substitute
+    // when the spell itself survives. The post-sweep path asks its controller.
+    if matches!(&state.waiting_for, WaitingFor::NamedChoice {
+        player: chooser,
+        persist_player: Some(_),
+        choice_type: crate::types::ability::ChoiceType::Color { .. }
+            | crate::types::ability::ChoiceType::CreatureType { .. },
+        ..
+    } if *chooser == player)
+        && state
+            .resolving_stack_entry
+            .as_ref()
+            .is_some_and(|entry| !leaving_set.contains(&entry.controller))
+    {
+        return;
+    }
     let abandon = selecting_resolution_sacrifice
         || parked_resolution_sacrifice
         || match &state.waiting_for {
@@ -5731,6 +5807,8 @@ mod tests {
         );
         let context = source_context(&state, source);
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(1),
@@ -5869,6 +5947,8 @@ mod tests {
     fn leaving_persisted_named_choice_player_abandons_the_whole_family() {
         let mut state = setup_three_player();
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),

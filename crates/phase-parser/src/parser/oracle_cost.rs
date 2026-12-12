@@ -682,7 +682,7 @@ fn parse_choose_type_and_behold_cost(lower: &str) -> Option<AbilityCost> {
     Some(AbilityCost::Behold {
         count,
         filter: TypedFilter::creature()
-            .properties(vec![FilterProp::IsChosenCreatureType])
+            .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE])
             .into(),
         action: BeholdCostAction::ChooseOrReveal,
         type_choice: Some(ChoiceType::creature_type()),

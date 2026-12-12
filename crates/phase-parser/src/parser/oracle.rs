@@ -2410,7 +2410,11 @@ fn quantity_expr_uses_chosen_filter(expr: &QuantityExpr) -> bool {
     quantity_expr_uses_filter_prop(expr, &|prop| {
         matches!(
             prop,
-            FilterProp::IsChosenCreatureType | FilterProp::IsChosenColor
+            FilterProp::IsChosenCreatureType {
+                chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source
+            } | FilterProp::IsChosenColor {
+                chosen_by: crate::types::ability::ChosenColorBy::Source
+            }
         )
     })
 }
@@ -9071,7 +9075,7 @@ fn parse_normalized_oracle_ir(
             // at resolution time the resolver reads ChosenAttribute::Color from
             // the source object and converts to a concrete HasColor filter.
             let mut source_filter = TypedFilter::default();
-            source_filter.properties.push(FilterProp::IsChosenColor);
+            source_filter.properties.push(FilterProp::CHOSEN_COLOR);
             let def = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Choose {

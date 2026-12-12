@@ -3965,15 +3965,33 @@ fn harsh_mercy_paused_on_a_choice_of(owner: PlayerId) -> (GameRunner, ObjectId) 
 
 /// CR 608.2n + CR 800.4a: the sorcery's controller is not the player who
 /// leaves. P1, who owns one of Harsh Mercy's creature-type choices, concedes;
-/// the choice is abandoned with its resolution, and the spell, which is
-/// P0's and stays in the game, is put into its owner's graveyard as its final
-/// part, exactly once, instead of being stranded in the stack zone.
+/// CR 800.4g: P0 designates P2 to answer P1's outstanding choice. Once P2
+/// also makes their own choice, the spell finishes into P0's graveyard once.
 #[test]
 fn a_spell_whose_non_controller_prompt_owner_leaves_finishes_into_its_owners_graveyard() {
+    const P2: PlayerId = PlayerId(2);
     let (mut runner, mercy) = harsh_mercy_paused_on_a_choice_of(P1);
 
     let mut events = concede(&mut runner, P1);
-    events.extend(run_until_settled(&mut runner, |_| None));
+    events.extend(run_until_settled(&mut runner, |state| {
+        match &state.waiting_for {
+            WaitingFor::NamedChoice {
+                substituted_quality: Some(_),
+                player: P0,
+                ..
+            } => Some(GameAction::ChooseOption {
+                choice: P2.0.to_string(),
+            }),
+            WaitingFor::NamedChoice {
+                player: P2,
+                options,
+                ..
+            } => Some(GameAction::ChooseOption {
+                choice: options[0].clone(),
+            }),
+            _ => None,
+        }
+    }));
 
     let state = runner.state();
     assert_eq!(

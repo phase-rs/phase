@@ -13801,8 +13801,8 @@ fn entry_counter_quantity_reads_choice(count: &QuantityExpr) -> bool {
         }
         FilterGrammarNode::Prop(prop) => matches!(
             prop,
-            crate::types::ability::FilterProp::IsChosenCreatureType
-                | crate::types::ability::FilterProp::IsChosenColor
+            crate::types::ability::FilterProp::IsChosenCreatureType { .. }
+                | crate::types::ability::FilterProp::IsChosenColor { .. }
                 | crate::types::ability::FilterProp::IsChosenCardType
         ),
         FilterGrammarNode::Player(_) => false,
@@ -17820,6 +17820,8 @@ fn raise_as_enters_named_choice(
         subject: None,
     });
     state.waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         player,
         free_entry: choice_type.free_entry(),
@@ -22393,7 +22395,7 @@ mod tests {
                         filter: TargetFilter::Typed(
                             TypedFilter::creature()
                                 .controller(crate::types::ability::ControllerRef::You)
-                                .properties(vec![FilterProp::IsChosenCreatureType]),
+                                .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                         ),
                     },
                 },

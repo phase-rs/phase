@@ -11094,7 +11094,7 @@ mod tests {
                 filter: TargetFilter::Typed(
                     TypedFilter::creature()
                         .controller(ControllerRef::Opponent)
-                        .properties(vec![FilterProp::IsChosenColor])
+                        .properties(vec![FilterProp::CHOSEN_COLOR])
                 ),
             })
         );

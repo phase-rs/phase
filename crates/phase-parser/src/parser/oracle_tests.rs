@@ -6784,7 +6784,7 @@ fn chosen_type_cost_reducer_links_to_card_choose_clause() {
             &["Shapeshifter"],
         );
     assert!(
-        cost_mod_props(&morophon).contains(&FilterProp::IsChosenCreatureType),
+        cost_mod_props(&morophon).contains(&FilterProp::CHOSEN_CREATURE_TYPE),
         "Morophon's reducer must link to its chosen creature type: {:#?}",
         morophon.statics
     );
@@ -6816,7 +6816,7 @@ fn chosen_type_cost_reducer_links_to_card_choose_clause() {
             &[],
         );
     assert!(
-        cost_mod_props(&herald).contains(&FilterProp::IsChosenCreatureType),
+        cost_mod_props(&herald).contains(&FilterProp::CHOSEN_CREATURE_TYPE),
         "Herald's Horn's creature-base reducer must stay creature-typed: {:#?}",
         herald.statics
     );
@@ -6862,7 +6862,7 @@ fn chosen_creature_type_spell_cast_trigger_filters_are_retargeted() {
 
         assert!(
             crate::types::ability::filter_contains_filter_prop(valid_card, &|prop| {
-                matches!(prop, FilterProp::IsChosenCreatureType)
+                matches!(prop, FilterProp::IsChosenCreatureType { .. })
             }),
             "{name} trigger must match the persisted chosen creature type: {trigger:#?}"
         );
@@ -34501,13 +34501,13 @@ fn bbfu10_ledger_variant_reaches_filter_prop_scan() {
         FilterProp, PlayerScope, QuantityRef, TargetFilter, TypeFilter, TypedFilter,
     };
 
-    let pred = |p: &FilterProp| matches!(p, FilterProp::IsChosenCreatureType);
+    let pred = |p: &FilterProp| matches!(p, FilterProp::IsChosenCreatureType { .. });
     let with_prop = QuantityRef::BattlefieldEntriesThisTurn {
         player: PlayerScope::Controller,
         filter: TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
             controller: None,
-            properties: vec![FilterProp::IsChosenCreatureType],
+            properties: vec![FilterProp::CHOSEN_CREATURE_TYPE],
         }),
     };
     let without_prop = QuantityRef::BattlefieldEntriesThisTurn {
@@ -34557,7 +34557,7 @@ fn chosen_etb_counter_player_count_reaches_nested_filter_prop_scan() {
 
     assert!(
         super::quantity_expr_uses_chosen_filter(&player_count(vec![
-            FilterProp::IsChosenCreatureType,
+            FilterProp::CHOSEN_CREATURE_TYPE,
         ])),
         "a persisted ETB counter count must see chosen properties nested in ControlsCount"
     );
@@ -43546,4 +43546,91 @@ fn player_scoped_combat_caps_preserve_printed_controls() {
     assert!(sivitri.abilities.iter().any(|ability| matches!(
         ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
     )), "{:?}", sivitri.abilities);
+}
+
+#[test]
+fn each_player_chooses_quality_lowers_the_printed_consumers() {
+    const EXILE: &str = "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.";
+    const DESTROY: &str = "Each player chooses a creature type. Destroy all creatures that aren't of a type chosen this way. They can't be regenerated.";
+    const RETURN: &str = "Each player chooses a creature type. Each player returns all creature cards of a type chosen this way from their graveyard to the battlefield.";
+    use crate::types::ability::{filter_contains_filter_prop, ChosenColorBy, ChosenCreatureTypeBy};
+    for (oracle, name) in [
+        (EXILE, "Selective Obliteration"),
+        (DESTROY, "Harsh Mercy"),
+        (RETURN, "Patriarch's Bidding"),
+    ] {
+        let parsed = parse_oracle_text(oracle, name, &[], &["Sorcery".into()], &[]);
+        assert_eq!(parsed.abilities.len(), 1, "{name}");
+        let root = &parsed.abilities[0];
+        assert!(matches!(*root.effect, Effect::Choose { .. }), "{root:?}");
+        assert_eq!(root.player_scope, Some(PlayerFilter::All));
+        let consumer = root.sub_ability.as_deref().expect("choice consumer");
+        assert!(consumer.player_scope.is_none(), "{consumer:?}");
+        assert!(consumer.sub_ability.is_none(), "{consumer:?}");
+        match (name, &*consumer.effect) {
+            (
+                "Selective Obliteration",
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target,
+                    ..
+                },
+            ) => {
+                assert!(filter_contains_filter_prop(target, &|prop| matches!(
+                    prop,
+                    FilterProp::IsChosenColor {
+                        chosen_by: ChosenColorBy::ObjectController
+                    }
+                )));
+            }
+            (
+                "Harsh Mercy",
+                Effect::DestroyAll {
+                    target,
+                    cant_regenerate: true,
+                },
+            )
+            | (
+                "Patriarch's Bidding",
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Graveyard),
+                    destination: Zone::Battlefield,
+                    target,
+                    ..
+                },
+            ) => {
+                assert!(filter_contains_filter_prop(target, &|prop| matches!(
+                    prop,
+                    FilterProp::IsChosenCreatureType {
+                        chosen_by: ChosenCreatureTypeBy::AnyPlayer
+                    }
+                )));
+            }
+            _ => panic!("{name}: unexpected consumer {consumer:?}"),
+        }
+    }
+}
+
+#[test]
+fn each_player_chooses_quality_rejects_unbound_consumers_and_unread_tails() {
+    let cases = [
+        "Choose a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.",
+        "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose yesterday.",
+        "Each player chooses a color. Destroy all creatures that aren't of a type chosen this way.",
+        "Each player chooses a creature type. Destroy all creatures that aren't of a type chosen this way yesterday.",
+        "Choose a creature type. Each player returns all creature cards of a type chosen this way from their graveyard to the battlefield.",
+        "Each player chooses a creature type. Each player returns all creature cards of a type chosen this way from their graveyard to the battlefield yesterday.",
+    ];
+    for oracle in cases {
+        let parsed = parse_oracle_text(oracle, "Strict choice test", &[], &["Sorcery".into()], &[]);
+        let consumer = parsed.abilities[0]
+            .sub_ability
+            .as_deref()
+            .expect("choice consumer");
+        assert!(
+            matches!(*consumer.effect, Effect::Unimplemented { .. }),
+            "{oracle}: {consumer:?}"
+        );
+    }
 }

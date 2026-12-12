@@ -364,11 +364,20 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
   return (
     <ChoiceOverlay
       title={title}
-      subtitle={t("namedChoice.buttonSubtitle")}
+      subtitle={t("substituted_quality" in data && data.substituted_quality
+        ? "namedChoice.substituteSubtitle"
+        : "namedChoice.buttonSubtitle")}
       widthClassName="w-fit max-w-full"
       maxWidthClassName="max-w-3xl"
       footer={<ConfirmButton onClick={handleConfirm} disabled={selected === null} />}
     >
+      {"prior_quality_choices" in data && !!data.prior_quality_choices?.length && (
+        <ul className="mx-auto mb-4 w-full max-w-sm px-6 text-sm">
+          {data.prior_quality_choices.map(([seat, answer]) => (
+            <li key={seat}>{getPlayerDisplayName(seat, undefined, "seat")} · {answer}</li>
+          ))}
+        </ul>
+      )}
       {subject && (
         <div className="mx-auto mb-4 w-full max-w-sm px-6" data-testid="named-choice-subject">
           <CardTextboxPreview

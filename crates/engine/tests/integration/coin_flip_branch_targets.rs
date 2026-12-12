@@ -7944,7 +7944,7 @@ fn choose_then_flip_outcome_reads_the_published_choice() {
         counted: TargetFilter::Typed(
             TypedFilter::creature()
                 .controller(ControllerRef::You)
-                .properties(vec![FilterProp::IsChosenCreatureType]),
+                .properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         board: vec![
             ("Chosen type A", vec!["Wolf"]),
