@@ -24876,8 +24876,9 @@ impl GameState {
     /// CR 602.2a + CR 707.9a: refuse a save written before activations bound
     /// "this ability" at announcement (`SpellContext::announced_this_ability`).
     /// Every activated ability on the stack, resolving, staged as a copy or
-    /// departed was announced, so one whose copy effect keeps "this ability"
-    /// and lacks the text is refused whatever its usage key says (a save from
+    /// departed was announced, or is a copy of one that was and carries its
+    /// binding (CR 707.10), so one whose copy effect keeps "this ability" and
+    /// lacks the text is refused whatever its usage key says (a save from
     /// before the key has none). An in-flight activation is refused once its
     /// announcement record or key, or the prompt it is parked at, shows it was
     /// announced; only a root parked before its announcement is admitted, and

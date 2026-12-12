@@ -2100,8 +2100,9 @@ fn dimir_doppelganger_keeps_its_ability_when_metamorphic_alteration_is_destroyed
 
 /// House rule (an old save is refused, never rescued) + CR 602.2a: a trusted
 /// save of the F1 board, with the activation waiting on the stack and both its
-/// "this ability" text and its usage key stripped (a save from before
-/// 2026-11-05 has no usage key), decodes and is refused by the stack owner.
+/// "this ability" text stripped, decodes and is refused by the stack owner, both
+/// with its usage key kept (the shape the released writer produced) and with the
+/// usage key stripped too (a save from before 2026-11-05 has no usage key).
 /// The current save restores, and the activation resolves keeping the ability.
 #[test]
 fn a_trusted_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
@@ -2109,6 +2110,21 @@ fn a_trusted_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
         metamorphic_doppelganger_board();
     destroy_the_alteration_in_response(&mut runner, doppelganger, alteration, bears, disenchant);
     let save = trusted_save(&runner);
+
+    // The released writer's shape: the usage key is present, the bound text absent.
+    let mut text_stripped = save.clone();
+    let stack = text_stripped
+        .pointer_mut("/state/stack")
+        .expect("the trusted save holds the stack under `state`");
+    assert!(strip_field(stack, "announced_this_ability") > 0);
+    assert!(
+        count_field(stack, "announced_usage_key") > 0,
+        "the activation keeps its usage key"
+    );
+    assert_eq!(
+        restore_refusal(text_stripped),
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
 
     let mut stripped = save.clone();
     let stack = stripped
@@ -2145,13 +2161,29 @@ fn a_trusted_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
 }
 
 /// House rule + CR 602.2a: the same refusal through the raw form of the checked
-/// entry point (a save from before 2026-11-05 has no usage key).
+/// entry point, both with the usage key kept (the shape the released writer
+/// produced) and with it stripped (a save from before 2026-11-05 has none).
 #[test]
 fn a_raw_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
     let (mut runner, doppelganger, alteration, bears, _courser, disenchant) =
         metamorphic_doppelganger_board();
     destroy_the_alteration_in_response(&mut runner, doppelganger, alteration, bears, disenchant);
     let save = raw_save(&runner);
+
+    // The released writer's shape: the usage key is present, the bound text absent.
+    let mut text_stripped = save.clone();
+    let stack = text_stripped
+        .pointer_mut("/stack")
+        .expect("the raw save holds the stack at its root");
+    assert!(strip_field(stack, "announced_this_ability") > 0);
+    assert!(
+        count_field(stack, "announced_usage_key") > 0,
+        "the activation keeps its usage key"
+    );
+    assert_eq!(
+        restore_refusal(text_stripped),
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
 
     let mut stripped = save.clone();
     let stack = stripped
