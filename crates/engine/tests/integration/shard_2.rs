@@ -306,6 +306,7 @@ mod cleanup_and_priority_windows;
 mod cleanup_control_reversion_triggers;
 mod cleanup_discard_trigger_pipeline;
 mod cleave_text_changing_cost;
+mod cleaving_reaper_changeling_entry;
 mod clever_concealment_convoke_color_9117;
 mod client_wire_viewer_projection;
 mod clone_copy_artillery_halo_lki;
