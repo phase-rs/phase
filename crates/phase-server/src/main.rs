@@ -41247,7 +41247,7 @@ mod issue_4548_full_create_tests {
             let (pod, target, game, _) =
                 attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
             let code = pod.code.clone();
-            super::fifo_scheduler_tests::end_draft_game(
+            let key = super::fifo_scheduler_tests::end_draft_game(
                 &app.sessions,
                 &app.game_db,
                 &game,
@@ -41256,7 +41256,47 @@ mod issue_4548_full_create_tests {
             .await;
             hold_a_contest_driver_claim(&app, &game).await;
             lapse_full_seat(&app, &game, PlayerId(0)).await;
-            full_grace_sweep(&app).await;
+            let settlement = test_settlement(&app);
+            let (expired, terminals) = prepare_full_disconnect_expiry(
+                &app.sessions,
+                &app.game_db,
+                &app.tournament_hosting,
+                Some(&settlement),
+            )
+            .await
+            .expect("a lapsed seat");
+            assert_eq!(
+                terminals.ended_elsewhere.get(&game).map(|ended| &ended.key),
+                Some(&key),
+                "reach: the sweep read the terminal its lifetime ended in"
+            );
+            super::game_submission_tests::no_save_pending(&app).await;
+            // Reach: no other holder can leave the game to a later tick.
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                0,
+                "no save is pending"
+            );
+            drop(
+                app.sessions
+                    .lock()
+                    .await
+                    .try_session(&game)
+                    .expect("the game's session is free"),
+            );
+            retire_full_disconnect_expiry(
+                &app.sessions,
+                &app.connections,
+                &app.game_spectators,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.game_db,
+                &app.tournament_hosting,
+                Some(&settlement),
+                expired,
+                terminals,
+            )
+            .await;
             assert!(
                 app.sessions.lock().await.contains_game(&game),
                 "left to its driver"
@@ -45104,7 +45144,10 @@ mod game_submission_tests {
 
     /// Drives `route` against the hosted `game`, whose lifetime the store no
     /// longer holds active, and asserts the game stays resident with its
-    /// tournament binding and no rehost.
+    /// tournament binding and no rehost. A grace sweep's tick runs once the
+    /// session is free, with a save of the game waiting on I/O admission, and
+    /// must cancel that save, as only its reading of the hosted lifetime after
+    /// its refused terminal does.
     async fn the_hosted_game_stays_after(
         app: &AppState,
         socket: &mut TournamentTestSocket,
@@ -45113,6 +45156,20 @@ mod game_submission_tests {
         game: &str,
         route: InactiveLifetimeRoute,
     ) {
+        let admission = if route == InactiveLifetimeRoute::GraceSweep {
+            no_save_pending(app).await;
+            let admission = app.context.game_executor.admit_persistence_io().await;
+            request_a_save(app, game).await;
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                1,
+                "reach: a save waits on I/O admission"
+            );
+            drop(lock_session(&app.sessions, game).await.unwrap());
+            Some(admission)
+        } else {
+            None
+        };
         if let Some(answer) = meet_the_inactive_lifetime(app, socket, game, route).await {
             assert!(
                 matches!(
@@ -45122,6 +45179,14 @@ mod game_submission_tests {
                 ),
                 "reach: {answer:?}"
             );
+        }
+        if let Some(admission) = admission {
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                0,
+                "reach: the sweep's tick read the hosted lifetime after its refused terminal"
+            );
+            drop(admission);
         }
         assert!(
             app.sessions.lock().await.contains_game(game),
@@ -45288,6 +45353,48 @@ mod game_submission_tests {
         }
     }
 
+    /// The server's log as this thread writes it while the capture's
+    /// subscriber is installed: a test's own awaited routes run here.
+    #[derive(Clone, Default)]
+    struct ServerLog(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for ServerLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ServerLog {
+        /// Installs a subscriber writing every event on this thread to a new
+        /// log, until the returned guard drops. The interest cache is rebuilt
+        /// once it is installed, so a callsite another thread registered
+        /// meanwhile still reaches it.
+        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            let log = Self::default();
+            let sink = log.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || sink.clone())
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .finish();
+            let guard = tracing::subscriber::set_default(subscriber);
+            tracing::callsite::rebuild_interest_cache();
+            (log, guard)
+        }
+
+        fn lines(&self) -> Vec<String> {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
     /// A game whose lifetime no tournament is bound to, inactive with no
     /// terminal, stays resident after a match concession or a grace sweep
     /// meets it, and no rehost is queued: only a lifetime bound to a
@@ -45311,6 +45418,13 @@ mod game_submission_tests {
                     "reach: the lifetime was bound until now"
                 );
                 leave_no_terminal(&app, &path, &game, &key, NoTerminalProducer::Retired);
+                let log = if route == InactiveLifetimeRoute::GraceSweep {
+                    let log = ServerLog::capture();
+                    drop(lock_session(&app.sessions, &game).await.unwrap());
+                    Some(log)
+                } else {
+                    None
+                };
                 let answer = meet_the_inactive_lifetime(&app, &mut socket, &game, route).await;
                 if route == InactiveLifetimeRoute::Concession {
                     assert!(
@@ -45319,6 +45433,17 @@ mod game_submission_tests {
                             Some(ServerMessage::Error { message, .. }) if message == REFUSED_TERMINAL
                         ),
                         "reach: {answer:?}"
+                    );
+                }
+                if let Some((log, _subscriber)) = log {
+                    let game_field = format!("game={game}");
+                    assert!(
+                        log.lines().iter().any(|line| {
+                            line.contains("disconnect terminal preparation failed")
+                                && line.contains(&game_field)
+                                && line.contains(REFUSED_TERMINAL)
+                        }),
+                        "reach: the sweep's tick met its refused terminal"
                     );
                 }
                 assert!(
@@ -45520,6 +45645,20 @@ mod game_submission_tests {
                 "reach: the game moved since the sweep's read"
             );
 
+            no_save_pending(&app).await;
+            // Reach: no other holder can leave the game to a later tick.
+            assert_eq!(
+                app.game_db.full_saves.pending_games(),
+                0,
+                "no save is pending"
+            );
+            drop(
+                app.sessions
+                    .lock()
+                    .await
+                    .try_session(&game)
+                    .expect("the game's session is free"),
+            );
             retire_full_disconnect_expiry(
                 &app.sessions,
                 &app.connections,
@@ -45566,7 +45705,7 @@ mod game_submission_tests {
     }
 
     /// Waits until every save queued so far has finished.
-    async fn no_save_pending(app: &AppState) {
+    pub(super) async fn no_save_pending(app: &AppState) {
         drop(app.context.game_executor.admit_persistence_io().await);
         while app.game_db.full_saves.pending_games() != 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
