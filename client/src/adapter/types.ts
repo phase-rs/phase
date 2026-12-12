@@ -4178,8 +4178,10 @@ export type GameEvent =
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which
   // retain snapshot fallback.
-  // CR 120.3a: `damage_source` is set only on the loss a hit's damage causes; that hit's
-  // `DamageDealt` is reported after it.
+  // CR 120.3a: `damage_source` names the source whose damage a loss is the result of; that
+  // hit's `DamageDealt` is reported after the loss. The engine may also name a lifelink gain's
+  // source (CR 120.3f + CR 702.15b), on a change with `amount > 0`; an unnamed gain is one the
+  // engine did not attribute. Every other named change is a loss.
   | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: ReportedLife; damage_source?: ObjectId } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }

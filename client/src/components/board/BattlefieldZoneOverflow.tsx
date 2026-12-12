@@ -207,12 +207,12 @@ export function BattlefieldZoneOverflow({
 // values are a floor — card content (mana/type chips) still expands the tile.
 // Support runs wider and taller than lands because it carries type-count chips.
 const LANDS_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.07)",
-  minHeight: "calc(var(--card-base) * 0.46)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.07)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.46)",
 };
 const SUPPORT_TILE_MIN: CSSProperties = {
-  minWidth: "calc(var(--card-base) * 1.32)",
-  minHeight: "calc(var(--card-base) * 0.54)",
+  minWidth: "calc(var(--card-base) / var(--screen-scale) * 1.32)",
+  minHeight: "calc(var(--card-base) / var(--screen-scale) * 0.54)",
 };
 
 // Fixed, readable card size for the scrollable creature grid. Big enough to
@@ -376,12 +376,8 @@ function ZoneSummaryTile({
   // corridor rather than off-screen: lands hug the left, support the right.
   const summaryScale = usePreferencesStore((s) => s.flexLayout.scales?.summaryTile) ?? 1;
   const flexEditMode = useUiStore((s) => s.flexEditMode);
-  // The collapsed pill's min footprint scales with `--card-base` (see the
-  // *_TILE_MIN consts above) instead of a fixed desktop width, so it shrinks
-  // continuously on smaller screens rather than snapping at one breakpoint. Only
-  // padding stays in the class here. Split panes keep their capped Tailwind
-  // sizing so the pip row wraps into a squarish block (~2 pips per line) instead
-  // of one long strip eating the pane width.
+  // Ordinary split summaries retain their intrinsic width; dense lanes fit
+  // the scaled tile to their track through data-split-summary.
   const splitSizeClass = "min-h-[3.25rem] min-w-[6.5rem] max-w-[9rem] px-2 py-1.5";
   const sizeClass = splitOverview
     ? splitSizeClass
@@ -523,7 +519,8 @@ function ZoneSummaryTile({
     <span
       data-board-surface=""
       data-zone-summary=""
-      className={`relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
+      data-split-summary={splitOverview ? "" : undefined}
+      className={`game-scaled-chrome relative inline-flex flex-col gap-0.5 ${zone === "support" ? "items-end" : "items-start"}`}
       style={
         summaryScale !== 1
           ? {

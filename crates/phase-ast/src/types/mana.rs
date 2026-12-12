@@ -754,23 +754,40 @@ impl ManaRestriction {
     ) -> bool {
         let qualities = qualities.into_iter().collect::<Vec<_>>();
         // CR 106.6: A restricted-spend type phrase names the *set* of objects the
-        // mana may be spent on. Both connectives — " or " and " and " — enumerate
-        // distinct acceptable types, so each is an alternative the object need
-        // only satisfy one of. Per the Melek, Izzet Paragon example (CR 601.3e),
-        // "instant and sorcery spells" (Tablet of Discovery, issue #1975) lets a
-        // spell that is an instant *or* a sorcery qualify; a single object is
-        // never required to carry both types. Whitespace within an alternative
-        // still ANDs (a compound single quality like "Colorless Eldrazi" must
-        // match every word).
+        // mana may be spent on. Every Oracle connective — " or ", " and ", a
+        // comma-separated list, and "and/or" — enumerates distinct acceptable
+        // types, so each is an alternative the object need only satisfy one of.
+        // Per the Melek, Izzet Paragon example (CR 601.3e), "instant and sorcery
+        // spells" (Tablet of Discovery, issue #1975) lets a spell that is an
+        // instant *or* a sorcery qualify; a single object is never required to
+        // carry both types. The list forms are Master of Dark Rites ("Vampire,
+        // Cleric, and/or Demon spells", issue #8128), Base Camp ("Cleric, Rogue,
+        // Warrior, or Wizard"), Codsworth ("Aura and/or Equipment"), Cormela
+        // ("Instant and/or Sorcery"), Fíli and Kíli ("Dwarf, Equipment, and
+        // Saga") and Séance Board ("Instant, Sorcery, Demon, and Spirit"). Lower
+        // case first so the connector spellings ("And/or") match. Comma
+        // splitting comes first because it also detaches the punctuation a list
+        // word carries ("Vampire,"). An alternative then names one quality,
+        // which may itself be two words ("Time Lord" is the one two-word creature
+        // type; CR 205.3m, Gallifrey Council Chamber), or it is a compound of
+        // qualities ("Colorless Eldrazi" must match every word).
         required
-            .split(" or ")
+            .to_lowercase()
+            .split(',')
+            .flat_map(|clause| clause.split(" and/or "))
             .flat_map(|clause| clause.split(" and "))
+            .flat_map(|clause| clause.split(" or "))
+            .map(str::trim)
+            .filter(|alternative| !alternative.is_empty())
             .any(|alternative| {
-                alternative.split_whitespace().all(|part| {
-                    qualities
-                        .iter()
-                        .any(|quality| quality.eq_ignore_ascii_case(part))
-                })
+                qualities
+                    .iter()
+                    .any(|quality| quality.eq_ignore_ascii_case(alternative))
+                    || alternative.split_whitespace().all(|part| {
+                        qualities
+                            .iter()
+                            .any(|quality| quality.eq_ignore_ascii_case(part))
+                    })
             })
     }
 
@@ -2796,6 +2813,144 @@ mod tests {
         assert!(restriction.allows_spell(&ninja_creature));
         assert!(!restriction.allows_spell(&turtle_creature));
         assert!(!restriction.allows_spell(&goblin_creature));
+    }
+
+    /// CR 106.6: the Oracle type-list connectives — `, `, `, or `, `, and `,
+    /// `and/or`, `or` and `and` — all enumerate acceptable types, so each listed
+    /// type admits the spell on its own and an unlisted type is refused. The
+    /// printed phrases are the exact strings the parser stores in
+    /// `OnlyForSpellType` / `OnlyForTypeSpellsOrAbilities.spell_type`; the first
+    /// is Master of Dark Rites (issue #8128) and the last is Gallifrey Council
+    /// Chamber, whose `Time Lord` is the one two-word creature type (CR 205.3m).
+    #[test]
+    fn restriction_spell_type_list_accepts_each_listed_type() {
+        fn spell(types: &[&str], subtypes: &[&str]) -> SpellMeta {
+            SpellMeta {
+                types: types.iter().map(|s| s.to_string()).collect(),
+                subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
+                ..Default::default()
+            }
+        }
+        type SpellRow<'a> = (
+            &'a str,
+            &'a [(&'a [&'a str], &'a [&'a str])],
+            (&'a [&'a str], &'a [&'a str]),
+        );
+        let cases: &[SpellRow<'_>] = &[
+            (
+                "Vampire, Cleric, And/or Demon",
+                &[
+                    (&["Creature"], &["Vampire"]),
+                    (&["Creature"], &["Cleric"]),
+                    (&["Creature"], &["Demon"]),
+                ],
+                (&["Creature"], &["Soldier"]),
+            ),
+            (
+                "Instant, Sorcery, Demon, and Spirit",
+                &[
+                    (&["Instant"], &[]),
+                    (&["Sorcery"], &[]),
+                    (&["Creature"], &["Demon"]),
+                    (&["Creature"], &["Spirit"]),
+                ],
+                (&["Creature"], &["Vampire"]),
+            ),
+            (
+                "Dwarf, Equipment, and Saga",
+                &[
+                    (&["Creature"], &["Dwarf"]),
+                    (&["Artifact"], &["Equipment"]),
+                    (&["Enchantment"], &["Saga"]),
+                ],
+                (&["Creature"], &["Elf"]),
+            ),
+            (
+                "Cleric, Rogue, Warrior, or Wizard",
+                &[
+                    (&["Creature"], &["Cleric"]),
+                    (&["Creature"], &["Rogue"]),
+                    (&["Creature"], &["Warrior"]),
+                    (&["Creature"], &["Wizard"]),
+                ],
+                (&["Creature"], &["Soldier"]),
+            ),
+            (
+                "Aura And/or Equipment",
+                &[
+                    (&["Enchantment"], &["Aura"]),
+                    (&["Artifact"], &["Equipment"]),
+                ],
+                (&["Creature"], &["Vampire"]),
+            ),
+            (
+                "Instant And/or Sorcery",
+                &[(&["Instant"], &[]), (&["Sorcery"], &[])],
+                (&["Creature"], &["Vampire"]),
+            ),
+            (
+                "Creature",
+                &[(&["Creature"], &["Elf"])],
+                (&["Instant"], &[]),
+            ),
+            (
+                "Time Lord or Alien",
+                &[(&["Creature"], &["Time Lord"]), (&["Creature"], &["Alien"])],
+                (&["Creature"], &["Human"]),
+            ),
+        ];
+        for (phrase, accepted, refused) in cases {
+            let restriction = ManaRestriction::OnlyForSpellType((*phrase).to_string());
+            for (types, subtypes) in *accepted {
+                assert!(
+                    restriction.allows_spell(&spell(types, subtypes)),
+                    "{phrase}: {types:?}/{subtypes:?} must be payable"
+                );
+            }
+            let (types, subtypes) = *refused;
+            assert!(
+                !restriction.allows_spell(&spell(types, subtypes)),
+                "{phrase}: {types:?}/{subtypes:?} must stay refused"
+            );
+        }
+
+        // CR 106.6: the activation half of the shared matcher reads the same
+        // stored phrase. Base Camp's "or to activate an ability of a Cleric,
+        // Rogue, Warrior, or Wizard" admitted only a Wizard before this change.
+        let base_camp = ManaRestriction::OnlyForTypeSpellsOrAbilities {
+            spell_type: "Cleric, Rogue, Warrior, or Wizard".to_string(),
+            ability: AbilityActivationScope::OfSpellType,
+        };
+        for subtype in ["Cleric", "Rogue", "Warrior", "Wizard"] {
+            assert!(
+                base_camp.allows_activation(
+                    &["Creature".to_string()],
+                    &[subtype.to_string()],
+                    None
+                ),
+                "Base Camp activation half: a {subtype} source must be payable"
+            );
+        }
+        assert!(
+            !base_camp.allows_activation(&["Creature".to_string()], &["Soldier".to_string()], None),
+            "Base Camp activation half: an unlisted source must stay refused"
+        );
+        // Gallifrey Council Chamber: the whole alternative names one two-word
+        // subtype (CR 205.3m), on both halves.
+        let gallifrey = ManaRestriction::OnlyForTypeSpellsOrAbilities {
+            spell_type: "Time Lord or Alien".to_string(),
+            ability: AbilityActivationScope::OfSpellType,
+        };
+        assert!(gallifrey.allows_activation(
+            &["Creature".to_string()],
+            &["Time Lord".to_string()],
+            None
+        ));
+        assert!(!gallifrey.allows_activation(
+            &["Creature".to_string()],
+            &["Human".to_string()],
+            None
+        ));
     }
 
     #[test]

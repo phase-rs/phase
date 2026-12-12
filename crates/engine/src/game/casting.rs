@@ -3258,11 +3258,12 @@ pub(crate) fn effective_casualty_grant_sources(
 /// effects rather than battlefield statics, so the grant survives the source
 /// permanent leaving play and expires on its own duration (CR 611.2a). Returns
 /// the mode of each such grant to `caster` whose spell filter matches
-/// `spell_obj`: the player-scoped counterpart to the `game_active_statics`
-/// scans, mirroring the condition gating of the sibling player
-/// query `transient_grants_static_mode_to_player` (static_abilities.rs). `fused`
-/// projects a pre-payment fused split spell with its COMBINED characteristics
-/// (CR 702.102b); see [`granted_spell_keywords_for`] for the rationale.
+/// `spell_obj`. The player scope and the CR 611.2b liveness gate come from
+/// `static_abilities::player_scoped_transient_grant_definitions`, the one
+/// authority for player-scoped transient grants; this reader only matches the
+/// spell. `fused` projects a pre-payment fused split spell with its COMBINED
+/// characteristics (CR 702.102b); see [`granted_spell_keywords_for`] for the
+/// rationale.
 fn transient_spell_grants<'a>(
     state: &'a GameState,
     caster: PlayerId,
@@ -3271,59 +3272,42 @@ fn transient_spell_grants<'a>(
     fused: bool,
 ) -> Vec<&'a StaticMode> {
     let mut grants = Vec::new();
-    for tce in &state.transient_continuous_effects {
-        let TargetFilter::SpecificPlayer { id } = tce.affected else {
-            continue;
-        };
-        if id != caster {
-            continue;
-        }
-        // CR 611.2b + CR 611.3a: every gate of a resolution-created effect must
-        // hold for it to apply; `transient_gate_conditions` is the authority over
-        // which those are.
-        if !super::layers::transient_gate_conditions(tce).all(|condition| {
-            super::layers::evaluate_condition(state, condition, tce.controller, tce.source_id)
-        }) {
-            continue;
-        }
-        for modification in &tce.modifications {
-            let ContinuousModification::GrantStaticAbility { definition } = modification else {
-                continue;
-            };
-            // CR 611.2c: the grant is bound to the grantee (outer SpecificPlayer
-            // gate); its lifetime is the stated duration, independent of the
-            // source's presence OR control. Match only the spell's type axis — do
-            // not re-derive "you" from the (possibly stolen/relocated) source
-            // object. `spell_object_matches_filter_from_state` resolves
-            // `ControllerRef::You` against the *current* source controller, which
-            // becomes an opponent if Teferi is stolen before the grantee's next
-            // turn; stripping the controller axis preserves the SORCERY type axis
-            // (and any others) while removing that stale-source dependency. The
-            // spell being evaluated is by construction the grantee's own cast
-            // (`caster` == the bound player), so controller scoping is already
-            // guaranteed by the call context plus the outer gate.
-            let affected = definition.affected.as_ref().map(|filter| {
-                let mut filter = filter.clone();
-                if let TargetFilter::Typed(tf) = &mut filter {
-                    tf.controller = None;
-                }
-                filter
-            });
-            let matches = affected.as_ref().is_none_or(|filter| {
-                super::filter::spell_object_matches_filter_from_state_for(
-                    state,
-                    spell_obj,
-                    origin_zone,
-                    caster,
-                    filter,
-                    tce.source_id,
-                    &state.all_creature_types,
-                    fused,
-                )
-            });
-            if matches {
-                grants.push(&definition.mode);
+    for (source_id, _, definition) in
+        super::static_abilities::player_scoped_transient_grant_definitions(state, Some(caster))
+    {
+        // CR 611.2c: the grant is bound to the grantee (the shared iterator's
+        // SpecificPlayer scope); its lifetime is the stated duration, independent
+        // of the source's presence OR control. Match only the spell's type axis —
+        // do not re-derive "you" from the (possibly stolen/relocated) source
+        // object. `spell_object_matches_filter_from_state` resolves
+        // `ControllerRef::You` against the *current* source controller, which
+        // becomes an opponent if Teferi is stolen before the grantee's next
+        // turn; stripping the controller axis preserves the SORCERY type axis
+        // (and any others) while removing that stale-source dependency. The
+        // spell being evaluated is by construction the grantee's own cast
+        // (`caster` == the bound player), so controller scoping is already
+        // guaranteed by the call context plus the outer gate.
+        let affected = definition.affected.as_ref().map(|filter| {
+            let mut filter = filter.clone();
+            if let TargetFilter::Typed(tf) = &mut filter {
+                tf.controller = None;
             }
+            filter
+        });
+        let matches = affected.as_ref().is_none_or(|filter| {
+            super::filter::spell_object_matches_filter_from_state_for(
+                state,
+                spell_obj,
+                origin_zone,
+                caster,
+                filter,
+                source_id,
+                &state.all_creature_types,
+                fused,
+            )
+        });
+        if matches {
+            grants.push(&definition.mode);
         }
     }
     grants
@@ -12850,9 +12834,8 @@ struct CollectedCostModifiers {
     target_dependent: Vec<CostModification>,
     /// CR 702.41a + CR 702.125a + CR 601.2f: the three structurally generic-only
     /// reduction channels — one Affinity entry per Affinity instance, then
-    /// Undaunted, then the single matching one-shot `pending_spell_cost_reductions`
-    /// entry. Each value is the multiplier for a `{1}` generic reduction, in the
-    /// exact sequence the inline passes applied them, and they land AFTER the
+    /// Undaunted, then the sum of the matching one-shot `pending_spell_cost_reductions`.
+    /// Each value is the multiplier for a `{1}` generic reduction. These land after the
     /// ordered set (they are excluded from the election by construction — see
     /// [`CostReductionEntry::is_order_relevant`]).
     generic_only_units: Vec<u32>,
@@ -17495,61 +17478,50 @@ fn collect_undaunted_reduction_units(
     Some(opponents * instances)
 }
 
-/// CR 601.2f: Collect the one-shot pending cost reduction this cast matches
-/// (read-only during cost calculation). The matching entry is consumed later in
-/// `consume_pending_spell_cost_reduction`. At most one ever applies.
-///
-/// CR 702.102b: `fused` projects a pre-payment fused split spell with its COMBINED
-/// characteristics so a filtered reduction ("the next spell with mana value 5 or
-/// greater you cast costs {1} less") keyed on mana value / colors matches the fused
-/// spell. Payment-time callers pass `false` and rely on the marker OR-gate.
+/// CR 601.2f: All matching one-shot cost reductions apply before the cost locks.
+/// During cost preview, `fused` projects the combined spell characteristics.
 fn collect_pending_spell_cost_reduction_units(
     state: &GameState,
     caster: PlayerId,
     spell_id: ObjectId,
     fused: bool,
 ) -> Option<u32> {
-    state
+    let amount = state
         .pending_spell_cost_reductions
         .iter()
-        .filter(|r| r.player == caster)
-        .find(|r| match &r.spell_filter {
-            None => true,
-            Some(filter) => {
-                spell_matches_cost_filter_for(state, caster, spell_id, filter, spell_id, fused)
-            }
+        .filter(|reduction| {
+            pending_spell_cost_reduction_matches(state, caster, spell_id, fused, reduction)
         })
-        // CR 601.2f: pending reductions are stored as a generic amount, so
-        // the CR 118.7b spillover axis is inert.
-        .map(|r| r.amount)
+        .fold(0u32, |total, reduction| {
+            total.saturating_add(reduction.amount)
+        });
+    (amount > 0).then_some(amount)
 }
 
-/// CR 601.2f: Consume (remove) the one-shot pending cost reduction a cast spell
-/// used. Removes the first entry for this caster that the cast spell matches —
-/// whether unfiltered OR filter-matched (e.g. "the next face-down creature spell
-/// you cast this turn costs {3} less", Kadena) — mirroring the single entry that
-/// [`collect_pending_spell_cost_reduction_units`] collected (it also stops at
-/// the first match). The previous predicate removed only *unfiltered* entries, so a
-/// filtered reduction was never consumed and kept discounting every matching
-/// spell for the rest of the turn instead of just the next one. Mirrors
-/// [`consume_pending_next_spell_modifiers`].
+fn pending_spell_cost_reduction_matches(
+    state: &GameState,
+    caster: PlayerId,
+    spell_id: ObjectId,
+    fused: bool,
+    reduction: &crate::types::game_state::PendingSpellCostReduction,
+) -> bool {
+    reduction.player == caster
+        && reduction.spell_filter.as_ref().is_none_or(|filter| {
+            spell_matches_cost_filter_for(state, caster, spell_id, filter, spell_id, fused)
+        })
+}
+
+/// CR 601.2f: Consume each matching discount once the cast completes.
 pub(super) fn consume_pending_spell_cost_reduction(
     state: &mut GameState,
     caster: PlayerId,
     spell_id: ObjectId,
 ) {
-    let matched = state.pending_spell_cost_reductions.iter().position(|r| {
-        r.player == caster
-            && match &r.spell_filter {
-                None => true,
-                Some(filter) => {
-                    spell_matches_cost_filter(state, caster, spell_id, filter, spell_id)
-                }
-            }
+    let mut reductions = std::mem::take(&mut state.pending_spell_cost_reductions);
+    reductions.retain(|reduction| {
+        !pending_spell_cost_reduction_matches(state, caster, spell_id, false, reduction)
     });
-    if let Some(idx) = matched {
-        state.pending_spell_cost_reductions.remove(idx);
-    }
+    state.pending_spell_cost_reductions = reductions;
 }
 
 /// CR 715.3a / CR 720.3a: Swap object characteristics to the alternative
@@ -34604,7 +34576,14 @@ fn manual_activation_life_retry_possible(
 }
 
 /// CR 702.61a: split second bars non-mana activations while the spell is on the stack.
-fn split_second_prevents_activation(state: &GameState, ability: &AbilityDefinition) -> bool {
+///
+/// Shared with the loyalty fast path in [`super::planeswalker`], which never
+/// reaches [`activation_verdict`] because it does not route through
+/// `handle_activate_ability`.
+pub(crate) fn split_second_prevents_activation(
+    state: &GameState,
+    ability: &AbilityDefinition,
+) -> bool {
     super::keywords::stack_has_split_second(state)
         && !super::mana_abilities::is_mana_ability(ability)
 }

@@ -1,3 +1,5 @@
+import { screenScale } from "../../utils/screenScale.ts";
+
 // The tag hugs the title line above it: the title starts 9px down the card and
 // is 1.25 lines of text, and the tag sits just under it, so the gap stays the
 // same at every stack scale.
@@ -10,6 +12,7 @@ export const STACK_NAME_TAG_MIN_HEIGHT_PX = 18;
 export const STACK_NAME_TAG_MIN_FONT_PX = 11;
 const NAME_TAG_FONT_RATIO = 0.036;
 // Past this the pill stops growing, so it never outweighs the card at large stack scales.
+// The ceiling is a 1080p one: above it, it grows with the screen like the card does.
 export const STACK_NAME_TAG_MAX_FONT_PX = 17;
 const NAME_TAG_HEIGHT_RATIO = 1.6;
 const NAME_TAG_PAD_X_RATIO = 7 / 18;
@@ -50,7 +53,7 @@ export function stackNameTagPillHeightPx(cardHeight: number): number {
 /** Bold label size: proportional to the card like the printed title, 11px to 17px. */
 export function stackNameTagFontPx(cardHeight: number): number {
   return Math.min(
-    STACK_NAME_TAG_MAX_FONT_PX,
+    Math.round(STACK_NAME_TAG_MAX_FONT_PX * screenScale()),
     Math.max(STACK_NAME_TAG_MIN_FONT_PX, Math.round(cardHeight * NAME_TAG_FONT_RATIO)),
   );
 }

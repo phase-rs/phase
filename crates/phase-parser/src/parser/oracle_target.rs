@@ -17938,6 +17938,16 @@ mod tests {
     }
 
     #[test]
+    fn each_creature_each_opponent_controls_is_typed() {
+        let (filter, rest) = parse_type_phrase_folding("each creature each opponent controls");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent))
+        );
+    }
+
+    #[test]
     fn red_spell() {
         let (f, _) = parse_type_phrase_folding("red spell");
         assert_eq!(
@@ -19335,12 +19345,7 @@ mod tests {
             panic!("expected Or filter, got {f:?}");
         };
         assert_eq!(filters.len(), 4);
-        for keyword in [
-            Keyword::Deathtouch,
-            Keyword::Hexproof,
-            Keyword::Reach,
-            Keyword::Trample,
-        ] {
+        for keyword in [Keyword::Deathtouch, Keyword::Reach, Keyword::Trample] {
             assert!(
                 filters.iter().any(|filter| matches!(
                     filter,
@@ -19353,6 +19358,17 @@ mod tests {
                 "missing {keyword:?} in {filters:?}"
             );
         }
+        assert!(
+            filters.iter().any(|filter| matches!(
+                filter,
+                TargetFilter::Typed(TypedFilter { type_filters, properties, .. })
+                    if type_filters.contains(&TypeFilter::Creature)
+                        && properties.contains(&FilterProp::HasKeywordKind {
+                            value: crate::types::keywords::KeywordKind::Hexproof
+                        })
+            )),
+            "CR 702.11e: missing HasKeywordKind(Hexproof) in {filters:?}"
+        );
     }
 
     #[test]

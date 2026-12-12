@@ -2823,6 +2823,24 @@ fn bind_token_creation_result(
     Some((reader, condition))
 }
 
+/// Whether the instruction an "if it's a [type]" gate
+/// governs acts on the parent target — the object its "it" names. Reads every
+/// object slot of the instruction: the slots `effect_parent_ref_slots` surfaces
+/// (its `target_filter()` plus the hidden ones), and the copy recipient, which
+/// that authority leaves to `become_copy::resolve`. A copy effect's recipient
+/// is the object that "becomes a copy", so "If it's a creature, it
+/// becomes a copy of …" gates on the recipient, not on the copy source.
+fn effect_acts_on_parent_target(effect: &Effect) -> bool {
+    let copy_recipient = match effect {
+        Effect::BecomeCopy { recipient, .. } => recipient.filter(),
+        _ => None,
+    };
+    crate::types::ability::effect_parent_ref_slots(effect)
+        .into_iter()
+        .chain(copy_recipient)
+        .any(|filter| matches!(filter, TargetFilter::ParentTarget))
+}
+
 pub(crate) fn assemble_effect_chain_with_provenance(
     ir: &EffectChainIr,
 ) -> crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition> {
@@ -4264,7 +4282,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // "defending player reveals the top card of their library. If it's a
         // land card, that player puts it into their hand."; Delver-class)
         // untouched:
-        //   1. The gated effect must target `ParentTarget` (the "it" anaphor).
+        //   1. The gated effect must act on `ParentTarget` (the "it" anaphor) in
+        //      one of its object slots (`effect_acts_on_parent_target`): its
+        //      `target_filter()`, a hidden slot such as an `Attach` attachment,
+        //      or a copy recipient (The Flood of Mars: "If it's a creature, it
+        //      becomes a copy of this creature.").
         //   2. No prior clause in the chain may publish a revealed/zone-changed
         //      subject — that is exactly the source `RevealedHasCardType` reads
         //      at resolution (`last_revealed_ids` / `last_zone_changed_ids`), so
@@ -4274,10 +4296,9 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             .iter()
             .any(|d| effect_publishes_revealed_subject(&d.effect));
         let converted_condition = effective_condition.and_then(|cond| {
-            (!chain_has_revealed_subject
-                && matches!(def.effect.target_filter(), Some(TargetFilter::ParentTarget)))
-            .then(|| super::conditions::card_type_condition_as_target_match(cond))
-            .flatten()
+            (!chain_has_revealed_subject && effect_acts_on_parent_target(&def.effect))
+                .then(|| super::conditions::card_type_condition_as_target_match(cond))
+                .flatten()
         });
         let effective_condition = converted_condition.as_ref().or(effective_condition);
         if let Some(cond) = effective_condition {

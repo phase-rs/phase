@@ -22555,6 +22555,7 @@ mod tests {
             "put four +1/+1 counters on this creature.",
             "put a flying counter and a vigilance counter on this creature",
             "put a +1/+1 counter on each creature you control",
+            "put a +1/+1 counter on each creature each opponent controls",
             "put a +1/+1 counter on each of up to two target creatures",
             "put a +1/+1 counter on each of two target creatures",
             "put +1/+1 counters on this creature equal to its power",
