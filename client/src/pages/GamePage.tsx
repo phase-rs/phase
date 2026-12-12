@@ -2107,7 +2107,7 @@ function GamePageContent({
                 data-tap-through
                 // Beside the slim bar the column is one width whatever the button
                 // says: the bar is placed from it.
-                className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0 tight-rail:[&>:last-child_button]:!min-h-12`}
+                className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0`}
               >
                 {!slimBar && !isMobile && (
                   <div className="flex justify-end">

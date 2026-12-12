@@ -4,7 +4,10 @@ import { Trans, useTranslation } from "react-i18next";
 import type { WaitingReasonId } from "../../game/waitingForRegistry.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useTurnStatus } from "../../hooks/useTurnStatus.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
@@ -30,6 +33,23 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
   const waitingSeatColor = useSeatColor(waitingSeatId);
   const attentionClass = usePriorityAttentionClass(canIActNow);
   const pulseBorder = usePreferencesStore((s) => s.priorityAlertVisual);
+  // The shared display model treats a held response as ordinary priority.
+  // A required decision for the viewer also takes precedence over passing.
+  const { autoPass } = useStateDisplay();
+  const waitingFor = useGameStore((s) => s.waitingFor);
+  // An armed request keeps running only while the engine still recommends
+  // passing; a stopped window (an opposing spell with a possible response) is
+  // the viewer's own decision.
+  const autoPassRecommended = useGameStore((s) => s.autoPassRecommended);
+  // While the viewer can act (their own window, a teammate's, a controlled
+  // seat's) a request is running only if the engine still recommends passing
+  // there. While they cannot act it is running when someone else holds the
+  // turn; a controlled seat waiting on its controller is not passing.
+  const viewerSeat = usePlayerId();
+  const passingTurn = autoPass === "turnBoundary"
+    && (canIActNow
+      ? waitingFor?.type === "Priority" && autoPassRecommended
+      : waitingSeatId !== viewerSeat);
 
   // Nothing pending to narrate (between turns, mid-animation, game over).
   if (waitingSeatId == null) return null;
@@ -65,8 +85,11 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
     ? "border-emerald-300/50 bg-emerald-400 text-emerald-950"
     : "border-white/20 bg-slate-900/95";
 
-  const statusSentence = canIActNow ? (
-    t("status.yourPriority")
+  const statusSentence = passingTurn ? (
+    t("status.passingTurn")
+  ) : canIActNow ? (
+    // Declaring attackers is a decision of its own, not a priority window.
+    t(reason?.id === "declareAttackers" ? "status.chooseAttackers" : "status.yourPriority")
   ) : (
     <Trans
       t={t}

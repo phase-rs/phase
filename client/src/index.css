@@ -18,6 +18,202 @@
   @media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) { @slot; }
 }
 
+/* On tall desktop boards the rail already has an explicit width: 344px
+   normally, 200px on tight-rail. Query that width instead of duplicating
+   the game's log/rail breakpoints or keying on seat count. */
+@media (min-width: 64rem) and (min-height: 900px) {
+  [data-mobile-action-right] {
+    container: corner-actions / inline-size;
+  }
+}
+
+/* The corner action panel is a column of rows in reading order (DOM order is
+   visual order): engine offers (one full-width row each), the secondary row
+   (Pass turn, Resolve All and the like), then the primary action docked at the
+   corner. Rows have one height per kind, so the panel is as tall as its rows
+   and the same row count is always the same size. Labels wrap only at spaces. */
+.corner-action-panel {
+  --corner-gap: 4px;
+  --corner-pad: 6px;
+  --corner-primary-height: 44px;
+  --corner-secondary-height: 40px;
+  --corner-offer-height: 40px;
+  --corner-offer-rows: 4;
+  --corner-font: 11px;
+  --corner-target-width: 0px;
+  /* The two-row panel: padding, the 1px border, the primary, the gap and one secondary row. */
+  --corner-rest-height: calc(2 * var(--corner-pad) + 2px + var(--corner-primary-height) + var(--corner-gap) + var(--corner-secondary-height));
+
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: var(--corner-gap);
+  align-self: flex-end;
+  width: 270px;
+  max-width: min(100%, calc(100vw - 2 * var(--game-edge-right)));
+  flex: none;
+  min-height: var(--corner-rest-height);
+  padding: var(--corner-pad);
+
+  /* 12px text where the viewport is desktop-sized, as on main. */
+  @media (min-width: 40rem) {
+    --corner-font: 12px;
+  }
+  @media (pointer: coarse) {
+    --corner-primary-height: 44px;
+    --corner-secondary-height: 44px;
+    --corner-offer-height: 44px;
+    --corner-target-width: 44px;
+  }
+  /* The 200px tight rail gives its buttons 48px, as main does. */
+  @variant tight-rail {
+    --corner-primary-height: 48px;
+    --corner-secondary-height: 48px;
+    --corner-offer-height: 48px;
+  }
+  @media (width < 64rem) and (orientation: portrait) {
+    width: 100%;
+    padding-inline: 4px;
+    /* 142px of button holds three 12px lines of a long offer name. */
+    --corner-offer-height: 56px;
+  }
+  @media (width < 40rem) and (orientation: portrait) {
+    /* On 320px phones the left chip cluster's Manual hit area can reach
+       x=189px. Leave its 196px band clear without changing either dock. */
+    max-width: min(100%, calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - var(--game-edge-right) - 12.25rem));
+  }
+  /* All six offers show on a tall screen; on shorter ones the list shows four (three on the shortest)
+     and scrolls a row at a time, so the panel never grows over the stack. */
+  @media (min-height: 900px) {
+    --corner-offer-rows: 6;
+  }
+  @media (max-height: 640px) {
+    --corner-offer-rows: 3;
+  }
+  @media (max-height: 500px) {
+    width: min(100%, 270px);
+    border-radius: 8px;
+  }
+}
+
+.corner-action-button {
+  min-width: var(--corner-target-width);
+  font-size: var(--corner-font);
+  line-height: 1.2;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: manual;
+
+  &:disabled {
+    isolation: isolate;
+    background-color: transparent;
+    border-color: transparent;
+    color: var(--corner-idle-ink);
+
+    /* Keep the original dimmed fill and edge, without also fading the label. */
+    &::before {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      z-index: -1;
+      border: 1px solid var(--corner-edge);
+      border-radius: inherit;
+      background-color: var(--corner-idle-fill);
+      opacity: 0.4;
+    }
+
+    &::after {
+      opacity: 0.4;
+    }
+  }
+}
+
+.corner-action-primary {
+  min-height: var(--corner-primary-height);
+  flex: none;
+}
+
+/* A lone primary (Stop passing, Block with None, the auto-pass note) has no second row: it
+   fills the panel, which keeps the size of the two-row panel, so nothing above the rail moves
+   as the turn goes on and no dead space opens up under or over short content. */
+.corner-action-panel:not(:has(> .corner-action-secondary)) > .corner-action-primary {
+  flex: 1 1 auto;
+}
+
+.corner-action-secondary {
+  display: flex;
+  gap: var(--corner-gap);
+  flex: none;
+
+  &:empty {
+    display: none;
+  }
+
+  /* 152px rails fit one button per row at a readable size. */
+  @media (width < 64rem) and (orientation: portrait) {
+    flex-direction: column;
+  }
+}
+
+.corner-action-secondary-button {
+  flex: 1 1 0px;
+  min-height: var(--corner-secondary-height);
+}
+
+.corner-action-offers {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--corner-gap);
+  /* Six offers must stay reachable on a short screen: past the visible rows
+     the list scrolls, a whole row at a time, so no row rests half cut. */
+  max-height: calc(var(--corner-offer-rows) * var(--corner-offer-height) + (var(--corner-offer-rows) - 1) * var(--corner-gap));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: thin;
+
+  > button {
+    flex: none;
+    min-height: var(--corner-offer-height);
+    scroll-snap-align: start;
+  }
+}
+
+.corner-action-offer-label {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.corner-action-offer-text {
+  min-width: 0;
+}
+
+.corner-action-hint {
+  display: none;
+}
+
+/* Tall desktop rails are wide enough for the hint line and roomier rows. */
+@container corner-actions (min-width: 270px) {
+  .corner-action-panel {
+    --corner-gap: 4.5px;
+    --corner-pad: 6px;
+    --corner-secondary-height: 36px;
+    --corner-offer-height: 36px;
+
+    @media (pointer: coarse) {
+      --corner-secondary-height: 44px;
+      --corner-offer-height: 44px;
+    }
+  }
+  .corner-action-hint {
+    display: block;
+  }
+}
+
 /* ============================================================================
    Design-system theme — the "modern client" redesign vocabulary, registered as
    Tailwind v4 @theme tokens so they generate first-class utilities

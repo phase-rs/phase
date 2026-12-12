@@ -239,6 +239,8 @@
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "pass": "Pasar turno",
     "stopPassing": "Dejar de pasar",
+    "passHint": "Pasar prioridad",
+    "spaceKey": "Espacio",
     "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
     "autoPassing": "Pasando automáticamente al paso final...",
     "resolvingStack": "Resolviendo la pila..."
@@ -2925,6 +2927,8 @@
     "close": "Cerrar la superposición de decisión de IA"
   },
   "status": {
+    "chooseAttackers": "Elige atacantes",
+    "passingTurn": "Pasando turno",
     "yourPriority": "Tu prioridad",
     "yourPriorityReason": "Tu prioridad — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

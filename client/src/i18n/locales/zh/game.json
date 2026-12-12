@@ -25,6 +25,8 @@
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "pass": "让过本回合",
     "stopPassing": "停止自动让过",
+    "passHint": "让过优先权",
+    "spaceKey": "空格",
     "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
@@ -2788,6 +2790,8 @@
     },
     "waitingFor": "等待<player>{{player}}</player>",
     "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
+    "chooseAttackers": "选择攻击者",
+    "passingTurn": "正在让过回合",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"
   },

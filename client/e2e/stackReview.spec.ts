@@ -1338,7 +1338,7 @@ for (const { label, viewport, scale, cardHeight } of [
 }
 
 test("third review F4: a tap in the top-left corner of a x2 row's name button reaches the button", async ({ page }) => {
-  const row = await castOptPair(page, { viewport: { width: 390, height: 660 } });
+  const row = await castOptPair(page, { viewport: { width: 390, height: 620 } });
   // Both engine-cast Opts are in this one row.
   await expect(page.locator("[data-stack-entry]")).toHaveCount(1);
   const badge = row.getByTestId("stack-group-count");
@@ -1718,10 +1718,12 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the mode buttons gone from the action rail, the two 48px rows and
-    // their card fit this board whole on either dock: the controller is in view.
+    // Docked left the two 48px rows and their card fit this board whole. Docked right the corner panel is
+    // two rows tall and bounds the pile, so the second controller is reached by scrolling.
     if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: false });
+      // The two-row corner panel is taller than main's one row, and the pile is bounded by the rail:
+      // the second controller starts 42px below the fold and the pile scrolls it into reach.
+      await expectReachableInPile(page, nextController, { clippedAtStart: true });
     } else {
       await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
       expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
