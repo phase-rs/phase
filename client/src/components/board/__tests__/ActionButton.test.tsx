@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
@@ -43,6 +43,20 @@ function attackerPrompt(): WaitingFor {
       valid_attacker_ids: [100],
       valid_attack_targets: [target],
       valid_attack_targets_by_attacker: { "100": [target] },
+    },
+  };
+}
+
+function multiTargetAttackerPrompt(): WaitingFor {
+  const one = { type: "Player", data: 1 } as const;
+  const two = { type: "Player", data: 2 } as const;
+  return {
+    type: "DeclareAttackers",
+    data: {
+      player: 0,
+      valid_attacker_ids: [100],
+      valid_attack_targets: [one, two],
+      valid_attack_targets_by_attacker: { "100": [one, two] },
     },
   };
 }
@@ -502,6 +516,52 @@ describe("ActionButton", () => {
       type: "DeclareAttackers",
       data: { attacks: [[100, target]] },
     });
+  });
+
+  it("Cancel returns focus to a Confirm Attackers opener its activation never focused", () => {
+    const wf = multiTargetAttackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [100], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    const confirm = screen.getByRole("button", { name: "Confirm Attackers (1)" });
+    screen.getByRole("button", { name: "Clear Attackers" }).focus();
+    expect(confirm).not.toHaveFocus();
+
+    // fireEvent moves no focus, so this is Safari's unfocused pointer activation
+    // (the button opens the picker but activeElement never reaches it).
+    fireEvent.click(confirm);
+    const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    expect(dialog).toHaveFocus();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Choose Attack Target" })).not.toBeInTheDocument();
+    expect(confirm).toHaveFocus();
+  });
+
+  it("Cancel keeps focus where the player moved it", () => {
+    const wf = multiTargetAttackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [100], blockerAssignments: new Map() });
+
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    expect(dialog).toHaveFocus();
+
+    const elsewhere = screen.getByRole("button", { name: "Clear Attackers" });
+    elsewhere.focus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(elsewhere).toHaveFocus();
   });
 
   it("keeps a selected attacker with empty engine support unsubmitted", () => {
