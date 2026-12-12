@@ -33,6 +33,8 @@ crates/engine/src/game/effects/mod.rs	frame_matches	resolved	1
 crates/engine/src/game/effects/mod.rs	frame_matches	template	1
 crates/engine/src/game/effects/scry.rs	resolve	consumer	1
 crates/engine/src/game/engine.rs	commit_land_play	consumer	1
+crates/engine/src/game/engine_replacement.rs	answer_acquired_copy_offer	consumer	1
+crates/engine/src/game/engine_replacement.rs	answer_acquired_copy_offer	template	1
 crates/engine/src/game/engine_replacement.rs	apply_pending_post_replacement_effect	consumer	1
 crates/engine/src/game/engine_replacement.rs	as_enters_roll_chain_mut	resolved	1
 crates/engine/src/game/engine_replacement.rs	as_enters_roll_chain_mut	template	1

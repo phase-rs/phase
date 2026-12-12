@@ -692,6 +692,23 @@ pub(super) fn handle_replacement_choice_resume(
             validate_token_substitute_answer(state, &answer)?
         }
     }
+    // CR 616.1f: an enter-as-copy entry parked the copy replacement its copy
+    // acquired; that offer completes the entry, not a pending event delivery.
+    if let ReplacementResume::Index(index) = resume {
+        if state
+            .pending_replacement
+            .as_ref()
+            .is_some_and(super::replacement::parked_replacement_is_acquired_copy_offer)
+        {
+            let waiting_for = answer_acquired_copy_offer(state, index, events)?;
+            return Ok(settle_replacement_choice_wait(
+                state,
+                events,
+                action_event_start,
+                waiting_for,
+            ));
+        }
+    }
     resolve_pending_replacement(state, events, |state, events| {
         super::replacement::continue_replacement_with(state, resume, events)
     })
@@ -5226,6 +5243,20 @@ fn complete_token_entry_after_copy(
         &step,
         SettleStep::Executed(_, settlement) if settlement.superseded_replacements.is_some()
     );
+    // CR 614.5 + CR 616.1f: the entry's applied enter-as-copy chain and the provenance of
+    // what this choice copies, read while the entrant is still liminal: a copy token's chain
+    // is seeded from the object it copies. A token entry is always its chain's first copy;
+    // an accepted acquired offer continues on the committed permanent. Acquired replacements
+    // already offered with the redirecting ones (CR 707.5) owe no second offer.
+    let acquired_offer = match &step {
+        SettleStep::Executed(_, settlement) if settlement.superseded_replacements.is_none() => {
+            Some((
+                enter_as_copy_chain(state, source_id),
+                settlement.copy_incarnation,
+            ))
+        }
+        _ => None,
+    };
     let outcome = match step {
         SettleStep::Unsettled(event) => TokenEntrySettlement::Enter(event),
         SettleStep::Executed(event, settlement) => {
@@ -5298,10 +5329,12 @@ fn complete_token_entry_after_copy(
     } else {
         copy_continuation
     };
-    let entrant_pin = state
-        .objects
-        .get(&source_id)
-        .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
+    let copy_mark = state.objects.get(&source_id).map(|entrant| {
+        effects::become_copy::CopyInstallMark::before(
+            state,
+            crate::types::identifiers::ObjectIncarnationRef::from_object(entrant),
+        )
+    });
     // CR 614.12a: the copy target was chosen before the token entered; the
     // `BecomeCopy` here overwrites the token's copiable values with the
     // chosen source's values, then layers/consumes the folded copy
@@ -5369,8 +5402,7 @@ fn complete_token_entry_after_copy(
     }
     // CR 707.9f: type-gated exceptions apply only to an installed copy,
     // not to the uncopied entrant if installation failed.
-    let copy_applied =
-        entrant_pin.is_some_and(|pin| effects::become_copy::has_installed_copy_effect(state, pin));
+    let copy_applied = copy_mark.is_some_and(|mark| mark.copy_installed(state));
     let held_exceptions: &[crate::types::ability::ContinuousModification] = if copy_applied {
         entry_counter_exceptions
     } else {
@@ -5390,6 +5422,21 @@ fn complete_token_entry_after_copy(
         counter_pause_post_actions.push(token::liminal_copy_token_continuation_post_action(
             continuation,
         ));
+    }
+    // CR 616.1c + CR 616.1f: a copy of an uncopied enter-as-copy permanent acquired that
+    // permanent's copy replacement; offer it before the token's entry completes. The offer
+    // stashes the entry's completion post-actions; its answer finishes the entry and batch.
+    if let (true, Some((chain, copied))) = (copy_applied, acquired_offer.as_ref()) {
+        if let Some(waiting_for) = offer_acquired_enter_as_copy_replacement(
+            state,
+            source_id,
+            *copied,
+            chain,
+            held_exceptions,
+            &mut counter_pause_post_actions,
+        ) {
+            return Ok(waiting_for);
+        }
     }
     let entry_counters = match settled_counters {
         Some(counters) => CopyEntryCounters::Settled {
@@ -5743,6 +5790,13 @@ fn apply_copy_target_choice(
             ..
         } = &mut ability.effect
         {
+            // CR 707.2 + CR 614.12a: snapshot a copied-counters rider against
+            // the chosen copy source before the exceptions are held.
+            effects::become_copy::snapshot_copied_counter_exceptions(
+                state,
+                target_id,
+                additional_modifications,
+            );
             let (held, remaining) = effects::become_copy::partition_entry_counter_exceptions(
                 std::mem::take(additional_modifications),
             );
@@ -5769,6 +5823,14 @@ fn apply_copy_target_choice(
         );
     }
 
+    // CR 614.5 + CR 616.1f: the entry's applied enter-as-copy chain and the
+    // provenance of what this choice copies, read before the copy installs and
+    // before this choice's paused drain is retired.
+    let copy_chain = enter_as_copy_chain(state, source_id);
+    let copied = state
+        .objects
+        .get(&target_id)
+        .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
     let mut ability = copy_effect_for_source(state, source_id)
         .map(|effect_def| {
             build_resolved_from_def_with_targets(
@@ -5801,24 +5863,33 @@ fn apply_copy_target_choice(
         ..
     } = &mut ability.effect
     {
+        // CR 707.2 + CR 614.12a: the copy source was just chosen; snapshot a
+        // copied-counters rider against it before the exceptions are held.
+        effects::become_copy::snapshot_copied_counter_exceptions(
+            state,
+            target_id,
+            additional_modifications,
+        );
         let (held, remaining) = effects::become_copy::partition_entry_counter_exceptions(
             std::mem::take(additional_modifications),
         );
         *additional_modifications = remaining;
         entry_counter_exceptions = held;
     }
-    let entrant_pin = state
-        .objects
-        .get(&source_id)
-        .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
+    let copy_mark = state.objects.get(&source_id).map(|entrant| {
+        effects::become_copy::CopyInstallMark::before(
+            state,
+            crate::types::identifiers::ObjectIncarnationRef::from_object(entrant),
+        )
+    });
     let _ = effects::resolve_ability_chain(state, &ability, events, 0);
     // CR 707.9f: the held exceptions' type gates read the realized copy. When
     // the copy effect did not apply (its source is gone), the entrant is still
     // the uncopied object, so no held exception may be evaluated against it.
     // A rider failure after an installed copy leaves the copy, and its
-    // exceptions, intact.
-    let copy_applied =
-        entrant_pin.is_some_and(|pin| effects::become_copy::has_installed_copy_effect(state, pin));
+    // exceptions, intact. In a resumed acquired-copy chain the entrant already
+    // carries the earlier copy, so only a copy this resolution installed counts.
+    let copy_applied = copy_mark.is_some_and(|mark| mark.copy_installed(state));
     let held_exceptions: &[crate::types::ability::ContinuousModification] = if copy_applied {
         &entry_counter_exceptions
     } else {
@@ -5841,6 +5912,21 @@ fn apply_copy_target_choice(
             .expect("matching spell-resolution frame was checked above");
         apply_pending_spell_resolution(state, &ctx, events);
     }
+    // CR 616.1c + CR 616.1f: a copy of an uncopied enter-as-copy permanent
+    // acquired that permanent's copy replacement; offer it before the entry
+    // completes. Accepting it re-enters this handler for the same entrant.
+    if let (true, Some(copied)) = (copy_applied, copied) {
+        if let Some(waiting_for) = offer_acquired_enter_as_copy_replacement(
+            state,
+            source_id,
+            copied,
+            &copy_chain,
+            held_exceptions,
+            &mut Vec::new(),
+        ) {
+            return Ok(waiting_for);
+        }
+    }
     if let Some(waiting_for) = finish_copy_target_choice_entry(
         state,
         source_id,
@@ -5852,6 +5938,21 @@ fn apply_copy_target_choice(
         },
     )? {
         return Ok(waiting_for);
+    }
+    // CR 616.1 + CR 614.12a: completing the entry can drain a parked token
+    // batch's continuation (an acquired-copy chain resumed here for a token),
+    // whose next token raises its own entry prompt. Only this answered copy
+    // prompt, or priority, is spent; keep any other live prompt.
+    let answered_prompt_is_spent = match &state.waiting_for {
+        WaitingFor::Priority { .. } => true,
+        WaitingFor::CopyTargetChoice {
+            source_id: prompt_source,
+            ..
+        } => *prompt_source == source_id,
+        _ => false,
+    };
+    if !answered_prompt_is_spent {
+        return Ok(state.waiting_for.clone());
     }
     state.waiting_for = WaitingFor::Priority {
         player: state.active_player,
@@ -5878,6 +5979,445 @@ enum CopyEntryCounters<'a> {
         exceptions: &'a [crate::types::ability::ContinuousModification],
         counters: Vec<(crate::types::counter::CounterType, u32)>,
     },
+}
+
+/// CR 707.9f + CR 614.1c: the counters a copy's held "enters with additional
+/// counters" exceptions place, evaluated once against the realized copy.
+///
+/// The type gates read the post-copy characteristics, so layers are flushed
+/// first. Read at the instant the copy has been realized and before any later
+/// copy can apply: a later copy effect retires these counters (CR 707.9e), so
+/// an acquired-copy offer parks them as plain counts with the entry rather than
+/// as re-evaluable exceptions (see [`realized_counter_exceptions`]).
+fn realized_copy_exception_counters(
+    state: &mut GameState,
+    source_id: ObjectId,
+    exceptions: &[crate::types::ability::ContinuousModification],
+) -> Vec<(CounterType, u32)> {
+    if exceptions.is_empty() {
+        return Vec::new();
+    }
+    crate::game::layers::mark_layers_full(state);
+    crate::game::layers::flush_layers(state);
+    let Some(controller) = state
+        .objects
+        .get(&source_id)
+        .map(|entrant| entrant.controller)
+    else {
+        return Vec::new();
+    };
+    effects::become_copy::entry_exception_counters(
+        state, source_id, controller, source_id, exceptions,
+    )
+    .collect()
+}
+
+/// CR 614.5 + CR 616.1f: the "enter as a copy" replacements already applied to
+/// an entry, keyed by provenance ([`AppliedReplacementKey::EnterAsCopyFrom`]).
+///
+/// A chain resumed by an accepted acquired offer rides that offer's paused
+/// post-replacement drain (see [`answer_acquired_copy_offer`]); read it before
+/// the drain is retired. Otherwise this is the entry's first copy choice, and
+/// the chain is seeded with the entrant's own enter-as-copy replacement, whose
+/// provenance is the entrant itself — or, for a token created as a copy, the
+/// object that token copies (its `CopyTokenSpec::donor`), since the token's
+/// replacement is that object's, acquired by copying it.
+fn enter_as_copy_chain(state: &GameState, entrant: ObjectId) -> HashSet<AppliedReplacementKey> {
+    let resumed: HashSet<AppliedReplacementKey> = state
+        .active_post_replacement_drains()
+        .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
+        .filter(|drain| drain.source == Some(entrant))
+        .map(|drain| {
+            drain
+                .applied
+                .iter()
+                .copied()
+                .filter(|key| is_enter_as_copy_key_of(key, entrant))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !resumed.is_empty() {
+        return resumed;
+    }
+    let (object, provenance) = match state.liminal_entries.get(&entrant) {
+        Some(entry) => {
+            let projected = entry.object.projected();
+            (
+                projected,
+                entry
+                    .copy_resume
+                    .as_ref()
+                    .and_then(|copy| copy.donor)
+                    .unwrap_or_else(|| {
+                        crate::types::identifiers::ObjectIncarnationRef::from_object(projected)
+                    }),
+            )
+        }
+        None => match state.objects.get(&entrant) {
+            Some(object) => (
+                object,
+                crate::types::identifiers::ObjectIncarnationRef::from_object(object),
+            ),
+            None => return HashSet::new(),
+        },
+    };
+    let index = object
+        .replacement_definitions
+        .iter_all()
+        .position(|replacement| {
+            super::replacement::EventModifiers::first_non_modifier_ability(
+                replacement.execute.as_deref(),
+            )
+            .is_some_and(|real_work| matches!(&*real_work.effect, Effect::BecomeCopy { .. }))
+        })
+        .map_or(0, |index| index as u64);
+    HashSet::from([AppliedReplacementKey::EnterAsCopyFrom {
+        source: entrant,
+        index,
+        copied: provenance,
+    }])
+}
+
+fn is_enter_as_copy_key_of(key: &AppliedReplacementKey, entrant: ObjectId) -> bool {
+    matches!(key, AppliedReplacementKey::EnterAsCopyFrom { source, .. } if *source == entrant)
+}
+
+/// CR 614.12 + CR 616.1c + CR 616.1f + CR 707.9e: the optional "enter as a
+/// copy" replacement the entering permanent acquired by becoming a copy of
+/// `copied`, when it is still owed its opportunity to apply to this entry.
+///
+/// CR 614.12 checks the entering permanent's characteristics *as modified by
+/// the replacement effects already applied* — so an object that entered as a
+/// copy of an uncopied Clone, Sculpting Steel or Dominion Saboteur now has that
+/// card's own "you may have this enter as a copy" replacement, and CR 616.1f
+/// repeats the selection with it. Returns the replacement only when:
+///
+/// * no replacement with `copied`'s provenance has applied to this entry yet
+///   (`chain`, CR 614.5) — so a token copy of an uncopied Saboteur that copies
+///   that same Saboteur, or a chain that returns to a source it already
+///   copied, is not re-offered an effect that already had its opportunity.
+///   That bound loses no reachable outcome: revisiting a source repeats a
+///   choice the chain already had. Callers ask only after a copy installed,
+///   so an entrant whose copy failed keeps its applied replacement unoffered;
+/// * the replacement is a self-scoped, cost-free `ReplacementMode::Optional`
+///   whose work, after any self tap/untap entry modifiers (Callidus Assassin's
+///   and Vesuva's "enter tapped as a copy"), is a `BecomeCopy` that prompts for
+///   its copy source (the mandatory as-enters surfaces in
+///   [`finish_copy_target_choice_entry_after_counters`] own the rest); and
+/// * a legal copy source exists — an offer with nothing to copy is a dominated
+///   choice (CR 609.3).
+///
+/// Known gaps, narrowed out rather than offered half-applied:
+/// * a `MayCost` copy replacement (The Mimeoplasm's "exile two creature cards
+///   from graveyards"): its copy source is the card its cost exiles, so it has
+///   no legal source until that cost is paid, and this offer does not pay it;
+/// * a copy replacement composed with a counter, redirect or controller entry
+///   modifier: the entrant already entered, and only its tap state has a
+///   post-move fold (`replacement::acquired_copy_replacement_parts`);
+/// * a predetermined copy source (`ExiledCardByIndex`), which resolves without
+///   the copy-source prompt this chain continues through;
+/// * an acquired replacement on a precomputed entry copy (Mystic Reflection),
+///   which delivery installs inline; that route records the omission instead
+///   ([`fence_unoffered_acquired_copy_replacement`]).
+fn acquired_enter_as_copy_replacement(
+    state: &GameState,
+    source_id: ObjectId,
+    copied: crate::types::identifiers::ObjectIncarnationRef,
+    chain: &HashSet<AppliedReplacementKey>,
+) -> Option<crate::types::proposed_event::ReplacementId> {
+    if chain.iter().any(|key| {
+        matches!(
+            key,
+            AppliedReplacementKey::EnterAsCopyFrom { source, copied: applied, .. }
+                if *source == source_id && *applied == copied
+        )
+    }) {
+        return None;
+    }
+    let entrant = state.objects.get(&source_id)?;
+    if entrant.zone != Zone::Battlefield {
+        return None;
+    }
+    let controller = entrant.controller;
+    let mana_spent = entrant.mana_spent_to_cast_amount;
+    super::replacement::self_enter_optional_replacements(state, source_id)
+        .into_iter()
+        .filter(|(_, replacement)| {
+            matches!(
+                replacement.mode,
+                crate::types::ability::ReplacementMode::Optional { .. }
+            )
+        })
+        .find(|(rid, replacement)| {
+            super::replacement::acquired_copy_replacement_parts(state, source_id, *rid, replacement)
+                .is_some_and(|parts| match &*parts.work.effect {
+                    Effect::BecomeCopy { target, .. } => {
+                        !matches!(target, TargetFilter::ExiledCardByIndex { .. })
+                            && !find_copy_targets(
+                                state,
+                                target,
+                                source_id,
+                                controller,
+                                copy_target_mana_value_ceiling(mana_spent, parts.work),
+                            )
+                            .is_empty()
+                    }
+                    _ => false,
+                })
+        })
+        .map(|(rid, _)| rid)
+}
+
+/// CR 614.12 + CR 616.1f: a precomputed entry copy (Mystic Reflection's "they
+/// enter as copies of the chosen creature") installed on an entrant that now
+/// has an optional "enter as a copy" replacement of its own (an uncopied
+/// Dominion Saboteur or Clone was chosen). That replacement is owed its
+/// opportunity to apply to the same entry, but delivery installs the copy
+/// inline, past the point where the interactive offer
+/// ([`offer_acquired_enter_as_copy_replacement`]) can be raised. Record the
+/// omission as runtime-unimplemented rather than silently skipping the offer.
+pub(crate) fn fence_unoffered_acquired_copy_replacement(
+    state: &mut GameState,
+    entrant: ObjectId,
+    copy: &crate::types::proposed_event::CopyTokenSpec,
+) {
+    // Cheap early-out: only copiable values that carry an optional replacement
+    // can give the entrant one to offer.
+    if !copy
+        .values
+        .replacement_definitions
+        .iter()
+        .any(|replacement| {
+            matches!(
+                replacement.mode,
+                crate::types::ability::ReplacementMode::Optional { .. }
+            )
+        })
+    {
+        return;
+    }
+    let Some(copied) = copy.donor.or_else(|| {
+        state
+            .objects
+            .get(&entrant)
+            .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
+    }) else {
+        return;
+    };
+    crate::game::layers::mark_layers_full(state);
+    crate::game::layers::flush_layers(state);
+    if acquired_enter_as_copy_replacement(state, entrant, copied, &HashSet::new()).is_some() {
+        effects::record_runtime_unimplemented(state, entrant, "acquired_enter_as_copy_offer");
+    }
+}
+
+/// CR 616.1c + CR 616.1f: before an enter-as-copy entry completes, offer the
+/// copy replacement the realized copy of `copied` acquired. `None` when there is
+/// none (the caller completes the entry as usual).
+///
+/// The offer is the ordinary optional `ReplacementChoice` over a parked
+/// battlefield-to-battlefield proposal — the copy-surface park shape
+/// [`super::replacement::surface_copied_entry_payment`] uses, since the object
+/// already entered. The proposal carries the entry's applied chain plus the
+/// offered replacement's provenance key, and in `enter_with_counters` this
+/// copy's realized exception counters: a decline keeps the copy, and with it
+/// those counters; an accept applies a later copy effect, which retires them
+/// (CR 707.9e). A liminal token caller's completion post-actions are stashed
+/// exactly as the copied payment and Aura-host pauses stash them, and are
+/// drained when the chain finally completes.
+fn offer_acquired_enter_as_copy_replacement(
+    state: &mut GameState,
+    source_id: ObjectId,
+    copied: crate::types::identifiers::ObjectIncarnationRef,
+    chain: &HashSet<AppliedReplacementKey>,
+    held_exceptions: &[crate::types::ability::ContinuousModification],
+    counter_pause_post_actions: &mut Vec<PendingCounterPostAction>,
+) -> Option<WaitingFor> {
+    crate::game::layers::mark_layers_full(state);
+    crate::game::layers::flush_layers(state);
+    let rid = acquired_enter_as_copy_replacement(state, source_id, copied, chain)?;
+    let exception_counters = realized_copy_exception_counters(state, source_id, held_exceptions);
+    if !counter_pause_post_actions.is_empty() {
+        effects::counters::stash_pending_counter_post_actions(
+            state,
+            EffectKind::CopyTokenOf,
+            source_id,
+            std::mem::take(counter_pause_post_actions),
+        );
+    }
+    let mut applied = chain.clone();
+    applied.insert(AppliedReplacementKey::EnterAsCopyFrom {
+        source: source_id,
+        index: rid.index,
+        copied,
+    });
+    Some(super::replacement::park_acquired_copy_offer(
+        state,
+        source_id,
+        rid,
+        applied,
+        exception_counters,
+    ))
+}
+
+/// CR 707.9f: the realized counts an acquired-copy offer parked, as the
+/// ungated "enters with additional counters" exceptions the entry finisher
+/// merges — the shape a copied-counters rider snapshots to.
+fn realized_counter_exceptions(
+    counters: Vec<(CounterType, u32)>,
+) -> Vec<crate::types::ability::ContinuousModification> {
+    counters
+        .into_iter()
+        .map(|(counter_type, count)| {
+            crate::types::ability::ContinuousModification::AddCounterOnEnter {
+                counter_type,
+                count: crate::types::ability::QuantityExpr::Fixed {
+                    value: i32::try_from(count).unwrap_or(i32::MAX),
+                },
+                if_type: None,
+            }
+        })
+        .collect()
+}
+
+/// CR 616.1f + CR 707.9e: answer the offer raised by
+/// [`offer_acquired_enter_as_copy_replacement`].
+///
+/// Accept (index 0) applies the acquired replacement through the ordinary
+/// post-replacement dispatch, carrying the entry's applied chain. It raises the
+/// next `CopyTargetChoice` exactly as the entry's first copy did, with the
+/// chain kept on its paused drain; that answer re-enters
+/// [`handle_copy_target_choice`] for the same entrant, so the chain stays in
+/// the one enter-as-copy pipeline until no acquired replacement is left, and
+/// the later copy retires this copy's exception counters (CR 707.9e). Decline
+/// (index 1), or an accept that finds no copy source left (nothing copied),
+/// completes the entry as the current copy with its surviving exception
+/// counters.
+fn answer_acquired_copy_offer(
+    state: &mut GameState,
+    index: usize,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (entrant, exception_counters, rid) = match state.pending_replacement.as_ref() {
+        Some(PendingReplacement {
+            proposed:
+                ProposedEvent::ZoneChange {
+                    object_id,
+                    enter_with_counters,
+                    ..
+                },
+            candidates,
+            ..
+        }) if candidates.len() == 1 => (*object_id, enter_with_counters.clone(), candidates[0]),
+        _ => {
+            return Err(EngineError::InvalidAction(
+                "acquired copy offer has no single parked entry candidate".to_string(),
+            ))
+        }
+    };
+    let pending = state
+        .pending_replacement
+        .take()
+        .expect("the parked acquired copy offer was read above");
+    state.waiting_for = WaitingFor::Priority {
+        player: state.active_player,
+    };
+    // CR 614.1c + CR 616.1f: an accept applies the acquired replacement the
+    // way the replacement pipeline applies any entry replacement: its entry
+    // modifiers fold onto the entrant (which already entered, so its tap state
+    // is set directly — Callidus Assassin's "enter tapped as a copy"), and its
+    // copy work continues as the post-replacement continuation.
+    let accepted = (index == 0)
+        .then(|| {
+            let replacement = state
+                .objects
+                .get(&rid.source)
+                .and_then(|object| object.replacement_definitions.get_by_rid(rid))?;
+            let parts = super::replacement::acquired_copy_replacement_parts(
+                state,
+                entrant,
+                rid,
+                replacement,
+            )?;
+            Some((parts.enter_tapped, Box::new(parts.work.clone())))
+        })
+        .flatten();
+    if let Some((enter_tapped, execute)) = accepted {
+        if !enter_tapped.is_unspecified() {
+            // CR 701.26a: route the entry tap through the single object-status
+            // authority, as zone delivery does for an entry that enters tapped.
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                entrant,
+                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+                enter_tapped.is_tapped(),
+            )
+            .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?;
+        }
+        let applied = pending.proposed.applied_set().clone();
+        state.install_post_replacement_drain(
+            crate::types::game_state::PostReplacementDrain {
+                status: crate::types::game_state::DrainStatus::Ready(
+                    PostReplacementContinuation::Template(execute),
+                ),
+                source: Some(entrant),
+                applied: applied.clone(),
+                event_source: None,
+                event_target: None,
+                event_amount: None,
+                controller: pending.choice_player,
+                parked_entrants: Vec::new(),
+            },
+            crate::types::game_state::ResidentDrainPolicy::Replace,
+        );
+        // CR 614.12a: this entry's battlefield event was deferred when its
+        // first copy choice paused, and is replayed once, after the final
+        // copy. The dispatch below re-captures from this action's events,
+        // which hold no entry event, so keep the entry's own capture.
+        let deferred_entry_events = std::mem::take(&mut state.deferred_entry_events);
+        let waiting_for = apply_pending_post_replacement_effect(
+            state,
+            Some(entrant),
+            None,
+            Some(ReplacementEvent::Moved),
+            events,
+        );
+        state.deferred_entry_events = deferred_entry_events;
+        if let Some(waiting_for) = waiting_for {
+            // CR 614.5: the dispatch consumed the drain's applied set; keep the
+            // entry's chain on the paused drain for the copy-source answer.
+            if let Some(drain) = state
+                .active_post_replacement_drains_mut()
+                .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
+                .filter(|drain| drain.source == Some(entrant))
+            {
+                drain.applied = applied;
+            }
+            state.waiting_for = waiting_for.clone();
+            return Ok(waiting_for);
+        }
+    }
+    let exceptions = realized_counter_exceptions(exception_counters);
+    if let Some(waiting_for) = finish_copy_target_choice_entry(
+        state,
+        entrant,
+        events,
+        Vec::new(),
+        EntryEventReplay::Required,
+        CopyEntryCounters::Merged {
+            exceptions: &exceptions,
+        },
+    )? {
+        return Ok(waiting_for);
+    }
+    // CR 616.1 + CR 614.12a: completing the entry can drain a parked token
+    // batch's continuation, whose next token raises its own entry prompt.
+    // `waiting_for` was reset above, so anything else is that live prompt.
+    if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        return Ok(state.waiting_for.clone());
+    }
+    super::engine::resume_pending_continuation_if_priority(state, events)?;
+    Ok(state.waiting_for.clone())
 }
 
 /// Outcome of resuming a copy-target-choice entry after a choice or counters.

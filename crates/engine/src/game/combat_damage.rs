@@ -3701,14 +3701,16 @@ pub(crate) fn sorted_prevention_entries(
         .collect();
     entries.sort_by_key(|entry| {
         let rank = match entry.key {
-            AppliedReplacementKey::Object { source, index } => (0u8, source.0, index, 0u8),
-            AppliedReplacementKey::Floating { index } => (1, 0, index, 0),
-            AppliedReplacementKey::StepEndMana { index } => (2, 0, index, 0),
+            AppliedReplacementKey::Object { source, index } => {
+                (0u8, source.0, index, 0u64, 0u64, 0u8)
+            }
+            AppliedReplacementKey::Floating { index } => (1, 0, index, 0, 0, 0),
+            AppliedReplacementKey::StepEndMana { index } => (2, 0, index, 0, 0, 0),
             AppliedReplacementKey::EntryControllerChoice {
                 source,
                 index,
                 controller,
-            } => (3, source.0, index, controller.0),
+            } => (3, source.0, index, 0, 0, controller.0),
             // Protection aggregates last; it has no rider and no registry
             // address, so its rank only needs determinism, not order meaning.
             // The matched quality rides whole (R8-F1): same quality stays
@@ -3717,8 +3719,22 @@ pub(crate) fn sorted_prevention_entries(
             // order into the published application sequence.
             AppliedReplacementKey::Protection { quality } => {
                 let (minor, discriminant) = quality.sort_words();
-                (4, minor, 0, discriminant)
+                (4, minor, 0, 0, 0, discriminant)
             }
+            // An acquired enter-as-copy replacement never prevents damage; the
+            // arm exists for exhaustiveness and orders by provenance.
+            AppliedReplacementKey::EnterAsCopyFrom {
+                source,
+                index,
+                copied,
+            } => (
+                5,
+                source.0,
+                index,
+                copied.object_id.0,
+                copied.incarnation,
+                0,
+            ),
         };
         (rank, entry.recipient.clone())
     });
