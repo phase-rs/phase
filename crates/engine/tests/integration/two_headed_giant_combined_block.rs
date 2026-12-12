@@ -7,19 +7,27 @@
 //! A, P2+P3 team B (see `game::topology::teammates`).
 
 use crate::support::shared_card_db;
-use engine::game::combat::{complete_blocker_proposal, AttackTarget, CombatTaxPosture};
+use engine::game::combat::{
+    complete_blocker_proposal, find_blocker_proposal, AttackTarget, CombatTaxPosture,
+};
 use engine::game::effects::attach::attach_to_with_events;
+use engine::game::effects::token::predefined_token_abilities;
 use engine::game::engine as game_engine;
 use engine::game::layers::evaluate_layers;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+use engine::game::zones::create_object;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::{parse_counter_type, CounterType};
+use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::game_state::{
+    GameState, PaymentTransactionRoot, PersistedGameState, PersistedRestoreError, WaitingFor,
+};
+use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -67,6 +75,8 @@ const INTREPID_ACE: &str = "This creature gets +2/+0 as long as it isn't attacki
 /// fixture, so the R3-F9 Siege test carries the text.
 const INVASION_OF_ZENDIKAR: &str = "When this Siege enters, search your library for up to two basic land cards, put them onto the battlefield tapped, then shuffle.";
 const ARCHANGEL_OF_TITHES: &str = "Flying\nAs long as this creature is untapped, creatures can't attack you or planeswalkers you control unless their controller pays {1} for each of those creatures.\nAs long as this creature is attacking, creatures can't block unless their controller pays {1} for each of those creatures.";
+const ANCIENT_TOMB: &str = "{T}: Add {C}{C}. This land deals 2 damage to you.";
+const QAL_SISMA_BEHEMOTH: &str = "This creature can't attack or block unless you pay {2}.";
 const COURTLY_PROVOCATEUR: &str =
     "{T}: Target creature attacks this turn if able.\n{T}: Target creature blocks this turn if able.";
 
@@ -171,6 +181,28 @@ fn blocker_prompt(runner: &GameRunner) -> BlockerPromptView {
         ),
         other => panic!("expected DeclareBlockers, got {other:?}"),
     }
+}
+
+/// Create a Treasure token on `owner`'s battlefield (mirrors the
+/// `issue_6157_gold_token_auto_mana_payment` recipe): a Treasure's "{T},
+/// Sacrifice this token: Add one mana of any color" (CR 111.10a)
+/// auto-taps deterministically, sacrificing the token itself.
+fn make_treasure(state: &mut GameState, owner: PlayerId, card_id: u64) -> ObjectId {
+    let id = create_object(
+        state,
+        CardId(card_id),
+        owner,
+        "Treasure".to_string(),
+        Zone::Battlefield,
+    );
+    let obj = state.objects.get_mut(&id).unwrap();
+    obj.card_types.core_types.push(CoreType::Artifact);
+    obj.card_types.subtypes.push("Treasure".to_string());
+    obj.base_card_types = obj.card_types.clone();
+    let abilities = predefined_token_abilities("Treasure");
+    *std::sync::Arc::make_mut(&mut obj.abilities) = abilities.clone();
+    *std::sync::Arc::make_mut(&mut obj.base_abilities) = abilities;
+    id
 }
 
 /// CR 805.10a + CR 805.10d: only P2 is attacked, but P3 is a defending player
@@ -3066,8 +3098,13 @@ fn tax_reopen_restores_spent_mining_counters() {
         GameAction::PayCombatTax { accept: true },
     )
     .expect("P2 pays the tax from the Mine");
+    // Reach through the acting submitter's projection: the payment is staged
+    // (canonical state is untouched until the split settles), and the
+    // projection shows the staged shadow with the counter spent. Without a
+    // live split this reads the canonical state, as before.
+    let staged_view = filter_state_for_viewer(runner.state(), P3);
     assert_eq!(
-        runner.state().objects[&mine].counters.get(&mining),
+        staged_view.objects[&mine].counters.get(&mining),
         Some(&2),
         "reach: payment spent one mining counter"
     );
@@ -3156,8 +3193,13 @@ fn tax_reopen_refreshes_blocking_gated_power() {
         GameAction::PayCombatTax { accept: true },
     )
     .expect("P2 pays the tax");
+    // Reach through the acting submitter's projection: the declaration is
+    // staged (canonical state is untouched until the split settles), and the
+    // projection shows the staged shadow with the Ace blocking. Without a
+    // live split this reads the canonical state, as before.
+    let staged_view = filter_state_for_viewer(runner.state(), P3);
     assert_eq!(
-        runner.state().objects[&ace].power,
+        staged_view.objects[&ace].power,
         Some(2),
         "reach: the blocking Ace loses its bonus"
     );
@@ -3625,5 +3667,1570 @@ fn landwalk_reads_battle_protector_for_teammate_block() {
             declare_blockers_as(&mut runner, P3, &[(p3_bear, boa)])
                 .expect("no Island with the protector: the block is legal");
         }
+    }
+}
+
+/// CR 733.1 + CR 805.10d (F3): the pre-first-declaration backup is server
+/// execution authority (rewind history for a tax-decline reopen), not viewer
+/// state. P2 commits UNTAXED (the snapshot goes live), P3 declares TAXED;
+/// at P3's tax prompt the canonical state carries the backup, trusted
+/// persistence round-trips it, and every seated + spectator projection omits
+/// it — the field reads None and the key is absent from the serialized wire.
+/// REVERT PROBE: delete `filtered.block_declaration_backup = None;` from
+/// `filter_state_for_scope` (mirrors
+/// `parked_single_discard_is_absent_from_every_viewer_projection`).
+#[test]
+fn block_declaration_backup_round_trips_persistence_but_not_viewer_projections() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear_a = sc.add_creature(P3, "P3 Bear A", 2, 2).id();
+    let p3_bear_b = sc.add_creature(P3, "P3 Bear B", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    // P2 declines (empty, untaxed): the snapshot goes live with nothing spent.
+    declare_blockers_as(&mut runner, P2, &[]).expect("P2 may decline");
+    // P3 proposes the taxed menace completion (both Bears: the floor needs two).
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[(p3_bear_a, trailblazer), (p3_bear_b, trailblazer)],
+    )
+    .expect("P3 proposes the taxed completion");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => {
+            assert_eq!(*player, P3, "P3's taxed proposal opens P3's tax prompt")
+        }
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "reach-guard: the canonical state carries the live backup at P3's prompt"
+    );
+
+    // Trusted persistence round-trips the payload.
+    let live_wire = serde_json::to_value(runner.state()).expect("the live state serializes");
+    assert!(
+        live_wire
+            .get("block_declaration_backup")
+            .is_some_and(|value| value.is_object()),
+        "the trusted live-state wire carries the backup object"
+    );
+    let wire = capture_wire(runner.state());
+    let restored = restore_persisted(wire).expect("the mid-declaration save restores");
+    assert_eq!(
+        serde_json::to_value(&restored.block_declaration_backup).expect("backup serializes"),
+        serde_json::to_value(&runner.state().block_declaration_backup).expect("backup serializes"),
+        "trusted persistence round-trips the backup payload"
+    );
+
+    // Every viewer projection omits it — seated and spectator alike.
+    for viewer in [P0, P1, P2, P3] {
+        let view = filter_state_for_viewer(runner.state(), viewer);
+        assert!(
+            view.block_declaration_backup.is_none(),
+            "viewer {viewer:?} must not receive the reopen backup"
+        );
+        let view_wire = serde_json::to_value(&view).expect("the filtered snapshot serializes");
+        assert!(
+            view_wire.get("block_declaration_backup").is_none(),
+            "viewer {viewer:?}'s snapshot must not serialize the backup key at all"
+        );
+    }
+    let spectator = filter_state_for_unseated_viewer(runner.state());
+    assert!(
+        spectator.block_declaration_backup.is_none(),
+        "a spectator must not receive the reopen backup"
+    );
+    assert!(
+        serde_json::to_value(&spectator)
+            .expect("the spectator snapshot serializes")
+            .get("block_declaration_backup")
+            .is_none(),
+        "a spectator's snapshot must not serialize the backup key at all"
+    );
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "filtering must not alter the authoritative server carrier"
+    );
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d (F1 witness): a tax-decline reopen
+/// cancels the staged payments instead of refunding them — including a
+/// payment that sacrificed its own source. Trailblazer (menace) +
+/// attacking Archangel (block tax {1}); P2 holds a Bear plus a Treasure as
+/// its ONLY mana, P3 a Bear and a land. P2 blocks and auto-pays from the
+/// Treasure (provisional: the token survives on the canonical base); P3
+/// proposes and declines. Nothing tax-free can advance P3, so the split
+/// voids with the Treasure restored (CR 733.1: payments canceled) and P2
+/// re-prompted — then both pay and finish. Pre-fix the reopen restored
+/// pools/taps but the sacrificed Treasure stayed in the graveyard.
+#[test]
+fn tax_reopen_restores_sacrificed_treasure() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+    // P2's only mana: one untapped Treasure.
+    let treasure = make_treasure(runner.state_mut(), P2, 900);
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)]).expect("P2 starts the split");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    let accept_p2 = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax from the Treasure");
+    // The accept staged: a live split descriptor, and nothing committed on
+    // the canonical base — the Bear is undeclared and the Treasure survives.
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "P2's accept stages the split"
+    );
+    let staged = runner
+        .state()
+        .payment_transaction
+        .as_deref()
+        .expect("staged");
+    assert!(
+        matches!(
+            staged.root,
+            PaymentTransactionRoot::BlockSplit(ref split) if split.opener == P2
+        ),
+        "the staged root is P2's block split"
+    );
+    assert_eq!(
+        staged.transcript.len(),
+        1,
+        "the transcript holds the opener's accept"
+    );
+    assert_eq!(staged.transcript[0].authenticated_actor, P2);
+    assert_eq!(staged.transcript[0].semantic_owner, P2);
+    assert_eq!(
+        staged.transcript[0].action,
+        GameAction::PayCombatTax { accept: true }
+    );
+    assert!(
+        !runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by
+            .contains(&P2),
+        "the opener is staged, not committed, on the canonical base"
+    );
+    assert_eq!(
+        runner.state().objects[&treasure].zone,
+        Zone::Battlefield,
+        "the provisional payment leaves the Treasure on the canonical base"
+    );
+    assert!(
+        !runner.state().objects[&treasure].tapped,
+        "the canonical Treasure stays untapped while staged"
+    );
+    // Staged events batch at settle: the accept publishes nothing per-seat yet.
+    assert!(
+        !accept_p2.events.iter().any(|event| matches!(
+            event,
+            GameEvent::CombatTaxPaid { .. }
+                | GameEvent::BlockersDeclared { .. }
+                | GameEvent::CombatTaxDeclined { .. }
+        )),
+        "mid-split staging publishes no per-seat events: {:?}",
+        accept_p2.events
+    );
+    // Viewer contract: the acting submitter (P3, holding the prompt) sees the
+    // staged shadow; attackers see the base plus the prompt.
+    let p3_view = filter_state_for_viewer(runner.state(), P3);
+    assert!(
+        p3_view
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by
+            .contains(&P2),
+        "the acting submitter sees the staged declaration"
+    );
+    assert_eq!(
+        p3_view.objects[&treasure].zone,
+        Zone::Graveyard,
+        "the acting submitter sees the staged sacrifice"
+    );
+    assert_eq!(
+        p3_view.waiting_for,
+        runner.state().waiting_for,
+        "the shadow prompt is the canonical prompt"
+    );
+    let p0_view = filter_state_for_viewer(runner.state(), P0);
+    assert!(
+        !p0_view
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by
+            .contains(&P2),
+        "an attacker sees the base, not the staged declaration"
+    );
+    assert_eq!(
+        p0_view.objects[&treasure].zone,
+        Zone::Battlefield,
+        "an attacker sees the unspent Treasure"
+    );
+
+    // P3 proposes the completion, then declines the tax.
+    let declare_p3 = declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    assert!(
+        !declare_p3.events.iter().any(|event| matches!(
+            event,
+            GameEvent::CombatTaxPaid { .. }
+                | GameEvent::BlockersDeclared { .. }
+                | GameEvent::CombatTaxDeclined { .. }
+        )),
+        "mid-split staging publishes no per-seat events: {:?}",
+        declare_p3.events
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    let decline_p3 = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    // The strand voids the split: P2 is re-prompted with the Treasure back.
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P2,
+            "the decline reopens P2's declaration, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P2 re-prompted, got {other:?}"),
+    }
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the void drops the staged split"
+    );
+    assert_eq!(
+        runner.state().objects[&treasure].zone,
+        Zone::Battlefield,
+        "CR 733.1: the voided payment restores the sacrificed Treasure"
+    );
+    assert!(
+        !runner.state().objects[&treasure].tapped,
+        "the restored Treasure is untapped for the re-declaration"
+    );
+    assert!(
+        runner.state().players[P2.0 as usize].mana_pool.is_empty(),
+        "no provisional mana survives the void"
+    );
+    // The void publishes the decline exactly once, and only at the void.
+    let declines = decline_p3
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CombatTaxDeclined { player, dropped }
+                    if *player == P3 && dropped == &vec![p3_bear]
+            )
+        })
+        .count();
+    assert_eq!(
+        declines, 1,
+        "the void publishes one decline: {:?}",
+        decline_p3.events
+    );
+
+    // Recovery: both pay for real and the combined block holds both Bears.
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("P2 re-declares after the reopen");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays again with the restored Treasure");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)]).expect("P3 proposes again");
+    let finish_p3 = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays and finishes the split");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&trailblazer)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the combined block holds both Bears"
+    );
+    assert_eq!(
+        runner.state().objects[&treasure].zone,
+        Zone::Graveyard,
+        "the finished split consumes the Treasure for real"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the finished split settles its descriptor"
+    );
+    // The settle batches both seats' staged events exactly once.
+    for player in [P2, P3] {
+        let paid = finish_p3
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(event, GameEvent::CombatTaxPaid { player: payer, .. } if *payer == player)
+            })
+            .count();
+        assert_eq!(
+            paid, 1,
+            "seat {player:?} paid exactly once: {:?}",
+            finish_p3.events
+        );
+    }
+    assert_eq!(
+        finish_p3
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::BlockersDeclared { .. }))
+            .count(),
+        2,
+        "both staged declarations publish at settle: {:?}",
+        finish_p3.events
+    );
+}
+
+/// CR 509.1c + CR 805.10d (F1): a decline the split CAN advance past records
+/// normally instead of voiding. Plain Bear attacker (no floor) + attacking
+/// Archangel (block tax {1}); P2 blocks and stages, P3 proposes and declines.
+/// Empty is a legal tax-free declaration for P3, so the decline is a choice:
+/// the descriptor survives, P3 is re-prompted, and the split still finishes
+/// with P2's block intact. The decline itself publishes only at settle.
+#[test]
+fn split_decline_with_tax_free_advance_continues_without_void() {
+    let mut sc = team_board();
+    let bear_attacker = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (bear_attacker, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, bear_attacker)]).expect("P2 starts the split");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, bear_attacker)]).expect("P3 proposes");
+    let decline_p3 = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    // No void: the staged split survives and P3 is re-prompted.
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "the advance keeps the staged split live"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P3,
+            "the decliner is re-prompted, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P3 re-prompted, got {other:?}"),
+    }
+    assert!(
+        !decline_p3
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CombatTaxDeclined { .. })),
+        "the recorded decline stays staged until settle: {:?}",
+        decline_p3.events
+    );
+    // P3 finishes empty; the split commits with P2's block intact.
+    let finish = declare_blockers_as(&mut runner, P3, &[]).expect("P3 finishes empty");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&bear_attacker)
+            .is_some_and(|blockers| blockers == &vec![p2_bear]),
+        "P2's staged block lands at settle"
+    );
+    assert!(runner.state().objects[&p2_land].tapped, "P2 paid for real");
+    assert!(!runner.state().objects[&p3_land].tapped, "P3 never paid");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the finished split settles its descriptor"
+    );
+    let declines = finish
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CombatTaxDeclined { player, dropped }
+                    if *player == P3 && dropped == &vec![p3_bear]
+            )
+        })
+        .count();
+    assert_eq!(
+        declines, 1,
+        "the recorded decline publishes exactly once at settle: {:?}",
+        finish.events
+    );
+}
+
+/// CR 509.1d + CR 733.1 (F1/B2): an accept the payer cannot fund rejects the
+/// ENTRY and keeps the staged split. P2 stages (Bear + land); P3 (Bear +
+/// land, tapped after P2 staged so the deferral still grants) proposes,
+/// then accepts: the payment fails, the descriptor (with P2's staged
+/// accept) is intact, P3 stays at its tax prompt, and the opener is still
+/// staged-not-committed. P3 then declines, which voids the strand.
+/// (A life-denominated variant is unexpressible: `UnlessPay` costs are
+/// mana-only and Heat Wave's life clause parses `Unrecognized`, so this
+/// mana-variant exercises the same entry-rejection path.)
+#[test]
+fn unpayable_accept_rejects_the_entry_and_keeps_the_staged_split() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)]).expect("P2 starts the split");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    // White-box setup: P3's mana was spent elsewhere after P2 staged (a
+    // tapped land and an empty pool). P3 must be fundable while P2's partial
+    // defers — otherwise the deferral itself is rejected — and resourceless
+    // only once its own accept is on the table.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&p3_land)
+        .expect("P3 land")
+        .tapped = true;
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    let error = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect_err("the resourceless accept fails");
+    assert!(
+        format!("{error:?}").contains("Cannot pay mana cost"),
+        "the rejection names the unpayable cost: {error:?}"
+    );
+    // The entry is rejected; the staged split is untouched.
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "the failed entry keeps the staged split live"
+    );
+    let staged = runner
+        .state()
+        .payment_transaction
+        .as_deref()
+        .expect("staged");
+    assert_eq!(
+        staged.transcript.len(),
+        2,
+        "the rejected accept never enters the transcript"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(
+            *player,
+            P3,
+            "P3 stays at its tax prompt, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P3 still at its tax prompt, got {other:?}"),
+    }
+    assert!(
+        !runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by
+            .contains(&P2),
+        "the opener is still staged, not committed"
+    );
+    // P3 declines instead, and the strand voids the split.
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P2,
+            "the decline reopens P2's declaration, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P2 re-prompted, got {other:?}"),
+    }
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the void drops the staged split"
+    );
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d + CR 810.8 (F1/B8): lethal mana spent
+/// mid-split converges at settle instead of stranding it. 2HG shares life
+/// per team, so a payer cannot be eliminated alone by damage — the team
+/// total decides — and a mid-split lethal payment ends the game: team B at
+/// 2, P3 pays its {1} Archangel tax from Ancient Tomb ("{T}: Add {C}{C}.
+/// This land deals 2 damage to you."), the 2 damage zeroes the team, and
+/// the split settles into the terminal state with the staged events
+/// published exactly once and no prompt left hanging.
+/// (The as-specified individual-elimination variant is unreachable in 2HG:
+/// `collect_life_losers` judges the shared pool, so any lethal mid-split
+/// damage ends the game; this test pins the convergence of that path.)
+#[test]
+fn lethal_mana_source_team_loss_converges_at_split_settle() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _tomb = sc
+        .add_land_from_oracle(P3, "Ancient Tomb", ANCIENT_TOMB)
+        .id();
+    let mut runner = sc.build();
+    // Team B at 2: the Tomb's 2 damage zeroes the shared total.
+    runner.state_mut().players[P2.0 as usize].life = 1;
+    runner.state_mut().players[P3.0 as usize].life = 1;
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)]).expect("P2 starts the split");
+    let accept_p2 = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "P2's accept stages the split"
+    );
+    assert!(
+        !accept_p2.events.iter().any(|event| matches!(
+            event,
+            GameEvent::CombatTaxPaid { .. } | GameEvent::BlockersDeclared { .. }
+        )),
+        "mid-split staging publishes no per-seat events: {:?}",
+        accept_p2.events
+    );
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    let lethal = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("the lethal accept resolves");
+    // The team is gone and the game is over — converged, not stranded.
+    assert!(
+        runner.state().players[P2.0 as usize].is_eliminated
+            && runner.state().players[P3.0 as usize].is_eliminated,
+        "the Tomb zeroes team B"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::GameOver { winner } => assert!(
+            winner.is_some_and(|seat| seat == P0 || seat == P1),
+            "team A wins, got {winner:?}"
+        ),
+        other => panic!("expected the game to end, got {other:?}"),
+    }
+    assert!(
+        runner.state().game_end.is_some(),
+        "the terminal result is recorded"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the settled split leaves no descriptor"
+    );
+    // The settle batches both seats' staged events exactly once.
+    for player in [P2, P3] {
+        let paid = lethal
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(event, GameEvent::CombatTaxPaid { player: payer, .. } if *payer == player)
+            })
+            .count();
+        assert_eq!(
+            paid, 1,
+            "seat {player:?} paid exactly once: {:?}",
+            lethal.events
+        );
+    }
+    assert_eq!(
+        lethal
+            .events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::BlockersDeclared { .. }))
+            .count(),
+        2,
+        "both staged declarations publish at settle: {:?}",
+        lethal.events
+    );
+}
+
+/// CR 104.3a + CR 800.4a + CR 733.1 + CR 810.8b (F1): a concession
+/// mid-split voids the staged split and converges instead of stranding it.
+/// CR 810.8b takes the conceder's whole team with them, so in two-team 2HG
+/// any mid-split concession ends the game — there is no surviving defender
+/// to re-prompt. Both legs pin that convergence: the opener's team
+/// conceding (void through the retired-owner path) and the attacking team
+/// conceding (void with the opener alive). Either way the descriptor and
+/// backup are gone with no combat resurrection (the staged declarations
+/// never land, departed permanents stay gone), the void publishes no
+/// decline (nobody declined), and the terminal records the surviving team.
+/// (A "survivor re-declares" variant is unreachable in 2HG: teams leave
+/// together, so a mid-split departure always decides a two-team game.)
+#[test]
+fn concession_mid_split_voids_and_converges() {
+    for conceder in [P2, P0] {
+        let mut sc = team_board();
+        let trailblazer = sc
+            .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+            .id();
+        let archangel = sc
+            .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+            .id();
+        let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+        let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+        let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+        let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+        let mut runner = sc.build();
+
+        drive_to_declare_attackers(&mut runner);
+        declare_attackers_as(
+            &mut runner,
+            P0,
+            &[
+                (trailblazer, AttackTarget::Player(P2)),
+                (archangel, AttackTarget::Player(P2)),
+            ],
+        );
+        drive_to_declare_blockers(&mut runner);
+
+        declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+            .expect("P2 starts the split");
+        game_engine::apply(
+            runner.state_mut(),
+            P2,
+            GameAction::PayCombatTax { accept: true },
+        )
+        .expect("P2 pays the tax");
+        assert!(
+            runner.state().payment_transaction.is_some(),
+            "P2's accept stages the split"
+        );
+        let result = game_engine::apply(
+            runner.state_mut(),
+            conceder,
+            GameAction::Concede {
+                player_id: conceder,
+            },
+        )
+        .expect("the concession resolves");
+        // The departure voids the split and decides the game: no descriptor,
+        // no backup, no resurrection of staged declarations or departed
+        // permanents, and no decline published (nobody declined).
+        assert!(
+            runner.state().payment_transaction.is_none(),
+            "the departure voids the staged split"
+        );
+        assert!(
+            runner.state().block_declaration_backup.is_none(),
+            "a departure void never restores the backup"
+        );
+        assert!(
+            !result
+                .events
+                .iter()
+                .any(|event| matches!(event, GameEvent::CombatTaxDeclined { .. })),
+            "a departure void publishes no decline: {:?}",
+            result.events
+        );
+        let combat = runner.state().combat.as_ref().expect("combat state");
+        assert!(
+            combat.blockers_declared_by.is_empty(),
+            "nothing is committed on the swept base"
+        );
+        assert!(
+            combat.declared_block_pairs.is_empty(),
+            "no staged pairs survive the void"
+        );
+        if conceder == P2 {
+            assert!(
+                runner.state().players[P2.0 as usize].is_eliminated
+                    && runner.state().players[P3.0 as usize].is_eliminated,
+                "CR 810.8b: the conceder's team leaves together"
+            );
+            assert_ne!(
+                runner.state().objects[&p2_bear].zone,
+                Zone::Battlefield,
+                "the departed Bear stays gone"
+            );
+            assert_ne!(
+                runner.state().objects[&p3_bear].zone,
+                Zone::Battlefield,
+                "the teammate's Bear leaves with the team"
+            );
+            match &runner.state().waiting_for {
+                WaitingFor::GameOver { winner } => assert!(
+                    winner.is_some_and(|seat| seat == P0 || seat == P1),
+                    "team A wins, got {winner:?}"
+                ),
+                other => panic!("expected the game to end, got {other:?}"),
+            }
+        } else {
+            assert!(
+                runner.state().players[P0.0 as usize].is_eliminated
+                    && runner.state().players[P1.0 as usize].is_eliminated,
+                "CR 810.8b: the conceder's team leaves together"
+            );
+            match &runner.state().waiting_for {
+                WaitingFor::GameOver { winner } => assert!(
+                    winner.is_some_and(|seat| seat == P2 || seat == P3),
+                    "team B wins, got {winner:?}"
+                ),
+                other => panic!("expected the game to end, got {other:?}"),
+            }
+        }
+        assert!(
+            runner.state().game_end.is_some(),
+            "the terminal result is recorded"
+        );
+    }
+}
+
+/// Drive a duel from the precombat main to the declare-attackers window.
+fn drive_duel_to_declare_attackers(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => return,
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                game_engine::apply(runner.state_mut(), player, GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("expected priority or declare attackers, got {other:?}"),
+        }
+    }
+    panic!("did not reach declare attackers");
+}
+
+/// Drive a duel from the post-declaration priority window to the
+/// declare-blockers window.
+fn drive_duel_to_declare_blockers(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => return,
+            WaitingFor::Priority { player } => {
+                let player = *player;
+                game_engine::apply(runner.state_mut(), player, GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("expected priority or declare blockers, got {other:?}"),
+        }
+    }
+    panic!("did not reach declare blockers");
+}
+
+/// Blast-radius pin (F1): duels never stage (no shared turn takes a split),
+/// and attack taxes never stage (a single declaration, discarded whole on
+/// decline). Taxed block accept in a duel commits directly; attack decline
+/// rebuilds the prompt directly.
+#[test]
+fn duel_taxed_block_and_attack_decline_never_stage() {
+    // Taxed block in a duel: P0 attacks with Archangel + Bear; P1 blocks the
+    // Bear (taxed {1}) and pays. No descriptor at any point.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let archangel = sc
+            .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+            .id();
+        let bear = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+        let p1_bear = sc.add_creature(P1, "P1 Bear", 2, 2).id();
+        let _p1_land = sc.add_basic_land(P1, ManaColor::Red);
+        let mut runner = sc.build();
+
+        drive_duel_to_declare_attackers(&mut runner);
+        declare_attackers_as(
+            &mut runner,
+            P0,
+            &[
+                (archangel, AttackTarget::Player(P1)),
+                (bear, AttackTarget::Player(P1)),
+            ],
+        );
+        drive_duel_to_declare_blockers(&mut runner);
+
+        declare_blockers_as(&mut runner, P1, &[(p1_bear, bear)]).expect("P1 blocks the Bear");
+        assert!(
+            runner.state().payment_transaction.is_none(),
+            "a duel block declaration stages nothing"
+        );
+        game_engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::PayCombatTax { accept: true },
+        )
+        .expect("P1 pays the tax");
+        assert!(
+            runner.state().payment_transaction.is_none(),
+            "a duel block accept stages nothing"
+        );
+        assert!(
+            runner
+                .state()
+                .combat
+                .as_ref()
+                .expect("combat state")
+                .blocker_assignments
+                .get(&bear)
+                .is_some_and(|blockers| blockers == &vec![p1_bear]),
+            "the duel block commits directly"
+        );
+    }
+    // Attack decline in a duel: P1 holds the untapped Archangel (attack
+    // tax); P0 declares, then declines. No descriptor; fresh prompt.
+    {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let _archangel = sc
+            .add_creature_from_oracle(P1, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+            .id();
+        let bear = sc.add_creature(P0, "P0 Bear", 2, 2).id();
+        let mut runner = sc.build();
+
+        drive_duel_to_declare_attackers(&mut runner);
+        declare_attackers_as(&mut runner, P0, &[(bear, AttackTarget::Player(P1))]);
+        match &runner.state().waiting_for {
+            WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P0),
+            other => panic!("expected P0's attack-tax prompt, got {other:?}"),
+        }
+        assert!(
+            runner.state().payment_transaction.is_none(),
+            "an attack declaration stages nothing"
+        );
+        game_engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::PayCombatTax { accept: false },
+        )
+        .expect("P0 declines the attack tax");
+        assert!(
+            runner.state().payment_transaction.is_none(),
+            "an attack decline stages nothing"
+        );
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ),
+            "the decline rebuilds the attack prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+}
+
+/// CR 509.1d + CR 733.1 (F1): a live split descriptor round-trips trusted
+/// persistence and resumes. P2 stages; the wire carries the v2 descriptor,
+/// restore keeps it with its transcript, the restored game answers P3's
+/// prompt through the split to completion, and projections omit the
+/// descriptor while keeping the prompt.
+#[test]
+fn mid_split_persistence_round_trips_and_resumes() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let _p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (trailblazer, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)]).expect("P2 starts the split");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the tax");
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "P2's accept stages the split"
+    );
+    // The live-state wire carries the v2 split descriptor with its transcript.
+    let live_wire = serde_json::to_value(runner.state()).expect("the live state serializes");
+    let tx = live_wire
+        .get("payment_transaction")
+        .expect("the wire carries the staged split");
+    assert_eq!(
+        tx.get("wire_version"),
+        Some(&serde_json::json!(2)),
+        "split descriptors write wire version 2"
+    );
+    assert_eq!(
+        tx.get("root").and_then(|root| root.get("opener")).cloned(),
+        Some(serde_json::to_value(P2).expect("seat serializes")),
+        "the untagged root carries the split opener"
+    );
+    assert_eq!(
+        tx.get("transcript")
+            .and_then(|transcript| transcript.as_array())
+            .map(Vec::len),
+        Some(1),
+        "the wire carries the opener's accepted answer"
+    );
+    // Restore keeps the live descriptor with its transcript.
+    let restored =
+        restore_persisted(capture_wire(runner.state())).expect("the staged split restores");
+    let live = restored
+        .payment_transaction
+        .as_deref()
+        .expect("the descriptor survives restore");
+    assert!(
+        matches!(
+            live.root,
+            PaymentTransactionRoot::BlockSplit(ref split) if split.opener == P2
+        ),
+        "the restored root is P2's block split"
+    );
+    assert_eq!(live.transcript.len(), 1, "the transcript survives restore");
+    assert_eq!(
+        restored.waiting_for,
+        runner.state().waiting_for,
+        "the prompt survives restore"
+    );
+    // Projections omit the descriptor while keeping the prompt.
+    for viewer in [P0, P1, P2, P3] {
+        let view = filter_state_for_viewer(&restored, viewer);
+        assert!(
+            view.payment_transaction.is_none(),
+            "viewer {viewer:?}'s projection omits the split descriptor"
+        );
+    }
+    assert!(
+        filter_state_for_unseated_viewer(&restored)
+            .payment_transaction
+            .is_none(),
+        "a spectator's projection omits the split descriptor"
+    );
+    // Resume on the restored game: P3 proposes and pays; the split completes
+    // with both Bears blocking.
+    *runner.state_mut() = restored;
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 proposes the completion");
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays and finishes the split");
+    assert!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blocker_assignments
+            .get(&trailblazer)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the resumed split holds both Bears"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the finished split settles its descriptor"
+    );
+}
+
+/// CR 509.1c + CR 805.10d (F1 no-regression pin): the no-transaction reopen
+/// path still rewinds through the backup. P2 commits UNTAXED (a Bear into
+/// menace — the snapshot goes live); P3's only completion is its Qal Sisma
+/// Behemoth ("This creature can't attack or block unless you pay {2}"),
+/// whose self-tax opens a prompt P3 declines WITHOUT ever accepting, so no
+/// split stages: the decline reopens through the backup restore (consuming
+/// it) and re-prompts P2. Recovery replays the split with P3 paying the
+/// {2} — a last-seat begin over a live backup, settled and cleared.
+/// Passes identically before and after staged splits — it pins the shared
+/// restore helper's no-transaction caller.
+#[test]
+fn untaxed_commit_then_taxed_decline_reopens_through_backup_restore() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let behemoth = sc
+        .add_creature_from_oracle(P3, "Qal Sisma Behemoth", 5, 5, QAL_SISMA_BEHEMOTH)
+        .id();
+    let p3_land_a = sc.add_basic_land(P3, ManaColor::Red);
+    let p3_land_b = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(trailblazer, AttackTarget::Player(P2))]);
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("P2 starts the split untaxed");
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "reach: the untaxed commit snapshots the backup"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach: untaxed commits stage nothing"
+    );
+    declare_blockers_as(&mut runner, P3, &[(behemoth, trailblazer)])
+        .expect("P3 proposes the taxed completion");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => {
+            assert_eq!(*player, P3, "the Behemoth's self-tax opens P3's prompt")
+        }
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    // No split ever staged, so the decline reopens through the backup.
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "no split staged without an accept"
+    );
+    assert!(
+        runner.state().block_declaration_backup.is_none(),
+        "the reopen consumes the backup"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P2,
+            "the decline reopens P2's declaration, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P2 re-prompted, got {other:?}"),
+    }
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat.blockers_declared_by.is_empty(),
+        "the restore rewinds the committed partial"
+    );
+    // Recovery: P2 re-declares, P3 pays the {2} self-tax and finishes.
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("P2 re-declares after the reopen");
+    declare_blockers_as(&mut runner, P3, &[(behemoth, trailblazer)]).expect("P3 proposes again");
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays the self-tax and finishes");
+    assert!(
+        runner.state().objects[&p3_land_a].tapped && runner.state().objects[&p3_land_b].tapped,
+        "P3 paid the full {{2}}"
+    );
+    assert!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blocker_assignments
+            .get(&trailblazer)
+            .is_some_and(|blockers| blockers.len() == 2),
+        "the menace block holds Bear and Behemoth"
+    );
+    assert!(
+        runner.state().payment_transaction.is_none()
+            && runner.state().block_declaration_backup.is_none(),
+        "the last-seat settle clears descriptor and backup"
+    );
+}
+
+/// F2 R1 board shape: four menace attackers plus `vanilla` filler, P2
+/// holding six Bears, P3 holding Avatar of Hope plus two Bears, driven
+/// to the declare-blockers window with everything attacking P2. P3's
+/// subset-entry sum is 2^(4+vanilla) + 2*(5+vanilla): 13 attackers trip
+/// the 4096 cap (8220), 4 attackers stay far under it (26).
+struct TripBoard {
+    runner: GameRunner,
+    menaces: Vec<ObjectId>,
+    p2_bears: Vec<ObjectId>,
+    avatar: ObjectId,
+    p3_bears: Vec<ObjectId>,
+}
+
+fn trip_board(vanilla: usize) -> TripBoard {
+    let mut sc = team_board();
+    let mut menaces = Vec::new();
+    for _ in 0..4 {
+        menaces.push(
+            sc.add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+                .id(),
+        );
+    }
+    let mut attacks: Vec<(ObjectId, AttackTarget)> = menaces
+        .iter()
+        .map(|menace| (*menace, AttackTarget::Player(P2)))
+        .collect();
+    for index in 0..vanilla {
+        let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
+        attacks.push((bear, AttackTarget::Player(P2)));
+    }
+    let mut p2_bears = Vec::new();
+    for index in 0..6 {
+        p2_bears.push(sc.add_creature(P2, &format!("P2 Bear {index}"), 2, 2).id());
+    }
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let mut p3_bears = Vec::new();
+    for index in 0..2 {
+        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
+    }
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    TripBoard {
+        runner,
+        menaces,
+        p2_bears,
+        avatar,
+        p3_bears,
+    }
+}
+
+/// CR 805.10d + CR 509.1c (F2 R1): the completion fallback bounds its
+/// materialization BEFORE paying it. Four menace attackers plus 9 filler
+/// (13 total); a 4-pair completion exists (the Avatar on every menace)
+/// but no singleton/pair/triple completes, so the probes miss — and P3's
+/// subset sum (Avatar 2^13 = 8192 plus 2 x 14 = 8220) trips the 4096 cap.
+/// P2's one-per-menace partial is denied with the menace floor error
+/// WITHOUT building the universe (lookahead builds stay 0 — the deny
+/// lands in the pre-tax validation, so the landing validation never runs)
+/// or materializing its choices (ambient is 0 — P2's requirement-free
+/// validation skips its build and no team maximum runs — so the cumulative
+/// counter stays under the 1000 bound the base run's 16440 (8220 per
+/// validation, pre-tax plus landing) blows past),
+/// and the trip is counted as an exhaustion. Recovery: P2 fully blocks
+/// two menaces (the remaining two-pair need is pair-probed, no universe)
+/// and P3 finishes the other two; both settle strictly legal.
+#[test]
+fn completion_lookahead_sum_bound_denies_before_building() {
+    let TripBoard {
+        mut runner,
+        menaces,
+        p2_bears,
+        avatar,
+        p3_bears,
+    } = trip_board(9);
+    let partial: Vec<(ObjectId, ObjectId)> = menaces
+        .iter()
+        .zip(p2_bears.iter())
+        .map(|(menace, bear)| (*bear, *menace))
+        .collect();
+    perf_counters::reset();
+    let outcome = declare_blockers_as(&mut runner, P2, &partial);
+    // Counters first: at base the budgeted search exhibits the quad and
+    // grants, so the allocation asserts below are the discriminating red.
+    let snap = perf_counters::snapshot();
+    assert_eq!(
+        snap.block_lookahead_constraint_builds, 0,
+        "the tripped lookahead builds no universe"
+    );
+    assert!(
+        snap.block_declaration_subset_choices_built < 1000,
+        "no 8220-entry universe materializes (got {})",
+        snap.block_declaration_subset_choices_built
+    );
+    assert!(
+        snap.block_completion_search_exhaustions >= 1,
+        "the trip is counted as an exhaustion"
+    );
+    let error = outcome.expect_err("the tripped bound denies the deferral like an exhaustion");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the trip maps to the menace floor error: {error:?}"
+    );
+    // Recovery leg: the completion the bound refused to exhibit exists —
+    // both seats declare strictly-legal blocks and settle.
+    declare_blockers_as(
+        &mut runner,
+        P2,
+        &[
+            (p2_bears[0], menaces[0]),
+            (p2_bears[1], menaces[0]),
+            (p2_bears[2], menaces[1]),
+            (p2_bears[3], menaces[1]),
+            (p2_bears[4], menaces[2]),
+            (p2_bears[5], menaces[3]),
+        ],
+    )
+    .expect("two full menaces leave only a pair-probed completion");
+    declare_blockers_as(
+        &mut runner,
+        P3,
+        &[(avatar, menaces[2]), (p3_bears[0], menaces[3])],
+    )
+    .expect("P3 finishes the other two menaces");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for menace in &menaces {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(menace)
+                .is_some_and(|blockers| blockers.len() == 2),
+            "each menace settles at exactly two blockers"
+        );
+    }
+}
+
+/// F2 R1 reach-guard: the same four-menace shape with no filler (4
+/// attackers) grants through the full search — P3's sum is 26, far under
+/// the cap — proving the R1 deny came from the bound, not from vacuous
+/// illegality. Green with and without the fix. (Two builds: the engine
+/// validates once pre-tax and once at landing.)
+#[test]
+fn completion_lookahead_small_shape_grants_through_search() {
+    let TripBoard {
+        mut runner,
+        menaces,
+        p2_bears,
+        avatar,
+        ..
+    } = trip_board(0);
+    let partial: Vec<(ObjectId, ObjectId)> = menaces
+        .iter()
+        .zip(p2_bears.iter())
+        .map(|(menace, bear)| (*bear, *menace))
+        .collect();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &partial)
+        .expect("the small shape completes through the searched universe");
+    let snap = perf_counters::snapshot();
+    assert_eq!(
+        snap.block_lookahead_constraint_builds, 2,
+        "the small shape builds the universe the bound skips on the trip board"
+    );
+    assert!(
+        snap.block_declaration_subset_choices_built < 1000,
+        "the small universe stays bounded (got {})",
+        snap.block_declaration_subset_choices_built
+    );
+    let finish: Vec<(ObjectId, ObjectId)> =
+        menaces.iter().map(|menace| (avatar, *menace)).collect();
+    declare_blockers_as(&mut runner, P3, &finish).expect("P3 lands the Avatar quad");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for menace in &menaces {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(menace)
+                .is_some_and(|blockers| blockers.len() == 2 && blockers.contains(&avatar)),
+            "each menace settles with its Bear plus the Avatar"
+        );
+    }
+}
+
+/// CR 509.1c + CR 805.10d (F2 R6): a team-maximum guard trip still fails
+/// open — and is now counted. Same board as
+/// `optional_block_cannot_spend_mandated_slot_past_guard`: Tiger attacking
+/// P3, P2 holding one Bear, P3 holding twelve Bears with one
+/// Courtly-mandated. The joint space (2^13) trips the fresh guard, the
+/// greedy witness floors the fresh maximum at one, and P2's decline grants
+/// against it. The trip records an exhaustion; without the F2 site-(c)
+/// record the counter stays zero.
+#[test]
+fn guard_tripped_decline_grants_and_records_exhaustion() {
+    let mut sc = team_board();
+    let tiger = sc
+        .add_creature_from_oracle(P0, "Stalking Tiger", 3, 3, STALKING_TIGER)
+        .id();
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut p3_bears = Vec::new();
+    for index in 0..12 {
+        p3_bears.push(sc.add_creature(P3, &format!("P3 Bear {index}"), 2, 2).id());
+    }
+    let courtly = sc
+        .add_creature_from_oracle(P3, "Courtly Provocateur", 1, 1, COURTLY_PROVOCATEUR)
+        .id();
+    let mut runner = sc.build();
+
+    runner.pass_holding_team().expect("active team passes");
+    game_engine::apply(runner.state_mut(), P2, GameAction::PassPriority).expect("P2 passes to P3");
+    runner
+        .activate(courtly, 1)
+        .target_object(p3_bears[0])
+        .resolve();
+    runner.advance_until_stack_empty();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &[(tiger, AttackTarget::Player(P3))]);
+    drive_to_declare_blockers(&mut runner);
+
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &[]).expect("the decline grants past the tripped guard");
+    assert!(
+        perf_counters::snapshot().block_completion_search_exhaustions >= 1,
+        "the guard trip is counted as an exhaustion"
+    );
+    declare_blockers_as(&mut runner, P3, &[(p3_bears[0], tiger)])
+        .expect("the mandated Bear takes Tiger's only slot");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&tiger)
+            .is_some_and(|blockers| blockers.len() == 1 && blockers.contains(&p3_bears[0])),
+        "Tiger settles blocked by the mandated Bear"
+    );
+}
+
+/// CR 509.1b + CR 509.1c (F2 R8): the preferred-proposal search honors
+/// the same materialization bound — a lone Avatar of Hope facing 13
+/// attackers (2^13 = 8192 subset entries) reports not-found without
+/// building, and the trip is counted. (No-trip companion: the committed
+/// 30x2 pin asserts `None` plus a full 1024-node search on sum 90.)
+#[test]
+fn find_blocker_proposal_sum_bound_reports_not_found() {
+    let mut sc = team_board();
+    let mut attacks = Vec::new();
+    for index in 0..13 {
+        let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
+        attacks.push((bear, AttackTarget::Player(P3)));
+    }
+    sc.add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE);
+    // P2 holds a Bear so the engine prompts the decline (a seat with
+    // nothing to block with is skipped outright).
+    let _p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    perf_counters::reset();
+    let before = perf_counters::snapshot();
+    let found = find_blocker_proposal(runner.state(), P3, CombatTaxPosture::Refuse, |_| true);
+    let after = perf_counters::snapshot();
+    // Counters first: at base the search builds the 8192-entry universe
+    // and may exhibit a declaration, so the allocation asserts below are
+    // the discriminating red.
+    assert_eq!(
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built,
+        0,
+        "the tripped search builds no universe"
+    );
+    assert!(
+        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions >= 1,
+        "the trip is counted as an exhaustion"
+    );
+    assert!(found.is_none(), "the tripped search reports not-found");
+}
+
+/// F2 boundary pin (hostile row iii): a seat at EXACTLY the cap still
+/// builds — the trip predicate is strictly-greater. Four menace attackers
+/// plus 8 filler (12 total), P2 starting one Bear on each menace, P3
+/// holding a lone Avatar: the Avatar's 2^12 = 4096 entries equal the cap,
+/// no singleton/pair/triple completes (each menace needs one more), so the
+/// probes miss, the universe builds, and the search exhibits the Avatar
+/// quad. Green with and without the fix; a `>=` bound denies with zero
+/// builds instead.
+#[test]
+fn completion_lookahead_builds_at_the_sum_boundary() {
+    let mut sc = team_board();
+    // Menace first so the exhibited quad sorts before every other 4-set.
+    let mut menaces = Vec::new();
+    for _ in 0..4 {
+        menaces.push(
+            sc.add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+                .id(),
+        );
+    }
+    let mut attacks: Vec<(ObjectId, AttackTarget)> = menaces
+        .iter()
+        .map(|menace| (*menace, AttackTarget::Player(P2)))
+        .collect();
+    for index in 0..8 {
+        let bear = sc.add_creature(P0, &format!("P0 Bear {index}"), 2, 2).id();
+        attacks.push((bear, AttackTarget::Player(P2)));
+    }
+    let mut p2_bears = Vec::new();
+    for index in 0..4 {
+        p2_bears.push(sc.add_creature(P2, &format!("P2 Bear {index}"), 2, 2).id());
+    }
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    let declaration: Vec<(ObjectId, ObjectId)> = menaces
+        .iter()
+        .zip(p2_bears.iter())
+        .map(|(menace, bear)| (*bear, *menace))
+        .collect();
+    perf_counters::reset();
+    declare_blockers_as(&mut runner, P2, &declaration)
+        .expect("the at-cap universe builds and the quad completes");
+    let snap = perf_counters::snapshot();
+    assert_eq!(
+        snap.block_lookahead_constraint_builds, 2,
+        "exactly the cap still builds (pre-tax plus landing validations)"
+    );
+    assert!(
+        snap.block_declaration_subset_choices_built >= 4096,
+        "the 4096-entry universe materializes (got {})",
+        snap.block_declaration_subset_choices_built
+    );
+    let finish: Vec<(ObjectId, ObjectId)> =
+        menaces.iter().map(|menace| (avatar, *menace)).collect();
+    declare_blockers_as(&mut runner, P3, &finish).expect("P3 lands the Avatar quad");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    for menace in &menaces {
+        assert!(
+            combat
+                .blocker_assignments
+                .get(menace)
+                .is_some_and(|blockers| blockers.len() == 2 && blockers.contains(&avatar)),
+            "each menace settles with its Bear plus the Avatar"
+        );
     }
 }

@@ -461,50 +461,29 @@ pub(super) fn handle_declare_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
-/// CR 509.1c + CR 805.10d (R3-F1): rewind a teammate-committed split
-/// the decliner cannot advance tax-free. The decliner is not required
-/// to pay (509.1c), and the defending team has one combined block that
-/// must be legal as a whole (805.10d) — retaining a committed split no
-/// one can advance strands the step, so the engine reopens instead.
-/// (Paper has no take-back rule; this reverses only engine-paused state.)
-/// Returns true (the caller re-prompts the first defender) after
-/// restoring the pre-first-declaration backup — combat, turn block
-/// ledgers, mana pools, life totals, tapped flags, and counters — so
-/// no payment is retained for the abandoned split. Permanents moved by
-/// payment itself (sacrifice-for-mana, a last-resort source) stay moved:
-/// resurrecting them would rewrite zone changes, so the take-back covers
-/// paid resources, never zone membership. Returns false, leaving state
-/// untouched for a plain prompt rebuild, when a tax-free declaration
-/// advances, nobody else committed, or no backup exists for a
-/// pre-backup save (those saves predate deferral, so their commits are
-/// always standalone-complete).
-fn maybe_reopen_block_declaration_on_tax_decline(state: &mut GameState, player: PlayerId) -> bool {
-    let committed_by_teammate = state.combat.as_ref().is_some_and(|combat| {
-        combat
-            .blockers_declared_by
-            .iter()
-            .any(|seat| *seat != player)
-    });
-    if !committed_by_teammate || state.block_declaration_backup.is_none() {
-        return false;
-    }
-    // A tax-free way forward means the decline was a choice, not a
-    // strand: the O1 fallback finds it (or proves empty legal) and full
-    // validation confirms it end to end.
-    let fallback = super::combat::complete_blocker_proposal(
-        state,
-        player,
-        &[],
-        crate::game::combat::CombatTaxPosture::Refuse,
-    );
-    if let crate::types::actions::GameAction::DeclareBlockers { assignments } = fallback {
-        if super::combat::validate_blockers_for_player(state, player, &assignments).is_ok() {
-            return false;
-        }
-    }
-    let Some(backup) = state.block_declaration_backup.take() else {
-        return false;
-    };
+/// CR 509.1c + CR 733.1 + CR 805.10d: why a staged block split is voided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockSplitVoidCause {
+    /// A defender declined a block tax no tax-free declaration can advance.
+    /// The split reopens: the backup rewinds pre-split commits (when every
+    /// seat it covers is still alive), the decline publishes exactly once,
+    /// and the first defender is re-prompted.
+    TaxDecline { decliner: PlayerId },
+    /// A seat departed mid-split. The backup is dropped, never restored —
+    /// departed combat state stays gone — and the survivors re-declare from
+    /// the swept base.
+    Departure,
+}
+
+/// Rewind combat, the turn block ledgers, mana pools, life totals, tapped
+/// flags, and counters from the pre-first-declaration backup. The caller
+/// owns the take/restore decision; this owns only the field list, shared by
+/// the no-transaction reopen and the staged-split decline void so the two
+/// can never restore different slices of the snapshot.
+fn restore_block_declaration_backup(
+    state: &mut GameState,
+    backup: crate::types::game_state::BlockDeclarationBackup,
+) {
     state.combat = Some(backup.combat);
     // Restoring combat un-blocks creatures; the landing path marks layers
     // dirty only for nonempty declarations, so mark here or blocking-gated
@@ -528,7 +507,145 @@ fn maybe_reopen_block_declaration_on_tax_decline(state: &mut GameState, player: 
             object.counters = was_counters.into_iter().collect();
         }
     }
-    true
+}
+
+/// CR 509.1c + CR 733.1 + CR 805.10d: void a staged block split. The
+/// descriptor (every provisional declaration and payment) is dropped, so
+/// nothing staged is retained for the abandoned split; the survivors then
+/// re-declare from the authoritative base via the ordinary drive.
+pub(crate) fn void_shared_block_split(
+    state: &mut GameState,
+    cause: BlockSplitVoidCause,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    state.payment_transaction = None;
+    state.payment_transaction_replay = false;
+    state.payment_transaction_just_handled = false;
+    match cause {
+        BlockSplitVoidCause::TaxDecline { decliner } => {
+            let dropped = match &state.waiting_for {
+                WaitingFor::CombatTaxPayment {
+                    pending: CombatTaxPending::Block { assignments },
+                    ..
+                } => assignments
+                    .iter()
+                    .map(|(blocker, _)| blocker.object_id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            events.push(GameEvent::CombatTaxDeclined {
+                player: decliner,
+                dropped,
+            });
+            // Restore the pre-split backup only when it covers living seats:
+            // a backup naming a departed seat would resurrect them.
+            let restorable = state
+                .block_declaration_backup
+                .as_ref()
+                .is_some_and(|backup| {
+                    super::players::is_alive(state, backup.by_seat)
+                        && backup
+                            .combat
+                            .blockers_declared_by
+                            .iter()
+                            .all(|seat| super::players::is_alive(state, *seat))
+                });
+            if restorable {
+                let backup = state
+                    .block_declaration_backup
+                    .take()
+                    .expect("a restorable backup is present");
+                restore_block_declaration_backup(state, *backup);
+            }
+        }
+        BlockSplitVoidCause::Departure => {
+            state.block_declaration_backup = None;
+        }
+    }
+    // A decided game stays decided: the survivors of a continuing game
+    // re-declare below, but nothing re-prompts past terminal.
+    if state.game_end.is_some() || matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        return Ok(state.waiting_for.clone());
+    }
+    let waiting_for = next_blocker_or_finish_declaration(state, events)?;
+    state.waiting_for = waiting_for.clone();
+    Ok(waiting_for)
+}
+
+/// CR 509.1c + CR 805.10d (R3-F1): rewind a teammate-committed split
+/// the decliner cannot advance tax-free. The decliner is not required
+/// to pay (509.1c), and the defending team has one combined block that
+/// must be legal as a whole (805.10d) — retaining a committed split no
+/// one can advance strands the step, so the engine reopens instead.
+/// (Paper has no take-back rule; this reverses only engine-paused state.)
+/// Returns true (the caller re-prompts the first defender) after
+/// restoring the pre-first-declaration backup — combat, turn block
+/// ledgers, mana pools, life totals, tapped flags, and counters — so
+/// no payment is retained for the abandoned split. Permanents moved by
+/// payment itself (sacrifice-for-mana, a last-resort source) stay moved:
+/// resurrecting them would rewrite zone changes, so the take-back covers
+/// paid resources, never zone membership. Returns false, leaving state
+/// untouched for a plain prompt rebuild, when a tax-free declaration
+/// advances, nobody else committed, or no backup exists for a
+/// pre-backup save (those saves predate deferral, so their commits are
+/// always standalone-complete).
+/// Declines against a LIVE staged split never reach here: the transaction
+/// intercept (`apply_pending_action`) peeks first and voids stranded splits
+/// through `void_shared_block_split`. The defensive descriptor drop below is
+/// for the unreachable remainder (a decline the admission probe rejected):
+/// restoring a backup over a live descriptor would corrupt the split's base.
+fn maybe_reopen_block_declaration_on_tax_decline(
+    state: &mut GameState,
+    player: PlayerId,
+) -> Result<bool, EngineError> {
+    // Defensive: a live split descriptor owns this state's base, and the
+    // intercept voids through it instead of reopening over it. Only a split
+    // descriptor is dropped — any other live transaction is none of this
+    // path's business.
+    if matches!(
+        state
+            .payment_transaction
+            .as_deref()
+            .map(|transaction| &transaction.root),
+        Some(crate::types::game_state::PaymentTransactionRoot::BlockSplit(_))
+    ) {
+        state.payment_transaction = None;
+        state.payment_transaction_replay = false;
+        state.payment_transaction_just_handled = false;
+    }
+    let committed_by_teammate = state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .blockers_declared_by
+            .iter()
+            .any(|seat| *seat != player)
+    });
+    if !committed_by_teammate || state.block_declaration_backup.is_none() {
+        return Ok(false);
+    }
+    // A tax-free way forward means the decline was a choice, not a
+    // strand: the O1 fallback finds it (or proves empty legal) and full
+    // validation confirms it end to end.
+    let can_advance = super::combat::block_tax_decline_can_advance(state, player);
+    // B6 soft landing: inside a staged-split replay the intercept's peek
+    // already decided advance (peek/replay disagreement is deterministically
+    // impossible: same base, same transcript prefix, fixed RNG), so never
+    // rewind a replay shadow. Never fail closed here either: `owns_action`
+    // admits split declines by probing them with the replay guard set, and a
+    // probe legitimately strands exactly when the intercept must void — an
+    // error (or an assert) would route those declines away from the void path
+    // and re-strand the step. The peek is the sole strand authority; this arm
+    // always declines to reopen under replay, in both probe and replay.
+    if state.payment_transaction_replay && super::topology::side_takes_shared_turn(state, player) {
+        return Ok(false);
+    }
+    if can_advance {
+        return Ok(false);
+    }
+    let Some(backup) = state.block_declaration_backup.take() else {
+        return Ok(false);
+    };
+    restore_block_declaration_backup(state, *backup);
+    Ok(true)
 }
 
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Resume a combat declaration after
@@ -613,7 +730,7 @@ pub(super) fn handle_pay_combat_tax(
             {
                 state.block_declaration_backup = None;
             }
-            if maybe_reopen_block_declaration_on_tax_decline(state, player) {
+            if maybe_reopen_block_declaration_on_tax_decline(state, player)? {
                 return next_blocker_or_finish_declaration(state, events);
             }
             Ok(super::combat::build_declare_blockers_waiting_for(
@@ -640,6 +757,21 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 509.1d + CR 733.1 + CR 805.10d: a taxed block accept on a shared
+    // team turn stages the whole split through the payment-transaction
+    // authority instead of committing seat by seat, so a later decline that
+    // strands the split reopens with every provisional payment canceled —
+    // including payments that sacrificed their source. Duels, attacks, and
+    // untaxed declarations keep the byte-identical path below, as does every
+    // replayed accept (the shadow pays and commits directly).
+    if matches!(pending, CombatTaxPending::Block { .. })
+        && matches!(context, CombatTaxContext::Blocking)
+        && super::topology::side_takes_shared_turn(state, player)
+        && state.payment_transaction.is_none()
+        && !state.payment_transaction_replay
+    {
+        return super::payment_transaction::begin_block_split(state, player, events);
+    }
     // R3-F1: snapshot for tax-decline reopen before anything is spent or
     // committed. Attack taxes need none (a decline discards the whole
     // single declaration). A resume re-enters here with the bonus in the

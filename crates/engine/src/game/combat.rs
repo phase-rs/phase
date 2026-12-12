@@ -4146,6 +4146,19 @@ pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize 
         .unwrap_or(usize::MAX)
 }
 
+/// CR 509.1c + CR 805.10d: can `player` advance past a declined block tax
+/// without paying? The O1 fallback finds a tax-free declaration (or proves
+/// empty legal) and full validation confirms it end to end. Shared by the
+/// no-transaction reopen check and the staged-split decline intercept so the
+/// two can never disagree about strand vs. choice.
+pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId) -> bool {
+    let fallback = complete_blocker_proposal(state, player, &[], CombatTaxPosture::Refuse);
+    let crate::types::actions::GameAction::DeclareBlockers { assignments } = fallback else {
+        return false;
+    };
+    validate_blockers_for_player(state, player, &assignments).is_ok()
+}
+
 /// CR 509.1c: complete an AI/generated blocker proposal through the same
 /// maximum-requirement authority as a player declaration. A valid maximum
 /// proposal whose tax (if any) `posture` admits is preserved; every other
@@ -4182,6 +4195,17 @@ pub fn find_blocker_proposal(
     posture: CombatTaxPosture,
     mut prefer: impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
 ) -> Option<crate::types::actions::GameAction> {
+    // F2: same materialization bound as the completion fallback — past
+    // the cap there is no exhibited declaration to prefer, so report
+    // not-found (callers already handle `None`) instead of building
+    // 2^N subsets for a lone multi-blocker.
+    let subset_bound_tripped = total_subset_entries(state, player)
+        .is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES);
+    if subset_bound_tripped {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_completion_search_exhaustion();
+        return None;
+    }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
     let mut assignments = Vec::new();
@@ -4596,6 +4620,19 @@ fn defender_has_legal_completion(
     {
         return true;
     }
+    // F2: bound the materialization BEFORE paying it. The universe below
+    // costs SUM_over_blockers(subset counts) entries (a lone multi-blocker
+    // facing N attackers costs 2^N); past the cap the search it feeds is
+    // already unexplorable, so deny the deferral exactly like a budget
+    // exhaustion (R3-F5) — the declarer re-declares under full core
+    // legality and the teammate declares normally, so nothing strands.
+    let subset_bound_tripped = total_subset_entries(&future, defender)
+        .is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES);
+    if subset_bound_tripped {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_completion_search_exhaustion();
+        return false;
+    }
     let constraints = BlockDeclarationConstraints::build(&future, defender);
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_block_lookahead_constraint_build();
@@ -4643,6 +4680,18 @@ fn defender_has_legal_completion(
 /// enumerate. Boards past it fail open (current behavior); see below.
 const MAX_TEAM_MAX_CHOICE_PRODUCT: usize = 4096;
 
+/// Upper bound on one seat's materialized subset entries (F2). The
+/// completion fallback and the preferred-proposal search each pay
+/// SUM_over_blockers(subset counts) entries to build their universe — a
+/// lone multi-blocker facing N attackers costs 2^N — so the bound is a
+/// SUM where the team-maximum guard above is the joint PRODUCT the team
+/// search walks. Every pinned sum sits 40x+ below (two-plus-two 32,
+/// mandated-avatar probe boards, 30x2 90); blowup boards (a lone 2^12+
+/// multi-blocker, Avatar 2^24) trip. Trip iff the estimate is `None`
+/// (overflow, already past any cap) or strictly greater than this cap;
+/// a seat at exactly the cap still builds.
+const MAX_COMPLETION_SUBSET_CHOICES: usize = 4096;
+
 /// One blocker's capacity-bounded attacker subsets: a single entry of
 /// `BlockDeclarationConstraints::choices`, walked once by the joint
 /// team-maximum search.
@@ -4672,6 +4721,37 @@ fn block_declaration_space_estimate(state: &GameState, seat: PlayerId) -> Option
         product = product.checked_mul(sum)?;
     }
     Some(product)
+}
+
+/// Sum of one seat's per-blocker capacity-bounded subset counts (F2),
+/// WITHOUT materializing them: the same C(n,k) recurrence as
+/// `block_declaration_space_estimate`'s inner loop, summed instead of
+/// multiplied. Build-side pruning (pairs on already-maxed attackers)
+/// and per-blocker dedup can only shrink the materialized universe, so
+/// this is a conservative upper bound on what
+/// `BlockDeclarationConstraints::build` would allocate. Pure arithmetic;
+/// `None` means the count overflowed.
+fn total_subset_entries(state: &GameState, seat: PlayerId) -> Option<usize> {
+    let valid = get_valid_block_targets_for_player(state, seat);
+    let mut total: usize = 0;
+    for (blocker, attackers) in &valid {
+        let n = attackers.len();
+        let limit = state
+            .objects
+            .get(blocker)
+            .map(|object| extra_block_limit(state, object) as usize)
+            .unwrap_or(0)
+            .min(n);
+        // Sum_{k=0..=limit} C(n,k); C(n,0) = 1, then the recurrence.
+        let mut sum: usize = 1;
+        let mut choose: usize = 1;
+        for k in 1..=limit {
+            choose = choose.checked_mul(n - k + 1)?.checked_div(k)?;
+            sum = sum.checked_add(choose)?;
+        }
+        total = total.checked_add(sum)?;
+    }
+    Some(total)
 }
 
 /// CR 509.1c + CR 805.10d (R2-F3): cost-free team maximum over `seats`
@@ -4741,16 +4821,24 @@ fn team_requirement_maximum(
         return (banked, true);
     }
     // Choice-product guard BEFORE materializing per-seat universes.
+    // F2: every give-up below is counted (fail-open downstream, but the
+    // ignorance is still an exhaustion).
     let mut joint_product: usize = 1;
     for &seat in seats {
         let Some(estimate) = block_declaration_space_estimate(&scratch, seat) else {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_completion_search_exhaustion();
             return (banked, false);
         };
         let Some(product) = joint_product.checked_mul(estimate) else {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_completion_search_exhaustion();
             return (banked, false);
         };
         joint_product = product;
         if joint_product > MAX_TEAM_MAX_CHOICE_PRODUCT {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_completion_search_exhaustion();
             return (banked, false);
         }
     }
@@ -4780,6 +4868,12 @@ fn team_requirement_maximum(
         &mut budget,
         &mut exhausted,
     );
+    // F2: a spent budget is an exhaustion like the guard trips above —
+    // still fail-open downstream, still counted.
+    if exhausted {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_completion_search_exhaustion();
+    }
     (banked + best, !exhausted)
 }
 

@@ -1951,6 +1951,13 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // send it to another hidden zone. Server-only for every viewer.
     filtered.pending_single_discard = None;
     filtered.pending_cleanup_discards = None;
+    // CR 733.1: the pre-first-declaration backup is rewind history (server
+    // execution authority for reversing an abandoned combined block), never
+    // viewer state. The projected DeclareBlockers prompt is the complete
+    // viewer-facing surface, so no viewer — seated or spectator — needs the
+    // carrier itself. Viewer projections are display-only clones; the
+    // authoritative state a reopen resumes from is never filtered.
+    filtered.block_declaration_backup = None;
     // CR 101.4 + CR 101.4a: the picks earlier players have already made for a
     // simultaneous instruction stay unrevealed until it is delivered, so no
     // viewer — a later chooser above all — receives them. The projected

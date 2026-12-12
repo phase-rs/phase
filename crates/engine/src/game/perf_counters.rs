@@ -133,6 +133,10 @@ pub struct PerfCounterSnapshot {
     /// the shared budget without exhibiting a completion. Lets tests
     /// observe exhaustion distinctly from a completed miss (both deny
     /// the deferral; only the latter claims no completion exists).
+    /// F2: also fires on pre-build materialization-bound trips — the
+    /// fail-closed completion-fallback deny AND the team-maximum
+    /// guard/budget trips that fail open downstream — so every
+    /// unexplored-space verdict is counted, not just spent budgets.
     pub block_completion_search_exhaustions: u64,
 }
 

@@ -24298,7 +24298,17 @@ impl GameState {
             Ok(())
         }
 
-        validate_ability(&transaction.root, &valid)?;
+        match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => validate_ability(root, &valid)?,
+            PaymentTransactionRoot::BlockSplit(split) => {
+                if !valid(split.opener) {
+                    return Err(format!(
+                        "split opener {:?} is not a seat in the restored game",
+                        split.opener
+                    ));
+                }
+            }
+        }
         if let Some(checkpoint) = transaction.recovered.as_deref() {
             self.validate_recovery_checkpoint(transaction, checkpoint)?;
         }
@@ -33186,25 +33196,65 @@ impl LoopDecisionProfile {
     }
 }
 
-/// CR 601.2h + CR 608.2c: authoritative descriptor for a resolution-time
-/// composite payment that crossed an interactive choice. The canonical state
-/// remains the pre-payment base while this descriptor is live; viewers and
-/// legal-action consumers materialize the shadow by replaying `root` and the
-/// submitted `transcript` against that base. Keeping the descriptor as a
-/// replayable root rather than a nested `GameState` snapshot avoids a second
-/// rules authority and keeps persistence/restore deterministic.
+/// CR 509.1d + CR 733.1 + CR 805.10d: the replayable root of a staged
+/// transaction. A block split stages the defending team's taxed declarations
+/// (CR 509.1d costs, which may sacrifice permanents) plus every later seat's
+/// answers as transcript entries against the untouched pre-split base, so a
+/// tax decline that strands the split reopens with every payment canceled
+/// (CR 733.1) instead of refunding through a lossy snapshot. The defending
+/// team still has one combined block judged as a whole (CR 805.10d); the
+/// shadow it is judged on commits only when the split completes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PaymentTransactionRoot {
+    /// A resolution-time composite payment root, including its printed rider
+    /// chain. Listed first so untagged deserialization keeps reading legacy
+    /// v1 descriptors (bare `ResolvedAbility` JSON) as this variant.
+    Resolution(Box<ResolvedAbility>),
+    /// A shared-turn taxed block split opened by `opener`. The transcript
+    /// holds the split's accepted answers; replaying it against the base
+    /// re-derives each seat's locked-in quote deterministically.
+    BlockSplit(BlockSplitRoot),
+}
+
+/// CR 509.1d + CR 733.1 + CR 805.10d: provenance for a staged block split.
+/// The opener's seat is bound at `begin_block_split`, consumed by the
+/// departure-void paths, and expires when the split settles or voids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockSplitRoot {
+    /// Seat whose taxed block declaration opened the staged split.
+    pub opener: PlayerId,
+}
+
+/// CR 601.2h + CR 608.2c: authoritative descriptor for a staged
+/// transaction: a resolution-time composite payment that crossed an
+/// interactive choice, or a shared-turn taxed block split whose declarations
+/// and payments stay provisional until the split commits or voids. The
+/// canonical state remains the pre-transaction base while this descriptor is
+/// live; viewers and legal-action consumers materialize the shadow by
+/// replaying `root` and the submitted `transcript` against that base.
+/// Keeping the descriptor as a replayable root rather than a nested
+/// `GameState` snapshot avoids a second rules authority and keeps
+/// persistence/restore deterministic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolutionPaymentTransaction {
     /// Descriptor wire version. This is independent from the resolution-frame
     /// wire version because the transaction is a top-level optional carrier.
+    /// `1` is a resolution payment (and every legacy descriptor);
+    /// [`PaymentTransactionRoot::BlockSplit`] descriptors write `2` as provenance;
+    /// restore distinguishes the root kinds by untagged shape with Resolution
+    /// first, so v1 descriptors stay byte-identical.
     #[serde(default = "resolution_payment_transaction_wire_version")]
     pub wire_version: u32,
     /// Player who owns the payment decision. The live `WaitingFor` remains the
     /// action-authorization authority; this field is provenance for audits and
     /// restore validation.
     pub owner: PlayerId,
-    /// The complete resolution root, including its printed rider chain.
-    pub root: Box<ResolvedAbility>,
+    /// The replayable root: a resolution-time composite payment (with its
+    /// printed rider chain) or a shared-turn taxed block split. Untagged on
+    /// the wire with `Resolution` first, so v1 descriptors stay
+    /// byte-identical to before.
+    pub root: PaymentTransactionRoot,
     /// Actions already accepted while the payment shadow was paused. The
     /// authenticated actor is persisted alongside each action so replay cannot
     /// silently substitute a different controller/submitter. Events are
@@ -33863,7 +33913,7 @@ declare_game_state! {
     /// `None` outside an in-progress shared-turn block sequence.
     /// INTENTIONALLY omitted from `impl PartialEq for GameState` — rewind
     /// history, not board position (same treatment as pause-scoped state).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_declaration_backup: Option<Box<BlockDeclarationBackup>>,
 
     // Game flow
@@ -39221,13 +39271,19 @@ fn visit_suspended_chains<'a>(
     // rider under the trigger context the transaction captured
     // (`payment_transaction::resolve_root_continuation`), or the ambient one.
     if let Some(transaction) = state.payment_transaction.as_deref() {
-        suspended(
-            &transaction.root,
-            transaction
-                .resolving_trigger_context
-                .as_ref()
-                .map_or(SuspendedChainEvent::Ambient, SuspendedChainEvent::Context),
-        )?;
+        match &transaction.root {
+            PaymentTransactionRoot::Resolution(root) => suspended(
+                root,
+                transaction
+                    .resolving_trigger_context
+                    .as_ref()
+                    .map_or(SuspendedChainEvent::Ambient, SuspendedChainEvent::Context),
+            )?,
+            // A block split carries no ability chain — its transcript replays
+            // block declarations, not a resolution — so there is no root to
+            // visit. The `base_waiting_for` visit below is unchanged.
+            PaymentTransactionRoot::BlockSplit(_) => {}
+        }
         // The prompt the transaction returns to once it settles. The runtime
         // reinstalls it and then restores the captured trigger context
         // (`payment_transaction` -> `restore_trigger_context`), so with a context
@@ -72041,12 +72097,12 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
                 wire_version: 1,
                 owner: PlayerId(0),
-                root: Box::new(ResolvedAbility::new(
+                root: PaymentTransactionRoot::Resolution(Box::new(ResolvedAbility::new(
                     Effect::NoOp,
                     vec![],
                     ObjectId(1),
                     PlayerId(0),
-                )),
+                ))),
                 transcript: vec![],
                 base_waiting_for: state.waiting_for.clone(),
                 resolving_trigger_context: None,
@@ -81699,7 +81755,7 @@ mod restored_exact_attack_authority_tests {
                     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
                         wire_version: resolution_payment_transaction_wire_version(),
                         owner: P0,
-                        root: node.clone(),
+                        root: PaymentTransactionRoot::Resolution(node.clone()),
                         transcript: vec![],
                         base_waiting_for: state.waiting_for.clone(),
                         resolving_trigger_context: Some(ResolvingTriggerContext {
@@ -82250,7 +82306,7 @@ mod restored_exact_attack_authority_tests {
             |root: Box<ResolvedAbility>, base, context| ResolutionPaymentTransaction {
                 wire_version: resolution_payment_transaction_wire_version(),
                 owner: P0,
-                root,
+                root: PaymentTransactionRoot::Resolution(root),
                 transcript: vec![],
                 base_waiting_for: base,
                 resolving_trigger_context: context,

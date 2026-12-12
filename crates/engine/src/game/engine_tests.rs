@@ -13973,7 +13973,9 @@ fn a_finished_match_retires_the_payment_before_the_transition() {
     state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
         wire_version: 1,
         owner: P0,
-        root: Box::new(ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), P0)),
+        root: crate::types::game_state::PaymentTransactionRoot::Resolution(Box::new(
+            ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), P0),
+        )),
         transcript: Vec::new(),
         base_waiting_for: WaitingFor::Priority { player: P0 },
         resolving_trigger_context: None,
