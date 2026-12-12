@@ -198,6 +198,7 @@ function RemovalStepper({
           return (
             <StepperRow
               key={row.key}
+              disabledMode="aria"
               hoverProps={objectId === undefined ? undefined : hoverProps(objectId)}
               focusProps={objectId === undefined ? undefined : {
                 tabIndex: 0,

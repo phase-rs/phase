@@ -27,6 +27,7 @@ export function StepperRow({
   onIncrement,
   decrementDisabled,
   incrementDisabled,
+  disabledMode = "native",
   decrementLabel,
   incrementLabel,
   decrementAriaLabel,
@@ -43,6 +44,7 @@ export function StepperRow({
   onIncrement: () => void;
   decrementDisabled: boolean;
   incrementDisabled: boolean;
+  disabledMode?: "native" | "aria";
   decrementLabel: string;
   incrementLabel: string;
   decrementAriaLabel?: string;
@@ -57,6 +59,13 @@ export function StepperRow({
     size: "xs",
     className: "!min-h-11 min-w-11",
   });
+  function buttonProps(disabled: boolean, onClick: () => void) {
+    if (disabledMode === "aria") {
+      return { "aria-disabled": disabled, onClick: disabled ? undefined : onClick };
+    }
+    return { disabled, onClick };
+  }
+
   return (
     <div
       {...hoverProps}
@@ -65,21 +74,20 @@ export function StepperRow({
     >
       <div className="flex items-center gap-2">{children}</div>
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <button className={buttonClass} onClick={onDecrement} disabled={decrementDisabled} aria-label={decrementAriaLabel}>
+        <button className={buttonClass} {...buttonProps(decrementDisabled, onDecrement)} aria-label={decrementAriaLabel}>
           {decrementLabel}
         </button>
         <span className={`w-8 text-center text-sm font-bold ${valueClassName ?? "text-white"}`}>
           {value}
         </span>
-        <button className={buttonClass} onClick={onIncrement} disabled={incrementDisabled} aria-label={incrementAriaLabel}>
+        <button className={buttonClass} {...buttonProps(incrementDisabled, onIncrement)} aria-label={incrementAriaLabel}>
           {incrementLabel}
         </button>
         {shortcuts?.map(({ key, label, ariaLabel, onClick, disabled }) => (
           <button
             key={key}
             className={buttonClass}
-            onClick={onClick}
-            disabled={disabled}
+            {...buttonProps(disabled, onClick)}
             aria-label={ariaLabel}
             title={ariaLabel}
           >

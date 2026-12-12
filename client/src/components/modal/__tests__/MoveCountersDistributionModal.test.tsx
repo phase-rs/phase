@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ViewerInteraction } from "../../../adapter/generated/interaction";
@@ -85,7 +86,7 @@ function plusButtons(): HTMLElement[] {
 }
 
 async function increment(index: number) {
-  await waitFor(() => expect(plusButtons()[index]).toBeEnabled());
+  await waitFor(() => expect(plusButtons()[index]).toHaveAttribute("aria-disabled", "false"));
   fireEvent.click(plusButtons()[index]);
 }
 
@@ -131,7 +132,7 @@ describe("RemoveCountersModal", () => {
     await increment(0);
 
     expect(await screen.findByText(/Remaining: 0/)).toBeInTheDocument();
-    for (const button of plusButtons()) expect(button).toBeDisabled();
+    for (const button of plusButtons()) expect(button).toHaveAttribute("aria-disabled", "true");
 
     await remove();
     expect(dispatchMock).toHaveBeenCalledWith({
@@ -153,7 +154,7 @@ describe("RemoveCountersModal", () => {
 
     expect(await screen.findByText(/Remaining: 42/)).toBeInTheDocument();
     expect(controlsMock).toHaveBeenCalledWith([[1, 0], [2, 0]], 2);
-    expect(plusButtons()[0]).toBeDisabled();
+    expect(plusButtons()[0]).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
     await increment(1);
     await waitFor(() => expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2));
@@ -167,13 +168,12 @@ describe("RemoveCountersModal", () => {
     expect(screen.getAllByText("+1/+1")).toHaveLength(2);
     expect(screen.queryByText(/Remaining:/)).not.toBeInTheDocument();
     await increment(0);
-    expect(plusButtons()[0]).toBeDisabled();
-    await waitFor(() => expect(plusButtons()[1]).toBeEnabled());
+    expect(plusButtons()[0]).toHaveAttribute("aria-disabled", "true");
     await increment(1);
     await increment(1);
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled());
-    expect(plusButtons()[1]).toBeDisabled();
+    expect(plusButtons()[1]).toHaveAttribute("aria-disabled", "true");
     await remove();
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseCountersToRemove",
@@ -195,7 +195,7 @@ describe("RemoveCountersModal", () => {
 
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(screen.queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
-    expect(plusButtons()[0]).toBeDisabled();
+    expect(plusButtons()[0]).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(retry);
 
     await increment(0);
@@ -280,7 +280,7 @@ describe("RemoveCountersModal", () => {
       fireEvent.pointerLeave(untapped, { pointerType: "mouse" });
       const firstIncrement = await screen.findByRole("button", { name: "+ Object #7 +1/+1" });
       const secondIncrement = screen.getByRole("button", { name: "+ Object #9 +1/+1" });
-      await waitFor(() => expect(firstIncrement).toBeEnabled());
+      await waitFor(() => expect(firstIncrement).toHaveAttribute("aria-disabled", "false"));
       act(() => firstIncrement.focus());
       expect(firstIncrement).toHaveFocus();
       expect(tappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
@@ -289,7 +289,7 @@ describe("RemoveCountersModal", () => {
       expect(secondIncrement).toHaveFocus();
       expect(untappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
       expect(tappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "- Object #9 +1/+1" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "- Object #9 +1/+1" })).toHaveAttribute("aria-disabled", "true");
 
       fireEvent.click(secondIncrement);
       await remove();
@@ -301,6 +301,54 @@ describe("RemoveCountersModal", () => {
       useUiStore.getState().dismissPreview();
       usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs });
     }
+  });
+
+  it("keeps keyboard focus and the board highlight during a controls refresh", async () => {
+    const user = userEvent.setup();
+    renderRemoval(2, counterRemovalInteraction());
+    const { container } = render(<PermanentCard objectId={9} />);
+    const permanent = container.querySelector('[data-permanent-card="9"]');
+    const incrementButton = screen.getByRole("button", { name: /^\+ Runeclaw Bear/ });
+    const decrementButton = screen.getByRole("button", { name: /^- Runeclaw Bear/ });
+
+    await screen.findByText(/Remaining: 2/);
+    let resolveRefresh!: (controls: AmountAssignmentControls) => void;
+    controlsMock.mockReturnValueOnce(new Promise((resolve) => { resolveRefresh = resolve; }));
+
+    act(() => incrementButton.focus());
+    expect(incrementButton).toHaveFocus();
+    expect(permanent?.querySelector(".ring-white")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+
+    expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2);
+    expect(incrementButton).toHaveFocus();
+    expect(permanent?.querySelector(".ring-white")).toBeInTheDocument();
+    expect(incrementButton).toBeEnabled();
+    expect(incrementButton).toHaveAttribute("aria-disabled", "true");
+    expect(decrementButton).toHaveAttribute("aria-disabled", "true");
+
+    const requestCount = controlsMock.mock.calls.length;
+    fireEvent.click(incrementButton);
+    fireEvent.click(decrementButton);
+    expect(controlsMock).toHaveBeenCalledTimes(requestCount);
+
+    await act(async () => resolveRefresh({
+      remaining: 1,
+      confirmable: true,
+      rows: [
+        { canIncrement: true, canDecrement: false },
+        { canIncrement: true, canDecrement: true },
+      ],
+    }));
+    expect(incrementButton).toHaveAttribute("aria-disabled", "false");
+    expect(incrementButton).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await remove();
+
+    expect(dispatchInteractionMock).toHaveBeenCalledExactlyOnceWith({
+      interactionId: counterRemovalInteractionId,
+      response: { type: "assignAmounts", data: { assignments: [{ choiceId: secondCounterChoice, amount: 2 }] } },
+    });
   });
 
   it("elects zero through the schema even when decline is offered", async () => {
