@@ -1,22 +1,27 @@
 /**
- * Follow-up ledger N14 / FOLLOWUPS.md (2026-12-08, #11881 round 4): the three
- * `dispatchInteraction` callers outside this module (`AttachmentFan.tsx`,
- * `LoopShortcutModal.tsx`) call it straight from a click handler, with no
- * regard for `dispatch.ts`'s own serialization mutex (`isAnimating` /
- * `pendingQueue`, see `dispatchActionInternal`). Every OTHER local action goes
- * through that mutex: while one is in flight (its animation window open),
- * a second is queued and runs only once the first has fully committed
- * (`dispatchTurnControlPayCostQueue.test.ts` is the properly-queued anchor).
+ * Follow-up ledger N14 / FOLLOWUPS.md (2026-12-08, #11881 round 4): three
+ * `dispatchInteraction` callers — `AttachmentFan.tsx`, `LoopShortcutModal.tsx`
+ * and `LibraryTopArrangementModal` (`cardChoice/libraryModals.tsx`) — call it
+ * straight from a click handler, with no regard for `dispatch.ts`'s own
+ * serialization mutex (`isAnimating` / `pendingQueue`, see
+ * `dispatchActionInternal`). Every OTHER local dispatch goes through that
+ * mutex, Pass turn included: `dispatchPassTurnInteraction` queues its
+ * submission behind it exactly like an ordinary `GameAction`
+ * (`dispatchTurnControlPayCostQueue.test.ts` is the properly-queued anchor
+ * for an ordinary action; `dispatchPassTurnInteraction` is the anchor for an
+ * interaction response specifically — the same defect this ledger item names
+ * was already fixed for Pass turn, just not for these three).
  *
- * `dispatchInteraction` skips all of that: it calls `adapter.submitInteraction`
- * and `adapter.getSnapshot` unconditionally, so a submission fired from one of
- * those three components while another action's animation window is open
- * reaches the engine and commits its own (newer) snapshot seq BEFORE the
- * in-flight action's own commit lands. `commitEngineSnapshot`'s revision gate
- * (`snapshot.seq >= lastCommittedSeq`, gameStore.ts) then drops the in-flight
- * action's own gameState/waitingFor update as stale — its result is never
- * shown, even though it already "happened" on the engine. This test drives
- * the REAL `dispatchInteraction` (not mocked) to prove the ordering gap.
+ * The plain `dispatchInteraction` skipped all of that: it called
+ * `adapter.submitInteraction` and `adapter.getSnapshot` unconditionally, so a
+ * submission fired from one of those three components while another
+ * dispatch's animation window was open reached the engine and committed its
+ * own (newer) snapshot seq BEFORE the in-flight dispatch's own commit landed.
+ * `commitEngineSnapshot`'s revision gate (`snapshot.seq >= lastCommittedSeq`,
+ * gameStore.ts) then drops the in-flight dispatch's own gameState/waitingFor
+ * update as stale — its result is never shown, even though it already
+ * "happened" on the engine. This test drives the REAL `dispatchInteraction`
+ * (not mocked) to prove the ordering gap.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -39,7 +44,11 @@ import { dispatchAction, dispatchInteraction } from "../dispatch";
 
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 
-const ACTION_A: GameAction = { type: "PassPriority" };
+// A standing local action (`isStandingLocalAction` in dispatch.ts): no
+// Priority-pass binding or PassTurnInteraction special-casing to route
+// around, so this exercises exactly the ordinary submitAction/getSnapshot
+// path an interaction submission must queue behind.
+const ACTION_A: GameAction = { type: "SetMayTriggerAutoChoice", data: { op: { type: "ClearAll" } } };
 
 const STATE = buildGameState({
   waiting_for: PRIORITY,
@@ -120,17 +129,18 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     };
     seedStore(adapter);
 
-    // P0 passes priority. The engine answers immediately, but the LifeChanged
-    // event opens an animation window (mutex held) before the commit lands.
+    // P0's standing-action dispatch. The engine answers immediately, but the
+    // LifeChanged event opens an animation window (mutex held) before the
+    // commit lands.
     const actionDispatch = dispatchAction(ACTION_A, 0);
     await vi.advanceTimersByTimeAsync(0);
     // The action's own commit has NOT happened yet: this is the window a
     // properly-queued caller is held behind.
     expect(useGameStore.getState().lastCommittedSeq).toBe(0);
 
-    // Exactly what AttachmentFan.handlePick / LoopShortcutModal.handleConfirm
-    // do today: dispatch the interaction straight away, with no regard for
-    // the mutex the action above is holding.
+    // Exactly what AttachmentFan.handlePick / LoopShortcutModal.handleConfirm /
+    // LibraryTopArrangementModal.confirm do: dispatch the interaction straight
+    // away, with no regard for the mutex the action above is holding.
     const interactionDispatch = dispatchInteraction(SUBMISSION, 0);
 
     await vi.runAllTimersAsync();
