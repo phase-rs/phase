@@ -108,6 +108,7 @@ beforeEach(() => {
     isDragging: false,
     cardGestureHoldOwners: new Set(),
     draggingGestureOwners: new Set(),
+    cardCarrySettleOwners: new Set(),
     cardReturnPreviewOwners: new Set(),
     boardChoiceLayerActive: false,
   });
@@ -277,6 +278,30 @@ describe("useCardGesture", () => {
     expect(result.current.refusing).toBe(false);
     act(() => useUiStore.getState().inspectObject(7));
     expect(useUiStore.getState().inspectedObjectId).toBe(7);
+  });
+
+  it("holds the rose edge whole when a press pauses a refused return and lets it go again", async () => {
+    Object.defineProperty(animation.scope.current, "animate", {
+      configurable: true,
+      value: () => ({ finished: Promise.resolve(), cancel: () => {} }),
+    });
+    animation.animate.mockReturnValueOnce(deferred<undefined>().promise).mockReturnValueOnce(deferred<undefined>().promise);
+    const { result } = setup({ eligible: false });
+
+    act(() => {
+      result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 }));
+      result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 }));
+    });
+    await flush();
+    expect(result.current.roseFade).toContain("rose-edge-fade-release");
+
+    act(() => {
+      result.current.surface.onPointerDownCapture(press(2));
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 }));
+    });
+    expect(animation.animate).toHaveBeenCalledTimes(2);
+    expect(result.current.refusing).toBe(true);
+    expect(result.current.roseFade).toBe("");
   });
 
   it("replaces the old refusal's suppression without letting its glide settle the new refusal", async () => {

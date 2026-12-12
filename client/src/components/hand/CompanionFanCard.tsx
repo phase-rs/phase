@@ -7,6 +7,9 @@ import type { CompanionInfo } from "../../adapter/types.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { GAME_Z } from "../../constants/ui.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -66,10 +69,12 @@ const CompanionFanCard = memo(function CompanionFanCard({
     void dispatchAction({ type: "CompanionToHand" });
   };
   const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseFade } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const carry = useCardCarry(rotation);
   const gesture = useCardGesture<HTMLDivElement>({
     source: "companion",
+    carry,
     // An unactivatable companion still drags, so the refusal can answer it.
     draggable: !interactionDisabled,
     playable: canActivate,
@@ -91,13 +96,13 @@ const CompanionFanCard = memo(function CompanionFanCard({
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
-      layout
-      initial={{ opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: restingY + arcOffset, rotate: rotation }}
+      layout={carry.enabled}
+      initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
+      animate={{ opacity: 1, y: restingY + arcOffset, rotate: carry.enabled ? 0 : rotation }}
       exit={{ opacity: 0, scale: 0.8 }}
       whileHover={{ y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
-      transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
+      whileDrag={{ scale: 1, zIndex: GAME_Z.handDrag }}
+      transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
         e.stopPropagation();
@@ -108,16 +113,17 @@ const CompanionFanCard = memo(function CompanionFanCard({
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
-      style={{ marginLeft, zIndex }}
+      style={{ marginLeft, zIndex: gesture.phase === "Idle" ? zIndex : GAME_Z.handDrag }}
       title={
         canActivate
           ? t("zone.companionActivate", { name: cardName })
           : t("zone.companionTitle", { name: cardName })
       }
     >
+      <CardCarrySurface carry={carry}>
       <div
         ref={nudgeRef}
-        className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative overflow-hidden rounded-lg ${roseEdge ? `${UNPLAYABLE_ROSE_EDGE} ${gesture.refusing ? gesture.roseFade : refusalRose ? roseFade : ""}` : ""}`}
       >
         {src ? (
           <CardFoilImage
@@ -145,6 +151,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       {canActivate && !gesture.refusing && (
         <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
       )}
+      </CardCarrySurface>
     </motion.div>
   );
 });

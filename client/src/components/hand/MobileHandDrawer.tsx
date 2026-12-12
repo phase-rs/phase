@@ -402,7 +402,7 @@ const DrawerCard = memo(function DrawerCard({
   // hand overlaps cards, so the modal is the only place to inspect the ones
   // hidden behind others — and that inspection must work for mouse and touch.
   const { handlers, firedRef } = useCardHover(objectId, "playerHand");
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseFade } = useUnplayableNudge();
   const cardRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = useCallback(
@@ -442,7 +442,7 @@ const DrawerCard = memo(function DrawerCard({
   return (
     <button
       ref={cardRef}
-      className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? `${UNPLAYABLE_ROSE_EDGE} ${roseFade}` : ""}`}
       data-object-id={objectId}
       onClick={handleClick}
       {...handlers}

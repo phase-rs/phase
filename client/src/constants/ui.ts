@@ -47,6 +47,7 @@ export const GAME_Z_LAYER = {
   handDrag: "z-[45]",
   modal: "z-50",
   floatingOverlay: "z-[60]",
+  mobileHeldCard: "z-[180]",
   nestedDialog: "z-[70]",
   debugPanel: "z-[9999]",
 } as const;

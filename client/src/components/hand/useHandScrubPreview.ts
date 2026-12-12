@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+import { useReducedMotion } from "framer-motion";
 
-import { UNPLAYABLE_GLIDE_MS } from "../../animation/unplayableCard.ts";
+import { carryFaceRect } from "../../animation/cardCarry.ts";
+import { UNPLAYABLE_GLIDE_MS, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
 import type { DispatchOutcome } from "../../game/dispatch.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { hoverOwner, newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 const HOLD_DELAY_MS = 400;
 const PRE_HOLD_MOVE_THRESHOLD_PX = 12;
@@ -15,26 +18,20 @@ const HELD_CARD_DRAG_START_PX = 16;
 const VERTICAL_SCRUB_TOLERANCE_PX = 28;
 const RELEASE_CLICK_SUPPRESSION_MS = 750;
 
-function cardAtPoint(container: HTMLElement, x: number, y: number): HTMLElement | null {
-  const candidates = Array.from(
-    container.querySelectorAll<HTMLElement>("[data-hand-card][data-object-id]"),
-  )
-    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-    .filter(({ rect }) =>
-      x >= rect.left
-      && x <= rect.right
-      && y >= rect.top - VERTICAL_SCRUB_TOLERANCE_PX
-      && y <= rect.bottom + VERTICAL_SCRUB_TOLERANCE_PX
-    );
-
-  if (candidates.length === 0) return null;
-
-  candidates.sort((a, b) => {
-    const aDistance = Math.abs(x - (a.rect.left + a.rect.right) / 2);
-    const bDistance = Math.abs(x - (b.rect.left + b.rect.right) / 2);
-    return aDistance - bDistance;
-  });
-  return candidates[0].element;
+function cardAtPoint(container: HTMLElement, x: number, y: number) {
+  let closest: { card: HTMLElement; rect: DOMRect } | null = null;
+  let bestDistance = Infinity;
+  for (const card of container.querySelectorAll<HTMLElement>("[data-hand-card][data-object-id]")) {
+    const rect = carryFaceRect(card);
+    if (x < rect.left || x > rect.right
+      || y < rect.top - VERTICAL_SCRUB_TOLERANCE_PX
+      || y > rect.bottom + VERTICAL_SCRUB_TOLERANCE_PX) continue;
+    const distance = Math.abs(x - (rect.left + rect.right) / 2);
+    if (distance >= bestDistance) continue;
+    closest = { card, rect };
+    bestDistance = distance;
+  }
+  return closest;
 }
 
 /**
@@ -61,10 +58,12 @@ export function useHandScrubPreview(
   } = {},
 ) {
   const { isPlayable, canReleaseToCast, onReleaseToCast } = options;
-  const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setMobileHandGesture = useUiStore((s) => s.setMobileHandGesture);
+  const shouldReduceMotion = useReducedMotion();
+  const reducedMotionRef = useRef(shouldReduceMotion);
+  reducedMotionRef.current = shouldReduceMotion;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const startRef = useRef({ x: 0, y: 0 });
@@ -72,6 +71,7 @@ export function useHandScrubPreview(
   const activeCardRef = useRef<HTMLElement | null>(null);
   const activeObjectIdRef = useRef<number | null>(null);
   const cardGrabOffsetXRef = useRef(0);
+  const cardGrabOffsetYRef = useRef(0);
   const sourceOriginRef = useRef({
     bottom: 0,
     centerX: 0,
@@ -106,6 +106,10 @@ export function useHandScrubPreview(
     if (owner === null || !heldOwnersRef.current.delete(owner)) return;
     useUiStore.getState().releaseCardGestureHold(owner);
   }, []);
+
+  const releaseAllHolds = useCallback(() => {
+    for (const owner of heldOwnersRef.current) releaseHold(owner);
+  }, [releaseHold]);
 
   const releaseReturnPreview = useCallback((owner: string | null) => {
     if (owner === null) return;
@@ -151,8 +155,9 @@ export function useHandScrubPreview(
     (x: number, y: number) => {
       const container = containerRef.current;
       if (!container) return null;
-      const card = cardAtPoint(container, x, y);
-      if (!card) return activeObjectIdRef.current;
+      const hit = cardAtPoint(container, x, y);
+      if (!hit) return activeObjectIdRef.current;
+      const { card, rect } = hit;
       if (card === activeCardRef.current) return activeObjectIdRef.current;
 
       const objectId = Number(card.dataset.objectId);
@@ -162,7 +167,6 @@ export function useHandScrubPreview(
       card.dataset.handTouchActive = "true";
       activeCardRef.current = card;
       activeObjectIdRef.current = objectId;
-      const rect = card.getBoundingClientRect();
       const centerX = (rect.left + rect.right) / 2;
       const rotation = Number(card.dataset.handRotation);
       const height = card.offsetHeight || rect.height;
@@ -175,17 +179,14 @@ export function useHandScrubPreview(
         width: card.offsetWidth || rect.width,
       };
       cardGrabOffsetXRef.current = x - centerX;
+      cardGrabOffsetYRef.current = y - (rect.bottom - height / 2);
       // A refusal on another surface holds previews back: the held card is still acquired (a
       // release plays it), and its preview is a request that is shown once the refusal ends.
-      if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
-        useUiStore.getState().inspectObjectSticky(objectId, 0, "cursor", undefined, "playerHand", hoverOwner(objectId));
-      } else {
-        inspectObject(objectId, undefined, "immediate", "cursor", "playerHand");
-      }
-      setPreviewSticky(true);
+      const refusalActive = useUiStore.getState().cardReturnPreviewOwners.size > 0;
+      inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", refusalActive ? hoverOwner(objectId) : undefined);
       return objectId;
     },
-    [clearActiveCard, containerRef, inspectObject, setPreviewSticky],
+    [clearActiveCard, containerRef, inspectObjectSticky],
   );
 
   const updateGesture = useCallback(
@@ -205,6 +206,8 @@ export function useHandScrubPreview(
         sourceOrigin: sourceOriginRef.current,
         offsetX: x - sourceOriginRef.current.centerX - cardGrabOffsetXRef.current,
         offsetY,
+        grabX: cardGrabOffsetXRef.current,
+        grabY: cardGrabOffsetYRef.current,
         playable,
         castReady,
       });
@@ -213,7 +216,10 @@ export function useHandScrubPreview(
     [canReleaseToCast, containerRef, isPlayable, setMobileHandGesture],
   );
 
-  const finishScrub = useCallback((releasedAbovePlayLine: boolean, suppressClick = true) => {
+  const finishScrub = useCallback((
+    mode: "release" | "cancel" | "interrupt",
+    releasedAbovePlayLine = false,
+  ) => {
     const wasScrubbing = scrubbingRef.current;
     const generation = ++gestureGenerationRef.current;
     const owner = holdOwnerRef.current;
@@ -235,7 +241,7 @@ export function useHandScrubPreview(
     clearActiveCard();
     if (wasScrubbing) {
       dismissPreview();
-      if (suppressClick) {
+      if (mode !== "interrupt") {
         suppressClickRef.current = true;
         clearTimeout(suppressResetRef.current ?? undefined);
         // WKWebView can dispatch the compatibility click well after pointerup.
@@ -249,65 +255,101 @@ export function useHandScrubPreview(
     }
     // Requests made after this point (a tap, click or long press) outlast a refusal.
     const releaseMark = useUiStore.getState().previewRequestMark();
-    const settle = (refused: boolean) => {
-      releaseHold(owner);
-      if (gestureGenerationRef.current !== generation) return;
-      if (!refused || heldGesture?.phase !== "drag" || owner === null || !enabledRef.current) {
-        setMobileHandGesture(null);
-        return;
+    const returnHeldCard = (refused: boolean) => {
+      if (mode === "interrupt" || heldGesture?.phase !== "drag" || !enabledRef.current) return;
+      const returningGesture = {
+        ...heldGesture,
+        phase: "return" as const,
+        playable: false,
+        castReady: false,
+        refused,
+      };
+      if (refused && owner !== null) {
+        returnPreviewOwnerRef.current = owner;
+        // Keep newer deliberate requests, but don't resurrect the hover from the lift.
+        useUiStore.getState().suppressCardReturnPreview(owner, { restoreRequestsSince: releaseMark });
+        const motionEnabled = !reducedMotionRef.current
+          && usePreferencesStore.getState().animationSpeedMultiplier > 0;
+        glideTimerRef.current = setTimeout(() => {
+          glideTimerRef.current = null;
+          if (gestureGenerationRef.current === generation
+            && useUiStore.getState().mobileHandGesture === returningGesture) {
+            setMobileHandGesture(null);
+          }
+          releaseReturnPreview(owner);
+        }, UNPLAYABLE_GLIDE_MS + (motionEnabled ? UNPLAYABLE_SHAKE_MS : 0));
       }
-      returnPreviewOwnerRef.current = owner;
-      // A tap or long press made while the cast was pending is deliberate: it is
-      // shown again once the return ends, whatever hover came in between.
-      useUiStore.getState().suppressCardReturnPreview(owner, { restoreRequestsSince: releaseMark });
-      setMobileHandGesture({ ...heldGesture, castReady: false, refused: true });
-      glideTimerRef.current = setTimeout(() => {
-        glideTimerRef.current = null;
-        if (gestureGenerationRef.current === generation) setMobileHandGesture(null);
-        releaseReturnPreview(owner);
-      }, UNPLAYABLE_GLIDE_MS);
+      setMobileHandGesture(returningGesture);
     };
-    if (castObjectId == null) {
-      settle(releasedAbovePlayLine);
+    if (castObjectId === null) {
+      returnHeldCard(releasedAbovePlayLine);
+      releaseHold(owner);
       return;
     }
     // The submission owns the held pose and the auto-pass hold until it
     // settles: a card whose dispatch is still in flight is still held, and a
     // gesture that starts meanwhile claims a newer owner that this settlement
     // must not release.
+    const { adapter, gameId, gameSessionGeneration, rewindCount, pendingUndoId } = useGameStore.getState();
+    const ownsPose = () => {
+      const current = useGameStore.getState();
+      return enabledRef.current && gestureGenerationRef.current === generation
+        && current.adapter === adapter && current.gameId === gameId
+        && current.gameSessionGeneration === gameSessionGeneration
+        && current.rewindCount === rewindCount && current.pendingUndoId === pendingUndoId;
+    };
     const pending = onReleaseToCast?.(castObjectId);
     if (!(pending instanceof Promise)) {
-      settle(false);
+      releaseHold(owner);
       return;
     }
-    setMobileHandGesture(heldGesture);
-    void pending.then(
-      (outcome) => settle(!!outcome && outcome.status === "refused"),
-      () => settle(true),
-    );
-  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview, onReleaseToCast, releaseHold, releaseReturnPreview, setMobileHandGesture]);
+    if (ownsPose()) setMobileHandGesture(heldGesture);
+    const settle = (outcome: DispatchOutcome | null | void) => {
+      if (ownsPose() && useUiStore.getState().mobileHandGesture === heldGesture) {
+        if (outcome === null) returnHeldCard(false);
+        else if (outcome && outcome.status !== "applied") returnHeldCard(outcome.status === "refused");
+        else setMobileHandGesture(null);
+      }
+      releaseHold(owner);
+    };
+    void pending.then(settle, (error: unknown) => settle({ status: "refused", error }));
+  }, [
+    clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview,
+    onReleaseToCast, releaseHold, releaseReturnPreview, setMobileHandGesture,
+  ]);
 
-  /** Cancel without a cast: a hidden tab, undo, session or prompt change must
-   *  not send an action, and must not swallow the player's next real tap. */
+  // Pointer-only interruption: a submitted cast may change its own prompt.
   const cancelScrub = useCallback(() => {
-    if (pointerIdRef.current !== null) finishScrub(false, false);
+    if (pointerIdRef.current !== null) finishScrub("interrupt");
   }, [finishScrub]);
 
-  useEffect(() => {
+  const invalidateScrub = useCallback(() => {
+    gestureGenerationRef.current += 1;
+    cancelScrub();
+    endGlide();
+    releaseAllHolds();
+    clearClickSuppression();
+    if (useUiStore.getState().mobileHandGesture !== null) setMobileHandGesture(null);
+  }, [cancelScrub, clearClickSuppression, endGlide, releaseAllHolds, setMobileHandGesture]);
+
+  useLayoutEffect(() => {
     return () => {
       gestureGenerationRef.current += 1;
       clearHoldTimer();
       clearActiveCard();
       clearClickSuppression();
-      for (const owner of heldOwnersRef.current) {
-        useUiStore.getState().releaseCardGestureHold(owner);
-      }
-      heldOwnersRef.current.clear();
+      releaseAllHolds();
       endGlide();
-      setMobileHandGesture(null);
       if (scrubbingRef.current) dismissPreview();
+      else setMobileHandGesture(null);
+      pointerIdRef.current = null;
+      holdOwnerRef.current = null;
+      scrubbingRef.current = false;
     };
-  }, [clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, endGlide, setMobileHandGesture]);
+  }, [
+    clearActiveCard, clearClickSuppression, clearHoldTimer, dismissPreview, endGlide,
+    releaseAllHolds, setMobileHandGesture,
+  ]);
 
   // A second finger that lands anywhere else never reaches the hand's React
   // pointer stream. Observe contacts at the window while a gesture is live so
@@ -317,7 +359,7 @@ export function useHandScrubPreview(
     const onWindowPointerDown = (event: PointerEvent) => {
       if (pointerIdRef.current === null) return;
       if (event.pointerId === pointerIdRef.current) return;
-      finishScrub(false);
+      finishScrub("cancel");
     };
     // Capture is best-effort. An up/cancel routed outside the hand must
     // still clean up, but is not a release-to-cast from the hand.
@@ -335,32 +377,33 @@ export function useHandScrubPreview(
     };
   }, [enabled, cancelScrub, containerRef, finishScrub]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (enabled) return;
-    cancelScrub();
-    // A glide already running ends with the surface: no held card on the desktop hand.
-    endGlide();
-    // So does the pose of a release still waiting on its dispatch. Its auto-pass
-    // hold stays tied to the outcome (`settle` releases it); a newer generation
-    // keeps the late settlement from starting a glide from stale geometry.
-    // The generation is invalidated even when the pose is already gone: a settlement
-    // that arrives after the hand is enabled again must not revive it.
+    // Retire the pose even if another surface already dismissed it. An in-flight
+    // submission keeps its auto-pass hold, but can't bring its pose back.
     gestureGenerationRef.current += 1;
-    if (useUiStore.getState().mobileHandGesture) setMobileHandGesture(null);
-  }, [cancelScrub, enabled, endGlide, setMobileHandGesture]);
+    cancelScrub();
+    endGlide();
+    clearClickSuppression();
+    if (useUiStore.getState().mobileHandGesture !== null) setMobileHandGesture(null);
+  }, [cancelScrub, clearClickSuppression, enabled, endGlide, setMobileHandGesture]);
 
-  // The cancellations the hand's pointer stream cannot see. The same sources
-  // cancel a desktop gesture: undo, a session change, a prompt change and a
-  // hidden tab. A submitted cast is not cancelled (its dispatch owns it): by
-  // then no pointer, timer or preview is live here.
-  useEffect(() => {
-    if (!enabled) return;
+  // Game ownership changes retire the gesture's visuals and holds, even after
+  // pointer-up. An already submitted action still belongs to dispatch.
+  useLayoutEffect(() => {
     const unsubscribe = useGameStore.subscribe((next, prev) => {
-      if (next.pendingUndoId !== prev.pendingUndoId && next.pendingUndoId !== null) {
+      if (!enabledRef.current && heldOwnersRef.current.size === 0) return;
+      if (
+        (next.pendingUndoId !== prev.pendingUndoId && next.pendingUndoId !== null)
+        || next.gameSessionGeneration !== prev.gameSessionGeneration
+        || next.rewindCount !== prev.rewindCount
+        || next.gameId !== prev.gameId
+        || next.adapter !== prev.adapter
+      ) {
+        invalidateScrub();
+      } else if (next.waitingFor !== prev.waitingFor) {
         cancelScrub();
       }
-      if (next.gameSessionGeneration !== prev.gameSessionGeneration) cancelScrub();
-      if (next.waitingFor !== prev.waitingFor) cancelScrub();
     });
     const onVisibility = () => {
       if (typeof document !== "undefined" && document.hidden) cancelScrub();
@@ -374,7 +417,7 @@ export function useHandScrubPreview(
         document.removeEventListener("visibilitychange", onVisibility);
       }
     };
-  }, [cancelScrub, enabled]);
+  }, [cancelScrub, invalidateScrub]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -493,7 +536,7 @@ export function useHandScrubPreview(
       const objectId = activeObjectIdRef.current;
       const releasedAbovePlayLine = scrubbingRef.current && draggingCardRef.current
         && objectId != null && updateGesture(objectId, event.clientX, event.clientY, "drag") === true;
-      finishScrub(releasedAbovePlayLine);
+      finishScrub("release", releasedAbovePlayLine);
     },
     [finishScrub, updateGesture],
   );
@@ -501,7 +544,7 @@ export function useHandScrubPreview(
   const onPointerCancel = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       if (pointerIdRef.current !== event.pointerId) return;
-      finishScrub(false);
+      finishScrub("cancel");
     },
     [finishScrub],
   );

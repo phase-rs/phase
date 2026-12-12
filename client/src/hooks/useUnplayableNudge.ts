@@ -3,9 +3,17 @@ import { useReducedMotion } from "framer-motion";
 
 import {
   animateUnplayableNudge,
+  UNPLAYABLE_ROSE_FADE_CLICK,
   UNPLAYABLE_ROSE_MS,
 } from "../animation/unplayableCard.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+
+function restartRoseFade(element: HTMLElement | null) {
+  if (element === null || typeof element.getAnimations !== "function") return;
+  for (const animation of element.getAnimations({ subtree: true })) {
+    if ((animation as CSSAnimation).animationName === "rose-edge-fade-click") animation.currentTime = 0;
+  }
+}
 
 /**
  * The click/tap refusal on an unplayable card: a 9px hop with a fading side
@@ -38,9 +46,13 @@ export function useUnplayableNudge() {
         setRose(false);
       }, UNPLAYABLE_ROSE_MS);
       animateUnplayableNudge(element, still);
+      // A second click keeps the same class, so the fade's CSS animation would run on from the first
+      // click and cut the edge while the new hold is still on: start it again.
+      restartRoseFade(element);
     },
     [still],
   );
 
-  return { rose, nudge };
+  // Reduced motion or speed 0 keeps the edge as it was: on for the hold, then cut.
+  return { rose, nudge, roseFade: still ? "" : UNPLAYABLE_ROSE_FADE_CLICK };
 }

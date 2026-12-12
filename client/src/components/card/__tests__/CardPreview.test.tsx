@@ -58,7 +58,13 @@ afterEach(() => {
   });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
-  useUiStore.setState({ handZoomSourceId: null, handZoomOwner: null });
+  useUiStore.setState({
+    handZoomSourceId: null,
+    handZoomOwner: null,
+    handZoomGeneration: null,
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
+  });
 });
 
 describe("CardPreview chosen attributes", () => {
@@ -87,6 +93,8 @@ describe("CardPreview chosen attributes", () => {
   });
 
   it("anchors a hand preview to the viewport bottom and grows from its source card", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
     const source = document.createElement("div");
@@ -116,9 +124,16 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview?.style.transformOrigin).toBe("50% 100%");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    const frame = screen.getByAltText("Pithing Needle").parentElement;
+    expect(Number.parseFloat(frame?.parentElement?.style.width ?? "")).toBeCloseTo(230.4);
+    expect(frame?.style.aspectRatio).toBe("488 / 680");
+
+    act(() => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 3840 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 2160 });
+      fireEvent(window, new Event("resize"));
+    });
+    expect(frame?.parentElement).toHaveStyle({ width: "600px" });
     source.remove();
   });
 
@@ -159,6 +174,28 @@ describe("CardPreview chosen attributes", () => {
     });
   });
 
+  it("does not claim a hand card when the viewport is too short to grow it, and shows the detail view instead", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    const object = battlefieldObject({ zone: "Hand" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />);
+
+    // The card is drawn in the centred detail view, so the fan card must stay painted.
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    source.remove();
+  });
+
   it("does not claim a hand card when the preview is docked to the side", () => {
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
@@ -172,6 +209,30 @@ describe("CardPreview chosen attributes", () => {
 
     expect(useUiStore.getState().handZoomSourceId).toBeNull();
     source.remove();
+  });
+
+  it("exits toward the hand face's new translation without a resize notification", async () => {
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = "101";
+    source.matches = vi.fn((selector) => selector === ":hover");
+    const face = document.createElement("div");
+    face.dataset.cardCarry = "";
+    const bounds = vi.spyOn(face, "getBoundingClientRect").mockReturnValue(new DOMRect(220, 580, 120, 168));
+    source.append(face);
+    document.body.appendChild(source);
+    const { container, rerender } = render(<CardPreview cardName="Pithing Needle" handSourceObjectId={101} />);
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(preview).toHaveStyle({ bottom: "0px" });
+    expect(bounds).toHaveBeenCalled();
+
+    bounds.mockReturnValue(new DOMRect(340, 550, 120, 168));
+    source.matches = vi.fn(() => false);
+    rerender(<CardPreview cardName={null} />);
+
+    // The old face was centered beneath the preview. Only the live destination
+    // sends it rightward as it shrinks.
+    await waitFor(() => expect(preview.style.transform).toMatch(/translateX\([1-9]/), { interval: 10 });
   });
 
   it("uses the bottom-anchored hand animation for an active mobile scrub", () => {

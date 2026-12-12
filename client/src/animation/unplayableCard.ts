@@ -33,6 +33,18 @@ export const UNPLAYABLE_SHAKE_PX = 5;
 export const UNPLAYABLE_HOP_PX = 9;
 /** How long a click keeps the rose edge, in milliseconds. */
 export const UNPLAYABLE_ROSE_MS = 900;
+/** How long the rose edge fades out, in milliseconds. It ends where the edge used to be cut. */
+export const UNPLAYABLE_ROSE_FADE_MS = 340;
+/**
+ * The fade is a CSS animation on the card's own element, so it rides with the card and cannot
+ * lag it. Each class starts it `UNPLAYABLE_ROSE_FADE_MS` before the cut it replaces: a click
+ * cut at 900ms fades from 560ms; a release cut when the glide ends (shake 240ms + glide 450ms
+ * = 690ms) fades from 350ms, which is 110ms into the glide. The two have their own animation names,
+ * so a click followed by a refused drag on the same card starts the release fade afresh instead of
+ * running the click's on with a new delay. Literal strings, so Tailwind sees them.
+ */
+export const UNPLAYABLE_ROSE_FADE_CLICK = "rose-edge-fade rose-edge-fade-click [--rose-fade-delay:560ms]";
+export const UNPLAYABLE_ROSE_FADE_RELEASE = "rose-edge-fade rose-edge-fade-release [--rose-fade-delay:350ms]";
 /** `1 - (1 - t) ** 3`, as a cubic-bezier. */
 export const UNPLAYABLE_GLIDE_EASE: [number, number, number, number] = [0.215, 0.61, 0.355, 1];
 
