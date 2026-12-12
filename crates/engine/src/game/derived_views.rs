@@ -1102,6 +1102,10 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stack_revealed_cards: BTreeMap<ObjectId, Vec<String>>,
 
+    /// Standalone back images keyed by the public pile card's display name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub public_pile_back_catalog_names: BTreeMap<String, String>,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_library_pile: Option<PrivateLibraryPileDisplay>,
 
@@ -2475,6 +2479,8 @@ fn derive_views_with_authority(
         views.stack_entry_details = stack_entry_details(state);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
+    views.public_pile_back_catalog_names =
+        super::effects::separate_piles::private_library::public_pile_back_catalog_names(state);
     views.private_library_pile = private_library_pile_display(state, &state.waiting_for);
     if let Some(arrangement) = super::zone_pipeline::offered_graveyard_arrangement(authority) {
         views.arrangement_destination = Some(Zone::Graveyard);
@@ -3234,6 +3240,10 @@ pub fn derive_filtered_views(
     // channel), so the public presentation is rebuilt from rules state, and
     // the stack grouping keeps entries with different reveals apart.
     views.stack_revealed_cards = stack_revealed_card_names(authoritative_state);
+    views.public_pile_back_catalog_names =
+        super::effects::separate_piles::private_library::public_pile_back_catalog_names(
+            authoritative_state,
+        );
     views.private_library_pile =
         private_library_pile_display(authoritative_state, &filtered_state.waiting_for);
     if !filtered_state.stack.is_empty() {

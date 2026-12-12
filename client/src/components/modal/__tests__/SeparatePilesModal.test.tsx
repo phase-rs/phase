@@ -17,10 +17,24 @@ vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatchMock,
 }));
 
+// Mirror the generated index: front and composite are aliases, and meld
+// fronts/results are separate one-image entries.
+const catalogFaces = vi.hoisted(() => {
+  const recovery = ["recovery.png", "sanctuary.png"];
+  return new Map([
+    ["bala ged recovery", recovery],
+    ["bala ged recovery // bala ged sanctuary", recovery],
+    ["bruna, the fading light", ["bruna.png"]],
+    ["brisela, voice of nightmares", ["brisela.png"]],
+  ]);
+});
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
   useCardImage: (name: string, options?: { faceIndex?: number }) => ({
-    src: name === "Bala Ged Sanctuary" && options?.faceIndex === 1 ? "sanctuary.png" : "card.png",
+    src: (catalogFaces.get(name.toLowerCase())
+      ?? catalogFaces.get(name.toLowerCase().split(" // ")[0]))?.[options?.faceIndex ?? 0]
+      ?? (options?.faceIndex ? null : "card.png"),
     isLoading: false,
     isRotated: false,
     isFlip: false,
@@ -272,42 +286,68 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
     });
   });
 
-  it("lets the chooser inspect both printed faces of a revealed card", () => {
-    vi.useFakeTimers();
-    vi.stubGlobal("innerWidth", 800);
-    compactHeight = true;
-    usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
-    const waitingFor = useGameStore.getState().waitingFor!;
-    const identity = "Bala Ged Recovery // Bala Ged Sanctuary";
-    useGameStore.setState({
-      gameState: {
-        ...baseState(waitingFor),
-        derived: {
-          private_library_pile: {
-            faces: "FaceDownFirst",
-            face_down_count: 3,
-            face_up_names: [identity],
+  describe.each([
+    {
+      identity: "Bala Ged Recovery // Bala Ged Sanctuary",
+      backLabel: "Bala Ged Sanctuary",
+      frontImage: "recovery.png",
+      backImage: "sanctuary.png",
+      backCatalogName: undefined,
+    },
+    {
+      identity: "Bruna, the Fading Light // Brisela, Voice of Nightmares",
+      backLabel: "Brisela, Voice of Nightmares",
+      frontImage: "bruna.png",
+      backImage: "brisela.png",
+      backCatalogName: "Brisela, Voice of Nightmares",
+    },
+  ])("$identity", ({ identity, backLabel, frontImage, backImage, backCatalogName }) => {
+    it.each(["mouse", "touch"])("lets the chooser inspect both printed faces with %s", (pointerType) => {
+      vi.useFakeTimers();
+      const isTouch = pointerType === "touch";
+      vi.stubGlobal("innerWidth", isTouch ? 800 : 1440);
+      compactHeight = isTouch;
+      usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
+      const waitingFor = useGameStore.getState().waitingFor!;
+      useGameStore.setState({
+        gameState: {
+          ...baseState(waitingFor),
+          derived: {
+            public_pile_back_catalog_names: backCatalogName ? { [identity]: backCatalogName } : undefined,
+            private_library_pile: {
+              faces: "FaceDownFirst",
+              face_down_count: 3,
+              face_up_names: [identity],
+            },
           },
         },
-      },
-    });
-    render(<><CardChoiceModal /><GameCardPreview /></>);
-    expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(3);
-    const tile = screen.getByRole("group", { name: identity });
-    const touch = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1 };
-    fireEvent.pointerDown(tile, touch);
-    act(() => vi.advanceTimersByTime(500));
-    fireEvent.pointerUp(tile, touch);
+      });
+      render(<><CardChoiceModal /><GameCardPreview /></>);
+      const backs = screen.getAllByRole("img", { name: "Card back" });
+      expect(backs).toHaveLength(3);
+      for (const back of backs) expect(back.closest("[data-card-hover]")).toBeNull();
+      const tile = screen.getByRole("group", { name: identity });
+      fireEvent.pointerEnter(tile, { pointerType });
+      if (isTouch) {
+        const touch = { pointerType, button: 0, isPrimary: true, pointerId: 1 };
+        fireEvent.pointerDown(tile, touch);
+        act(() => vi.advanceTimersByTime(500));
+        fireEvent.pointerUp(tile, touch);
+      }
 
-    const overlay = document.querySelector("[data-card-preview]")!;
-    expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
-    const flip = screen.getByRole("button", { name: /Flip/ });
-    fireEvent.click(flip);
-    expect(overlay.querySelector("img")).toHaveAttribute("alt", "Bala Ged Sanctuary");
-    expect(overlay.querySelector("img")).toHaveAttribute("src", "sanctuary.png");
-    fireEvent.click(flip);
-    expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
-    expect(dispatchMock).not.toHaveBeenCalled();
+      const overlay = document.querySelector("[data-card-preview]")!;
+      expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
+      expect(overlay.querySelector("img")).toHaveAttribute("src", frontImage);
+      const flip = isTouch ? screen.getByRole("button", { name: /Flip/ }) : null;
+      if (flip) fireEvent.click(flip);
+      else fireEvent.keyDown(window, { key: "Control" });
+      expect(overlay.querySelector("img")).toHaveAttribute("alt", backLabel);
+      expect(overlay.querySelector("img")).toHaveAttribute("src", backImage);
+      if (flip) fireEvent.click(flip);
+      else fireEvent.keyUp(window, { key: "Control" });
+      expect(overlay.querySelector("img")).toHaveAttribute("alt", identity);
+      expect(dispatchMock).not.toHaveBeenCalled();
+    });
   });
 
   it("dispatches ChoosePile A", () => {

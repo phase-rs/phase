@@ -30,6 +30,9 @@ export function GameCardPreview() {
 
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const inspectedCardName = useUiStore((s) => s.inspectedCardName);
+  const backCatalogName = useGameStore((s) => inspectedCardName == null
+    ? undefined
+    : s.gameState?.derived?.public_pile_back_catalog_names?.[inspectedCardName]);
   const inspectedFaceIndex = useUiStore((s) => s.inspectedFaceIndex);
   const previewPlacement = useUiStore((s) => s.previewPlacement);
   const isDragging = useUiStore((s) => s.isDragging);
@@ -133,6 +136,7 @@ export function GameCardPreview() {
       cardName={previewSuppressed ? null : arrangementName ?? resolvedCardName}
       objectId={inspectedObj?.id ?? null}
       objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
+      backCatalogName={backCatalogName}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       mobileLayout={previewSticky || altHeld ? "modal" : "hover"}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}

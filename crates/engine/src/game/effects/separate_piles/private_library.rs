@@ -1,5 +1,5 @@
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{self, SubstituteChooserPreference};
 use crate::game::turn_control;
 use crate::game::visibility::private_view_audience;
@@ -19,7 +19,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn begin(
     state: &mut GameState,
@@ -219,38 +219,62 @@ fn bind_chooser(state: &mut GameState, player: PlayerId) {
     };
 }
 
+fn public_pile_identity(object: &GameObject) -> (String, Option<&str>) {
+    // CR 712.1 + CR 712.4 + CR 712.6: A revealed double-faced card can be
+    // inspected on both sides, including the oversized face of a meld pair.
+    match object.back_face.as_ref() {
+        Some(back)
+            if matches!(
+                back.layout_kind,
+                Some(LayoutKind::Transform | LayoutKind::Modal | LayoutKind::Meld)
+            ) =>
+        {
+            (
+                format!("{} // {}", object.name, back.name),
+                (back.layout_kind == Some(LayoutKind::Meld)).then_some(back.name.as_str()),
+            )
+        }
+        _ => (object.name.clone(), None),
+    }
+}
+
+fn public_pile_objects<'a>(
+    state: &'a GameState,
+    cards: impl IntoIterator<Item = &'a ObjectIncarnationRef> + 'a,
+) -> impl Iterator<Item = &'a GameObject> + 'a {
+    cards.into_iter().filter_map(|card| {
+        let object = state.objects.get(&card.object_id)?;
+        (object.incarnation == card.incarnation).then_some(object)
+    })
+}
+
 /// CR 701.20a: Publish these exact face-up occurrences without position or order.
-/// CR 712.6: Include both printed faces in the catalog name of a double-faced card.
 pub(crate) fn public_pile_names<'a>(
-    state: &GameState,
-    cards: impl IntoIterator<Item = &'a ObjectIncarnationRef>,
+    state: &'a GameState,
+    cards: impl IntoIterator<Item = &'a ObjectIncarnationRef> + 'a,
 ) -> Vec<String> {
-    let mut faces: Vec<_> = cards
-        .into_iter()
-        .filter_map(|card| {
-            let object = state.objects.get(&card.object_id)?;
-            if object.incarnation != card.incarnation {
-                return None;
-            }
-            let back = object
-                .back_face
-                .as_ref()
-                .filter(|back| {
-                    matches!(
-                        back.layout_kind,
-                        Some(LayoutKind::Transform | LayoutKind::Modal)
-                    )
-                })
-                .map(|back| back.name.as_str());
-            Some((&object.name, back))
-        })
+    let mut names: Vec<_> = public_pile_objects(state, cards)
+        .map(|object| public_pile_identity(object).0)
         .collect();
-    faces.sort_unstable();
-    faces
-        .into_iter()
-        .map(|(front, back)| match back {
-            Some(back) => format!("{front} // {back}"),
-            None => front.clone(),
+    names.sort_unstable();
+    names
+}
+
+pub(crate) fn public_pile_back_catalog_names(state: &GameState) -> BTreeMap<String, String> {
+    let cards = state
+        .unindexed_library_pile_reveals
+        .values()
+        .chain(
+            state
+                .private_library_piles
+                .iter()
+                .map(|frame| &frame.face_up),
+        )
+        .flatten();
+    public_pile_objects(state, cards)
+        .filter_map(|object| {
+            let (identity, back_catalog_name) = public_pile_identity(object);
+            Some((identity, back_catalog_name?.to_owned()))
         })
         .collect()
 }

@@ -951,10 +951,23 @@ fn riddles_elects_a_chooser_then_preserves_the_partition_when_the_chooser_leaves
 
 #[test]
 fn riddles_publishes_both_printed_faces_to_the_chooser() {
+    assert_riddles_printed_faces("Bala Ged Recovery", "Bala Ged Sanctuary", None);
+}
+
+#[test]
+fn riddles_publishes_the_standalone_meld_back_to_the_chooser() {
+    assert_riddles_printed_faces(
+        "Bruna, the Fading Light",
+        "Brisela, Voice of Nightmares",
+        Some("Brisela, Voice of Nightmares"),
+    );
+}
+
+fn assert_riddles_printed_faces(front: &str, back: &str, back_catalog_name: Option<&str>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario.add_real_card(P0, "Riddles in the Dark", Zone::Hand, fixture());
-    let revealed = scenario.add_real_card(P0, "Bala Ged Recovery", Zone::Library, fixture());
+    let revealed = scenario.add_real_card(P0, front, Zone::Library, fixture());
     let concealed = seed(&mut scenario, 3);
     mana(&mut scenario);
     let mut runner = scenario.build();
@@ -981,7 +994,19 @@ fn riddles_publishes_both_printed_faces_to_the_chooser() {
 
     let views = derive_filtered_views(state, &projected, Some(P1));
     let display = views.private_library_pile.expect("chooser's pile display");
-    let identity = ["Bala Ged Recovery // Bala Ged Sanctuary"];
+    let name = format!("{front} // {back}");
+    let identity = [name.as_str()];
+    assert_eq!(
+        views
+            .public_pile_back_catalog_names
+            .get(&name)
+            .map(String::as_str),
+        back_catalog_name,
+    );
+    assert_eq!(
+        views.public_pile_back_catalog_names.len(),
+        usize::from(back_catalog_name.is_some())
+    );
     assert_eq!(display.face_down_count, 3);
     assert_eq!(display.face_up_names, identity);
     assert_eq!(

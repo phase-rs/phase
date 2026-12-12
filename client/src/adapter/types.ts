@@ -5066,6 +5066,7 @@ export interface DerivedViews {
    * place its name appears. Display only.
    */
   stack_revealed_cards?: Record<string, string[]>;
+  public_pile_back_catalog_names?: Record<string, string>;
   arrangement_destination?: "Graveyard";
   graveyard_arrangement_names?: Record<ObjectId, string>;
   private_library_pile?: {

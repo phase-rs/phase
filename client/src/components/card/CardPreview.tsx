@@ -105,6 +105,7 @@ interface CardPreviewProps {
    *  replacement game's object for that id. Leave unset outside a live game. */
   objectGeneration?: number;
   backFaceName?: string | null;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
@@ -171,6 +172,7 @@ export function CardPreview({
   objectId,
   objectGeneration,
   backFaceName,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
@@ -311,6 +313,7 @@ export function CardPreview({
           cardName={cardName}
           objectId={objectId}
           objectGeneration={objectGeneration}
+          backCatalogName={backCatalogName}
           backFaceName={backFaceName ?? null}
           faceIndex={faceIndex}
           position={position}
@@ -372,6 +375,7 @@ function CardPreviewInner({
   objectId,
   objectGeneration,
   backFaceName: backFaceNameProp,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
@@ -387,6 +391,7 @@ function CardPreviewInner({
   objectId?: number | null;
   objectGeneration?: number;
   backFaceName: string | null;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
@@ -483,7 +488,7 @@ function CardPreviewInner({
   const frontParseDetails = useCardParseDetails(lookupName);
   const backParseDetails = useCardParseDetails(suppressArtLookup ? null : backFaceName);
   const primaryImage = useCardImage(
-    suppressArtLookup ? "" : cardName,
+    suppressArtLookup ? "" : !obj && backCatalogName ? frontFaceName : cardName,
     {
       size: "normal",
       faceIndex: defaultFaceIndex,
@@ -559,8 +564,8 @@ function CardPreviewInner({
   // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
-  // oracle_id (same as front for DFC/MDFC) and the other face's name. Deck-
-  // builder path falls back to name + flipped faceIndex.
+  // oracle_id (same as front for DFC/MDFC) and the other face's name.
+  // Name-based lookups keep the catalog key, unless the back has its own entry.
   const otherFaceIndex = isTransformed ? 0 : 1;
   const otherFaceOracleId = showOtherFace
     ? obj?.back_face?.printed_ref?.oracle_id
@@ -568,9 +573,10 @@ function CardPreviewInner({
   const otherFaceName = showOtherFace
     ? obj?.back_face?.printed_ref?.face_name
     : undefined;
-  const otherFaceImgResult = useCardImage(showOtherFace ? backFaceName! : "", {
+  const otherFaceCatalogName = obj ? backFaceName! : backCatalogName ?? cardName;
+  const otherFaceImgResult = useCardImage(showOtherFace ? otherFaceCatalogName : "", {
     size: "normal",
-    faceIndex: otherFaceIndex,
+    faceIndex: !obj && backCatalogName ? 0 : otherFaceIndex,
     oracleId: otherFaceOracleId,
     faceName: otherFaceName,
     ownerPrinting: showOtherFace ? ownerPrinting : undefined,
