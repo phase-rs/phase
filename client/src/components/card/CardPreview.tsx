@@ -760,15 +760,17 @@ function CardPreviewInner({
 
   // Identity + parse counts for the "report this card" button, carrying the
   // DISPLAYED face (back face under Ctrl) so the report matches what the player
-  // sees. Undefined outside a live game (`obj == null` or `gameId == null`), so
-  // the button never renders in the deck builder. On mobile `showOtherFace` is
+  // sees. Undefined outside the current participating game (`obj == null`,
+  // `gameId == null`, spectate, or a closing preview whose game was replaced:
+  // its retained card would pair with the new game's turn and mode), so the
+  // button never renders in the deck builder. On mobile `showOtherFace` is
   // always false, so this resolves to the front face there.
   // No front-face fallback for the counts: if the back face's parse details
   // haven't loaded, 0/0 ("no parse data") is honest — front-face counts under a
   // back-face identity would corrupt the misparse-vs-known-gap triage columns.
   const reportItems = showOtherFace ? backParseDetails : frontParseDetails;
   const reportContext: CardReportContext | undefined =
-    !suppressArtLookup && obj != null && gameId !== null && gameMode !== "spectate"
+    !suppressArtLookup && inObjectsGame && obj != null && gameId !== null && gameMode !== "spectate"
       ? {
           oracleId:
             (showOtherFace ? obj.back_face?.printed_ref?.oracle_id : obj.printed_ref?.oracle_id) ?? "",

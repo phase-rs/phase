@@ -28,8 +28,17 @@ interface OpponentSeatPaneProps {
 }
 
 const zoneRailStyle = {
-  "--card-w": "clamp(26px, 2.2vw, 38px)",
-  "--card-h": "clamp(36px, 3.1vw, 53px)",
+  "--card-w": "calc(clamp(26px, 2.2vw, 38px) * var(--split-face-scale, var(--screen-scale)))",
+  "--card-h": "calc(clamp(36px, 3.1vw, 53px) * var(--split-face-scale, var(--screen-scale)))",
+  // A narrow seat has no room for horizontal hit extensions. Keep the supplied
+  // face size; vertical extensions remain available without crossing seats.
+  "--pile-hit-width": "var(--card-w)",
+} as CSSProperties;
+
+// Dense lanes are too narrow for a screen-scaled fan.
+const handStyle = {
+  "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--split-face-scale, var(--screen-scale)))",
+  "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--split-face-scale, var(--screen-scale)))",
 } as CSSProperties;
 
 const pileSize = { width: "var(--card-w)", height: "var(--card-h)" };
@@ -66,8 +75,8 @@ export function OpponentSeatPane({
     : null;
   const seatStyle = {
     "--card-size-scale": "0.62",
-    "--card-w": "clamp(30px, 2.7vw, 58px)",
-    "--card-h": "clamp(42px, 3.8vw, 81px)",
+    "--card-w": "calc(clamp(30px, 2.7vw, 58px) * var(--screen-scale))",
+    "--card-h": "calc(clamp(42px, 3.8vw, 81px) * var(--screen-scale))",
     "--game-seat-header-height": "3.5rem",
     "--game-seat-hand-peek": "calc(var(--card-h) * 0.56)",
     borderColor: turnChrome ? turnChrome.border : `${seatColor}55`,
@@ -133,14 +142,14 @@ export function OpponentSeatPane({
             </span>
           )}
         </div>
-        <div className="pointer-events-none">
+        <div className="pointer-events-none" style={handStyle}>
           <OpponentHand playerId={playerId} layout="split" />
         </div>
       </div>
       <div className="relative z-30 flex min-h-0 min-w-0 flex-col px-1 pb-1 pt-[calc(var(--game-seat-header-height,2.25rem)*var(--split-chrome-scale,var(--screen-scale))+0.45rem)]">
         <div className="flex min-w-0 items-start justify-end gap-1">
           <div
-            className="flex min-w-[calc(var(--card-w)*3+0.5rem)] shrink-0 items-start justify-end gap-1 overflow-visible"
+            className="flex min-w-[calc(var(--card-w)*3+0.5rem*var(--screen-scale))] shrink-0 items-start justify-end gap-[calc(0.25rem*var(--screen-scale))] overflow-visible"
             style={zoneRailStyle}
           >
             <ExilePile

@@ -62,7 +62,7 @@ use crate::types::zones::Zone;
 
 use super::casting::{
     ability_mana_payment_excluded_sources, can_pay_effect_mana_cost_after_auto_tap,
-    find_eligible_discard_targets, mana_ability_cost_payment_is_paused, pay_ability_mana_cost,
+    find_eligible_discard_targets, mana_ability_cost_payment_is_paused,
     pay_ability_mana_cost_excluding, pay_effect_mana_cost_with_resume, PausedManaPayment,
 };
 use super::engine::EngineError;
@@ -597,6 +597,7 @@ pub(crate) enum PaymentScope<'a> {
         /// This builds the live activation payment context, including any
         /// source-chosen-color rider and keyword tag.
         ability_index: Option<usize>,
+        grant_payment: Option<&'a crate::types::ability::GrantedActivationPaymentSnapshot>,
     },
     /// `ability` is normally the PAYER-ADJUSTED `ResolvedAbility` clone
     /// (controller swapped to the resolved payer, per `effects/pay.rs`). All
@@ -988,21 +989,20 @@ pub(crate) fn pause_cost_payment_for_replacement_choice(
 }
 
 /// CR 601.2h + CR 602.2b + CR 616.1: Move a self-referential activation cost
-/// through the zone-change pipeline. The activation caller replaces the
-/// provisional continuation with its typed root after this payment function
-/// returns.
+/// through the zone-change pipeline. The caller builds the cost-caused
+/// `ZoneMoveRequest` for the source (destination and, for a library cost, its
+/// placement); the moved object and the parked destination are read from it.
+/// The activation caller replaces the provisional continuation with its typed
+/// root after this payment function returns.
 fn move_self_activation_cost(
     state: &mut GameState,
     player: PlayerId,
-    source_id: ObjectId,
-    destination: Zone,
+    request: ZoneMoveRequest,
     events: &mut Vec<GameEvent>,
 ) -> Option<PaymentOutcome> {
-    match zone_pipeline::move_object(
-        state,
-        ZoneMoveRequest::cost(source_id, destination, source_id),
-        events,
-    ) {
+    let source_id = request.object_id;
+    let destination = request.to;
+    match zone_pipeline::move_object(state, request, events) {
         ZoneMoveResult::Done => None,
         ZoneMoveResult::NeedsChoice(choice_player) => {
             state.pending_cost_move_resume = Some(PendingCostMoveResume::Cast {
@@ -1031,7 +1031,7 @@ fn move_self_activation_cost(
             })
         }
         ZoneMoveResult::NeedsAuraAttachmentChoice => {
-            unreachable!("a cost move to Hand or Exile cannot require Aura attachment")
+            unreachable!("a cost move to Hand, Exile or Library cannot require Aura attachment")
         }
     }
 }
@@ -1209,6 +1209,8 @@ pub fn pay_ability_cost_for_activation(
     cost_removed_counters: &mut Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
+    let grant_payment =
+        super::casting::snapshot_indexed_grant_payment(state, source_id, ability_index);
     pay_ability_cost_for_activation_with_cost_move_replacement(
         state,
         player,
@@ -1217,6 +1219,7 @@ pub fn pay_ability_cost_for_activation(
         ability_index,
         cost_removed_counters,
         None,
+        grant_payment.as_deref(),
         events,
     )
 }
@@ -1230,8 +1233,7 @@ pub(crate) fn pay_ability_cost_for_activation_with_loyalty_tally(
     source_id: ObjectId,
     cost: &AbilityCost,
     ability_index: Option<usize>,
-    cost_removed_counters: &mut Option<u32>,
-    loyalty_counters_removed: &mut Option<u32>,
+    context: &mut crate::types::ability::SpellContext,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
     pay_ability_cost_for_activation_with_cost_move_replacement(
@@ -1240,8 +1242,9 @@ pub(crate) fn pay_ability_cost_for_activation_with_loyalty_tally(
         source_id,
         cost,
         ability_index,
-        cost_removed_counters,
-        Some(loyalty_counters_removed),
+        &mut context.cost_removed_counter_amount,
+        Some(&mut context.loyalty_counters_removed),
+        context.granted_activation_mana_spending.as_deref(),
         events,
     )
 }
@@ -1255,6 +1258,7 @@ fn pay_ability_cost_for_activation_with_cost_move_replacement(
     ability_index: Option<usize>,
     cost_removed_counters: &mut Option<u32>,
     loyalty_counters_removed: Option<&mut Option<u32>>,
+    grant_payment: Option<&crate::types::ability::GrantedActivationPaymentSnapshot>,
     events: &mut Vec<GameEvent>,
 ) -> Result<PaymentOutcome, EngineError> {
     let excluded_sources = ability_mana_payment_excluded_sources(cost, source_id);
@@ -1267,6 +1271,7 @@ fn pay_ability_cost_for_activation_with_cost_move_replacement(
         &PaymentScope::Activation {
             excluded_sources: &excluded_sources,
             ability_index,
+            grant_payment,
         },
         Some(cost_removed_counters),
         loyalty_counters_removed,
@@ -1685,24 +1690,17 @@ fn pay_ability_cost_inner(
             PaymentScope::Activation {
                 excluded_sources,
                 ability_index,
-                ..
+                grant_payment,
             } => {
                 let resume_at_resolution_depth = state.resolution_stack.len();
-                let payment = if excluded_sources.is_empty() {
-                    pay_ability_mana_cost(state, player, source_id, *ability_index, cost, events)?
-                } else {
-                    pay_ability_mana_cost_excluding(
-                        state,
-                        player,
-                        source_id,
-                        *ability_index,
-                        cost,
-                        events,
-                        excluded_sources,
-                        // Top-level ability cost payment: no outer cost on the stack.
-                        None,
-                    )?
-                };
+                super::layers::flush_layers(state);
+                let context = super::casting::announced_activation_payment_context(
+                    state, source_id, *ability_index, *grant_payment,
+                );
+                let payment = pay_ability_mana_cost_excluding(
+                    state, player, source_id, *ability_index, cost, events,
+                    excluded_sources, Some(context),
+                )?;
                 match payment {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -2400,7 +2398,12 @@ fn pay_ability_cost_inner(
                 unreachable!("self-referential exile costs are not payable at resolution")
             };
             if let Some(outcome) =
-                move_self_activation_cost(state, player, source_id, Zone::Exile, events)
+                move_self_activation_cost(
+                state,
+                player,
+                ZoneMoveRequest::cost(source_id, Zone::Exile, source_id),
+                events,
+            )
             {
                 return Ok(outcome);
             }
@@ -2538,9 +2541,13 @@ fn pay_ability_cost_inner(
         // effect on the source before the ability's own effect fires. The shared
         // support predicate admits only deterministic source-counter, fixed-mana
         // and context-ref draw forms, so the effect shape itself asks the payer
-        // nothing. A replacement on the resulting event can still require a
-        // player choice, which parks the payment as `Paused` in the `PutCounter`
-        // and `Draw` arms below. A draw cost is one instruction of its printed size.
+        // nothing. The self-to-library-position arm (shape:
+        // `AbilityCost::is_self_library_position_cost`) and the `SetTapState`
+        // arm are activation-only shapes outside `supports_effect_cost_payment`.
+        // A replacement on the resulting event can still require a player
+        // choice, which parks the payment as `Paused` in the `PutCounter`,
+        // `Draw` and self-to-library-position arms below. A draw cost is one
+        // instruction of its printed size.
         AbilityCost::EffectCost { effect } => {
             use crate::types::ability::Effect;
             match effect.as_ref() {
@@ -2743,6 +2750,43 @@ fn pay_ability_cost_inner(
                         return Ok(payment_failed("no untapped permanent to tap"));
                     };
                     super::restrictions::tap_permanent_for_cost(state, id, events)?;
+                }
+                // CR 118.1 + CR 601.2h + CR 400.3: moving the source to a fixed
+                // position in its owner's library is a deterministic cost; the
+                // shape is `AbilityCost::is_self_library_position_cost`.
+                Effect::PutAtLibraryPosition { position, .. }
+                    if cost.is_self_library_position_cost() =>
+                {
+                    let Some(obj) = state.objects.get(&source_id) else {
+                        return Ok(payment_failed(
+                            "source not found for put-into-library cost",
+                        ));
+                    };
+                    // CR 118.3 + CR 113.6: the source's own move is payable only
+                    // while it is on the battlefield (the parse carries no other
+                    // origin; the released origin-dropped Daniels, Temporal Agent
+                    // twin is rewritten when its `AbilityDefinition` is decoded,
+                    // `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`), mirroring
+                    // the self return-to-hand default zone.
+                    if obj.zone != Zone::Battlefield {
+                        return Ok(payment_failed(
+                            "cannot put source into library: source is not on the battlefield",
+                        ));
+                    }
+                    let PaymentScope::Activation { .. } = scope else {
+                        return Ok(payment_failed(
+                            "self put-into-library costs are payable only on activation",
+                        ));
+                    };
+                    if let Some(outcome) = move_self_activation_cost(
+                        state,
+                        player,
+                        ZoneMoveRequest::cost(source_id, Zone::Library, source_id)
+                            .at_library_position(position.clone()),
+                        events,
+                    ) {
+                        return Ok(outcome);
+                    }
                 }
                 _ => {
                     return Ok(payment_failed(format!(
@@ -3164,7 +3208,12 @@ fn pay_ability_cost_inner(
                 unreachable!("self-referential return costs are not payable at resolution")
             };
             if let Some(outcome) =
-                move_self_activation_cost(state, player, source_id, Zone::Hand, events)
+                move_self_activation_cost(
+                state,
+                player,
+                ZoneMoveRequest::cost(source_id, Zone::Hand, source_id),
+                events,
+            )
             {
                 return Ok(outcome);
             }
@@ -3507,7 +3556,11 @@ pub(crate) fn can_pay(
     scope: &PaymentScope,
 ) -> bool {
     match scope {
-        PaymentScope::Activation { ability_index, .. } => {
+        PaymentScope::Activation {
+            ability_index,
+            excluded_sources,
+            grant_payment,
+        } => {
             // Un-card: fail payability if the payer has disabled Un-card spoken actions.
             if cost_requires_unavailable_speech(state, payer, cost) {
                 return false;
@@ -3560,6 +3613,13 @@ pub(crate) fn can_pay(
             // CR 601.2h: dry-run the authority on a throwaway clone. A `Failed`
             // outcome (insufficient mana, life, …) or an engine error (e.g. a
             // tapped source for a `{T}` cost) means the cost can't be paid.
+            let offered_grant =
+                super::casting::snapshot_indexed_grant_payment(state, source_id, *ability_index);
+            let dry_run_scope = PaymentScope::Activation {
+                ability_index: *ability_index,
+                excluded_sources,
+                grant_payment: grant_payment.or(offered_grant.as_deref()),
+            };
             let dry_run_ok = matches!(
                 pay_ability_cost_inner(
                     &mut simulated,
@@ -3567,7 +3627,7 @@ pub(crate) fn can_pay(
                     source_id,
                     cost,
                     &mut Vec::new(),
-                    scope,
+                    &dry_run_scope,
                     None,
                     None,
                     None,
@@ -4688,6 +4748,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: None,
+            grant_payment: None,
         };
         assert!(
             !can_pay(runner.state(), P0, source, &cost, &scope),
@@ -4912,6 +4973,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: Some(0),
+            grant_payment: None,
         };
         assert!(can_pay(runner.state(), P0, source, &fixed, &scope));
         runner.state_mut().players[P0.0 as usize].life = 3;
@@ -5530,6 +5592,7 @@ mod tests {
             let scope = PaymentScope::Activation {
                 excluded_sources: &excluded,
                 ability_index: Some(0),
+                grant_payment: None,
             };
             assert!(
                 can_pay(&scenario.state, P0, src, &cost, &scope),
@@ -5569,6 +5632,7 @@ mod tests {
         let scope = PaymentScope::Activation {
             excluded_sources: &excluded,
             ability_index: Some(0),
+            grant_payment: None,
         };
         let mut events = Vec::new();
         let outcome = pay_ability_cost_inner(
@@ -5762,8 +5826,110 @@ mod tests {
             &PaymentScope::Activation {
                 excluded_sources: &excluded,
                 ability_index: Some(0),
+                grant_payment: None,
             },
         )
+    }
+
+    fn self_library_cost(
+        target: TargetFilter,
+        count: i32,
+        position: crate::types::ability::LibraryPosition,
+    ) -> AbilityCost {
+        AbilityCost::EffectCost {
+            effect: Box::new(Effect::PutAtLibraryPosition {
+                target,
+                count: QuantityExpr::Fixed { value: count },
+                position,
+                arranger: None,
+            }),
+        }
+    }
+
+    /// CR 118.3 + CR 113.6: Timestream Navigator's "Put this creature on the
+    /// bottom of its owner's library" is payable at activation only while the
+    /// source is on the battlefield; shapes outside
+    /// `AbilityCost::is_self_library_position_cost` still fall to the
+    /// effect-cost catch-all.
+    /// No printed card exhibits the refused two-card, random-slot,
+    /// dynamic-depth or non-self shapes; they pin the fail-closed boundary.
+    /// The nearest printed card is Timestream Navigator.
+    #[test]
+    fn self_library_position_cost_payable_only_from_battlefield() {
+        use crate::types::ability::LibraryPosition;
+        let mut scenario = GameScenario::new();
+        let on_battlefield = scenario.add_creature(P0, "Navigator", 3, 3).id();
+        let in_graveyard = scenario
+            .add_creature_to_graveyard(P0, "Graveyard Navigator", 3, 3)
+            .id();
+        let bottom = self_library_cost(TargetFilter::SelfRef, 1, LibraryPosition::Bottom);
+        assert!(
+            can_pay_activation(&scenario.state, on_battlefield, &bottom),
+            "battlefield source pays the self-to-bottom cost"
+        );
+        assert!(
+            !can_pay_activation(&scenario.state, in_graveyard, &bottom),
+            "a graveyard source cannot pay a battlefield self-move cost"
+        );
+        let refused = [
+            (
+                "count 2",
+                self_library_cost(TargetFilter::SelfRef, 2, LibraryPosition::Bottom),
+            ),
+            (
+                "random slot",
+                self_library_cost(
+                    TargetFilter::SelfRef,
+                    1,
+                    LibraryPosition::RandomWithinTop {
+                        n: QuantityExpr::Fixed { value: 5 },
+                    },
+                ),
+            ),
+            (
+                "dynamic BeneathTop depth",
+                self_library_cost(
+                    TargetFilter::SelfRef,
+                    1,
+                    LibraryPosition::BeneathTop {
+                        depth: QuantityExpr::Ref {
+                            qty: QuantityRef::HandSize {
+                                player: PlayerScope::Controller,
+                            },
+                        },
+                    },
+                ),
+            ),
+            (
+                "target Any",
+                self_library_cost(TargetFilter::Any, 1, LibraryPosition::Bottom),
+            ),
+        ];
+        for (label, cost) in refused {
+            assert!(
+                !can_pay_activation(&scenario.state, on_battlefield, &cost),
+                "{label}: outside the self-library-position shape, refused"
+            );
+        }
+    }
+
+    /// CR 118.1 + CR 118.3: the self-to-library cost is activation-only; the
+    /// resolution-time support boundary is deliberately not widened.
+    #[test]
+    fn self_library_position_cost_stays_outside_resolution_support() {
+        use crate::types::ability::LibraryPosition;
+        let bottom = self_library_cost(TargetFilter::SelfRef, 1, LibraryPosition::Bottom);
+        assert!(bottom.is_self_library_position_cost());
+        assert!(!supported_at_resolution(&bottom));
+        assert!(!bottom.supports_effect_cost_payment());
+        let counter = AbilityCost::EffectCost {
+            effect: Box::new(Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
+            }),
+        };
+        assert!(counter.supports_effect_cost_payment());
     }
 
     /// Phase 5 discriminating test for the DELETED non-self-Sacrifice A2
@@ -7948,16 +8114,17 @@ mod loyalty_cost_magnitude_tests {
         let walker = scenario
             .add_planeswalker_from_oracle(P0, "Jace", "Jace", magnitude + 1, "[−3]: Draw a card.")
             .id();
-        let mut aggregate = None;
-        let mut loyalty_tally = Some(0);
+        let mut context = crate::types::ability::SpellContext {
+            loyalty_counters_removed: Some(0),
+            ..Default::default()
+        };
         let paid = pay_ability_cost_for_activation_with_loyalty_tally(
             &mut scenario.state,
             P0,
             walker,
             &AbilityCost::Loyalty { amount: i32::MIN },
             Some(0),
-            &mut aggregate,
-            &mut loyalty_tally,
+            &mut context,
             &mut Vec::new(),
         )
         .expect("the walker has enough loyalty to pay the full fixed cost");
@@ -7967,7 +8134,7 @@ mod loyalty_cost_magnitude_tests {
             1
         );
         assert_eq!(scenario.state.objects[&walker].loyalty, Some(1));
-        assert_eq!(loyalty_tally, Some(magnitude));
-        assert_eq!(aggregate, None);
+        assert_eq!(context.loyalty_counters_removed, Some(magnitude));
+        assert_eq!(context.cost_removed_counter_amount, None);
     }
 }

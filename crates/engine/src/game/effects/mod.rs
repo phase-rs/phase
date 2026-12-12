@@ -67634,6 +67634,7 @@ mod tests {
                     with_mode(StaticMode::SpendManaAsAnyColor {
                         spell_filter: Some(filter),
                         activation_source_filter: None,
+                        input_type: None,
                         concession: crate::types::ability::ManaSpendPermission::AnyColor,
                     })
                 })),

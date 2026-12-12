@@ -1718,10 +1718,12 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // With the mode buttons gone from the action rail, the two 48px rows and
-    // their card fit this board whole on either dock: the controller is in view.
+    // This touch viewport gives the rail's combat steps 44px targets, so the
+    // right dock (which stops at the rail's top) holds the pile 20px shorter
+    // and the second controller starts just below the fold: it stays reachable
+    // by scrolling. Docked left the two 48px rows and their card fit whole.
     if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: false });
+      await expectReachableInPile(page, nextController, { clippedAtStart: true });
     } else {
       await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
       expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);

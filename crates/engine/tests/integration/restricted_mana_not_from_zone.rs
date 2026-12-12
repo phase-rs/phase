@@ -172,6 +172,7 @@ fn karolina_restriction_is_a_narrow_cast_prohibition() {
         source_types: &source_types,
         source_subtypes: &source_subtypes,
         ability_tag: None,
+        granted_mana_spending: None,
         mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
     };
     let mut activation_pool = make_pool();
