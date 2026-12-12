@@ -226,4 +226,52 @@ describe("saved grid boundary", () => {
       else Reflect.deleteProperty(window, "innerWidth");
     }
   });
+
+  it("stops resizing when the pointer is cancelled, so a later move leaves the band alone", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const before = usePreferencesStore.getState().flexLayout.gridBands.top;
+    fireEvent.pointerDown(separator, { pointerId: 3, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 530 });
+    const dragged = usePreferencesStore.getState().flexLayout.gridBands.top;
+    expect(dragged).not.toEqual(before);
+
+    // The browser takes the touch over: only a cancel arrives, no pointerup.
+    fireEvent.pointerCancel(separator, { pointerId: 3, clientY: 530 });
+    fireEvent.pointerMove(separator, { pointerId: 3, clientY: 600 });
+    expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual(dragged);
+  });
+
+  it("keeps the active pointer resizing when a different pointer is cancelled, and stops when the active one is", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+    const before = bands();
+
+    // A mouse presses the separator, then a pen presses it and becomes the drag's origin.
+    fireEvent.pointerDown(separator, { pointerId: 4, pointerType: "mouse", clientY: 500 });
+    fireEvent.pointerDown(separator, { pointerId: 5, pointerType: "pen", clientY: 520 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 550 });
+    const dragged = bands();
+    expect(dragged).not.toEqual(before);
+
+    // The mouse stream is cancelled; the pen's drag must carry on from its own origin.
+    fireEvent.pointerCancel(separator, { pointerId: 4, pointerType: "mouse", clientY: 550 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 580 });
+    const carriedOn = bands();
+    expect(carriedOn).not.toEqual(dragged);
+
+    // Cancelling the pen itself ends the drag.
+    fireEvent.pointerCancel(separator, { pointerId: 5, pointerType: "pen", clientY: 580 });
+    fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 650 });
+    expect(bands()).toEqual(carriedOn);
+  });
 });

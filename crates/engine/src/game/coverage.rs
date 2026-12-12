@@ -3868,6 +3868,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             reveal,
             enter_with_counters,
             second_keep,
+            constraint,
             // The remaining fields are bound with leading underscores rather
             // than projected; the pattern is fully destructured (no `..`) so a
             // newly added parser field is a compile error, not a silent
@@ -3910,6 +3911,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                     "enter_with_counters".into(),
                     format!("{enter_with_counters:?}"),
                 ));
+            }
+            // The whole-set keep constraint is parser-alterable and must be
+            // signature-visible; absent → no row, so existing signatures stay
+            // byte-identical.
+            if let Some(constraint) = constraint {
+                d.push(("constraint".into(), format!("{constraint:?}")));
             }
             // The second from-among selection (Wakanda Forever!'s hand
             // keep, Choco's land keep) projects one row per active sub-field
@@ -4983,6 +4990,12 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
                 }
             }
         }
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            d.push(("amount".into(), fmt_quantity(amount)));
+            if let Some(spell_filter) = spell_filter {
+                d.push(("spell filter".into(), fmt_target(spell_filter)));
+            }
+        }
         // Effects with no interesting parameters
         Effect::Unimplemented { .. }
         | Effect::Explore
@@ -4995,7 +5008,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::EndCombatPhase
         | Effect::SolveCase
         | Effect::Cleanup { .. }
-        | Effect::ReduceNextSpellCost { .. }
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::PayCost { .. }
@@ -12688,7 +12700,9 @@ fn extract_effect_quantity_features(
         Effect::ApplyPostReplacementDamage { .. } | Effect::ResumeDamageBatch { .. } => {}
         Effect::Draw { count, .. } => extract_quantity_features(count, features),
         Effect::Mill { count, .. } => extract_quantity_features(count, features),
-        Effect::GainLife { amount, .. } => extract_quantity_features(amount, features),
+        Effect::GainLife { amount, .. } | Effect::ReduceNextSpellCost { amount, .. } => {
+            extract_quantity_features(amount, features);
+        }
         Effect::LoseLife { amount, .. } => extract_quantity_features(amount, features),
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
@@ -21131,6 +21145,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: counters,
                 second_keep: None,
+                constraint: None,
             })
         };
         let rows = signature(shield());
@@ -21243,6 +21258,7 @@ mod tests {
                     QuantityExpr::Fixed { value: 1 },
                 )],
                 second_keep: second,
+                constraint: None,
             })
         };
         let rows = signature(Some(wakanda_second()));
@@ -21324,6 +21340,7 @@ mod tests {
             source: DigSource::PriorLook,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         });
         // Reach-guard: the arm fired (a gutted arm fails here, not
         // vacuously).
@@ -21389,6 +21406,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: Some(second),
+                constraint: None,
             })
         };
         // Choco-shaped second: battlefield / MAX / up-to / land / tapped.

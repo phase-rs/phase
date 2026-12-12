@@ -1,6 +1,26 @@
-import { isLossOfHit, isPlayerDamageAnimationEvent, type StepEffect } from "./types.ts";
+import {
+  type AnimationEvent,
+  isGainOfSource,
+  isLossOfHit,
+  isPlayerDamageAnimationEvent,
+  type StepEffect,
+} from "./types.ts";
 
 type Listener = () => void;
+
+/** A lifelink gain (CR 120.3f): a gain the engine names the damaging source of. */
+function isNamedGain(event: AnimationEvent): boolean {
+  return event.type === "LifeChanged" && event.data.damage_source !== undefined && event.data.amount > 0;
+}
+
+/** One life pool's readings in a step. */
+interface LifePool {
+  /** In report order. */
+  sequence: StepEffect[];
+  at: Map<StepEffect, number>;
+  /** Each reading's run of named gains announced together (itself alone if none). */
+  runs: Map<StepEffect, StepEffect[]>;
+}
 interface Landing {
   landed: boolean;
   /** Its place in the order landings happen (`landingOrder`). */
@@ -27,6 +47,7 @@ export class StepLandings {
   private readonly lives = new Map<StepEffect, Landing>();
   /** Both halves of a reciprocal object-damage exchange, in event order. */
   private readonly pairs = new Map<StepEffect, readonly [StepEffect, StepEffect]>();
+  private readonly pools = new Map<string, LifePool>();
   private readonly settled = new Set<Listener>();
   private pending = 0;
   private closed = false;
@@ -125,33 +146,138 @@ export class StepLandings {
     return () => { entry.listeners.delete(listener); };
   }
 
-  presentLife(effect: StepEffect, paint: Listener): void {
+  /** `members` is the life pool the reading publishes to (the seat, or every seat of
+   * its shared side): an earlier-reported reading of the same pool lands first. */
+  presentLife(effect: StepEffect, paint: Listener, members?: readonly number[]): void {
     if (this.closed) return;
     const entry = this.lives.get(effect)!;
     entry.paint = paint;
     const event = effect.event;
     if (event.type !== "LifeChanged") return;
-    const hits = this.hits.keys();
+    const release = this.afterEarlierReadings(effect, members ?? [event.data.player_id], () => this.land(entry));
+    // A named gain follows ALL of its source's hits, whoever they hit: the engine
+    // reports a gain after the hits of its source on the paths measured. A gain is
+    // paired by its source, never by seat (a self-aimed lifelink hit gains and
+    // loses on one seat), so it skips the same-seat fallback below; with none of
+    // the source's hits in the step it takes the all-hits wait, as any change with
+    // no hit of its own (`releaseHitsOf`).
+    const named = isNamedGain(event);
     let own: StepEffect | undefined;
     let first: StepEffect | undefined;
-    for (const hit of hits) {
-      if (isLossOfHit(event, hit.event)) { own = hit; break; }
-      if (!first && isPlayerDamageAnimationEvent(hit.event, event.data.player_id)) first = hit;
+    if (!named) {
+      for (const hit of this.hits.keys()) {
+        if (isLossOfHit(event, hit.event)) { own = hit; break; }
+        if (!first && isPlayerDamageAnimationEvent(hit.event, event.data.player_id)) first = hit;
+      }
     }
     const cause = own ?? first;
     if (cause) {
-      this.whenHit(cause, () => this.land(entry));
+      this.whenHit(cause, release);
     } else {
       // Count once instead of rescanning a large flurry on every report.
       let remaining = 1;
-      const reported = () => { if (--remaining === 0) this.land(entry); };
-      for (const hit of this.hits.keys()) {
+      const reported = () => { if (--remaining === 0) release(); };
+      for (const hit of named ? this.releaseHitsOf(event) : this.hits.keys()) {
         if (this.hits.get(hit)!.landed) continue;
         remaining += 1;
         this.whenHit(hit, reported);
       }
       reported();
     }
+  }
+
+  /** The hits a named gain follows: the damage its source dealt. */
+  private sourceHitsOf(event: AnimationEvent): StepEffect[] {
+    const hits: StepEffect[] = [];
+    for (const hit of this.hits.keys()) if (isGainOfSource(event, hit.event)) hits.push(hit);
+    return hits;
+  }
+
+  /** The hits a named gain's release actually waits on: its source's hits in this
+   * step, else (none of them here, as for a gain the report order moved onto a
+   * flurry its source is not in) every hit of the step. `presentLife` releases on
+   * exactly this list and `pool` groups announcements by it, so the two never differ. */
+  private releaseHitsOf(event: AnimationEvent): StepEffect[] {
+    const own = this.sourceHitsOf(event);
+    return own.length > 0 ? own : [...this.hits.keys()];
+  }
+
+  /** A pool's readings of this step in report order, with each reading's place in
+   * it and the run of named gains it is announced with. Built once per pool. */
+  private pool(members: readonly number[]): LifePool {
+    const key = members.join(",");
+    let pool = this.pools.get(key);
+    if (pool) return pool;
+    const sequence: StepEffect[] = [];
+    for (const effect of this.lives.keys()) {
+      const { event, sourceEventOrder } = effect;
+      if (event.type === "LifeChanged" && sourceEventOrder !== undefined && members.includes(event.data.player_id)) {
+        sequence.push(effect);
+      }
+    }
+    sequence.sort((a, b) => a.sourceEventOrder! - b.sourceEventOrder!);
+    const at = new Map<StepEffect, number>();
+    const runs = new Map<StepEffect, StepEffect[]>();
+    let run: StepEffect[] = [];
+    let runHits: StepEffect[] = [];
+    let runSeat = -1;
+    sequence.forEach((effect, index) => {
+      at.set(effect, index);
+      const { event } = effect;
+      if (event.type !== "LifeChanged" || !isNamedGain(event)) {
+        run = [];
+        runs.set(effect, [effect]);
+        return;
+      }
+      const hits = this.releaseHitsOf(event);
+      const continues = run.length > 0 && runSeat === event.data.player_id
+        && hits.length === runHits.length && hits.every((hit, i) => hit === runHits[i]);
+      if (!continues) {
+        run = [];
+        runHits = hits;
+        runSeat = event.data.player_id;
+      }
+      run.push(effect);
+      runs.set(effect, run);
+    });
+    pool = { sequence, at, runs };
+    this.pools.set(key, pool);
+    return pool;
+  }
+
+  /** CR 702.15e: the lifelink gains of one seat that the engine reports as separate
+   * events but that one impact releases (same source hits, adjacent in the pool's
+   * report order). Each still publishes its own total; a reader is shown their sum
+   * once, so the number beside the HUD matches the life the seat gained. Gains are
+   * adjacent when they wait on the same hits (`releaseHitsOf`), so a gain with no hit
+   * of its own in the step, which waits on every hit, joins its neighbours that wait
+   * on that same flurry. The run ends at the first reading of another kind or seat,
+   * or of other hits, so gains that release at distinct impacts stay separate.
+   * `effect` alone when it has no run. */
+  gainRun(effect: StepEffect, members: readonly number[]): readonly StepEffect[] {
+    return this.pool(members).runs.get(effect) ?? [effect];
+  }
+
+  /** The HUD rejects a reading older than one it already shows for the same pool, so a
+   * reading never lands before an earlier-reported reading of its pool in this step. The
+   * returned function is the reading's own release; `then` runs once both it and its
+   * immediate predecessor in the pool have landed, and a predecessor itself waits on its
+   * own, so every earlier reading is covered with one wait each. Independent pools do not
+   * wait on each other. Waits only point at lower report positions, so they cannot cycle. */
+  private afterEarlierReadings(effect: StepEffect, members: readonly number[], then: Listener): Listener {
+    let remaining = 1;
+    const release = () => { if (--remaining === 0) then(); };
+    const order = effect.sourceEventOrder;
+    if (order === undefined) return release;
+    const { sequence, at } = this.pool(members);
+    let index = at.get(effect);
+    if (index === undefined) return release;
+    while (index > 0 && sequence[index - 1].sourceEventOrder! >= order) index -= 1;
+    if (index > 0) {
+      remaining += 1;
+      this.listen(this.lives.get(sequence[index - 1])!, release);
+    }
+    return release;
   }
 
   whenSettled(listener: Listener): () => void {
