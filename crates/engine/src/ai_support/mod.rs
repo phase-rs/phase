@@ -1824,9 +1824,11 @@ pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
 /// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
 /// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
 /// Undoing a mana tap is a takeback, not counted here. A turn-face-up whose cost needs a chosen X
-/// is not counted: no public surface carries that X, so it is not a choice the responder can make
-/// (the generator omits it for the same reason). The pre-cast path's `names_a_different_choice`
-/// asks this.
+/// is not counted: no listed action or typed choice announces that X (the generator omits it
+/// because the player supplies X), so a human playing from the offered actions has no way to make
+/// that choice, and a Shorten resting on it alone would strand them. The wire action's `x` defaults
+/// to 0 only for a client that submits `TurnFaceUp` unprompted. The pre-cast path's
+/// `names_a_different_choice` asks this.
 pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }

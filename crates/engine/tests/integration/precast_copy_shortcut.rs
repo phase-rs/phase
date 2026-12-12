@@ -1466,6 +1466,59 @@ fn precast_counts_a_mana_ability_and_the_loop_reading_does_not() {
     ));
 }
 
+/// The same split for a mana ability that is not on the battlefield: a responder holding only
+/// Elvish Spirit Guide ("Exile this card from your hand: Add {G}.") is a different game choice for
+/// the pre-cast family (CR 732.2b: the flat list offers the hand-zone activation, CR 113.6b) and
+/// not for the loop family's reading, at the response window and at the committed shortened
+/// boundary. A Mountain does not pin this half: its tap is found by the board-map term, so only a
+/// board whose sole choice is in the flat list shows that the loop reading ignores the flat list.
+#[test]
+fn precast_counts_a_hand_zone_mana_ability_and_the_loop_reading_does_not() {
+    for seats in [2u8, 3, 4] {
+        let responder = P1;
+        let context = format!("{seats} seats");
+        let (mut runner, chain) = setup_stash(
+            seats,
+            responder,
+            Stash {
+                card: Some(("Elvish Spirit Guide", Zone::Hand)),
+                ..NO_STASH
+            },
+            "precast-loop-guide",
+        );
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, responder);
+        let state = runner.state();
+        assert!(
+            engine::ai_support::has_different_game_choice(state, responder),
+            "{context}: CR 732.2b: the Guide's activation is a different game choice"
+        );
+        assert!(
+            !engine::ai_support::has_different_priority_choice(state, responder),
+            "{context}: the loop family's reading is unchanged"
+        );
+
+        runner
+            .act(shorten_action(epoch, breakpoint))
+            .expect("the Guide holder shortens");
+        settle_later_responders(&mut runner, epoch, responder, &context);
+        let boundary = runner.state();
+        assert_eq!(
+            boundary.waiting_for,
+            WaitingFor::Priority { player: responder },
+            "{context}"
+        );
+        assert!(
+            engine::ai_support::has_different_game_choice(boundary, responder),
+            "{context}"
+        );
+        assert!(
+            !engine::ai_support::has_different_priority_choice(boundary, responder),
+            "{context}: the loop reading still ignores the hand-zone activation"
+        );
+    }
+}
+
 /// With every opponent holding nothing the proposal can't be shortened by
 /// anyone, and the responders' accepts take the whole route (Chain copied three
 /// times, the stack empty) rather than stranding a seat at a priority it may not
@@ -3169,9 +3222,10 @@ fn precast_shorten_is_admitted_exactly_where_an_off_battlefield_mana_ability_is_
 /// Bane of the Living ("Morph {X}{B}{B} (You may cast this card face down as a 2/2 creature for
 /// {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, all
 /// creatures get -X/-X until end of turn.") face up. The X of that cost is the player's to choose
-/// immediately before paying, and no public action or prompt carries it, so the flip is not a
-/// choice the responder can make through the public API: a Shorten that rests on it alone would
-/// strand a human at a priority they may not pass (CR 732.2c). The board is a real one: the
+/// immediately before paying, and no listed action or typed choice announces it, so the flip is not
+/// a choice a human playing from the offered actions can make (a raw `TurnFaceUp` submitted
+/// unprompted takes X = 0): a Shorten that rests on it alone would strand a human at a priority
+/// they may not pass (CR 732.2c). The board is a real one: the
 /// responder resolved Dark Ritual ("Add {B}{B}{B}.") in the same main phase, holds nothing, and
 /// every land is tapped, and a reach guard shows the flip is a legal special action there for
 /// X = 0. REFUSED row: the Shorten is refused with the no-different-choice reason, the answer
@@ -3488,9 +3542,10 @@ fn precast_accept_asks_no_admission_and_an_admission_error_is_never_remembered()
 
 /// The remembered verdict is not part of any serialized state: the trusted envelope's bytes carry no
 /// trace of it and are identical for a state holding a warm verdict and for a copy of it with none.
-/// The warm state is moved out of the runner so its own memo (not a copy) is the one handed to the
-/// capture, and a projection that computes nothing shows it is warm; the cold copy is a clone that
-/// has not been asked.
+/// `capture` clones the runtime and a clone starts with no verdict, so this pins that the envelope
+/// carries no memo field and serializes a warm state and its cold copy identically; it does not by
+/// itself detect a codec that would carry a memo. A projection that computes nothing shows the live
+/// state is warm; the cold copy is a clone that has not been asked.
 #[test]
 fn precast_the_trusted_envelope_is_identical_with_a_warm_or_a_cold_verdict() {
     use engine::game::perf_counters::precast_admission_computations as computed;
