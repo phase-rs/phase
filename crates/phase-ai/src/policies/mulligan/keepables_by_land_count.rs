@@ -447,7 +447,7 @@ fn renewable_source_activatable(
         }
     }
     let mut projection = HandProjection::for_cards(state, player, cards);
-    engine::game::apply(
+    engine::game::engine::apply_for_simulation(
         projection.state_mut(),
         player,
         GameAction::ActivateAbility {

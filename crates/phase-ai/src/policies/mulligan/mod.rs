@@ -266,7 +266,8 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
     state.battlefield.push_back(id);
     let turn = state.turn_number;
     if let Some(object) = state.objects.get_mut(&id) {
-        // An MDFC played as a land uses its land face's types and mana abilities.
+        // CR 712.12: an MDFC played as a land uses its land face's types and
+        // mana abilities.
         if !object.card_types.core_types.contains(&CoreType::Land) {
             if let Some(face) = object.back_face.as_ref().filter(|face| {
                 face.layout_kind == Some(LayoutKind::Modal)
@@ -282,6 +283,8 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
         object.controller = player;
         object.base_controller = Some(player);
         object.tapped = false;
+        // CR 302.6: the forecast assumes the permanent has been under this
+        // controller's control since their last turn began.
         object.summoning_sick = false;
         object.entered_battlefield_turn = Some(turn.saturating_sub(1));
     }
