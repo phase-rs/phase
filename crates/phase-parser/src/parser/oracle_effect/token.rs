@@ -3974,7 +3974,7 @@ mod tests {
         }
     }
 
-    /// CR 105.1: Godsire prints the colour list in a relative-pronoun suffix
+    /// CR 111.3: Godsire prints the colour list in a relative-pronoun suffix
     /// ("8/8 Beast creature token that's red, green, and white") instead of in
     /// the leading descriptor. The reader is built for the clause — the same
     /// pronoun `token_all_colors_clause` reads and the same list reader the
