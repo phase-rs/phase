@@ -109,6 +109,7 @@ describe("ActionButton", () => {
       gameState: createGameState(waitingFor),
       waitingFor,
       legalActions: [],
+      viewerInteraction: null,
     });
     useUiStore.setState({
       combatMode: null,
@@ -600,7 +601,7 @@ describe("ActionButton", () => {
     return {
       canSubmit: true,
       authorizedSubmitters: [0],
-      opportunities: [{ interactionId }],
+      opportunities: [{ interactionId, response: { type: "action" } }],
     } as never;
   }
 
@@ -658,6 +659,33 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
     expect(canSubmitBlockDraft(oldOffer, staged)).toBe(false);
     expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+  });
+
+  // The engine's own decision identity decides what is "the same decision"
+  // (`rebind_interaction_slots_after_action`). A hand reorder keeps the prompt
+  // byte-equal but rotates the ids (CR 402.3; `ReorderHand` is `SameWindow`, pinned
+  // by the engine's `continuity_table_is_exhaustive_and_exact`), as do a pass-turn
+  // press and a 3+-seat concede. This pins that the draft restarts then, as it does
+  // on main today, and that the restarted draft works under the new id.
+  it("restarts the draft, and the new draft works, when a hand reorder rotates the id over an equal prompt", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    installPrompt("s.1.2");
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+
+    // The same blocker can be picked and staged again under the new id.
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
   });
 
   it("clears a pending blocker when the engine supplies a different declaration prompt", () => {

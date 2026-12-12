@@ -71,7 +71,7 @@ function setPrompt(next: BlockPrompt) {
 // The engine's own identity for the blocker decision: the viewer's opportunity
 // interaction id, committed in the same snapshot as the prompt.
 function viewAt(interactionId: string) {
-  return { canSubmit: true, authorizedSubmitters: [0], opportunities: [{ interactionId }] } as never;
+  return { canSubmit: true, authorizedSubmitters: [0], opportunities: [{ interactionId, response: { type: "action" } }] } as never;
 }
 
 function held(blocker: number): number[] {
@@ -89,6 +89,7 @@ beforeEach(() => {
       blockOffer: null,
     });
   });
+  act(() => useGameStore.setState({ viewerInteraction: null }));
   setPrompt(prompt());
 });
 
