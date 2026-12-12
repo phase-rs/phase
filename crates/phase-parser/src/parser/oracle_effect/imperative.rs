@@ -6400,6 +6400,14 @@ pub(super) fn parse_choose_ast(
                 }
             }
 
+            // CR 115.1d + CR 603.2: a player-event trigger's "choose another
+            // target player" — "another" anchors on the triggering player.
+            // Ahead of the generic parsers, which read "another" as an object
+            // exclusion.
+            if let Some(target) = parse_another_target_player_of_trigger_event(rest_lower, ctx) {
+                return Some(ChooseImperativeAst::TargetOnly { target });
+            }
+
             // CR 115.1c + CR 601.2c: "Choose target X and target Y" declares
             // two independent target slots on the same activated/triggered
             // ability. Detect the compound "target ... and target ..." shape
@@ -22135,6 +22143,31 @@ fn try_parse_subjectless_cant(lower: &str) -> Option<ImperativeFamilyAst> {
         target: None,
         end_cost: None,
     }))
+}
+
+/// CR 115.1d + CR 115.2 + CR 603.2: "another target player" as the whole of a
+/// "choose" clause, in a triggered ability whose event names a player
+/// (`trigger_subject_is_player`). "Another" is relative to that player, so the
+/// target is any player but the triggering one (The Lord of Pain: "Whenever a
+/// player casts their first spell each turn, choose another target player.").
+/// Declines outside such a trigger, and when any words follow the phrase, so
+/// a longer target phrase keeps its existing parse.
+fn parse_another_target_player_of_trigger_event(
+    rest_lower: &str,
+    ctx: &ParseContext,
+) -> Option<TargetFilter> {
+    if !super::subject::trigger_subject_is_player(ctx) {
+        return None;
+    }
+    let (rest, _) = tag::<_, _, OracleError<'_>>("another target player")
+        .parse(rest_lower)
+        .ok()?;
+    terminal_punctuation_only(rest).then(|| TargetFilter::PlayerMatching {
+        player: Box::new(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::TriggeringPlayer),
+            relation: PlayerRelation::All,
+        }),
+    })
 }
 
 /// CR 701.39a: Parse "bolster N" from Oracle text.

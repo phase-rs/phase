@@ -12721,7 +12721,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     return Some((
                         Effect::DealDamage {
                             amount: qty,
-                            target: TargetFilter::SourceChosenPlayer,
+                            target: chosen_player_damage_recipient(ctx),
                             damage_source: None,
                             excess: None,
                         },
@@ -13013,13 +13013,14 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
-    // CR 607.2d: Resolve source-linked persisted "the chosen player" before
+    // CR 607.2d + CR 608.2c: Resolve "the chosen player" (this ability's
+    // announced player target, else the source-linked persisted choice) before
     // generic target parsing, where that phrase has different meanings.
     if parse_source_chosen_player_damage_target(after_to) {
         return Some((
             Effect::DealDamage {
                 amount: amount.clone(),
-                target: TargetFilter::SourceChosenPlayer,
+                target: chosen_player_damage_recipient(ctx),
                 damage_source: None,
                 excess: None,
             },
@@ -13285,10 +13286,11 @@ fn resolve_player_anaphor_damage_recipient(
     }
 }
 
-/// CR 607.2d + CR 608.2c + CR 120.1: In damage-recipient grammar, singular
-/// "the chosen player" refers to the source object's linked persisted choice
-/// (Stuffy Doll class). Kept local to damage parsing so generic target parsing
-/// preserves selected-set and resolution-scoped chosen-player meanings.
+/// CR 607.2d + CR 608.2c + CR 120.1: Recognizes singular "the chosen player" in
+/// damage-recipient grammar. What it names is decided by
+/// `chosen_player_damage_recipient`. Kept local to damage parsing so generic
+/// target parsing preserves selected-set and resolution-scoped chosen-player
+/// meanings.
 fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     let lower = input.trim().trim_end_matches('.').to_lowercase();
     let parsed = nom::combinator::all_consuming(value(
@@ -13298,6 +13300,20 @@ fn parse_source_chosen_player_damage_target(input: &str) -> bool {
     .parse(lower.as_str())
     .is_ok();
     parsed
+}
+
+/// CR 607.2d + CR 608.2c: the player "the chosen player" names as a damage
+/// recipient. When an earlier clause of this same ability announced a player
+/// target (`chain_prior_targeted_player`), the phrase names that target (The
+/// Lord of Pain: "choose another target player. ~ deals damage ... to the
+/// chosen player"). Otherwise it is the source's linked persisted choice from
+/// a separate ability (Stuffy Doll).
+fn chosen_player_damage_recipient(ctx: &ParseContext) -> TargetFilter {
+    if ctx.chain_prior_targeted_player {
+        TargetFilter::ParentTarget
+    } else {
+        TargetFilter::SourceChosenPlayer
+    }
 }
 
 /// CR 115.1: `parse_target_with_ctx` consumes "another " but leaves the bare

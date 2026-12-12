@@ -2207,7 +2207,6 @@ face = [
   { key = "the hourglass coven", class = "missing_effect", clauses = ["When The Hourglass Coven enters the battlefield, draft a card from The Hourglass Coven's spellbook twice, then put those cards onto the battlefield."] },
   { key = "the karfell rocker", class = "dropped_qualifier", clauses = ["Whenever you cast a LOUD spell, draw a card."] },
   { key = "the knight of weeks", class = "wrong_count", clauses = ["The Knight of Weeks gets +7/+7 for every seven day counters on it."] },
-  { key = "the lord of pain", class = "target_wrong", clauses = ["Whenever a player casts their first spell each turn, choose another target player."] },
   { key = "the maelstrom", class = "condition_wrong", clauses = ["If a permanent card is revealed this way, you may put it onto the battlefield.", "If you revealed a card but didn't put it onto the battlefield, put it on the bottom of your library."] },
   { key = "the magic bandit", class = "dropped_qualifier", clauses = ["Whenever you cast a spell or play a land you don't own, copy it."] },
   { key = "the many deeds of belzenlok", class = "wrong_object", clauses = ["Copy its chapter I ability.", "Copy its chapter II ability.", "Copy its chapter III ability."] },
