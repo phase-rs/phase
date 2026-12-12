@@ -803,7 +803,7 @@ fn desertwalk_rejects_the_block_when_the_attacked_player_has_a_desert() {
         !can_block_pair(runner.state(), p3_bear, nomads),
         "pairwise gate: the attacked player's Desert makes the desertwalker unblockable"
     );
-    // The prompt may already drop the illegal blocker from its candidate list.
+    // The other attacker keeps P3's blocker eligible. The submitted Nomads pair is illegal.
     reach_blockers(&mut runner, P3, &[]);
     reject_blocks(
         &mut runner,
