@@ -3929,6 +3929,9 @@ impl BlockDeclarationConstraints {
     }
 
     fn max_free_score(&self, state: &GameState) -> u32 {
+        if self.requirements.is_empty() {
+            return 0;
+        }
         self.best_free_declaration(state).1
     }
 
@@ -3938,29 +3941,16 @@ impl BlockDeclarationConstraints {
             // hard-legal: a teammate's committed partial may have engaged a
             // floor that only a nonempty declaration satisfies (O1). Empty
             // first (the old fast path whenever it is legal), else the
-            // first core-legal tax-free declaration in choice order;
+            // first core-legal tax-free declaration `first_declaration` finds;
             // exhaustion fails open to empty and the engine decides.
             if validate_blockers_core(state, self.player, &[]).is_ok() {
                 return (Vec::new(), 0);
             }
-            let mut chosen = Vec::new();
-            let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
-            let bounds = SearchPruneBounds::collect(state);
-            let found = self.find_declaration(
-                &bounds,
-                0,
-                self.max_new_blockers,
-                &mut chosen,
-                &mut budget,
-                &mut |candidate| {
-                    validate_blockers_core(state, self.player, candidate).is_ok()
-                        && compute_block_tax(state, candidate).is_none()
-                },
-            );
-            if found {
-                return (chosen, 0);
-            }
-            return (Vec::new(), 0);
+            let witness = self.first_declaration(state, |candidate| {
+                validate_blockers_core(state, self.player, candidate).is_ok()
+                    && compute_block_tax(state, candidate).is_none()
+            });
+            return (witness.unwrap_or_default(), 0);
         }
         let mut best = (Vec::new(), 0);
         let mut chosen = Vec::new();
@@ -3985,29 +3975,36 @@ impl BlockDeclarationConstraints {
         if validate_blockers_core(state, self.player, &free).is_ok() {
             return free;
         }
-        let mut taxed = Vec::new();
-        let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
-        let found = self.find_declaration(
-            &SearchPruneBounds::collect(state),
-            0,
-            self.max_new_blockers,
-            &mut taxed,
-            &mut budget,
-            &mut |proposed| {
-                blocker_proposal_is_accepted(
-                    state,
-                    self,
-                    required,
-                    proposed,
-                    CombatTaxPosture::Accept,
+        self.first_declaration(state, |proposed| {
+            blocker_proposal_is_accepted(state, self, required, proposed, CombatTaxPosture::Accept)
+        })
+        .unwrap_or(free)
+    }
+
+    /// The first declaration `accepts` admits: the small probes first, then the
+    /// budgeted search. `defender_has_legal_completion` searches in this same
+    /// order, so a completion it grants a teammate can be found again here.
+    fn first_declaration(
+        &self,
+        state: &GameState,
+        accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    ) -> Option<Vec<(ObjectId, ObjectId)>> {
+        let pairs = legal_block_pairs(&get_valid_block_targets_for_player(state, self.player));
+        let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+        probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
+            .or_else(|| {
+                let mut chosen = Vec::new();
+                let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+                self.find_declaration(
+                    &SearchPruneBounds::collect(state),
+                    0,
+                    self.max_new_blockers,
+                    &mut chosen,
+                    &mut budget,
+                    &mut |candidate| accepts(candidate),
                 )
-            },
-        );
-        if found {
-            taxed
-        } else {
-            free
-        }
+                .then_some(chosen)
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4615,31 +4612,31 @@ fn completion_probe_unusable(cache: &ProbeSkipCache, candidate: &[(ObjectId, Obj
 /// budget inside earlier illegal subtrees before ever probing a legal
 /// late combination.
 /// Quadruples and beyond go through the shared search. Budget
-/// exhaustion returns false so callers fall through to that search,
+/// exhaustion returns `None` so callers fall through to that search,
 /// matching its conservative semantics.
 fn probe_singleton_pair_and_triple_completions(
     pairs: &[(ObjectId, ObjectId)],
     state: &GameState,
     accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
     budget: &mut usize,
-) -> bool {
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     let skip = ProbeSkipCache::collect(state, pairs);
     for pair in pairs {
         if *budget == 0 {
-            return false;
+            return None;
         }
         if completion_probe_unusable(&skip, &[*pair]) {
             continue;
         }
         *budget -= 1;
         if accepts(&[*pair]) {
-            return true;
+            return Some(vec![*pair]);
         }
     }
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             if *budget == 0 {
-                return false;
+                return None;
             }
             let candidate = [pairs[i], pairs[j]];
             if completion_probe_unusable(&skip, &candidate) {
@@ -4647,7 +4644,7 @@ fn probe_singleton_pair_and_triple_completions(
             }
             *budget -= 1;
             if accepts(&candidate) {
-                return true;
+                return Some(candidate.to_vec());
             }
         }
     }
@@ -4655,7 +4652,7 @@ fn probe_singleton_pair_and_triple_completions(
         for j in (i + 1)..pairs.len() {
             for k in (j + 1)..pairs.len() {
                 if *budget == 0 {
-                    return false;
+                    return None;
                 }
                 let candidate = [pairs[i], pairs[j], pairs[k]];
                 if completion_probe_unusable(&skip, &candidate) {
@@ -4663,12 +4660,12 @@ fn probe_singleton_pair_and_triple_completions(
                 }
                 *budget -= 1;
                 if accepts(&candidate) {
-                    return true;
+                    return Some(candidate.to_vec());
                 }
             }
         }
     }
-    false
+    None
 }
 
 /// `cover`, when given, additionally requires the completion to cover the
@@ -4728,12 +4725,7 @@ fn defender_has_legal_completion(
         propagate_banding_block_state(combat);
     }
     let valid = get_valid_block_targets_for_player(&future, defender);
-    let mut pairs: Vec<(ObjectId, ObjectId)> = valid
-        .iter()
-        .flat_map(|(blocker, targets)| targets.iter().map(move |attacker| (*blocker, *attacker)))
-        .collect();
-    pairs.sort_unstable();
-    pairs.dedup();
+    let pairs = legal_block_pairs(&valid);
     // Every acceptance below shares production legality, the future
     // defender's tax payability (round-2 N3: an unpayable completion
     // strands the teammate at the tax prompt), and the declarer's
@@ -4765,6 +4757,7 @@ fn defender_has_legal_completion(
     };
     let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
     if probe_singleton_pair_and_triple_completions(&pairs, state, &probe_accepts, &mut probe_budget)
+        .is_some()
     {
         return true;
     }
@@ -4794,7 +4787,9 @@ fn defender_has_legal_completion(
     // empty requirements make the bound and the maximum both zero.)
     if !requirements.is_empty() {
         let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
-        if probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget) {
+        if probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
+            .is_some()
+        {
             return true;
         }
     }
@@ -8660,10 +8655,11 @@ pub fn block_tax_is_affordable(
 /// prompt cover its locked-in quote?
 ///
 /// A completion only opens that prompt for a proposal made under
-/// `CombatTaxPosture::Accept`, which already required this same affordability,
-/// so this is the whole answer an AI seat needs at the prompt: paying what it
-/// chose to incur is exactly what keeps the round trip from looping (declining
-/// rebuilds the identical declare prompt). Returns `false` outside that prompt.
+/// `CombatTaxPosture::Accept`, or when every legal block is taxed. Both already
+/// required this same affordability, so this is the whole answer an AI seat
+/// needs at the prompt: paying what it chose to incur is exactly what keeps the
+/// round trip from looping (declining rebuilds the identical declare prompt).
+/// Returns `false` outside that prompt.
 pub fn pending_combat_tax_is_affordable(state: &GameState) -> bool {
     let crate::types::game_state::WaitingFor::CombatTaxPayment {
         player, total_cost, ..
@@ -12363,7 +12359,10 @@ mod tests {
             },
             &mut budget,
         );
-        assert!(!found, "exhaustion reports a miss for the fallthrough");
+        assert!(
+            found.is_none(),
+            "exhaustion reports a miss for the fallthrough"
+        );
         assert_eq!(
             calls.get(),
             211,
@@ -12382,17 +12381,19 @@ mod tests {
                 &state,
                 &only_first_triple,
                 &mut budget
-            ),
+            )
+            .is_some(),
             "budget 211 reaches the first triple"
         );
         let mut budget = 210usize;
         assert!(
-            !probe_singleton_pair_and_triple_completions(
+            probe_singleton_pair_and_triple_completions(
                 &pairs,
                 &state,
                 &only_first_triple,
                 &mut budget
-            ),
+            )
+            .is_none(),
             "budget 210 never starts the triple phase"
         );
     }

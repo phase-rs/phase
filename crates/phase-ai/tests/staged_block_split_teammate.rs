@@ -195,3 +195,29 @@ fn ai_teammate_completes_a_staged_block_without_tax() {
     stage_partial_block(&mut runner, &[brute], p2_bear, brute);
     ai_completes_the_block(runner, brute, &[p2_bear, p3_bear]);
 }
+
+/// P3 has many blockers but can pay for only one. The search tries every block
+/// of the other attacker first, which is never legal, so it runs out of budget
+/// before it reaches the single blocker the split was granted for.
+#[test]
+fn ai_teammate_finds_the_affordable_block_on_a_wide_board() {
+    let mut sc = team_board();
+    let runeclaw = sc.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let bears: Vec<ObjectId> = (0..12)
+        .map(|_| sc.add_creature(P3, "Grizzly Bears", 2, 2).id())
+        .collect();
+    sc.add_basic_land(P3, ManaColor::Green);
+    let mut runner = sc.build();
+
+    stage_partial_block(&mut runner, &[runeclaw, brute, archangel], pet, brute);
+    ai_completes_the_block(runner, brute, &bears[..1]);
+}

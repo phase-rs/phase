@@ -2117,10 +2117,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -5431,11 +5431,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
