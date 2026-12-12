@@ -154,13 +154,11 @@ export function ActionButton() {
     };
   }, [mode, setCombatMode, clearCombatSelection]);
 
-  // A new declaration prompt invalidates a partially selected blocker from the
-  // prior prompt, even though both prompts share the same combat mode.
-  const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
+  // The offer binding owns the whole blocker draft lifecycle, the picked blocker
+  // included: a different decision (another prompt, acting seat, engine
+  // interaction id or rewind) starts empty, while an equal re-issue of the same
+  // decision keeps the picked blocker and every staged edge.
   useBindBlockOffer(canActForWaitingState);
-  useEffect(() => {
-    setPendingBlocker(null);
-  }, [blockerPrompt, setPendingBlocker]);
 
   // Blocker click handler
   const handleBlockerClick = useCallback(

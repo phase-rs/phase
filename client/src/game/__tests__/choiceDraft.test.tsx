@@ -68,6 +68,12 @@ function setPrompt(next: BlockPrompt) {
   });
 }
 
+// The engine's own identity for the blocker decision: the viewer's opportunity
+// interaction id, committed in the same snapshot as the prompt.
+function viewAt(interactionId: string) {
+  return { canSubmit: true, authorizedSubmitters: [0], opportunities: [{ interactionId }] } as never;
+}
+
 function held(blocker: number): number[] {
   return [...(useUiStore.getState().blockerAssignments.get(blocker) ?? [])].sort();
 }
@@ -290,6 +296,12 @@ describe("useBlockDraft", () => {
     expect(blockOfferKey(prompt({ player: 1 }), 1, null, 0)).not.toBe(base);
     expect(blockOfferKey(prompt(), 1, null, 1)).not.toBe(base);
   });
+
+  it("keys an offer by the engine's interaction id: equal prompts under different ids are different decisions", () => {
+    const a = blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0);
+    expect(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0)).toBe(a);
+    expect(blockOfferKey(prompt(), 1, viewAt("t.9.1"), 0)).not.toBe(a);
+  });
 });
 
 describe("useBindBlockOffer", () => {
@@ -347,6 +359,63 @@ describe("useBindBlockOffer", () => {
     expect(useUiStore.getState().blockOffer?.rooms).toEqual({ 101: [1] });
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("restarts the moment an equal restored decision arrives under a new interaction id, before any takeback notice", () => {
+    // One human against an AI: the restored StateUpdate is the first and only thing to arrive; no other
+    // prompt came between and the notice that bumps `rewindCount` is withheld.
+    act(() => useGameStore.setState({ viewerInteraction: viewAt("s.1.1") }));
+    renderHook(() => useBindBlockOffer(true));
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
+    const old = useUiStore.getState().blockOffer;
+    const staged = useUiStore.getState().blockerAssignments;
+    expect(held(101)).toEqual([200]);
+    expect(canSubmitBlockDraft(old, staged)).toBe(true);
+    const rewindBefore = useGameStore.getState().rewindCount;
+
+    const restored = prompt();
+    act(() =>
+      useGameStore.setState({
+        gameState: gameState(restored),
+        waitingFor: restored,
+        viewerInteraction: viewAt("t.9.1"),
+        pendingUndoId: null,
+      }),
+    );
+
+    expect(useGameStore.getState().rewindCount).toBe(rewindBefore);
+    expect(held(101)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockOffer).not.toBe(old);
+    expect(useUiStore.getState().blockOffer?.key).not.toBe(old?.key);
+    // The old offer and its staged edges can no longer be submitted.
+    expect(canSubmitBlockDraft(old, staged)).toBe(false);
+  });
+
+  it("keeps the staged blocks and the picked blocker across an equal re-issue under the same interaction id", () => {
+    act(() => useGameStore.setState({ viewerInteraction: viewAt("s.1.1") }));
+    renderHook(() => useBindBlockOffer(true));
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
+    const bound = useUiStore.getState().blockOffer;
+
+    const equal = prompt();
+    act(() =>
+      useGameStore.setState({
+        gameState: gameState(equal),
+        waitingFor: equal,
+        viewerInteraction: viewAt("s.1.1"),
+      }),
+    );
+
+    expect(useUiStore.getState().blockOffer).toBe(bound);
+    expect(held(101)).toEqual([200]);
+    expect(useUiStore.getState().pendingBlocker).toBe(101);
   });
 
   it("does not carry a discarded decision's staged blocks through B -> C -> approved rewind to an equal B", () => {

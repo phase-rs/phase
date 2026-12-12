@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
+import { canSubmitBlockDraft } from "../../../game/choiceDraft";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -592,14 +593,89 @@ describe("ActionButton", () => {
     });
   });
 
-  it("clears a pending blocker when the engine supplies a new declaration prompt", () => {
+  // The engine's own identity for a blocker decision is its interaction id, bound
+  // in the same snapshot as the prompt (the server rotates it on an approved
+  // takeback). Two byte-equal prompts with different ids are different decisions.
+  function viewAt(interactionId: string) {
+    return {
+      canSubmit: true,
+      authorizedSubmitters: [0],
+      opportunities: [{ interactionId }],
+    } as never;
+  }
+
+  function installPrompt(interactionId: string) {
+    const next = blockerPrompt();
+    act(() => {
+      useGameStore.setState({
+        gameState: createGameState(next),
+        waitingFor: next,
+        viewerInteraction: viewAt(interactionId),
+      });
+    });
+  }
+
+  it("keeps the picked blocker and every staged edge across an equal re-issue of the same decision", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
     render(<ActionButton />);
 
     act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    // A new, equal prompt object with the same engine interaction id: the same
+    // decision, so nothing the player picked is lost.
+    installPrompt("s.1.1");
+
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
     expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("drops the old draft and refuses its Confirm the moment an equal restored decision arrives, before any takeback notice", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    const oldOffer = seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    const staged = useUiStore.getState().blockerAssignments;
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(true);
+
+    // The restored StateUpdate: byte-equal prompt, a rotated interaction id, and
+    // the takeback notice (which bumps `rewindCount`) still withheld.
+    const rewindBefore = useGameStore.getState().rewindCount;
+    installPrompt("t.9.1");
+    expect(useGameStore.getState().rewindCount).toBe(rewindBefore);
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(false);
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+  });
+
+  it("clears a pending blocker when the engine supplies a different declaration prompt", () => {
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
     expect(useUiStore.getState().pendingBlocker).toBe(100);
 
-    const nextPrompt = blockerPrompt();
+    const nextPrompt: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [2, 1] },
+      },
+    };
     act(() => {
       useGameStore.setState({
         gameState: createGameState(nextPrompt),

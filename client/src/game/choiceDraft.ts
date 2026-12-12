@@ -55,9 +55,18 @@ const promptJson = new WeakMap<object, string>();
  * Key an offer by the decision it belongs to, not by object identity: every state
  * commit replaces `waitingFor` and `viewerInteraction` with equal copies, and the
  * player's half-staged blocks must survive those. A new session, a changed prompt
- * (offered targets, capacities, rooms, constraints), a different acting seat or an
- * approved rewind (which can restore a prompt equal to one already discarded) is a
- * new key, so staged blocks never carry from one decision into another.
+ * (offered targets, capacities, rooms, constraints), a different acting seat, a new
+ * engine interaction id or an approved rewind is a new key, so staged blocks never
+ * carry from one decision into another.
+ *
+ * The interaction id is the engine's own identity for the decision (the viewer's
+ * `opportunities[].interactionId`, bound in the same snapshot as the prompt; the
+ * server rotates its interaction session on an approved takeback). It is what makes
+ * a restored prompt that is byte-equal to the discarded one a different decision the
+ * instant the restored state arrives, before the separate takeback notice that bumps
+ * `rewindCount`. `rewindCount` stays in the key for the local-engine rewinds that
+ * install their own count with the state. An unchanged id (an equal re-issue of the
+ * same decision, such as a preference-only action) keeps the key.
  */
 export function blockOfferKey(
   prompt: BlockPrompt,
@@ -71,7 +80,8 @@ export function blockOfferKey(
     promptJson.set(prompt, body);
   }
   const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters?.join(",") ?? ""}` : "-";
-  return `${generation}|${rewind}|${submitters}|${body}`;
+  const interactions = viewer?.opportunities?.map((opportunity) => opportunity.interactionId).join(",") ?? "-";
+  return `${generation}|${rewind}|${interactions}|${submitters}|${body}`;
 }
 
 function liveKey(): string | null {
