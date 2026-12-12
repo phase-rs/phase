@@ -2457,16 +2457,18 @@ fn exile_then_cast_chain_without_uncast_cleanup(oracle: &str) -> AbilityDefiniti
 }
 
 /// True for a chain made only of "put the uncast cards somewhere" instructions
-/// (`PutAtLibraryPosition`, or a mass move to the graveyard).
+/// (`PutAtLibraryPosition`, the current-batch random-bottom move, or a mass move
+/// to the graveyard).
 fn is_uncast_cleanup(def: &AbilityDefinition) -> bool {
-    matches!(
+    (matches!(
         def.effect.as_ref(),
         Effect::PutAtLibraryPosition { .. }
             | Effect::ChangeZoneAll {
                 destination: Zone::Graveyard,
                 ..
             }
-    ) && def.sub_ability.as_deref().is_none_or(is_uncast_cleanup)
+    ) || def.effect.is_random_bottom_from_exile())
+        && def.sub_ability.as_deref().is_none_or(is_uncast_cleanup)
         && def.else_ability.as_deref().is_none_or(is_uncast_cleanup)
 }
 

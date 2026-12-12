@@ -147,8 +147,8 @@ describe("adapter boundary guardrails", () => {
   it("keeps one engine instance per tab", () => {
     // Each runtime load of `@wasm/engine` outside the worker is a second engine
     // in the tab: another 40 MB module compile and, once it loads the card
-    // database, ~540 MB more WASM memory. That is past iOS Safari's ceiling, so
-    // the tab is killed (#9696 did this from the Play setup screen). UI code asks
+    // database, a second resident copy of it in WASM memory. On iOS Safari that
+    // got the tab killed (#9696 did this from the Play setup screen). UI code asks
     // the engine through `getSharedAdapter()`, or `services/engineRuntime`,
     // which routes there. The main-thread fallback allocates that second
     // instance too, so only the adapter may load it, and only when no worker

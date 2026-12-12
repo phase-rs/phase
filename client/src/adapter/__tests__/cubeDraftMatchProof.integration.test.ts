@@ -157,7 +157,7 @@ describe("custom Cube submission to real Limited game", () => {
     ]);
     await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
     await initEngine({ module_or_path: await WebAssembly.compile(engineBytes) });
-    const data = cardData();
+    const data = new TextEncoder().encode(cardData());
     const adapter = new DraftAdapter();
     expect(await adapter.loadCardDatabase(data)).toBeGreaterThan(0);
     loadEngineCards(data);

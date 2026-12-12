@@ -919,6 +919,12 @@ enum QuiesceStep {
     Failed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuiescePolicy {
+    ForcedActions,
+    PassUntilStackSettles,
+}
+
 pub struct PlannerServices<'a> {
     pub ai_player: PlayerId,
     pub config: &'a AiConfig,
@@ -1696,8 +1702,17 @@ impl<'a> PlannerServices<'a> {
     /// different edge. `node`, when given, must identify `state`.
     fn quiesce_at<'s>(
         &mut self,
+        node: Option<SearchNodeId>,
+        state: &'s GameState,
+    ) -> QuiesceCursor<'s> {
+        self.quiesce_with_policy(node, state, QuiescePolicy::ForcedActions)
+    }
+
+    fn quiesce_with_policy<'s>(
+        &mut self,
         mut node: Option<SearchNodeId>,
         state: &'s GameState,
+        policy: QuiescePolicy,
     ) -> QuiesceCursor<'s> {
         const MAX_QUIESCE_STEPS: u32 = 20;
 
@@ -1720,6 +1735,22 @@ impl<'a> PlannerServices<'a> {
 
             if matches!(cursor.state().waiting_for, WaitingFor::GameOver { .. }) {
                 break;
+            }
+
+            if policy == QuiescePolicy::PassUntilStackSettles
+                && matches!(cursor.state().waiting_for, WaitingFor::Priority { .. })
+            {
+                if cursor.state().stack.is_empty() {
+                    break;
+                }
+                // CR 117.4 + CR 608.1: Consecutive passes resolve the top stack object.
+                match self.quiesce_step(node, &mut cursor, GameAction::PassPriority) {
+                    QuiesceStep::Advanced(next) => {
+                        node = next;
+                        continue;
+                    }
+                    QuiesceStep::Failed => break,
+                }
             }
 
             let ctx = self.exact_decision_context(node, cursor.state());
@@ -1761,6 +1792,11 @@ impl<'a> PlannerServices<'a> {
 
             // Case 3: Deterministic mechanical choice (scry, surveil, mulligan, etc.)
             // These are non-strategic decisions that can be resolved with heuristics.
+            if policy == QuiescePolicy::PassUntilStackSettles
+                && cursor.state().waiting_for.acting_player() != Some(self.ai_player)
+            {
+                break;
+            }
             let actions: Vec<_> = ctx.candidates.iter().map(|c| c.action.clone()).collect();
             let acting_player = cursor
                 .state()
@@ -1799,6 +1835,20 @@ impl<'a> PlannerServices<'a> {
             break;
         }
         cursor
+    }
+
+    /// Score a battlefield-entry successor on a bounded line of priority passes.
+    /// A stalled line falls back to ordinary quiescence from the same successor.
+    pub(crate) fn evaluate_entry_outcome(&mut self, state: &GameState) -> f64 {
+        let line = self.quiesce_with_policy(None, state, QuiescePolicy::PassUntilStackSettles);
+        let outcome = line.state();
+        if matches!(outcome.waiting_for, WaitingFor::GameOver { .. })
+            || (outcome.stack.is_empty()
+                && matches!(outcome.waiting_for, WaitingFor::Priority { .. }))
+        {
+            return self.evaluate_state_cached(outcome);
+        }
+        self.evaluate_state_quiesced(state)
     }
 
     /// Evaluate a leaf state with quiescence: if the stack is non-empty and only

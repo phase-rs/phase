@@ -126,7 +126,7 @@ describe.skipIf(!INPUTS_PRESENT)(
       // The restore rehydrates printed metadata from the card database. The
       // exported fixture already carries Toy Boat's materialized battlefield
       // state, so an empty database is enough to install it.
-      load_card_database("{}");
+      load_card_database(new TextEncoder().encode("{}"));
     });
 
     it("projects deterministically, submits stamped sayings, and settles", async () => {

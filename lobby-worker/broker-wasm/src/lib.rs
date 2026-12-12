@@ -283,7 +283,17 @@ impl WasmBroker {
                 let liveness_due = self.inner.host_liveness_refresh_due(&conn, &env);
                 let handled = self.inner.handle_reporting(&mut conn, *msg, &env);
                 let dirty = handled.persisted == PersistedChange::Changed || liveness_due;
-                (handled.outbounds, dirty, None)
+                let mut outbounds = handled.outbounds;
+                // A lobby-only broker never hosts a tournament game, so an
+                // authenticated seat claim always has nothing to grant. It must
+                // still be answered, or the claimant waits for a reply that
+                // never comes.
+                if let Some(claim) = handled.hosted_seat_claim {
+                    outbounds.push(Outbound::ToSelf(
+                        claim.refusal("This server does not host tournament games"),
+                    ));
+                }
+                (outbounds, dirty, None)
             }
             // A frame the parser couldn't accept — an unknown tag or a field
             // that failed validation (e.g. a blank display_name). Reply with an
@@ -298,8 +308,8 @@ impl WasmBroker {
                 let reason = format!("malformed frame: {e}");
                 (reject_reply(&reason), false, Some(reason))
             }
-            // A correlated tournament action (today `SubmitTournamentDeck`) whose
-            // deck failed its bounds. Answer with a correlated
+            // A correlated deck submission or a seat claim whose fields failed
+            // their bounds. Answer with a correlated
             // `TournamentActionRejected` so the client's correlated authority
             // settles the pending submission instead of ignoring a bare `Error`.
             // Nothing mutated, so still flag `reject` and skip the snapshot.

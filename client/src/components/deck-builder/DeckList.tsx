@@ -1,6 +1,4 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
 import { useTranslation } from "react-i18next";
 import type { GameFormat } from "../../adapter/types";
 import type { ParsedDeck, DeckEntry } from "../../services/deckParser";
@@ -20,7 +18,7 @@ import {
 } from "./CardEntryRow";
 import { mouseHoverPreview } from "./hoverPreview";
 import type { CardHoverHandler } from "./hoverPreview";
-import { commanderRowKey, groupAccent, groupKey, groupOrder, printingLabel, useDeckCardMenuTrigger, type CommanderTarget, type GroupMode } from "./deckGrouping";
+import { commanderRowKey, groupAccent, groupKey, groupOrder, printingLabel, useCardOracleId, useDeckCardMenuTrigger, useHasAlternatePrintings, type CommanderTarget, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckListProps {
@@ -96,9 +94,7 @@ function CommanderRow({
   const { t: translate } = useTranslation("deck-builder");
   const entry = target?.entry;
   const label = entry && printingLabel(entry, new Set(), translate, true);
-  const loaded = usePrintingsLoaded();
-  const oracleId = loaded && onOpenPicker ? resolveOracleIdSync(name) : undefined;
-  const hasAlternates = oracleId && hasAlternatePrintingsSync(oracleId);
+  const hasAlternates = useHasAlternatePrintings(useCardOracleId(onOpenPicker ? name : null));
   const menu = useDeckCardMenuTrigger(target && onMenu && ((x, y) => onMenu(target, x, y)));
   // A chosen printing names the art to preview; the canonical card id would
   // outrank it, so it only stands in for a commander without one.

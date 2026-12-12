@@ -4606,6 +4606,7 @@ export class WebSocketAdapter implements EngineAdapter {
                 events: data.events,
                 log_entries: data.log_entries,
                 delivery: "advanced",
+                stale: true,
                 is_saying: true,
               };
               this.sayingResultRevisions.set(result, data.state_revision);
@@ -4625,6 +4626,7 @@ export class WebSocketAdapter implements EngineAdapter {
                 events: data.events,
                 log_entries: data.log_entries,
                 delivery: "advanced",
+                stale: true,
                 ...((data as { saying?: boolean }).saying ? { is_saying: true } : {}),
               });
               this.emit({ type: "actionPendingChanged", pending: false });

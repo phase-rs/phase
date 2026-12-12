@@ -95,7 +95,7 @@ describe.skipIf(!INPUTS_PRESENT)("browser engine routes over the built WASM expo
     // Both routes import this same module instance, so a single init serves
     // them: the worker's and the fallback's own init calls return early.
     await init({ module_or_path: module });
-    load_card_database("{}");
+    load_card_database(new TextEncoder().encode("{}"));
   });
 
   afterAll(() => {

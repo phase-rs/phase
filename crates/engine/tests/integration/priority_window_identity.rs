@@ -940,6 +940,7 @@ fn arming_auto_pass_opens_one_window() {
         GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         },
     )
@@ -1111,6 +1112,7 @@ fn arm_until_end_of_turn() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: Default::default(),
         },
     }
 }

@@ -77,7 +77,7 @@ async function loadExportedCards(): Promise<void> {
     if (!face) throw new Error(`${name} is missing from the integration card export`);
     return [name.toLowerCase(), face];
   }));
-  expect(load_card_database(JSON.stringify(subset))).toBe(CARD_NAMES.length);
+  expect(load_card_database(new TextEncoder().encode(JSON.stringify(subset)))).toBe(CARD_NAMES.length);
 }
 
 /** Test-setup only: a debug action submitted straight to the engine. */

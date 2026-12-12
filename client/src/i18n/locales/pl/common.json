@@ -306,6 +306,8 @@
     "versus": "VS",
     "skip": "Dotknij, aby pominąć",
     "continue": "Dotknij, aby kontynuować",
+    "skipClick": "Kliknij, aby pominąć",
+    "continueClick": "Kliknij, aby kontynuować",
     "you": "Ty",
     "youWonRoll": "Wygrywasz rzut",
     "playerWonRoll": "{{name}} wygrywa rzut",

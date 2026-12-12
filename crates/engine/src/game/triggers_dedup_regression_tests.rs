@@ -4009,6 +4009,7 @@ fn owner_collected_filter_never_drops_non_zone_change_events() {
         player_id: PlayerId(0),
         amount: -1,
         new_total: crate::types::events::LifeTotalReading::default(),
+        damage_source: Default::default(),
     };
     let events = vec![zone_change.clone(), life.clone()];
     state

@@ -75,6 +75,7 @@ function renderSpeaker() {
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings: true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: new Set(),

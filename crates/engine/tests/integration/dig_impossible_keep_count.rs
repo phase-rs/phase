@@ -57,6 +57,7 @@ fn filtered_dig_runner() -> (engine::game::scenario::GameRunner, Vec<ObjectId>) 
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
     (runner, looked_at)
 }

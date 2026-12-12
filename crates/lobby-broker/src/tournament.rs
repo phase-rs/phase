@@ -1308,6 +1308,28 @@ impl TournamentMeta {
         }
     }
 
+    /// Whether `pairing` is still being played on a server-hosted table: the
+    /// event is running, the pairing is hosted, and it has no outcome yet. This
+    /// is the single authority for which hosted pairings the server layer may
+    /// advertise a live game for or deliver a seat in. A pairing settled by a
+    /// drop's forfeit, by a server report, or frozen by a terminal event is not
+    /// live, whatever game the server layer still holds for it.
+    pub fn is_live_hosted(&self, pairing: &TournamentPairing) -> bool {
+        !self.status.is_terminal()
+            && pairing.outcome.is_none()
+            && self.hosted.contains_key(&pairing.id)
+    }
+
+    /// The live hosted pairing ([`Self::is_live_hosted`]) that seats
+    /// `player_key`, if any. At most one exists: round advancement refuses to
+    /// pass an unresolved pairing ([`Self::first_unresolved_pairing`]), and a
+    /// round seats each entrant once.
+    pub fn live_hosted_pairing(&self, player_key: &str) -> Option<&TournamentPairing> {
+        self.pairings
+            .iter()
+            .find(|pairing| pairing.seats(player_key) && self.is_live_hosted(pairing))
+    }
+
     pub fn report_gate(&self, pairing: &TournamentPairing) -> ReportGate {
         if self.status.is_terminal() {
             return ReportGate::TournamentNotRunning;
@@ -4171,6 +4193,78 @@ mod tests {
         let mut reported = pairing.clone();
         reported.outcome = Some(PairingOutcome::Reported(PodOutcome::Draw));
         assert_eq!(meta.report_gate(&reported), ReportGate::Hosted);
+    }
+
+    /// Only an unresolved hosted pairing of a running event is live. After
+    /// both round-one opponents drop, their forfeited hosted pairings stop
+    /// being live, and each survivor's live pairing is the round-two one.
+    #[test]
+    fn live_hosted_pairing_is_the_unresolved_hosted_pairing_only() {
+        let env = FakeEnv::new();
+        let mut mgr = swiss(4, 2, &env);
+        let round_one = mgr.generate_pairings("T", &env).expect("round 1");
+        for id in &round_one {
+            mgr.begin_hosting("T", *id, &env).expect("host round 1");
+        }
+        let meta = mgr.get("T").expect("t");
+        let survivors: Vec<String> = round_one
+            .iter()
+            .map(|id| meta.pairing(*id).expect("p").players[0].clone())
+            .collect();
+        let dropped: Vec<String> = round_one
+            .iter()
+            .map(|id| meta.pairing(*id).expect("p").players[1].clone())
+            .collect();
+        for (survivor, id) in survivors.iter().zip(&round_one) {
+            assert_eq!(meta.live_hosted_pairing(survivor).map(|p| p.id), Some(*id));
+        }
+
+        for key in &dropped {
+            mgr.drop_player("T", key, &env).expect("drop");
+        }
+        let meta = mgr.get("T").expect("t");
+        for id in &round_one {
+            let pairing = meta.pairing(*id).expect("p");
+            assert!(matches!(
+                pairing.outcome,
+                Some(PairingOutcome::Forfeit { .. })
+            ));
+            assert!(!meta.is_live_hosted(pairing), "a forfeit is settled");
+        }
+        assert_eq!(meta.live_hosted_pairing(&survivors[0]), None);
+
+        let round_two = mgr.generate_pairings("T", &env).expect("round 2");
+        assert_eq!(round_two.len(), 1);
+        let meta = mgr.get("T").expect("t");
+        assert_eq!(
+            meta.live_hosted_pairing(&survivors[0]),
+            None,
+            "an unhosted pairing is not live"
+        );
+        mgr.begin_hosting("T", round_two[0], &env)
+            .expect("host round 2");
+        let meta = mgr.get("T").expect("t");
+        for survivor in &survivors {
+            assert_eq!(
+                meta.live_hosted_pairing(survivor).map(|p| p.id),
+                Some(round_two[0])
+            );
+        }
+        for key in &dropped {
+            assert_eq!(meta.live_hosted_pairing(key), None);
+        }
+    }
+
+    /// A terminal event has no live hosted pairing, even one left unresolved.
+    #[test]
+    fn a_terminal_event_has_no_live_hosted_pairing() {
+        let mut meta = meta_in(TournamentStatus::InProgress);
+        let pairing = meta.pairings[0].clone();
+        meta.hosted
+            .insert(pairing.id, HostedMatch { generation: 1 });
+        assert!(meta.is_live_hosted(&pairing));
+        meta.status = TournamentStatus::Completed;
+        assert!(!meta.is_live_hosted(&pairing));
     }
 
     /// A client `ReportMatchResult` is refused on a hosted pairing (CWE-863:

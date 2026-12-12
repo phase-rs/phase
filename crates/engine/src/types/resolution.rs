@@ -18,9 +18,10 @@ use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, DieResultBranch, DieRollIgnoreRule,
-    DieRollModifier, DiscardedCardResult, EffectKind, ForwardedResultContext,
-    ParentTargetMissingReason, ResolvedAbility, TargetRef,
+    AbilityDefinition, ChosenGroupId, ContinuousEffectOnset, CostPaidObjectSnapshot,
+    DieResultBranch, DieRollIgnoreRule, DieRollModifier, DiscardedCardResult, Effect, EffectKind,
+    ForwardedResultContext, ObjectScope, ParentTargetMissingReason, QuantityExpr, QuantityRef,
+    ResolvedAbility, RevealedCardsByPlayer, TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -44,7 +45,7 @@ use crate::types::identifiers::{
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::zones::EtbTapState;
+use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
 ///
@@ -116,6 +117,13 @@ pub struct ParkedOpponentMayPoll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_subject_id: Option<ObjectId>,
     pub source_id: ObjectId,
+    /// Captured source display name, preserved so the re-offer names the same
+    /// source the first offer did. Display-only.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub source_display_name: crate::types::display_only::DisplayOnly<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -2450,6 +2458,42 @@ impl ResolutionStack {
         Ok(())
     }
 
+    /// Whether `frame` is the ChangeZone marker that awaits exactly the staged
+    /// batch of `group_id`.
+    fn awaits_batch(
+        frame: &ResolutionFrame,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> bool {
+        matches!(
+            frame,
+            ResolutionFrame::ChangeZone(frame)
+                if frame.pending.is_none()
+                    && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
+        )
+    }
+
+    /// The marker of the staged population whose batch is at `batch`, when the
+    /// delivery already spliced its one resolving continuation between them.
+    ///
+    /// Bounded neighbour access only, as in
+    /// [`Self::take_change_zone_batch_marker_at_top_or_parent`]: never a search
+    /// for a buried marker.
+    fn staged_marker_beneath_spliced_continuation(
+        &self,
+        batch: FrameSlot,
+        group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
+    ) -> Option<FrameSlot> {
+        let spliced = self.frames.below(batch)?;
+        if !matches!(
+            self.frames.get(spliced)?,
+            ResolutionFrame::AbilityContinuation(_)
+        ) {
+            return None;
+        }
+        let marker = self.frames.below(spliced)?;
+        Self::awaits_batch(self.frames.get(marker)?, group_id).then_some(marker)
+    }
+
     /// CR 608.2c: retire the ChangeZone marker that awaits exactly
     /// `group_id` when it owns the stack top or when it is the immediate parent
     /// of the resolving ability continuation spliced above it by the staged
@@ -2458,14 +2502,7 @@ impl ResolutionStack {
         &mut self,
         group_id: crate::types::identifiers::LogicalZoneChangeGroupId,
     ) -> bool {
-        let is_marker = |frame: &ResolutionFrame| {
-            matches!(
-                frame,
-                ResolutionFrame::ChangeZone(frame)
-                    if frame.pending.is_none()
-                        && frame.awaiting_batch.is_some_and(|m| m.group_id == group_id)
-            )
-        };
+        let is_marker = |frame: &ResolutionFrame| Self::awaits_batch(frame, group_id);
         match self.last() {
             Some(frame) if is_marker(frame) => {
                 let _ = self
@@ -4557,6 +4594,16 @@ impl ResolutionStack {
         }
     }
 
+    /// Mutable counterpart to [`Self::active_per_player_zone_choice`].
+    pub(crate) fn active_per_player_zone_choice_mut(
+        &mut self,
+    ) -> Option<&mut PendingPerPlayerZoneChoice> {
+        match self.frames.last_mut() {
+            Some(ResolutionFrame::PerPlayerZoneChoice(frame)) => Some(frame),
+            Some(_) | None => None,
+        }
+    }
+
     /// Consume exactly the active per-player zone-choice frame.
     pub fn take_active_per_player_zone_choice(
         &mut self,
@@ -5037,7 +5084,7 @@ impl ResolutionStack {
     }
 
     /// The mutable twin of [`Self::post_replacement_frame`].
-    fn post_replacement_frame_mut(
+    pub(crate) fn post_replacement_frame_mut(
         &mut self,
         id: PostReplacementFrameId,
     ) -> Option<&mut PostReplacementDrainStack> {
@@ -5482,6 +5529,26 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// CR 104.4b + CR 400.7: preserve pending choice membership when
+    /// canonicalizing the object incarnations of a suspended resolution.
+    pub(crate) fn for_each_choice_result_pin_mut(
+        &mut self,
+        mut visit: impl FnMut(&mut ObjectIncarnationRef),
+    ) {
+        for frame in self.frames.iter_mut() {
+            let ResolutionFrame::PerPlayerZoneChoice(frame) = frame else {
+                continue;
+            };
+            if let Some(result) = &mut frame.choice_result {
+                result
+                    .cohort
+                    .iter_mut()
+                    .chain(&mut result.chosen)
+                    .for_each(&mut visit);
+            }
+        }
+    }
+
     /// CR 104.4b: every trigger event a parked frame retains, in every frame
     /// rather than only the active one — an optional frame's singular and plural
     /// events, a copy-chosen walk's trigger event, and an ability continuation's zone-choice and pending trigger
@@ -5601,6 +5668,11 @@ impl ResolutionStack {
     /// operation, so an outer continuation goes below that owner; the owner's
     /// own instruction completes before the next instruction begins.
     ///
+    /// CR 608.2c: a staged ChangeZone population — its awaiting marker, the one
+    /// continuation the delivery spliced above it, and its batch — is one
+    /// operation; a later continuation is that operation's parent, so it goes
+    /// below the marker and drains after the spliced one, in the order written.
+    ///
     /// There is deliberately no fallback insertion position: callers that do
     /// not have an active child must first trace the real nesting relationship.
     pub fn insert_parent_of_active(
@@ -5611,19 +5683,31 @@ impl ResolutionStack {
             .frames
             .top()
             .ok_or(ResolutionStackError::NoActiveChild)?;
-        let announcing_owner = match self.frames.get(active) {
+        let operation_root = match self.frames.get(active) {
             Some(ResolutionFrame::BatchDelivery(child)) => {
-                child.component_delivery_parent.as_ref().and_then(|link| {
+                let announcing_owner = child.component_delivery_parent.as_ref().and_then(|link| {
                     let below = self.frames.below(active)?;
                     Self::zone_change_owner(self.frames.get(below)?)
                         .is_some_and(|(group, _)| group.logical_group_id == link.parent_group_id)
                         .then_some(below)
+                });
+                // Only a continuation is the population's parent; any other
+                // frame keeps today's placement.
+                announcing_owner.or_else(|| {
+                    matches!(frame, ResolutionFrame::AbilityContinuation(_))
+                        .then(|| {
+                            self.staged_marker_beneath_spliced_continuation(
+                                active,
+                                child.logical_zone_change_group.logical_group_id,
+                            )
+                        })
+                        .flatten()
                 })
             }
             _ => None,
         };
         self.frames
-            .insert_below(announcing_owner.unwrap_or(active), frame);
+            .insert_below(operation_root.unwrap_or(active), frame);
         Ok(())
     }
 
@@ -6478,7 +6562,15 @@ impl ResolutionStack {
 /// their historical continuation without reconstructing missing tail work.
 /// Version 23 retains the CR 303.4f host restriction on parked entries; earlier
 /// writers have none and an older reader would drop it.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
+/// Version 24 records coordinated reveal bindings for paused readers.
+/// Version 25 reports `LifeChanged.new_total` as `{total, projection}`; earlier
+/// writers report a bare integer and an older reader cannot decode the object.
+/// A reported or parked life loss may also name its damage source
+/// (`damage_source`); an earlier save decodes with none.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 25;
+
+/// The last writer without per-reader coordinated reveal bindings.
+const LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION: u64 = 23;
 
 /// Last resolution wire version that predates the cleanup discard cohort.
 pub const LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION: u64 = 21;
@@ -7983,6 +8075,8 @@ impl ResolutionStateWire {
             | 20
             | LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
             | 22
+            | LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION
+            | 24
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8456,6 +8550,9 @@ impl ResolutionStateWire {
                 if version <= LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION && !terminal {
                     crate::game::turns::restore_legacy_cleanup_choices(&mut wire.state)?;
                 }
+                if version <= LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION && !terminal {
+                    migrate_legacy_coordinated_reveal(&mut wire.state)?;
+                }
                 crate::game::turns::validate_cleanup_prompt(&wire.state)?;
                 if version > LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION
                     || wire.state.pending_cleanup_discards.is_some()
@@ -8475,6 +8572,128 @@ impl ResolutionStateWire {
                 }
             })
     }
+}
+
+const LEGACY_COORDINATED_REVEAL_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_COORDINATED_REVEAL: This saved game paused during a two-player reveal and does not identify both revealed cards. The remaining life loss cannot be determined.";
+
+fn legacy_reveal_readers(
+    stack: &mut ResolutionStack,
+) -> impl Iterator<Item = &mut ResolvedAbility> {
+    stack.frames.iter_mut().filter_map(|frame| {
+        let ResolutionFrame::AbilityContinuation(frame) = frame else {
+            return None;
+        };
+        let mut node = frame.pending.chain.as_mut();
+        loop {
+            // The released fan-out appends a narrowed LoseLife -> ChangeZone
+            // tail to this frame. An unstarted reveal will bind its own readers.
+            if matches!(node.effect, Effect::RevealTop { .. }) {
+                return None;
+            }
+            if node.context.revealed_cards_by_player.is_none()
+                && matches!(
+                    node.effect,
+                    Effect::LoseLife {
+                        amount: QuantityExpr::Ref {
+                            qty: QuantityRef::ObjectManaValue {
+                                scope: ObjectScope::OtherRevealedCard,
+                            }
+                        },
+                        ..
+                    }
+                )
+            {
+                return Some(node);
+            }
+            node = node.sub_ability.as_deref_mut()?;
+        }
+    })
+}
+
+/// CR 608.2c + CR 701.20b: recover a released reveal reader only while the
+/// exact first move is still parked and both revealed cards are still the tops
+/// of their owners' libraries, in the original APNAP order (CR 101.4 + CR 108.3).
+/// The pending move and queued reader independently identify the two cards.
+/// The global reveal list alone has no such provenance.
+fn migrate_legacy_coordinated_reveal(state: &mut GameState) -> Result<(), String> {
+    if legacy_reveal_readers(&mut state.resolution_stack).count() == 0 {
+        return Ok(());
+    }
+
+    let binding = (|| {
+        let pending = state.pending_replacement.as_ref()?;
+        let ProposedEvent::ZoneChange {
+            object_id,
+            from: Zone::Library,
+            to: Zone::Hand,
+            cause: Some(source),
+            ..
+        } = &pending.proposed
+        else {
+            return None;
+        };
+        let [first, second] = state.last_revealed_ids.as_slice() else {
+            return None;
+        };
+        let other_id = if first == object_id {
+            second
+        } else if second == object_id {
+            first
+        } else {
+            return None;
+        };
+        let first = state.objects.get(object_id)?;
+        let second = state.objects.get(other_id)?;
+        let owners_in_order = crate::game::players::apnap_order(state)
+            .into_iter()
+            .filter(|owner| [first.owner, second.owner].contains(owner));
+        if !owners_in_order.eq([first.owner, second.owner])
+            || [first, second].into_iter().any(|card| {
+                card.zone != Zone::Library || state.library_of(card.owner).front() != Some(&card.id)
+            })
+        {
+            return None;
+        }
+        let cards = [first, second]
+            .into_iter()
+            .map(|card| {
+                let snapshot =
+                    CostPaidObjectSnapshot::capture(card, card.snapshot_public_characteristics());
+                (card.owner, Some(snapshot))
+            })
+            .collect();
+        Some((
+            *source,
+            second.owner,
+            *other_id,
+            second.incarnation,
+            RevealedCardsByPlayer { cards },
+        ))
+    })();
+
+    let refusal = || LEGACY_COORDINATED_REVEAL_RESTORE_ERROR.to_string();
+    let (source, player, card, incarnation, cards) = binding.ok_or_else(refusal)?;
+    let mut readers = legacy_reveal_readers(&mut state.resolution_stack);
+    let reader = readers.next().ok_or_else(refusal)?;
+    if readers.next().is_some()
+        || reader.source_id != source
+        || reader.targets != [TargetRef::Player(player), TargetRef::Object(card)]
+        || reader.scoped_player.is_some_and(|scoped| {
+            scoped != player && Some(scoped) != reader.context.trigger_bound_player
+        })
+        || reader
+            .effect_context_object
+            .as_ref()
+            .is_none_or(|own| own.object_id != card || own.incarnation != incarnation)
+    {
+        return Err(refusal());
+    }
+    // The released phase trigger scoped its whole chain to the turn player.
+    // The narrowed reader instead belongs to its saved player target.
+    reader.scoped_player = Some(player);
+    reader.context.trigger_bound_player = None;
+    reader.context.revealed_cards_by_player = Some(Box::new(cards));
+    Ok(())
 }
 
 /// CR 608.1: a spell or ability resolves once all players have passed in
@@ -9189,6 +9408,7 @@ impl LegacyReplacementTailsWire {
                         // to the affected object's controller, exactly as it did
                         // before the field existed.
                         controller: None,
+                        enclosing_discard_receipt: None,
                         parked_entrants: Vec::new(),
                     },
                     ResidentDrainPolicy::Replace,
@@ -9834,7 +10054,10 @@ mod tests {
                 entry: ObjectId(81),
             });
         let current = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-        assert_eq!(current["state"]["resolution_state_version"], 23);
+        assert_eq!(
+            current["state"]["resolution_state_version"],
+            RESOLUTION_STATE_WIRE_VERSION
+        );
         assert!(
             serde_json::from_value::<PersistedGameState>(current.clone())
                 .map_err(|error| error.to_string())
@@ -10985,6 +11208,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: None,
             source_id: ObjectId(7),
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -11056,6 +11280,7 @@ mod tests {
         let waiting = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(6),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -11112,6 +11337,102 @@ mod tests {
         assert!(
             stack.validate(&priority()).is_err(),
             "the marker retirement authority only reaches one continuation above the batch; a second would strand the marker"
+        );
+    }
+
+    /// Bottom-to-top projection of a stack: each continuation by its chain's
+    /// source, every other frame by its kind.
+    fn frame_labels(stack: &ResolutionStack) -> Vec<String> {
+        stack
+            .iter()
+            .map(|frame| match frame {
+                ResolutionFrame::AbilityContinuation(continuation) => {
+                    format!("continuation {}", continuation.pending.chain.source_id.0)
+                }
+                other => format!("{:?}", other.kind()),
+            })
+            .collect()
+    }
+
+    /// CR 608.2c: once a staged population's spliced slot holds the
+    /// delivery's own continuation, a later parent continuation goes below the
+    /// marker, and the spliced continuation drains first once the batch settles.
+    #[test]
+    fn staged_population_parent_continuation_goes_below_an_occupied_marker() {
+        let (marker, batch, group_id) = marker_and_batch(320);
+        let spliced = group_id.0;
+        let later = group_id.0 + 1;
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(spliced));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(later))
+            .expect("the staged population accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                "ChangeZone".to_string(),
+                format!("continuation {spliced}"),
+                "BatchDelivery".to_string(),
+            ]
+        );
+        assert!(stack.frames.pop().is_some(), "the batch settles");
+        assert!(stack.take_change_zone_batch_marker_at_top_or_parent(group_id));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                format!("continuation {later}"),
+                format!("continuation {spliced}"),
+            ],
+            "the spliced continuation is on top and drains first"
+        );
+    }
+
+    /// CR 608.2c: with the spliced slot still free, a parent continuation
+    /// keeps today's placement directly below the batch.
+    #[test]
+    fn staged_population_parent_continuation_fills_a_free_spliced_slot() {
+        let (marker, batch, group_id) = marker_and_batch(321);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(continuation_frame(group_id.0))
+            .expect("the batch accepts its parent continuation");
+
+        assert_eq!(stack.validate(&priority()), Ok(()));
+        assert_eq!(
+            frame_labels(&stack),
+            [
+                "ChangeZone".to_string(),
+                format!("continuation {}", group_id.0),
+                "BatchDelivery".to_string(),
+            ]
+        );
+    }
+
+    /// CR 608.2c: only a continuation is placed below the marker; any other
+    /// parent frame keeps today's placement, which the marker block rejects.
+    #[test]
+    fn staged_population_parent_rule_is_continuation_only() {
+        let (marker, batch, group_id) = marker_and_batch(322);
+        let mut stack = marker_stack(marker);
+        stack.push_inner(continuation_frame(group_id.0));
+        stack.push_inner(batch);
+
+        stack
+            .insert_parent_of_active(ResolutionFrame::PostReplacement(
+                PostReplacementDrainStack::default(),
+            ))
+            .expect("the active batch accepts an immediate parent");
+
+        assert!(
+            stack.validate(&priority()).is_err(),
+            "a non-continuation parent still lands between marker and batch"
         );
     }
 
@@ -11912,6 +12233,7 @@ mod tests {
             .validate(&WaitingFor::OpponentMayChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(6),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 remaining: Vec::new(),
@@ -11922,6 +12244,7 @@ mod tests {
             optional_effect.validate(&WaitingFor::OpponentMayChoice {
                 player: PlayerId(1),
                 source_id: ObjectId(6),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 remaining: Vec::new(),
@@ -12097,6 +12420,7 @@ mod tests {
         WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(7),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -12668,6 +12992,7 @@ mod tests {
         let opponent_may = WaitingFor::OpponentMayChoice {
             player: PlayerId(1),
             source_id: ObjectId(81),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             remaining: Vec::new(),
@@ -12753,6 +13078,7 @@ mod tests {
         repeated.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -12781,6 +13107,7 @@ mod tests {
         optional.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(102),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -12999,6 +13326,7 @@ mod tests {
                 staged_copies: None,
                 spell_copy_sources: Default::default(),
                 spell_copy_base_counts: None,
+                created_tokens: None,
             },
         ));
         assert!(repeat_for.active_repeat_for().is_none());
@@ -13303,6 +13631,8 @@ mod tests {
         let mut per_player = restore_v1_per_player_zone_choice_fixture(
             per_player,
             PendingPerPlayerZoneChoice {
+                completed_players: Vec::new(),
+                deferred_substitutes: Default::default(),
                 prior_choices: Default::default(),
                 ability: Box::new(choose_from_zone),
                 remaining_players: Vec::new(),
@@ -13310,6 +13640,7 @@ mod tests {
                 current: None,
                 nominee: None,
                 tracked_pool: None,
+                choice_result: None,
             },
         );
         crate::game::effects::choose_from_zone::drain_active_per_player_zone_choice(
@@ -14228,6 +14559,7 @@ mod tests {
         buried_optional.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(151),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -14858,7 +15190,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 23);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 25);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -14871,6 +15203,8 @@ mod tests {
             20,
             LEGACY_CLEANUP_RESOLUTION_STATE_WIRE_VERSION,
             22,
+            LEGACY_COORDINATED_REVEAL_RESOLUTION_STATE_WIRE_VERSION,
+            24,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -15358,7 +15692,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in [17, 18, 19, 20, 21, 22] {
+        for version in [17, 18, 19, 20, 21, 22, 23] {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -15372,6 +15706,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(21, 20).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(22, 21).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(23, 22).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(24, 23).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

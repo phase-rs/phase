@@ -18,11 +18,14 @@ use engine::game::effects::attach::attach_to_player;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index::reindex_object_triggers;
+use engine::types::ability::{PlayerFilter, PlayerRelation, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 
 // ---------------------------------------------------------------------------
 // Oracle texts
@@ -274,5 +277,111 @@ fn maddening_hex_does_not_fire_for_non_enchanted_player_spell_cast() {
             .iter()
             .all(|entry| entry.source_id != curse_id),
         "Maddening Hex must not trigger for a spell cast by the non-enchanted player"
+    );
+}
+
+/// CR 303.4m + CR 608.2c + CR 102.3: Curse of Echoes ("Whenever enchanted
+/// player casts an instant or sorcery spell, each other player may copy")
+/// binds "each other player" to the caster — the enchanted player — even
+/// though the trigger restricts the caster via `AttachedTo`. In 2HG with
+/// P0 enchanting teammate P1, P1's cast offers copies to P0, P2 and P3 and
+/// never to P1.
+#[test]
+fn curse_of_echoes_copy_offers_skip_enchanted_caster_in_2hg() {
+    use engine::parser::oracle::parse_oracle_text;
+
+    let parsed = parse_oracle_text(
+        CURSE_OF_ECHOES,
+        "Curse of Echoes",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let trigger = parsed.triggers.first().expect("the curse trigger parses");
+    assert_eq!(
+        trigger
+            .execute
+            .as_ref()
+            .expect("trigger has execute")
+            .player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::TriggeringPlayer),
+            relation: PlayerRelation::All,
+        }),
+        "the copy recipients bind to the casting (enchanted) player"
+    );
+
+    const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let curse_id = {
+        let mut builder =
+            scenario.add_creature_from_oracle(P0, "Curse of Echoes", 0, 0, CURSE_OF_ECHOES);
+        builder.as_enchantment();
+        builder.with_subtypes(vec!["Aura", "Curse"]);
+        builder.id()
+    };
+    let spell_id = scenario.add_bolt_to_hand(P1);
+    let dummy = scenario.add_creature(P0, "Memnite", 1, 1).id();
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Red)]);
+    for seat in [P0, P1, P2, P3] {
+        for _ in 0..6 {
+            scenario.add_card_to_library_top(seat, "Plains");
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    attach_to_player(runner.state_mut(), curse_id, P1);
+    evaluate_layers(runner.state_mut());
+    reindex_object_triggers(runner.state_mut(), curse_id);
+
+    let card_id = runner.state().objects[&spell_id].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell_id,
+            card_id,
+            targets: vec![dummy],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts the bolt");
+
+    let mut offered: Vec<PlayerId> = Vec::new();
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            WaitingFor::OptionalEffectChoice { player, .. } => {
+                offered.push(player);
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline the copy offer");
+            }
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(dummy)),
+                    })
+                    .expect("choose the bolt's target");
+            }
+            other => panic!("unexpected prompt while resolving the curse trigger: {other:?}"),
+        }
+    }
+    assert!(
+        !offered.contains(&P1),
+        "the enchanted caster is never offered a copy of their own spell, got {offered:?}"
+    );
+    let mut offered_set = offered.clone();
+    offered_set.sort();
+    assert_eq!(
+        offered_set,
+        vec![P0, P2, P3],
+        "every other player is offered the copy"
     );
 }

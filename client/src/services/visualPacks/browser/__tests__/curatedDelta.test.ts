@@ -8,6 +8,7 @@ import { STORAGE_KEY_PREFIX } from "../../../../constants/storage.ts";
 import { usePreferencesStore, type ArtChainEntry, type CardArtOverride } from "../../../../stores/preferencesStore.ts";
 import type { DeckEntry } from "../../../deckParser.ts";
 import { CARD_BACK_URL, MANA_SYMBOL_SHARDS, loadPrintingsData, loadScryfallData, type PrintingEntry } from "../../../scryfall.ts";
+import { printingsFixtureResponse } from "../../../__tests__/printingsFixture.ts";
 import { encodeCandidateKey } from "../../candidateKeys.ts";
 import { assetKey, packId } from "../../types.ts";
 import type { AssetKey, CatalogRoot, CuratedDrift, InstallSelector, OperationId, ProgressEvent, ResolutionResponse } from "../../types.ts";
@@ -214,7 +215,8 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): P
   requested.push(source);
   if (source === BULK_INDEX_URL) return jsonResponse({ data: [BULK_RECORD] });
   if (source === "/scryfall-data.json") return jsonResponse(CARDS);
-  if (source === "/scryfall-printings.json") return jsonResponse(PRINTINGS);
+  const printings = printingsFixtureResponse(PRINTINGS, source);
+  if (printings) return printings;
   if (source === "/decks.json") return jsonResponse({
     fixture: { code: "TST", name: "Fixture precon", type: "Commander", coveragePct: 100, mainBoard: [] },
   });

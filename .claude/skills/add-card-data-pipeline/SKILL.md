@@ -34,7 +34,7 @@ HashMap<String, Vec<AtomicCard>>
     ↓ export: crates/engine/src/bin/oracle_gen.rs
 client/public/card-data.json (~49 MB in the current export)
     ↓ consume (three loading paths):
-    ├─ WASM: CardDatabase::from_json_str()  [browser, via engine-wasm]
+    ├─ WASM: CardDatabase::from_export_bytes()  [browser, via engine-wasm and draft-wasm]
     ├─ Server: CardDatabase::from_export()   [phase-server, multiplayer]
     └─ CI: CardDatabase::from_export()       [coverage-report binary]
 ```
@@ -118,23 +118,27 @@ Orchestrates the full export:
 
 ### Card Database — `crates/engine/src/database/card_db.rs`
 
-Three loading methods:
+Loading methods:
 
 | Method | Used By | What It Loads |
 |--------|---------|--------------|
 | `from_mtgjson(path)` | `oracle_gen`, tests | Full parse — runs Oracle parser on raw MTGJSON |
-| `from_export(path)` | `phase-server`, `coverage-report` | Pre-processed `card-data.json` with flattened face entries + legalities |
-| `from_json_str(json)` | `engine-wasm` (browser), deck validation tests | Same as `from_export` but takes string input |
+| `from_export(path)` / `from_export_reader(reader)` | native: `phase-server`, `coverage-report`, the bins | Eager: pre-processed `card-data.json` with flattened face entries + legalities, every face typed at load |
+| `from_json_str(json)` | native callers and tests (string input) | Eager: same as `from_export` but takes string input |
+| `from_export_bytes(Vec<u8>)` | engine-wasm and draft-wasm `load_card_database` (production WASM) | Export text retained as the backing store, one `FaceHeader` per face, each face typed on first read; every record validated at load, failing with a `CardDataLoadError` that names the key |
+| `from_export_reader_typing_faces_on_read`, `from_integration_fixture{,_typing_faces_on_read,_cached}` | tests (`test-support`) | First-read typing; the `_cached` loader serves the fixture cache |
 
 **Internal structure:**
 ```rust
 pub struct CardDatabase {
-    pub cards: HashMap<String, CardRules>,     // Populated by from_mtgjson
-    pub face_index: HashMap<String, CardFace>, // Populated by all loading paths
+    pub cards: HashMap<String, CardRules>, // Populated by from_mtgjson
+    pub face_index: FaceIndex,             // Slots: Typed(Box<CardFace>) / Raw(Box<RawFace>)
     pub legalities: HashMap<String, CardLegalities>,
     pub errors: Vec<(PathBuf, String)>,
 }
 ```
+
+Scans that must not type faces read `FaceHeader` via `face_headers*`; a field such a scan reads belongs in `FaceHeader`.
 
 ### Card Face — `crates/phase-ast/src/types/card.rs`
 
@@ -232,7 +236,7 @@ When a keyword or ability implies game mechanics that Oracle text doesn't make e
 
 When a parser change affects the structure of `ParsedAbilities`:
 
-- [ ] **Update all three loading paths** — `from_mtgjson`, `from_export`, and `from_json_str` all need to understand the serialized `CardFace` shape. If you add/rename fields, verify both raw-MTGJSON loading and flattened export loading.
+- [ ] **Update every loading path** — `from_mtgjson`, `from_export`, `from_json_str` and `from_export_bytes` (the production WASM loader, which validates each record as `CardExportEntry` at load and types each face on first read) all need to understand the serialized `CardFace` shape. If you add/rename fields, verify both raw-MTGJSON loading and flattened export loading.
 
 - [ ] **Audit serialized consumers** — If the parser output shape changes an enum or serialized ability field, verify WASM JSON loading, server `from_export`, coverage-report loading, and any AI/community scenario fixtures that store the changed enum. Add serde defaults, fixture migrations, or compatibility only when deliberately needed.
 
@@ -255,13 +259,13 @@ The coverage report checks card support across format-based legality data. There
 Understanding how card data reaches the browser:
 
 1. **Build time**: `oracle-gen` produces `client/public/card-data.json`
-2. **Runtime**: Frontend fetches `/card-data.json` via HTTP
-3. **WASM init**: `load_card_database(json_str)` in `crates/engine-wasm/src/lib.rs`
-4. **Parse**: `CardDatabase::from_json_str()` → deserializes flattened export entries into `face_index` + normalized `legalities`
-5. **Storage**: Thread-local `CARD_DB: RefCell<Option<CardDatabase>>`
-6. **Usage**: `initialize_game()` resolves deck card names via `face_index` lookup
+2. **Runtime**: the engine worker (`client/src/adapter/engine-worker.ts`, `loadCardDbFromUrl`) fetches `/card-data.json` and reads it with `arrayBuffer()`, never `text()`. So do the main-thread fallback (`main-thread-engine.ts`) and the draft hosts. The AI worker pool encodes the engine's subset JSON once and transfers each worker its own copy.
+3. **WASM init**: `load_card_database(card_data: Vec<u8>)` in `crates/engine-wasm/src/lib.rs` and `crates/draft-wasm/src/lib.rs`. wasm-bindgen copies the `Uint8Array` into linear memory once, and that allocation becomes the database's text.
+4. **Parse**: `CardDatabase::from_export_bytes()` validates every record against `CardExportEntry` at load, keeps one `FaceHeader` per face, and types each face on first read. A malformed record throws `Failed to parse card database: card-data record \`<key>\` does not deserialize: …`.
+5. **Storage**: thread-local `CARD_DB`: `RefCell<Option<Arc<CardDatabase>>>` in engine-wasm, `RefCell<Option<CardDatabase>>` in draft-wasm.
+6. **Usage**: `initialize_game()` resolves deck card names via `face_index` lookup. Whole-corpus scans (deck-builder search, the subtype lexicon, the Momir pool, the booster shelf, the default scheme deck) read face headers and type only the faces they return.
 
-**Important**: The WASM bridge receives the JSON as a string from JavaScript, not as a file path. Any changes to the JSON structure must round-trip through serde correctly.
+**Important**: the bridges take bytes only. There is no string overload, so the type checker rejects a string path. Every record is still validated through serde (`CardExportEntry`) at load, so any change to the JSON structure must round-trip.
 
 ---
 
@@ -273,7 +277,7 @@ Understanding how card data reaches the browser:
 | Changing field types without regenerating card-data.json | Runtime deserialization panic | Always regenerate after type changes |
 | Adding synthesis but not calling from `build_oracle_face()` | Synthesis exists but never runs — abilities missing from export | Add the call |
 | Not updating TypeScript types | Frontend can't access new fields, or gets wrong types | Update `adapter/types.ts` |
-| Modifying `CardFace` but only testing `from_mtgjson` path | `from_export` and `from_json_str` may fail differently | Test all three paths |
+| Modifying `CardFace` but only testing `from_mtgjson` path | `from_export`, `from_json_str` and `from_export_bytes` may fail differently | Test every loading path |
 | Parser accepts a full sentence but drops a semantic rider | Coverage claims support while the engine enforces incomplete rules | Preserve an explicit Unimplemented/Unknown/strict-failure marker or implement the whole rules-bearing clause |
 | Parser enum shape changes but AI/community fixtures are stale | Serialized scenario loading fails even though parser/card-data checks pass | Migrate fixtures or provide an intentional compatibility path |
 | Coverage looks wrong after parser improvement | Manifest filtering or benign-keyword stripping hides real result | Check `coverage_report.rs` filtering logic |

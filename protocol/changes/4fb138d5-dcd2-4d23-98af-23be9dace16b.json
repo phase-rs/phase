@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add PlayerActionKind::Discard (serialized inside PlayerFilter::PerformedActionThisWay in ability definitions), the settled_discards_this_way game-state field, and the projected announced_discarders on PendingPlayerScopeChoice; older readers can't decode the new enum value"
+}

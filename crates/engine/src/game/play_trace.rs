@@ -2653,6 +2653,7 @@ mod tests {
             player,
             decision_subject_id: None,
             source_id: source,
+            source_display_name: Default::default(),
             description: None,
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,

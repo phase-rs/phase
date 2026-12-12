@@ -124,7 +124,8 @@ fn life_changes(events: &[GameEvent]) -> Vec<(PlayerId, i32, Option<i32>)> {
                 player_id,
                 amount,
                 new_total,
-            } => Some((*player_id, *amount, new_total.0)),
+                ..
+            } => Some((*player_id, *amount, new_total.total())),
             _ => None,
         })
         .collect()

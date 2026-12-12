@@ -645,7 +645,12 @@ pub(crate) fn prevention_rider_choice_rank(
         Effect::GainLife { player, amount } => {
             if let Some(event) = effects::life::resolve_life_loss_target(state, rider, Some(player))
                 .and_then(|player| {
-                    effects::life::proposed_life_gain(state, player, quantity(amount))
+                    effects::life::proposed_life_gain(
+                        state,
+                        player,
+                        quantity(amount),
+                        Default::default(),
+                    )
                 })
             {
                 replacement::visit_proposed_event_choosers(state, &event, &mut consider);
@@ -759,9 +764,10 @@ pub(crate) fn node_modifiers_offer_choice(a: &ResolvedAbility) -> bool {
         reads_chosen_group: _, // bound selected targets, no new choice
         linked_exile_role: _, // the linked operand is deterministic
         declares_return_result: _, // publication itself does not prompt
+        instruction_card_type: _,
         reads_return_result: _, // consumes a settled value without a prompt
-        source_id: _, // object id
-        cast_occurrence: _, // finalized-cast provenance, no resolution-time choice
+        source_id: _,           // object id
+        cast_occurrence: _,     // finalized-cast provenance, no resolution-time choice
         cycling_occurrence: _,
         source_incarnation: _, // self-transform epoch latch, no resolution-time choice
         announced_source_incarnation: _, // announcement-time source epoch, no resolution-time choice

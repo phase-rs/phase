@@ -51,6 +51,8 @@ pub fn resolve(
     // context ONCE at prompt time — the pause below destroys
     // resolution-scoped context, and at branch time the event is already None.
     let trigger_context = ResolvingTriggerContext::capture(state);
+    let mut context = ability.context.clone();
+    context.branch_instruction_card_type = ability.instruction_card_type;
     prompt_next(
         state,
         PromptRequest {
@@ -58,7 +60,7 @@ pub fn resolve(
             source_id: ability.source_id,
             branches,
             parent_occurrences: ParentTargetOccurrences::of(ability),
-            context: ability.context.clone(),
+            context,
             continuation: ability.sub_ability.clone(),
             replacement_applied: ability.replacement_applied.clone(),
             players,
@@ -213,6 +215,10 @@ pub(crate) fn resolve_branch(
 
     let mut resolved = build_resolved_from_def(branch, source_id, controller);
     resolved.context = context;
+    let instruction_card_type = resolved.context.branch_instruction_card_type.take();
+    if resolved.instruction_card_type.is_some() {
+        resolved.instruction_card_type = instruction_card_type.or(resolved.instruction_card_type);
+    }
     // CR 400.7: the branch inherits the parent's OCCURRENCES, pins included.
     // CR 608.2d: a branch that makes its own resolution-time choice ("they
     // shuffle another creature they own into their library") is not bound by

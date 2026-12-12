@@ -12,6 +12,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
+import { pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -20,7 +21,8 @@ import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
  */
 export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 export type PreviewPlacement = "cursor" | "side";
-export type PreviewSource = "playerHand";
+/** Where a preview was opened, for a surface that must close only its own. */
+export type PreviewSource = "playerHand" | "stack";
 export type DebugContextMenuSurface =
   | "game"
   | "zone-viewer"
@@ -114,6 +116,9 @@ interface PendingPreviewShow {
   apply: () => void;
 }
 let pendingShow: PendingPreviewShow | null = null;
+// Counts the requests to show a preview (hover, immediate or sticky), so a caller waiting to
+// show one can tell a newer request came, even one already dismissed again.
+let previewRequestCount = 0;
 
 function cancelPendingShow(): void {
   if (pendingShow?.timer != null) clearTimeout(pendingShow.timer);
@@ -141,6 +146,20 @@ let diceRollAwaitingLanding: DiceRollPayload | null = null;
 // minimum time on screen. Monotonic, so a wall-clock step can't move it.
 let diceRollShownAt = 0;
 let scryOutcomeTimer: ReturnType<typeof setTimeout> | null = null;
+
+let turnBannerTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTurnBanner: (() => void) | null = null;
+
+function cancelTurnBanner(): void {
+  if (turnBannerTimer !== null) {
+    clearTimeout(turnBannerTimer);
+    turnBannerTimer = null;
+  }
+  if (pendingTurnBanner !== null) {
+    document.removeEventListener("visibilitychange", pendingTurnBanner);
+    pendingTurnBanner = null;
+  }
+}
 
 // CR 103.1: the starting-player contest determines who's on the play — a moment
 // the player should acknowledge, not one that flashes by. It holds on screen
@@ -273,6 +292,18 @@ interface UiStoreState {
   blockerAssignments: BlockerAssignments;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
+  /** Object id of the hand card the on-screen hand zoom grew out of, or null.
+   *  Published by the preview while it renders; the hand fan reads it to hide
+   *  that card's face (its zoom replaces it) while neighbours stay visible.
+   *  The zoom instance that claimed it is `handZoomOwner`: only that instance
+   *  may release it (`releaseHandZoomSource`), so an old exiting zoom can never
+   *  clear a newer zoom's claim. `setHandZoomSourceId(null)` is the unconditional
+   *  release (hand card drag start; a game boundary with no zoom mounted). */
+  handZoomSourceId: ObjectId | null;
+  handZoomOwner: number | null;
+  /** The `gameSessionGeneration` the claim was made in. A replacement game reuses
+   *  object ids, so the fan honours the claim only for that session. */
+  handZoomGeneration: number | null;
   isDragging: boolean;
   showTurnBanner: boolean;
   turnBannerText: string;
@@ -390,6 +421,10 @@ interface UiStoreActions {
     placement?: PreviewPlacement,
     source?: PreviewSource,
   ) => void;
+  /** Whether a card preview is shown, or asked for and waiting out the hover delay. */
+  isPreviewShownOrPending: () => boolean;
+  /** How many previews have been asked for so far; a later, larger value means a newer request. */
+  previewRequestMark: () => number;
   /** Open a preview from an explicit interaction and keep it visible until a
    * later outside interaction dismisses it. */
   inspectObjectSticky: (
@@ -424,8 +459,13 @@ interface UiStoreActions {
   clearCombatSelection: () => void;
   setCombatClickHandler: (handler: ((id: ObjectId) => void) | null) => void;
   setPreviewSticky: (sticky: boolean) => void;
+  setHandZoomSourceId: (id: ObjectId | null) => void;
+  claimHandZoomSource: (id: ObjectId, owner: number, generation: number) => void;
+  releaseHandZoomSource: (owner: number) => void;
   setDragging: (dragging: boolean) => void;
-  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean) => void;
+  flashTurnBanner: (text: string, turnNumber: number, isYourTurn: boolean, isCurrent?: () => boolean) => void;
+  /** Cancel visible and deferred banners at a game-session boundary. */
+  resetTurnBanner: () => void;
   /** Show the dice-roll / coin-flip overlay for the engine's already-known
    *  result. No-ops when animation speed is "instant" (0). */
   flashDiceRoll: (payload: DiceRollPayload) => void;
@@ -510,6 +550,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   blockerAssignments: new Map(),
   combatClickHandler: null,
   previewSticky: false,
+  handZoomSourceId: null,
+  handZoomOwner: null,
+  handZoomGeneration: null,
   isDragging: false,
   showTurnBanner: false,
   turnBannerText: "",
@@ -551,8 +594,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setDebugHighlightedPlayerId: (id) => set({ debugHighlightedPlayerId: id }),
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
+  isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
+  previewRequestMark: () => previewRequestCount,
   inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
     if (id != null) {
+      previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
       if (pendingClearTimer != null) {
@@ -639,7 +685,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // hover delay, where the re-show is deferred rather than instant).
         // `:hover` is the engine's continuous hit-test, correct with no
         // pointermove event at all.
-        if (document.querySelector("[data-card-hover]:hover") != null) {
+        // A control of its own inside a card (`data-card-hover-exempt`) is not the card.
+        if (pointerOverCardHover()) {
           flushPendingShow();
           return;
         }
@@ -658,6 +705,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   },
 
   inspectObjectSticky: (id, faceIndex = 0, placement = "cursor", fallbackCardName, source) => {
+    previewRequestCount += 1;
     if (pendingClearTimer != null) {
       clearTimeout(pendingClearTimer);
       pendingClearTimer = null;
@@ -822,24 +870,58 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   setCombatClickHandler: (handler) => set({ combatClickHandler: handler }),
   setPreviewSticky: (sticky) => set({ previewSticky: sticky }),
+  setHandZoomSourceId: (id) => set({ handZoomSourceId: id, handZoomOwner: null, handZoomGeneration: null }),
+  claimHandZoomSource: (id, owner, generation) =>
+    set({ handZoomSourceId: id, handZoomOwner: owner, handZoomGeneration: generation }),
+  releaseHandZoomSource: (owner) =>
+    set((s) => (s.handZoomOwner === owner
+      ? { handZoomSourceId: null, handZoomOwner: null, handZoomGeneration: null }
+      : {})),
   setDragging: (dragging) => set({ isDragging: dragging }),
-  flashTurnBanner: (text, turnNumber, isYourTurn) => {
-    // Banner duration scales with both the global Animation Speed slider
-    // (animationSpeedMultiplier) and the per-category Banner Pacing slider
-    // (pacingMultipliers.banners). When animationSpeedMultiplier is 0
-    // ("instant"), skip the banner entirely so it never lingers.
-    const prefs = usePreferencesStore.getState();
-    const speed = prefs.animationSpeedMultiplier;
-    if (speed <= 0) return;
-    const banner = prefs.pacingMultipliers.banners;
-    const duration = TURN_BANNER_DURATION_MS * speed * banner;
-    set({
-      showTurnBanner: true,
-      turnBannerText: text,
-      turnBannerNumber: turnNumber,
-      turnBannerIsYours: isYourTurn,
-    });
-    setTimeout(() => set({ showTurnBanner: false }), duration);
+  flashTurnBanner: (text, turnNumber, isYourTurn, isCurrent) => {
+    // Only the latest turn matters when a background tab catches up. Replace
+    // both the previous hide timer and any deferred visibility listener.
+    cancelTurnBanner();
+    const deferred = typeof document !== "undefined" && document.visibilityState !== "visible";
+    const show = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      cancelTurnBanner();
+      // Deferred turns may have been undone by an authoritative snapshot.
+      // Visible calls run before the remote snapshot commits, so do not gate them.
+      if (deferred && isCurrent && !isCurrent()) {
+        set({ showTurnBanner: false });
+        return;
+      }
+      // Re-read pacing on return: switching to instant while hidden must not
+      // resurrect a banner. Its full duration starts when it can be seen.
+      const prefs = usePreferencesStore.getState();
+      const duration = TURN_BANNER_DURATION_MS * prefs.animationSpeedMultiplier * prefs.pacingMultipliers.banners;
+      if (duration <= 0) {
+        set({ showTurnBanner: false });
+        return;
+      }
+      set({
+        showTurnBanner: true,
+        turnBannerText: text,
+        turnBannerNumber: turnNumber,
+        turnBannerIsYours: isYourTurn,
+      });
+      turnBannerTimer = setTimeout(() => {
+        turnBannerTimer = null;
+        set({ showTurnBanner: false });
+      }, duration);
+    };
+    if (deferred) {
+      set({ showTurnBanner: false });
+      pendingTurnBanner = show;
+      document.addEventListener("visibilitychange", show);
+    } else {
+      show();
+    }
+  },
+  resetTurnBanner: () => {
+    cancelTurnBanner();
+    set({ showTurnBanner: false, turnBannerText: "", turnBannerNumber: null, turnBannerIsYours: false });
   },
   flashDiceRoll: (payload) => {
     // Instant speed (0) skips the overlay entirely. When a roll is already

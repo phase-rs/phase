@@ -1,0 +1,500 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { GameState, InteractionSubmission, PriorityPassingMode } from "../../../adapter/types";
+import { dispatchAction, dispatchPassTurnInteraction } from "../../../game/dispatch.ts";
+import { useGameStore } from "../../../stores/gameStore";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
+import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
+import {
+  buildGameState,
+  buildPlayers,
+  buildPriorityWaitingFor,
+  buildStackEntry,
+  recommendedPassView,
+} from "../../../test/factories/gameStateFactory.ts";
+import { createGameLoopController } from "../../../game/controllers/gameLoopController";
+import { envelopeAutoPass, passTurnEnvelopes, passWindowEnvelopes, type PassTurnEnvelope } from "../../../test/factories/passTurnEnvelopes";
+import { ActionButton } from "../ActionButton";
+
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const dispatchAction = vi.fn();
+  const dispatchActionWithOutcome = vi.fn(async (action: unknown) => {
+    await dispatchAction(action);
+    return { status: "applied" } as const;
+  });
+  const dispatchPassTurnInteraction = vi.fn(async () => undefined);
+  return { ...actual, dispatchAction, dispatchActionWithOutcome, dispatchPassTurnInteraction, dispatchResolveAll: vi.fn() };
+});
+
+const BASE_MODE = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } as const;
+const initialMode = usePreferencesStore.getState().priorityPassingMode;
+/** The engine's Pass turn submission for the viewer's decision. */
+const PASS_TURN = {
+  interactionId: "pass-turn.0.1" as InteractionSubmission["interactionId"],
+  response: { type: "choose", data: { choiceId: "pass-turn.0.1.pass-turn" } },
+} as InteractionSubmission;
+
+/** Three seats; the local seat is `seat`, with priority in its own main phase. */
+function priorityState(seat: number, extra: Partial<GameState> = {}): GameState {
+  return buildGameState({
+    players: buildPlayers([0, 1, 2]),
+    seat_order: [0, 1, 2],
+    active_player: seat,
+    priority_player: seat,
+    phase: "PreCombatMain",
+    turn_decision_controller: seat,
+    waiting_for: buildPriorityWaitingFor({ data: { player: seat } }),
+    auto_pass: {},
+    derived: { pass_destination: { type: "Step", data: "BeginCombat" }, pass_turn_submission: PASS_TURN },
+    ...extra,
+  } as Partial<GameState>);
+}
+
+function seatLocalPlayer(seat: number, state: GameState) {
+  useMultiplayerStore.setState({ activePlayerId: seat, isSpectator: false, actionPending: false });
+  useGameStore.setState({
+    gameMode: "online",
+    gameState: state,
+    waitingFor: state.waiting_for,
+    legalActions: [],
+    viewerInteraction: null,
+  });
+}
+
+beforeEach(() => {
+  vi.mocked(dispatchAction).mockClear();
+  vi.mocked(dispatchPassTurnInteraction).mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  usePreferencesStore.setState({ priorityPassingMode: initialMode });
+  useGameStore.setState({ viewerInteraction: null });
+});
+
+/** The actions sent, in order. */
+const sent = () => vi.mocked(dispatchAction).mock.calls.map(([action]) => action);
+/** The interaction submissions sent, in order. */
+const submitted = () => vi.mocked(dispatchPassTurnInteraction).mock.calls.map((call) => call[0]);
+
+describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
+  it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
+    usePreferencesStore.setState({ priorityPassingMode: mode });
+    seatLocalPlayer(0, priorityState(0));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+    expect(submitted()).toEqual([]);
+  });
+
+  it("Fewer stops sends the engine's own Pass turn submission, and no mode write or raw request", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    seatLocalPlayer(0, priorityState(0));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
+  });
+
+  it("a third seat on Fewer stops sends its own engine submission, whatever the other seats use", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" });
+    seatLocalPlayer(2, priorityState(2));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(submitted()).toEqual([PASS_TURN]));
+    expect(sent()).toEqual([]);
+  });
+});
+
+describe("ActionButton while Pass turn is held for a response (the engine's real envelopes)", () => {
+  const CANCEL = "Auto-Passing to End Step...";
+  const { heldOwnSeat, plainOwnRequest, delegatedController } = passTurnEnvelopes;
+
+  /** The state a viewer's envelope describes: its seat, its filtered `auto_pass`,
+   *  and the stack object the engine named (or an opposing Bolt when it named none). */
+  function mountEnvelope(env: PassTurnEnvelope, extra: Partial<GameState> = {}, seats = [0, 1]) {
+    const top = env.viewerInteraction.passTurnResponseTo ?? 1;
+    const bolt = buildGameObject({ id: top, name: "Lightning Bolt" });
+    const state = priorityState(env.viewer, {
+      players: buildPlayers(seats),
+      seat_order: seats,
+      objects: { [top]: bolt },
+      stack: [buildStackEntry({ id: top, source_id: top, controller: 1, kind: { type: "Spell", data: { card_id: top } } })],
+      auto_pass: envelopeAutoPass(env),
+      ...extra,
+    });
+    seatLocalPlayer(env.viewer, state);
+    publish(env);
+    return state;
+  }
+
+  function publish(env: PassTurnEnvelope) {
+    useGameStore.setState({
+      viewerInteraction: env.viewerInteraction,
+      autoPassRecommended: env.viewerInteraction.autoPassRecommended,
+    });
+  }
+
+  it("the held envelope is what the engine emits: not recommended, reason and own cancel seat together", () => {
+    expect(heldOwnSeat.viewerInteraction.autoPassRecommended).toBe(false);
+    expect(heldOwnSeat.viewerInteraction.passTurnResponseTo).toBeDefined();
+    expect(heldOwnSeat.viewerInteraction.passTurnCancelSeats).toEqual([heldOwnSeat.viewer]);
+    expect(Object.keys(envelopeAutoPass(heldOwnSeat))).toEqual([String(heldOwnSeat.viewer)]);
+  });
+
+  it("draws the real priority row with Stop passing when the engine publishes passTurnResponseTo", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolve All" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Pass turn" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Responding/)).not.toBeInTheDocument();
+  });
+
+  it("Stop passing cancels the held Pass turn", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop passing" }));
+
+    expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "CancelAutoPass" }]]);
+  });
+
+  it("offers Pass turn beside Resolve All while a spell is on the stack and nothing is armed", () => {
+    mountEnvelope(plainOwnRequest, { auto_pass: {} });
+    useGameStore.setState({ viewerInteraction: null });
+    render(<ActionButton />);
+
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    expect(vi.mocked(dispatchAction).mock.calls).toEqual([
+      [{ type: "SetAutoPass", data: { mode: BASE_MODE } }],
+    ]);
+  });
+
+  // The window the engine hands back from a loop is a priority window, with a
+  // way to pass and a way to stop, and nothing that says it is still passing.
+  it("draws the loop's handed-back window as the player's own decision", () => {
+    mountEnvelope(passWindowEnvelopes.loopHandedBack);
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+  });
+
+  it("the primary button dispatches PassPriority, never CancelAutoPass", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "PassPriority" });
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalledWith({ type: "CancelAutoPass" });
+  });
+
+  it("an armed empty-stack window keeps its cancel button: the engine publishes no reason there", () => {
+    mountEnvelope(plainOwnRequest, { stack: [], objects: {} });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
+  });
+
+  it("a live request stopped at an opposing object (no reason) keeps its cancel button, and clicking it cancels", () => {
+    mountEnvelope(plainOwnRequest);
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: CANCEL }));
+
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
+  });
+
+  it("swaps back to the cancel button when the engine stops publishing the hold", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+
+    act(() => publish(plainOwnRequest));
+
+    expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
+  });
+
+  it("a Pass to my next turn request keeps its cancel button while nothing is held", () => {
+    mountEnvelope(plainOwnRequest, {
+      auto_pass: { [plainOwnRequest.viewer]: { type: "UntilTurnBoundary", until: "MyNextTurnStart" } },
+    });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
+  });
+
+  it("a controller's own next-turn request does not hide the hold of the seat it controls", () => {
+    // Seat 0 keeps its own "my next turn" request, controls seat 1 (CR 723.5) and
+    // installed seat 1's request; seat 1's window holds for the stack object, and
+    // the engine publishes the reason to its submitter, seat 0 (the real
+    // controller envelope, whose filtered state has no entry for seat 0).
+    const env = delegatedController;
+    const state = mountEnvelope(env, {
+      auto_pass: { 0: { type: "UntilTurnBoundary", until: "MyNextTurnStart" } },
+      waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
+      priority_player: 1,
+      turn_decision_controller: 0,
+    });
+    useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, unique_authorized_submitter: 0 } } });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+  });
+
+  it("the controlled seat gets no cancel button: the engine would withdraw nothing, so the status is a plain note", () => {
+    // Seat 1 is controlled by seat 0 (CR 723.5). Its filtered state keeps the
+    // controller's request under its own key; the engine publishes no cancel seats.
+    const env = passTurnEnvelopes.delegatedControlled;
+    expect(envelopeAutoPass(env)[env.viewer]).toBeDefined();
+    const state = mountEnvelope(env, { turn_decision_controller: 0, active_player: env.viewer });
+    useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, unique_authorized_submitter: 0 } } });
+    render(<ActionButton />);
+
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(CANCEL);
+  });
+
+  it("the submitter of its own request keeps the cancel button (armed, window passed to the opponent)", () => {
+    mountEnvelope(passTurnEnvelopes.armedNotHeld);
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: CANCEL }));
+
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("the delegated controller gets the cancel button beside the real row when the request is not held", () => {
+    // The controller's real envelope without the hold reason (a request the
+    // engine stopped for another reason): cancel seat [1], no own entry.
+    const { passTurnResponseTo: _held, ...unheld } = delegatedController.viewerInteraction;
+    const env: PassTurnEnvelope = { ...delegatedController, viewerInteraction: unheld };
+    const state = mountEnvelope(env, {
+      waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
+      priority_player: 1,
+      turn_decision_controller: 0,
+    });
+    useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, unique_authorized_submitter: 0 } } });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+    // The controller has no request of its own, so Pass turn is offered over
+    // the spell as it is on an empty stack.
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: CANCEL }));
+    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "CancelAutoPass" });
+  });
+
+  it("the resolving-stack cancel button is unchanged", () => {
+    mountEnvelope(plainOwnRequest, { auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1 } } });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeInTheDocument();
+  });
+
+  it("offers Pass turn alongside Resolve and the Full Control run's cancel, without another Resolve All", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    mountEnvelope(plainOwnRequest, {
+      auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1, policy: "Committed" } },
+      derived: { pass_destination: { type: "Resolve" }, stack_run_pause: "FullControl", pass_turn_submission: PASS_TURN },
+    });
+    useGameStore.setState({ viewerInteraction: null });
+    render(<ActionButton />);
+
+    expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Resolving Stack..." })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+    expect(submitted()).toEqual([]);
+  });
+
+  it("transitions from Stop passing beside Resolve All to Resolve beside the Full Control run's cancel", () => {
+    mountEnvelope(heldOwnSeat);
+    render(<ActionButton />);
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^Resolve All$/ })).toBeEnabled();
+
+    act(() => {
+      const state = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: {
+          ...state,
+          auto_pass: { 0: { type: "UntilStackEmpty", initial_stack_len: 1, policy: "Committed" } },
+          derived: { ...state.derived, pass_destination: { type: "Resolve" }, stack_run_pause: "FullControl" },
+        },
+        viewerInteraction: null,
+      });
+    });
+
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Resolve All$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Resolve$/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Resolving Stack..." }));
+    expect(sent()).toEqual([{ type: "CancelAutoPass" }]);
+  });
+
+  it.each(["Standard", "FullControl", "AutoPass", "SkipLowUseWindows"] as PriorityPassingMode[])(
+    "%s: held shows the priority row, not held shows the cancel",
+    (mode) => {
+      usePreferencesStore.setState({ priorityPassingMode: mode });
+      mountEnvelope(heldOwnSeat);
+      const { unmount } = render(<ActionButton />);
+      expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+      unmount();
+
+      mountEnvelope(plainOwnRequest);
+      render(<ActionButton />);
+      expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
+    },
+  );
+
+  it("three seats: other seats' requests change nothing; only the viewer's own envelope decides", () => {
+    // The viewer is seat 0; seats 1 and 2 are armed too, which its filtered
+    // state never carries and must not matter.
+    mountEnvelope(heldOwnSeat, {
+      auto_pass: { ...envelopeAutoPass(heldOwnSeat), 1: BASE_MODE, 2: BASE_MODE },
+    }, [0, 1, 2]);
+    const first = render(<ActionButton />);
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
+    first.unmount();
+
+    mountEnvelope(plainOwnRequest, {
+      auto_pass: { ...envelopeAutoPass(plainOwnRequest), 1: BASE_MODE, 2: BASE_MODE },
+    }, [0, 1, 2]);
+    render(<ActionButton />);
+    expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
+  });
+
+  describe("with the automatic submission controller mounted", () => {
+    function mountController() {
+      const controller = createGameLoopController({ mode: "online" });
+      controller.start();
+      return controller;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      // The beat attaches handlers to the submission's promise.
+      vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("never passes a window the engine holds for a response, however long it waits", async () => {
+      mountEnvelope(heldOwnSeat);
+      render(<ActionButton />);
+      const controller = mountController();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(screen.getByRole("button", { name: "Resolve" })).toBeEnabled();
+      expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+      controller.dispose();
+    });
+
+    it("never passes a live request the engine stopped without a reason either", async () => {
+      mountEnvelope(plainOwnRequest);
+      render(<ActionButton />);
+      const controller = mountController();
+
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+      controller.dispose();
+    });
+
+    it("the same controller does pass a window the engine would pass (hand-built control for a non-vacuous mount)", async () => {
+      mountEnvelope(heldOwnSeat);
+      useGameStore.setState({ viewerInteraction: recommendedPassView("t"), autoPassRecommended: true });
+      render(<ActionButton />);
+      const controller = mountController();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith(
+        { type: "PassPriority" },
+        0,
+        { automated: true },
+      );
+      controller.dispose();
+    });
+
+    it("a click on the held window's primary button is the only pass that is sent", async () => {
+      mountEnvelope(heldOwnSeat);
+      render(<ActionButton />);
+      const controller = mountController();
+
+      fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(vi.mocked(dispatchAction).mock.calls).toEqual([[{ type: "PassPriority" }]]);
+      controller.dispose();
+    });
+  });
+});
+
+describe("ActionButton at a shortened shortcut (the engine's real envelopes)", () => {
+  const { shortenedWindow, shortenedDiverged } = passWindowEnvelopes;
+
+  function mount(env: typeof shortenedWindow) {
+    const state = priorityState(env.viewer, {
+      players: buildPlayers([0, 1]),
+      seat_order: [0, 1],
+      stack: [buildStackEntry({ id: 1, controller: 0 })],
+      derived: { pass_destination: env.passDestination, auto_pass_refusal: env.autoPassRefusal ?? undefined },
+    });
+    seatLocalPlayer(env.viewer, state);
+    useGameStore.setState({ viewerInteraction: env.viewerInteraction });
+    render(<ActionButton />);
+  }
+
+  it("withholds Pass turn from the seat that must act differently", () => {
+    mount(shortenedWindow);
+    const button = screen.getByRole("button", { name: "Pass turn" });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(sent()).toEqual([]);
+  });
+
+  it("offers it again after the different action", () => {
+    mount(shortenedDiverged);
+    expect(screen.getByRole("button", { name: "Pass turn" })).toBeEnabled();
+  });
+});
+
+describe("ActionButton for a teammate with no manual pass left", () => {
+  // CR 805.5a: the engine withholds the pass (`pass_destination: null`) without
+  // refusing the request, so arming stays open.
+  it("still offers Pass turn", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    seatLocalPlayer(0, priorityState(0, { derived: { pass_destination: null } }));
+    render(<ActionButton />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
+
+    await vi.waitFor(() => expect(sent()).toEqual([{ type: "SetAutoPass", data: { mode: BASE_MODE } }]));
+  });
+});

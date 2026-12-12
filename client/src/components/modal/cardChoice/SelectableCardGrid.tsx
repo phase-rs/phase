@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -6,6 +6,7 @@ import type { GameObject, ObjectId } from "../../../adapter/types.ts";
 import { CardImage } from "../../card/CardImage.tsx";
 import { objectImageProps } from "../../../services/cardImageLookup.ts";
 import { applyBulk, rangeAdd } from "./gridSelection.ts";
+import { fitGridCardWidth } from "./gridSizing.ts";
 import { useCardOrganizer } from "./useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "./CardOrganizerToolbar.tsx";
 
@@ -37,14 +38,17 @@ export interface SelectableCardGridProps {
   toolbarStart?: ReactNode;
 }
 
-// Shrunk tile dimensions. ChoiceOverlay applies `.card-scale-reset`, which hard-
-// declares --card-w/--card-h, so we must override BOTH here (not via CardImage
-// `size`, which only changes fetched image resolution). ~92px keeps ~7-8 columns
-// of full card frames per row so a 30-card hand fits without horizontal scroll.
-const GRID_TILE_VARS = {
-  "--card-w": "92px",
-  "--card-h": "129px",
-} as CSSProperties;
+/** A set this size or smaller is read card by card, so its tiles are large. */
+const LARGE_TILE_LIMIT = 12;
+
+// Keep the nominal width separate from the fitted width: desktop dialogs are
+// content-sized, so observing their current height as a limit causes feedback.
+function gridTileVars(count: number): CSSProperties {
+  const width = count <= LARGE_TILE_LIMIT
+    ? "max(92px, min(calc(170px * var(--screen-scale)), 28vw))"
+    : "max(92px, min(calc(116px * var(--screen-scale)), 24vw))";
+  return { "--grid-card-nominal-w": width, "--card-w": "var(--grid-card-nominal-w)", "--card-h": "calc(var(--card-w) * 1.4)" } as CSSProperties;
+}
 
 export default function SelectableCardGrid({
   cards,
@@ -69,6 +73,72 @@ export default function SelectableCardGrid({
   // filter axis stays "none" here while the player's hand opts into it.
   const { sort, setSort, group, setGroup, ordered, groups } = useCardOrganizer({ cards, objects });
   const lastIndexRef = useRef<number | null>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const nominalRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const scroller = scrollerRef.current;
+    const probe = nominalRef.current;
+    const dialog = scroller?.closest<HTMLElement>('[role="dialog"]');
+    if (!scroller || !probe || !dialog) return;
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    const fit = () => {
+      const style = getComputedStyle(scroller);
+      const dialogStyle = getComputedStyle(dialog);
+      const limit = px(dialogStyle.maxHeight) || dialog.clientHeight;
+      // The difference contains all chrome, including the keep toggle and
+      // toolbar. Unlike scroller.clientHeight, this budget does not shrink
+      // when the fitted cards make a desktop dialog shorter.
+      const height = limit - (px(dialogStyle.height) - px(style.height))
+        - px(style.paddingTop) - px(style.paddingBottom);
+      const grids = Array.from(scroller.querySelectorAll<HTMLElement>(".grid"));
+      const tile = grids[0]?.querySelector<HTMLElement>("button");
+      if (!tile) return;
+      const gridStyle = getComputedStyle(grids[0]);
+      const width = scroller.clientWidth - px(style.paddingLeft) - px(style.paddingRight);
+      const nominal = px(getComputedStyle(probe).width);
+      if (!width || !nominal) return;
+      const fitted = fitGridCardWidth({
+        width, height, nominal,
+        columnGap: px(gridStyle.columnGap),
+        rowGap: px(gridStyle.rowGap),
+        sectionGap: px(style.rowGap),
+        // Preserve desktop's existing inline-image baseline spacing.
+        tileExtraHeight: Math.max(0, px(getComputedStyle(tile).height) - px(getComputedStyle(probe).height)),
+        sections: grids.map((grid) => ({
+          count: grid.childElementCount,
+          headerHeight: grid.previousElementSibling instanceof HTMLElement
+            ? grid.previousElementSibling.offsetHeight + px(getComputedStyle(grid.parentElement!).rowGap)
+            : 0,
+        })),
+      });
+      const next = `${fitted}px`;
+      if (scroller.style.getPropertyValue("--card-w") !== next) scroller.style.setProperty("--card-w", next);
+    };
+    fit();
+    // Writing --card-w resizes the observed probe, so a write made while the
+    // observer is delivering raises "ResizeObserver loop" errors: wait a frame.
+    let frame = 0;
+    const scheduleFit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    };
+    const observer = new ResizeObserver(scheduleFit);
+    observer.observe(dialog);
+    observer.observe(scroller);
+    observer.observe(probe);
+    // Header/counter/toolbar changes may consume height without changing the
+    // outer max-height. Observe their boxes, not card-dependent section heights.
+    for (const element of scroller.parentElement!.children) {
+      if (element !== scroller) observer.observe(element);
+    }
+    window.addEventListener("resize", scheduleFit);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleFit);
+    };
+  }, [groups, counterDisplay, toolbarStart, showToolbar]);
 
   const orderedIndexMap = useMemo(
     () => new Map(ordered.map((id, i) => [id, i])),
@@ -161,15 +231,16 @@ export default function SelectableCardGrid({
           />
         </div>
       )}
-      <div style={GRID_TILE_VARS} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+      <div ref={scrollerRef} style={gridTileVars(cards.length)} className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+        <div ref={nominalRef} aria-hidden className="pointer-events-none absolute invisible" style={{ width: "var(--grid-card-nominal-w)", height: "var(--card-h)" }} />
         {groups.map((g) => (
-          <div key={g.key || "all"} className="flex flex-col gap-1">
+          <div key={g.key || "all"} className="flex shrink-0 flex-col gap-1">
             {g.key && (
               <div className="px-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">
                 {g.key} ({g.ids.length})
               </div>
             )}
-            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(92px,1fr))] justify-items-center gap-2 sm:grid-cols-[repeat(auto-fill,minmax(104px,1fr))]">
+            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(var(--card-w),1fr))] justify-items-center gap-2">
               {g.ids.map((id) => {
                 const obj = objects[id];
                 if (!obj) return null;
@@ -179,7 +250,7 @@ export default function SelectableCardGrid({
                   <motion.button
                     key={id}
                     type="button"
-                    className={`relative rounded-lg transition ${isSelected ? `z-10 ring-2 ${tone.ring}` : "hover:shadow-[0_0_16px_rgba(200,200,255,0.3)]"}`}
+                    className={`relative max-lg:flex rounded-lg transition ${isSelected ? `z-10 ring-2 ${tone.ring}` : "hover:shadow-[0_0_16px_rgba(200,200,255,0.3)]"}`}
                     initial={{ opacity: 0, y: 24, scale: 0.9 }}
                     animate={{ opacity: isSelected ? 1 : 0.78, y: 0, scale: 1 }}
                     transition={{ duration: 0.18 }}

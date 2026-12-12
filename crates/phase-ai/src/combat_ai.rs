@@ -5,13 +5,15 @@ use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
 use engine::game::combat::{
     can_block_pair, can_block_pair_with_precomputed, collect_block_restriction_statics,
     collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
-    BlockRestrictions,
+    BlockRestrictions, CombatTaxPosture,
 };
+use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::players;
 use engine::types::ability::{
     is_loyalty_ability_cost, AbilityCost, StaticDefinition, TargetFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::format::FormatTopology;
 use engine::types::game_state::GameState;
@@ -26,6 +28,7 @@ use engine::util::Deadline;
 use crate::config::{AiConfig, AiProfile, CombatEvModel, ExecutionMode};
 use crate::damage_reflection::has_damage_reflection_to_controller;
 use crate::eval::{creature_combat_value, evaluate_creature, threat_level, KeywordBonuses};
+use crate::features::DeckFeatures;
 use crate::manland::{self, AnimatedBody};
 use crate::projection::{project_to, projection_deadline, Projection, ProjectionHorizon};
 use crate::session::AiSession;
@@ -2111,6 +2114,104 @@ pub fn choose_blockers(
     choose_blockers_with_profile(state, player, attacker_ids, &AiProfile::default(), None)
 }
 
+/// CR 509.1a-c: the AI's complete blocker declaration. When a blocker cap binds and the
+/// engine-completed declaration leaves lethal damage (CR 510.1c), prefer a legal
+/// declaration within the cap that keeps the defender alive.
+pub(crate) fn choose_blocker_declaration(
+    state: &GameState,
+    player: PlayerId,
+    profile: &AiProfile,
+    valid_block_targets: &HashMap<ObjectId, Vec<ObjectId>>,
+    features: &DeckFeatures,
+) -> GameAction {
+    use engine::game::combat::{
+        complete_blocker_proposal, distinct_blocker_allowance, find_blocker_proposal,
+        is_attacker_in_play,
+    };
+
+    let Some(combat) = &state.combat else {
+        return GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        };
+    };
+    let attackers: Vec<_> = combat
+        .attackers
+        .iter()
+        .filter(|attacker| attacker.defending_player == player)
+        .collect();
+    let attacker_ids: Vec<_> = attackers
+        .iter()
+        .map(|attacker| attacker.object_id)
+        .collect();
+    let proposed = choose_blockers_with_profile(
+        state,
+        player,
+        &attacker_ids,
+        profile,
+        Some(valid_block_targets),
+    );
+    let posture = crate::combat_tax::plan_block_tax(state, player, features, &proposed);
+    let action = complete_blocker_proposal(state, player, &proposed, posture);
+
+    // Under a blocker cap the heuristic passes spend the allowance in value order,
+    // even when the cap equals the number of available blockers, so check survival.
+    let allowance = distinct_blocker_allowance(state, player);
+    if allowance == 0 || allowance == usize::MAX {
+        return action;
+    }
+    let GameAction::DeclareBlockers { assignments } = &action else {
+        return action;
+    };
+
+    // Stabilize before value when the capped declaration would leave lethal damage.
+    // Evaluate the engine-completed declaration, since requirements may have replaced
+    // the heuristic's proposals even before the defender considers a block tax.
+    let player_attackers: Vec<_> = attackers
+        .iter()
+        .filter(|attacker| {
+            attacker.attack_target == AttackTarget::Player(player)
+                && is_attacker_in_play(state, attacker.object_id)
+        })
+        .map(|attacker| {
+            let id = attacker.object_id;
+            (id, commander_lethal_headroom(state, player, id))
+        })
+        .collect();
+    let defender = &state.players[player.0 as usize];
+    let poison = players::poison_loss_measure(state, defender);
+    let survives = |assignments: &[(ObjectId, ObjectId)]| {
+        let mut life = i64::from(defender.life);
+        let mut poison = poison;
+        let mut blockers = Vec::new();
+        for &(attacker, commander_headroom) in &player_attackers {
+            blockers.clear();
+            blockers.extend(
+                assignments
+                    .iter()
+                    .filter_map(|&(blocker, target)| (target == attacker).then_some(blocker)),
+            );
+            let damage = forecast_defender_damage(state, attacker, &blockers);
+            life -= i64::from(damage.life_loss);
+            if let Some(pool) = &mut poison {
+                pool.count = pool.count.saturating_add(damage.poison);
+            }
+            if life <= 0
+                || poison.is_some_and(|pool| pool.is_lethal())
+                || commander_headroom.is_some_and(|headroom| damage.damage >= headroom)
+            {
+                return false;
+            }
+        }
+        true
+    };
+    if survives(assignments) {
+        return action;
+    }
+
+    // A surviving declaration is worth an affordable block tax.
+    find_blocker_proposal(state, player, CombatTaxPosture::Accept, survives).unwrap_or(action)
+}
+
 pub fn choose_blockers_with_profile(
     state: &GameState,
     player: PlayerId,
@@ -2119,6 +2220,9 @@ pub fn choose_blockers_with_profile(
     valid_block_targets: Option<&HashMap<ObjectId, Vec<ObjectId>>>,
 ) -> Vec<(ObjectId, ObjectId)> {
     let mut assignments = Vec::new();
+    // CR 509.1b: Each pass spends the engine's distinct-blocker allowance in
+    // heuristic priority order. Each selected blocker is used at most once.
+    let allowance = engine::game::combat::distinct_blocker_allowance(state, player);
     // CR 509.1a: `used_blockers` / `blocked_attackers` are membership indices over
     // the assignment set, hot on large boards (token swarms) where the per-pass
     // `Vec::contains` / `iter().any()` scans were O(blockers²) / O(attackers ·
@@ -2213,6 +2317,9 @@ pub fn choose_blockers_with_profile(
     // CR 509.1b: Skip attackers with a minimum-blocker floor above 1 — a lone
     // blocker is an illegal declaration against them (handled in gang-block pass).
     for &(attacker_id, _) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if !state.objects.contains_key(&attacker_id) {
             continue;
         }
@@ -2315,6 +2422,9 @@ pub fn choose_blockers_with_profile(
     // CR 509.1b: Skip attackers with a minimum-blocker floor above 1 — a lone
     // blocker is an illegal declaration against them (handled in gang-block pass).
     for &(attacker_id, attacker_value) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if blocked_attackers.contains(&attacker_id) {
             continue; // Already blocked
         }
@@ -2442,6 +2552,9 @@ pub fn choose_blockers_with_profile(
     // when no single blocker can kill it but combined power can.
     // Only gang-block when the combined blocker value is less than the attacker value.
     for &(attacker_id, attacker_value) in &sorted_attackers {
+        if used_blockers.len() >= allowance {
+            break;
+        }
         if blocked_attackers.contains(&attacker_id) {
             continue; // Already blocked
         }
@@ -2475,6 +2588,10 @@ pub fn choose_blockers_with_profile(
         // gang-blocked even when a single blocker could kill it, because a lone
         // block is an illegal declaration.
         let needed_blockers = required_blockers(&attacker_id);
+        let remaining_allowance = allowance.saturating_sub(used_blockers.len());
+        if needed_blockers > remaining_allowance {
+            continue;
+        }
         if needed_blockers <= 1
             && gang_candidates.iter().any(|&(bid, _, _)| {
                 state
@@ -2557,7 +2674,7 @@ pub fn choose_blockers_with_profile(
         let mut combined_power = 0;
         let mut gang_set: Vec<ObjectId> = Vec::new();
         let mut gang_value = 0.0;
-        for &(bid, power, value) in &effective_candidates {
+        for &(bid, power, value) in effective_candidates.iter().take(remaining_allowance) {
             combined_power += power;
             gang_set.push(bid);
             gang_value += value;
@@ -2693,7 +2810,10 @@ pub fn choose_blockers_with_profile(
                 }
             }
 
-            (set.len() >= needed_blockers && averts_lethal(&set)).then_some(set)
+            (set.len() >= needed_blockers
+                && set.len() <= remaining_allowance
+                && averts_lethal(&set))
+            .then_some(set)
         } else {
             None
         };
@@ -2793,8 +2913,8 @@ pub fn choose_blockers_with_profile(
 
             let mut remaining_damage = unblocked_damage;
             for (attacker_id, attacker_power, _) in unblocked {
-                if remaining_damage < p_life {
-                    break; // No longer lethal
+                if remaining_damage < p_life || used_blockers.len() >= allowance {
+                    break;
                 }
                 let attacker = match state.objects.get(&attacker_id) {
                     Some(a) => a,
@@ -2840,6 +2960,9 @@ pub fn choose_blockers_with_profile(
         // lethality from commander B, so iterate each unblocked commander attacker
         // independently and chump if a safe (non-trample-defeated) blocker exists.
         for &(attacker_id, _) in &sorted_attackers {
+            if used_blockers.len() >= allowance {
+                break;
+            }
             if blocked_attackers.contains(&attacker_id) {
                 continue; // Already blocked
             }

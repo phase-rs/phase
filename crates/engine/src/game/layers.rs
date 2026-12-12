@@ -163,38 +163,49 @@ fn filter_names_single_object(filter: &TargetFilter, source_id: ObjectId) -> Opt
 /// source wherever it sits in a declared zone. The ordinary scan of a `SelfRef`
 /// filter sees only the battlefield, so the source is the candidate itself.
 ///
-/// `Some([source])` iff all of these hold, else `None` and the ordinary scan runs:
+/// `Some(source)` iff all of these hold, else `None` and the ordinary scan runs:
 /// 1. the effect affects `SelfRef`;
 /// 2. it comes from a printed static definition (`def_index`), not a resolved
 ///    transient: CR 400.7 makes a source that changed zones a new object, so a
 ///    resolved effect must not write into it (CR 611.2c);
-/// 3. for a characteristic-defining ability, it sets P/T and the source is a
-///    spell on the stack (CR 208.2a);
+/// 3. a characteristic-defining ability sets P/T in layer 7a (CR 208.2a +
+///    CR 604.3 + CR 613.4a);
 /// 4. its layer is one the remote-recipient bookkeeping restores
 ///    (`layer_restored_on_remote_objects`), so what is written can be undone;
 ///    Layer 6 stays on demand (`off_zone_characteristics`);
-/// 5. the source is off the battlefield and
-/// 6. is a member of the zone it claims (a `Zone::Stack` object needs a real
-///    stack entry).
+/// 5. the source is off the battlefield and is a member of the zone it claims
+///    (a `Zone::Stack` object needs a real spell entry);
+/// 6. for a CDA, the source is a face-up card in the graveyard or a face-up spell on the stack.
 ///
 /// Admission (`static_functions_in_zone`) already happened when the effect was
 /// gathered, and the effect's condition is evaluated by the ordinary apply path.
-fn declared_zone_self_static_candidates(
+fn declared_zone_self_static_candidate(
     state: &GameState,
     effect: &ActiveContinuousEffect,
     zone_cache: &mut LayerZoneObjectCache,
-) -> Option<Vec<ObjectId>> {
-    if effect.affected_filter != TargetFilter::SelfRef
-        || effect.def_index.is_none()
+) -> Option<ObjectId> {
+    if effect.def_index.is_none()
+        || !matches!(effect.affected_filter, TargetFilter::SelfRef)
         || !layer_restored_on_remote_objects(effect.layer)
+        || (effect.characteristic_defining && effect.layer != Layer::CharDef)
     {
         return None;
     }
-    let zone = state.objects.get(&effect.source_id)?.zone;
+    let source = state.objects.get(&effect.source_id)?;
+    let zone = source.zone;
+    if zone == Zone::Battlefield {
+        return None;
+    }
     if effect.characteristic_defining {
-        return (zone == Zone::Stack
-            && effect.layer == Layer::CharDef
-            && state
+        // CR 208.2a + CR 604.3 + CR 613.4a: P/T CDAs function in all zones.
+        // This eager projection is limited to face-up cards in the graveyard
+        // and face-up spells on the stack, both public zones (CR 400.2).
+        // CR 406.3a: Face-down exiled cards have no characteristics.
+        if source.face_down || !matches!(zone, Zone::Graveyard | Zone::Stack) {
+            return None;
+        }
+        if zone == Zone::Stack {
+            return state
                 .stack
                 .iter()
                 .chain(state.resolving_stack_entry.iter())
@@ -204,13 +215,13 @@ fn declared_zone_self_static_candidates(
                             entry.kind,
                             crate::types::game_state::StackEntryKind::Spell { .. }
                         )
-                }))
-        .then(|| vec![effect.source_id]);
+                })
+                .then_some(effect.source_id);
+        }
     }
-    if zone == Zone::Battlefield || !zone_cache.zone_contains(state, zone, effect.source_id) {
-        return None;
-    }
-    Some(vec![effect.source_id])
+    zone_cache
+        .zone_contains(state, zone, effect.source_id)
+        .then_some(effect.source_id)
 }
 
 /// CR 400.1 + CR 611.3a: Gather candidate recipients from every zone implied
@@ -3839,7 +3850,7 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
 
 /// The layers whose effects reach an off-battlefield object and are undone by
 /// `reset_remote_layer_recipients`. This one predicate decides what is
-/// materialized there (`declared_zone_self_static_candidates`), what is recorded
+/// materialized there (`declared_zone_self_static_candidate`), what is recorded
 /// (`record_remote_layer_recipients`), what the persisted-attribution fallback
 /// admits (`take_remote_layer_recipients`) and what the reset restores, so the
 /// four cannot drift apart. Exhaustive: a new layer forces a decision here.
@@ -5770,6 +5781,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -9735,12 +9747,8 @@ fn expand_granted_activated_abilities(
                 // emission of the same static grant (the same provider
                 // incarnation re-expanding the same reference) re-emits a
                 // byte-identical def, which Tier-2 dedup still collapses.
-                // Scope: that collapse covers the same-grant repeat-emission
-                // class only. Separately resolved gains — e.g. two
-                // Quicksilver Elemental resolutions — are independent
-                // acquisitions under CR 113.2c + CR 602.5c and sit outside
-                // this guarantee; how the layer pass treats them is
-                // pre-existing behavior this change does not alter.
+                // Layer 6 binds a transient identity to each resolution-created
+                // activated grant that carries a mana-spend concession.
                 let provider_stamp = ObjectIncarnationRef::from_object(provider);
                 if let Some(prior) = donated.granting_object.replace(provider_stamp) {
                     if !donated.grant_chain.contains(&prior) {
@@ -12768,11 +12776,9 @@ fn collect_scan_zones(
 /// already-pushed grant at index `>= base_end`. A printed base ability and a stamped grant of the same body are
 /// distinct instances (CR 113.2c + CR 602.5c "other, identically worded
 /// abilities") and coexist; only a byte-identical repeat emission of the same
-/// static grant (same provider incarnation, same stamp, same body) collapses.
-/// Separately resolved gains are independent acquisitions under CR 113.2c +
-/// CR 602.5c and sit outside this guarantee — the layer pass's treatment of
-/// them predates this change and is not altered here. The `[..base_end]`
-/// range is never consulted, so no cross-tier comparison can occur.
+/// grant collapses. Grants with a mana-spend concession carry the transient
+/// modification's identity to keep each rider bound to its own instance.
+/// The `[..base_end]` range is never consulted.
 fn grant_ability_is_duplicate(
     obj: &crate::game::game_object::GameObject,
     granted: &AbilityDefinition,
@@ -12825,10 +12831,15 @@ fn apply_continuous_effect_filtered(
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
         retained
     } else {
-        let scan_ids = declared_zone_self_static_candidates(state, effect, zone_cache)
-            .unwrap_or_else(|| {
-                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache)
-            });
+        let ordinary_candidates;
+        let remote_candidate = declared_zone_self_static_candidate(state, effect, zone_cache);
+        let scan_ids = if remote_candidate.is_some() {
+            remote_candidate.as_slice()
+        } else {
+            ordinary_candidates =
+                effect_candidate_ids(state, &effect.affected_filter, effect.source_id, zone_cache);
+            ordinary_candidates.as_slice()
+        };
         // CR 109.5 + CR 611.2c: a continuous effect created by a RESOLVED spell
         // or ability reads "you"/"your" as that spell or ability's controller,
         // not as whoever controls the source object at the moment of some later
@@ -13750,15 +13761,33 @@ fn apply_continuous_effect_filtered(
             // start of the pass). Within a single pass, a duplicate
             // GrantAbility — whether from a single static with repeated
             // modifications (e.g., Ragost parses the "have ..." clause twice)
-            // or from multiple sources granting the same ability — must not
-            // stack, unless a granter stamp (CR 201.5a) keeps each granter's copy
-            // apart (CR 113.2c). Tier-2-only dedup
-            // (`grant_ability_is_duplicate`) keeps the grant idempotent:
-            // collapse only on FULL equality (stamp included) with an
-            // already-pushed grant, so copies donated by distinct providers
-            // stay distinct while byte-identical re-expansion still merges.
+            // or from multiple static sources giving the same definition —
+            // is collapsed by `grant_ability_is_duplicate` when the full
+            // definitions match. A granter stamp (CR 201.5a) or a bound
+            // mana-spend concession keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
-                let granted = *definition.clone();
+                let mut granted = *definition.clone();
+                // CR 609.4b: A previously bound concession applies to the
+                // original grant's activation costs.
+                if granted.kind == AbilityKind::Activated {
+                    if granted.activated_ability_grant.take().is_some() {
+                        granted.activation_mana_spend_concession = None;
+                    }
+                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
+                    // installed ability, including across identical grants.
+                    if let (Some(_), Some(transient_id)) = (
+                        granted.activation_mana_spend_concession,
+                        effect.transient_id,
+                    ) {
+                        granted.activated_ability_grant =
+                            Some(crate::types::ability::ActivatedAbilityGrant {
+                                transient_id,
+                                mod_index: effect.mod_index,
+                                recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+                                beneficiary: effect.controller,
+                            });
+                    }
+                }
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.
@@ -28194,6 +28223,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -28201,6 +28231,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -28555,6 +28586,7 @@ mod tests {
         let exiled = make_exiled_card(&mut state, PlayerId(0));
 
         let play_from_exile = |duration, source_id| CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -28562,6 +28594,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28626,6 +28659,7 @@ mod tests {
         let exiled = make_exiled_card(&mut state, PlayerId(0));
         let perms = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
         perms.push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextTurnOf {
@@ -28635,6 +28669,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28646,6 +28681,7 @@ mod tests {
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         });
         perms.push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
@@ -28653,6 +28689,7 @@ mod tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -28699,6 +28736,7 @@ mod tests {
                 .unwrap()
                 .casting_permissions
                 .push(CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilEndOfNextTurnOf {
@@ -28710,6 +28748,7 @@ mod tests {
                     source_id: None,
                     invalidation: None,
                     // ... while the ACTIVATOR granted it.
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: None,
                     card_filter: None,
@@ -28759,6 +28798,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfNextTurnOf {
@@ -28768,6 +28808,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -28965,6 +29006,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -28975,6 +29017,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29119,6 +29162,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextTurnOf {
@@ -29128,6 +29172,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29144,6 +29189,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextTurnOf {
@@ -29153,6 +29199,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -29204,6 +29251,7 @@ mod tests {
                     .unwrap()
                     .casting_permissions
                     .push(CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration,
@@ -29211,6 +29259,7 @@ mod tests {
                         frequency: crate::types::statics::CastFrequency::Unlimited,
                         source_id: None,
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission: None,
                         card_filter: None,
@@ -29266,6 +29315,7 @@ mod tests {
             .unwrap()
             .casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -29273,6 +29323,7 @@ mod tests {
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -38497,6 +38548,7 @@ mod object_sweep_sharing_tests {
         source_id: Option<ObjectId>,
     ) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -38504,6 +38556,7 @@ mod object_sweep_sharing_tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

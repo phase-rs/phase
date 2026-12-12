@@ -1245,6 +1245,24 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
         }
     }
 
+    // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
+    // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
+    // Beast Tracker) or allowing a creature with hexproof to be targeted as
+    // though it didn't have hexproof (Glaring Spotlight) must match both bare
+    // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
+    // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
+    // Kathril's bare hexproof counter) concrete.
+    if let Ok((rest, kind)) = value(
+        KeywordKind::Hexproof,
+        tag::<_, _, OracleError<'_>>("hexproof"),
+    )
+    .parse(text)
+    {
+        if rest.is_empty() {
+            return Some(KeywordMatch::Kind(kind));
+        }
+    }
+
     // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
     // keywords) is a keyword-presence meta-reference that must match by
     // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
@@ -1360,12 +1378,17 @@ fn parse_artifact_subtype_enchant_leg(input: &str) -> OracleResult<'_, TypeFilte
 /// shared property and supertype recognizers so Aura legality gets the same
 /// properties as ordinary target phrases.
 pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFilter> {
-    let (input, status) = opt(map_opt(
-        terminated(parse_property_filter, space1),
-        |prop| match prop {
-            FilterProp::Tapped | FilterProp::Untapped => Some(prop),
-            _ => None,
-        },
+    // CR 700.9 + CR 702.5a: "modified" restricts both the Aura spell's
+    // target and the permanent the Aura can remain attached to.
+    let (input, adjective) = opt(terminated(
+        alt((
+            value(FilterProp::Modified, tag("modified")),
+            map_opt(parse_property_filter, |prop| match prop {
+                FilterProp::Tapped | FilterProp::Untapped => Some(prop),
+                _ => None,
+            }),
+        )),
+        space1,
     ))
     .parse(input)?;
     let (input, supertype) = opt(parse_supertype_prefix).parse(input)?;
@@ -1375,7 +1398,7 @@ pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFi
     if let Some(excluded) = excluded_subtype {
         typed = typed.with_type(excluded);
     }
-    let properties = status
+    let properties = adjective
         .into_iter()
         .chain(supertype.map(|value| FilterProp::HasSupertype { value }))
         .collect();
@@ -1521,6 +1544,16 @@ pub fn craft_materials_default() -> TargetFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enchant_modified_creature_type_leg() {
+        let (rest, filter) = parse_enchant_qualified_type_leg("modified creature").unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            filter,
+            TypedFilter::creature().properties(vec![FilterProp::Modified])
+        );
+    }
 
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by

@@ -53,6 +53,7 @@ export function CommanderDamage({ playerId, compact = false }: CommanderDamagePr
     <div
       className={compact ? "flex flex-col gap-0.5" : "flex flex-col gap-1"}
       data-testid={`commander-damage-${playerId}`}
+      style={{ zoom: "var(--screen-scale)" }}
     >
       {entriesForVictim.map(({ attacker, views }) => {
         const attackerId = Number(attacker) as PlayerId;

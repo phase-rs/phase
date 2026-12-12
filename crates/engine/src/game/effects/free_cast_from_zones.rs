@@ -468,6 +468,7 @@ fn member_pool_filter(filter: &TargetFilter) -> TargetFilter {
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -942,23 +943,23 @@ mod tests {
                 })
                 .unwrap();
         }
-        for (expected_kind, card) in [
-            (PayCostKind::Discard, discard),
-            (PayCostKind::Sacrifice, fodder),
-        ] {
-            assert!(
-                matches!(
-                    &runner.state().waiting_for,
-                    WaitingFor::PayCost { player: P0, kind, choices, count: 1, .. }
-                        if *kind == expected_kind && choices.contains(&card)
-                ),
-                "{:?}",
-                runner.state().waiting_for
-            );
-            runner
-                .act(GameAction::SelectCards { cards: vec![card] })
-                .unwrap();
-        }
+        // CR 701.9b: the Cadet is the whole hand, so the discard is paid
+        // without a selection prompt; only the sacrifice asks.
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::PayCost { player: P0, kind: PayCostKind::Sacrifice, choices, count: 1, .. }
+                    if choices.contains(&fodder)
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(runner.state().objects[&discard].zone, Zone::Graveyard);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![fodder],
+            })
+            .unwrap();
         assert_eq!(runner.state().objects[&hit].zone, Zone::Stack);
         runner.advance_until_stack_empty();
 

@@ -178,6 +178,17 @@ pub fn resolve(
         }
     };
 
+    // CR 400.7: name the grant only after the exact source incarnation the
+    // ability is bound to; a new object reusing the id is a different source.
+    let bound_incarnation = ability
+        .source_incarnation
+        .or(ability.announced_source_incarnation);
+    let granting_name = state
+        .objects
+        .get(&ability.source_id)
+        .filter(|source| bound_incarnation.is_none_or(|inc| source.incarnation == inc))
+        .filter(|source| source.zone.is_public() && !source.face_down)
+        .map(|source| source.name.clone());
     // CR 611.2b: set when a host-bound lifetime was attached below.
     let mut needs_lifetime_check = false;
     for obj_id in target_ids {
@@ -219,6 +230,7 @@ pub fn resolve(
         if let CastingPermission::PlayFromExile {
             granted_to,
             source_id,
+            source_name,
             exiled_by_ability_controller,
             single_use,
             single_use_group,
@@ -227,6 +239,7 @@ pub fn resolve(
         {
             *granted_to = granted_to_pid;
             *source_id = Some(ability.source_id);
+            source_name.clone_from(&granting_name);
             *exiled_by_ability_controller = Some(ability.controller);
             if *single_use {
                 *single_use_group = tracked_set_group;
@@ -413,6 +426,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -421,6 +435,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -482,12 +497,14 @@ mod tests {
             Zone::Exile,
         );
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::Permanent,
             granted_to: PlayerId(0),
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source),
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -564,6 +581,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilEndOfNextTurnOf {
@@ -572,6 +590,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -604,6 +623,206 @@ mod tests {
             }
             other => panic!("expected PlayFromExile, got {other:?}"),
         }
+    }
+
+    /// The parser's "the exiled card" reader: the chain sentinel narrowed to
+    /// the members this ability's exile instruction exiled.
+    fn exiled_caused_sentinel() -> TargetFilter {
+        TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0),
+            filter: Box::new(TargetFilter::Any),
+            caused_by: Some(crate::types::ability::ThisWayCause::Exiled),
+        }
+    }
+
+    /// A "You may play the exiled card this turn." grant over `target`.
+    fn play_exiled_card_this_turn(target: TargetFilter) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
+                    provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+                    mode: crate::types::ability::CardPlayMode::Play,
+                    duration: Duration::UntilEndOfTurn,
+                    granted_to: PlayerId(0),
+                    frequency: crate::types::statics::CastFrequency::Unlimited,
+                    source_id: None,
+                    source_name: None,
+                    exiled_by_ability_controller: None,
+                    mana_spend_permission: None,
+                    card_filter: None,
+                    single_use_group: None,
+                    single_use: false,
+                    cast_cost_modifier: None,
+                    alt_ability_cost: None,
+                    without_paying_mana_cost: false,
+                    land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    invalidation: None,
+                },
+                target,
+                grantee: PermissionGrantee::AbilityController,
+            },
+            vec![],
+            crate::types::identifiers::ObjectId(100),
+            PlayerId(0),
+        )
+    }
+
+    /// A state whose active chain set holds one graveyard member stamped
+    /// `other_cause` and one exiled member stamped `Exiled` — the shape a
+    /// two-publisher chain leaves behind. Returns `(state, other, exiled)`.
+    fn two_cause_chain_state(
+        other_cause: crate::types::ability::ThisWayCause,
+    ) -> (
+        GameState,
+        crate::types::identifiers::ObjectId,
+        crate::types::identifiers::ObjectId,
+    ) {
+        use crate::types::ability::ThisWayCause;
+        let mut state = GameState::new_two_player(1);
+        let other = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Graveyard Member".to_string(),
+            Zone::Graveyard,
+        );
+        let exiled = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Exiled Member".to_string(),
+            Zone::Exile,
+        );
+        let chain_set = TrackedSetId(5);
+        state
+            .tracked_object_sets
+            .insert(chain_set, vec![other, exiled]);
+        state.tracked_set_member_causes.insert(
+            chain_set,
+            [(other, other_cause), (exiled, ThisWayCause::Exiled)]
+                .into_iter()
+                .collect(),
+        );
+        state.chain_tracked_set_id = Some(chain_set);
+        (state, other, exiled)
+    }
+
+    fn has_play_from_exile(state: &GameState, id: crate::types::identifiers::ObjectId) -> bool {
+        state.objects[&id]
+            .casting_permissions
+            .iter()
+            .any(|p| matches!(p, CastingPermission::PlayFromExile { .. }))
+    }
+
+    /// CR 608.2c + CR 701.17a: Advanced Reconstruction — "mill a card, then
+    /// exile a card from your graveyard at random. You may play the exiled
+    /// card this turn." The milled card and the exiled card share the chain's
+    /// tracked set; only the Exiled-caused member is "the exiled card".
+    #[test]
+    fn exiled_caused_grant_skips_milled_chain_member() {
+        let (mut state, milled, exiled) =
+            two_cause_chain_state(crate::types::ability::ThisWayCause::Milled);
+        resolve(
+            &mut state,
+            &play_exiled_card_this_turn(exiled_caused_sentinel()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(
+            has_play_from_exile(&state, exiled),
+            "the exiled member must receive the permission"
+        );
+        assert!(
+            !has_play_from_exile(&state, milled),
+            "the milled member is not the exiled card and must receive no permission"
+        );
+
+        // Control: the bare chain sentinel on an identical state grants every
+        // raw member — the discriminator the filtered binding removes.
+        let (mut bare, milled, exiled) =
+            two_cause_chain_state(crate::types::ability::ThisWayCause::Milled);
+        resolve(
+            &mut bare,
+            &play_exiled_card_this_turn(TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            }),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(has_play_from_exile(&bare, exiled));
+        assert!(has_play_from_exile(&bare, milled));
+    }
+
+    /// CR 608.2c + CR 701.21a: Reno and Rude — "exile the top card of that
+    /// player's library. Then you may sacrifice another creature or artifact.
+    /// If you do, you may play the exiled card this turn, and mana of any type
+    /// can be spent to cast it." The sacrificed card shares the chain set but
+    /// was not exiled, so it receives no permission.
+    #[test]
+    fn exiled_caused_grant_skips_sacrificed_chain_member() {
+        let (mut state, sacrificed, exiled) =
+            two_cause_chain_state(crate::types::ability::ThisWayCause::Sacrificed);
+        resolve(
+            &mut state,
+            &play_exiled_card_this_turn(exiled_caused_sentinel()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(has_play_from_exile(&state, exiled));
+        assert!(!has_play_from_exile(&state, sacrificed));
+    }
+
+    /// CR 608.2c: the filtered sentinel binds the CURRENT chain set even when
+    /// it is empty (the exile found nothing — Expressive Iteration's "fewer
+    /// than three cards" ruling); it never falls back to an older populated
+    /// Exiled set from an earlier resolution.
+    #[test]
+    fn exiled_caused_grant_binds_empty_current_chain_set() {
+        use crate::types::ability::ThisWayCause;
+        let build = |chain: TrackedSetId| {
+            let mut state = GameState::new_two_player(1);
+            let stale = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Stale Exiled Card".to_string(),
+                Zone::Exile,
+            );
+            let old_set = TrackedSetId(1);
+            state.tracked_object_sets.insert(old_set, vec![stale]);
+            state.tracked_set_member_causes.insert(
+                old_set,
+                [(stale, ThisWayCause::Exiled)].into_iter().collect(),
+            );
+            state
+                .tracked_object_sets
+                .insert(TrackedSetId(2), Vec::new());
+            state.chain_tracked_set_id = Some(chain);
+            (state, stale)
+        };
+
+        let (mut state, stale) = build(TrackedSetId(2));
+        resolve(
+            &mut state,
+            &play_exiled_card_this_turn(exiled_caused_sentinel()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(
+            !has_play_from_exile(&state, stale),
+            "an empty current chain set must not fall back to a stale Exiled set"
+        );
+
+        // Reach guard: the same card IS granted when its set is the chain set.
+        let (mut state, stale) = build(TrackedSetId(1));
+        resolve(
+            &mut state,
+            &play_exiled_card_this_turn(exiled_caused_sentinel()),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(has_play_from_exile(&state, stale));
     }
 
     #[test]
@@ -791,6 +1010,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -799,6 +1019,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -852,6 +1073,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextTurnOf {
@@ -860,6 +1082,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -925,6 +1148,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextStepOf {
@@ -934,6 +1158,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1014,12 +1239,14 @@ mod tests {
         );
 
         let mk_perm = |duration: Duration, granted_to: PlayerId| CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
             granted_to,
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1093,6 +1320,7 @@ mod tests {
             Zone::Exile,
         );
         let permission = CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextStepOf {
@@ -1102,6 +1330,7 @@ mod tests {
             granted_to: PlayerId(1),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: Some(PlayerId(0)),
             mana_spend_permission: None,
             card_filter: None,
@@ -1161,6 +1390,7 @@ mod tests {
             .get_mut(&exiled_pre_prune)
             .unwrap()
             .casting_permissions = vec![CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration: Duration::UntilNextStepOf {
@@ -1170,6 +1400,7 @@ mod tests {
             granted_to: PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1202,6 +1433,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::UntilNextStepOf {
@@ -1211,6 +1443,7 @@ mod tests {
                     granted_to: PlayerId(0),
                     frequency: CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,
@@ -1276,6 +1509,7 @@ mod tests {
         );
         state.objects.get_mut(&card).unwrap().casting_permissions =
             vec![CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -1285,6 +1519,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1323,6 +1558,7 @@ mod tests {
         );
         state.objects.get_mut(&card).unwrap().casting_permissions =
             vec![CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilNextStepOf {
@@ -1332,6 +1568,7 @@ mod tests {
                 granted_to: PlayerId(0),
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1388,12 +1625,14 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GrantCastingPermission {
                 permission: CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: Duration::Permanent,
                     granted_to: PlayerId(0),
                     frequency: crate::types::statics::CastFrequency::Unlimited,
                     source_id: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
                     card_filter: None,
@@ -1442,12 +1681,14 @@ mod tests {
     fn play_from_exile_grant(single_use: bool) -> Effect {
         Effect::GrantCastingPermission {
             permission: CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
                 granted_to: PlayerId(0),
                 frequency: crate::types::statics::CastFrequency::Unlimited,
                 source_id: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: Some(
                     crate::types::ability::ManaSpendPermission::AnyTypeOrColor,

@@ -270,11 +270,8 @@ pub(crate) fn parse_quantity_ref_with_context(
     // is a dynamic amount from the preceding RemoveCounter effect, not an
     // object count over a battlefield type phrase.
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("the number of ").parse(trimmed) {
-        if try_parse_counters_removed_this_way(rest) {
-            return Some(QuantityRef::PreviousEffectAmount {
-                channel: crate::types::ability::DamageChannel::Total,
-                aggregate: AggregateFunction::Sum,
-            });
+        if let Ok((_, qty)) = parse_counters_removed_this_way(rest) {
+            return Some(qty);
         }
     }
 
@@ -2848,13 +2845,15 @@ fn parse_destroyed_or_sacrificed_this_way_quantity(lower: &str) -> Option<Quanti
 
 /// CR 122.1 + CR 608.2c: "[<type>] counter[s] removed this way", anchored at
 /// the phrase start (see [`parse_counters_removed_phrase`]).
-fn try_parse_counters_removed_this_way(lower: &str) -> bool {
-    (
-        parse_counters_removed_phrase,
-        tag::<_, _, OracleError<'_>>(" this way"),
+pub(crate) fn parse_counters_removed_this_way(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::PreviousEffectAmount {
+            channel: DamageChannel::Total,
+            aggregate: AggregateFunction::Sum,
+        },
+        terminated(parse_counters_removed_phrase, tag(" this way")),
     )
-        .parse(lower)
-        .is_ok()
+    .parse(input)
 }
 
 /// Parse the clause after "for each" into a `QuantityExpr`, supporting
@@ -3162,8 +3161,13 @@ pub(crate) fn parse_who_action_this_way(
     input: &str,
 ) -> nom::IResult<&str, PlayerActionKind, OracleError<'_>> {
     let (input, _) = tag("who ").parse(input)?;
-    let (input, action) =
-        alt((parse_searched_arm, parse_investigated_arm, parse_drew_arm)).parse(input)?;
+    let (input, action) = alt((
+        parse_searched_arm,
+        parse_investigated_arm,
+        parse_drew_arm,
+        parse_discarded_arm,
+    ))
+    .parse(input)?;
     let (input, _) = tag(" this way").parse(input)?;
     Ok((input, action))
 }
@@ -3222,6 +3226,11 @@ fn parse_drew_arm(input: &str) -> nom::IResult<&str, PlayerActionKind, OracleErr
     let (input, _) = alt((tag("draws"), tag("drew"), tag("draw"))).parse(input)?;
     let (input, _) = tag(" a card").parse(input)?;
     Ok((input, PlayerActionKind::Draw))
+}
+
+fn parse_discarded_arm(input: &str) -> nom::IResult<&str, PlayerActionKind, OracleError<'_>> {
+    let (input, _) = tag("discarded ").parse(input)?;
+    value(PlayerActionKind::Discard, tag("a card")).parse(input)
 }
 
 /// Normalize the two existing "<object phrase> <verb> this way" tails to a
@@ -3979,11 +3988,8 @@ fn parse_for_each_clause_with_they_controller(
         // restatement of the type is a redundant gloss, not a quantity-shape
         // distinction. If a future card needs type-discriminated "removed this
         // way" quantities, this is the right place to extend.
-        if try_parse_counters_removed_this_way(&lower) {
-            return Some(QuantityRef::PreviousEffectAmount {
-                channel: crate::types::ability::DamageChannel::Total,
-                aggregate: AggregateFunction::Sum,
-            });
+        if let Ok((_, qty)) = parse_counters_removed_this_way(&lower) {
+            return Some(qty);
         }
         // CR 608.2c + CR 400.7: "nontoken creature you controlled that was
         // destroyed this way" — tracked set members matching the filter prefix.
@@ -8619,6 +8625,14 @@ mod tests {
         assert_eq!(
             parse_action_this_way("opponent who drew a card this way"),
             Ok(("", (PlayerRelation::Opponent, PlayerActionKind::Draw)))
+        );
+    }
+
+    #[test]
+    fn discarded_this_way_preserves_the_consequent() {
+        assert_eq!(
+            parse_who_action_this_way("who discarded a card this way draws a card"),
+            Ok((" draws a card", PlayerActionKind::Discard))
         );
     }
 

@@ -5,6 +5,8 @@ use std::cell::RefCell;
 #[cfg(feature = "test-support")]
 thread_local! {
     static PT_PUBLICATION_SCANS: Cell<u64> = const { Cell::new(0) };
+    static PASS_TURN_RESPONSE_PROBES: Cell<u64> = const { Cell::new(0) };
+    static PASS_AUTHORIZATION_EVALUATIONS: Cell<u64> = const { Cell::new(0) };
 }
 
 #[cfg(feature = "test-support")]
@@ -20,6 +22,36 @@ pub fn pt_publication_scans() -> u64 {
 #[cfg(feature = "test-support")]
 pub fn reset_pt_publication_scans() {
     PT_PUBLICATION_SCANS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_blocker_requirement_search_node() {
+    BLOCKER_REQUIREMENT_SEARCH_NODES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn blocker_requirement_search_nodes() -> u64 {
+    BLOCKER_REQUIREMENT_SEARCH_NODES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PREFERRED_BLOCKER_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_preferred_blocker_search_node() {
+    PREFERRED_BLOCKER_SEARCH_NODES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn preferred_blocker_search_nodes() -> u64 {
+    PREFERRED_BLOCKER_SEARCH_NODES.with(Cell::get)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -244,6 +276,14 @@ pub struct ActivationCostRouteCounters {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompletionWalkWork {
     pub per_op: [u32; crate::game::ability_utils::WalkOp::COUNT],
+}
+
+/// Test-only signed bound pool entries inspected during construction and lookup.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignedPoolVisits {
+    pub build: u64,
+    pub merge: u64,
 }
 
 /// Test-only work counter for the CR 610.3b latch pass in
@@ -680,6 +720,8 @@ thread_local! {
         Cell::new(DeclaredLifeChargeCounters { reads: 0 })
     };
     #[cfg(feature = "test-support")]
+    static ZONE_SELECTION_SIMULATIONS: Cell<u64> = const { Cell::new(0) };
+    #[cfg(feature = "test-support")]
     static SELECTION_COMBINATION_COUNTERS: Cell<SelectionCombinationCounters> = const {
         Cell::new(SelectionCombinationCounters { materialized: 0 })
     };
@@ -716,6 +758,10 @@ thread_local! {
         Cell::new(CompletionWalkWork {
             per_op: [0; crate::game::ability_utils::WalkOp::COUNT],
         })
+    };
+    #[cfg(feature = "test-support")]
+    static SIGNED_POOL_VISITS: Cell<SignedPoolVisits> = const {
+        Cell::new(SignedPoolVisits { build: 0, merge: 0 })
     };
     #[cfg(feature = "test-support")]
     static TAKE_COST_COUNTERS: Cell<TakeCostCounters> = const {
@@ -906,6 +952,17 @@ pub fn record_declared_life_charge_read() {
     });
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn record_zone_selection_simulation() {
+    ZONE_SELECTION_SIMULATIONS.with(|count| count.set(count.get() + 1));
+}
+
+/// Simulated SelectCards reducer attempts at ChooseFromZoneChoice prompts on this thread.
+#[cfg(feature = "test-support")]
+pub fn zone_selection_simulations() -> u64 {
+    ZONE_SELECTION_SIMULATIONS.with(Cell::get)
+}
+
 /// Recorded with every batch of combinations the AI candidate enumerator builds.
 #[cfg(feature = "test-support")]
 pub fn record_selection_combinations(count: usize) {
@@ -1007,6 +1064,51 @@ pub(crate) fn record_auto_payment_borrowed_wrapper() {
         }
     });
     record_phase_owned_state_clone();
+}
+
+/// Scratch-state response probes a reaction-aware Pass turn ran
+/// (`ai_support::priority_response_available`): one per undecided top examined,
+/// none unless a seat holds an armed reaction-aware request. Kept out of
+/// [`PerfCounterSnapshot`] so the benchmark reports that destructure it are
+/// untouched; counted only with `test-support`, like the publication scans.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_pass_turn_response_probe() {
+    PASS_TURN_RESPONSE_PROBES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(feature = "test-support"))]
+pub(crate) fn record_pass_turn_response_probe() {}
+
+/// Evaluations of `engine::pass_authorization`, the single decision behind a
+/// viewer's pass recommendation and its held-for-response reason. A viewer who
+/// answers for several seats evaluates one per seat it cannot skip; counted
+/// only with `test-support`, like the response probes.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_pass_authorization_evaluation() {
+    PASS_AUTHORIZATION_EVALUATIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(feature = "test-support"))]
+pub(crate) fn record_pass_authorization_evaluation() {}
+
+#[cfg(feature = "test-support")]
+pub fn pass_authorization_evaluations() -> u64 {
+    PASS_AUTHORIZATION_EVALUATIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_pass_authorization_evaluations() {
+    PASS_AUTHORIZATION_EVALUATIONS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+pub fn pass_turn_response_probes() -> u64 {
+    PASS_TURN_RESPONSE_PROBES.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_pass_turn_response_probes() {
+    PASS_TURN_RESPONSE_PROBES.with(|count| count.set(0));
 }
 
 pub(crate) fn record_priority_cast_probe_state_clone() {
@@ -1370,6 +1472,21 @@ pub fn completion_walk_work_snapshot() -> CompletionWalkWork {
     COMPLETION_WALK_WORK.with(Cell::get)
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn record_signed_pool_visits(build: usize, merge: usize) {
+    SIGNED_POOL_VISITS.with(|cell| {
+        let mut visits = cell.get();
+        visits.build += build as u64;
+        visits.merge += merge as u64;
+        cell.set(visits);
+    });
+}
+
+#[cfg(feature = "test-support")]
+pub fn signed_pool_visits_snapshot() -> SignedPoolVisits {
+    SIGNED_POOL_VISITS.with(Cell::get)
+}
+
 /// CR 610.3b: one search of the latch pass's event buffer for a holder's trigger event.
 #[cfg(feature = "test-support")]
 pub fn record_exile_return_trigger_origin_lookup() {
@@ -1596,6 +1713,10 @@ pub fn reset() {
     #[cfg(feature = "test-support")]
     reset_pt_publication_scans();
     #[cfg(feature = "test-support")]
+    BLOCKER_REQUIREMENT_SEARCH_NODES.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
+    PREFERRED_BLOCKER_SEARCH_NODES.with(|count| count.set(0));
+    #[cfg(feature = "test-support")]
     HOMOGENEOUS_TARGET_WALK_CACHE_COUNTERS
         .with(|counters| counters.set(HomogeneousTargetWalkCacheCounters::default()));
     #[cfg(feature = "test-support")]
@@ -1615,6 +1736,8 @@ pub fn reset() {
         .with(|counters| counters.set(ActivationCostRouteCounters::default()));
     #[cfg(feature = "test-support")]
     COMPLETION_WALK_WORK.with(|counters| counters.set(CompletionWalkWork::default()));
+    #[cfg(feature = "test-support")]
+    SIGNED_POOL_VISITS.with(|counters| counters.set(SignedPoolVisits::default()));
     #[cfg(feature = "test-support")]
     reset_take_cost();
     #[cfg(feature = "test-support")]

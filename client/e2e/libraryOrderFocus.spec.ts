@@ -357,9 +357,8 @@ test("Otherworldly Gaze drag reverses after a delayed import save and a rejected
   // Hold the next priority window so quiet-window auto-pass cannot advance
   // the game before the autosave assertion observes this choice's outcome.
   await page.keyboard.press("f");
-  await expect(page.getByRole("button", {
-    name: "Full control", exact: true, includeHidden: true,
-  }).first()).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
   await expect(forest.getByRole("button", { name: "Graveyard", exact: true })).toBeVisible();
   await expect(mountain.getByRole("button", {
     name: "Move Mountain at position 2 earlier", exact: true,
@@ -544,9 +543,8 @@ test.describe("immovable library cards on touch screens", () => {
       await touch.detach();
     }
     await page.keyboard.press("f");
-    await expect(page.getByRole("button", {
-      name: "Full control", exact: true, includeHidden: true,
-    }).first()).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+      .toHaveAccessibleName("Priority control: Full control");
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
     await expect.poll(() => readSavedState(page)).toMatchObject({

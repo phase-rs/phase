@@ -2,9 +2,10 @@ use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, ActivationRestriction, CastTimingPermission, CastingPermission,
-    CastingRestriction, CommanderOwnership, ControllerRef, FilterProp, ParsedCondition,
-    QuantityExpr, SpellCastingOptionKind, TargetFilter, TypeFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
+    CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
+    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
+    StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -25,14 +26,106 @@ use crate::game::functioning_abilities::{active_static_definitions, static_kind_
 use crate::types::events::GameEvent;
 use crate::types::identifiers::ObjectId;
 
+/// CR 101.2: Check membership in a runtime prohibition's affected-player scope.
+pub(crate) fn restriction_scope_matches_player(
+    affected_players: &RestrictionPlayerScope,
+    player: PlayerId,
+    source_is_opponent: impl FnOnce() -> bool,
+) -> bool {
+    match affected_players {
+        RestrictionPlayerScope::AllPlayers => true,
+        RestrictionPlayerScope::SpecificPlayer(affected) => *affected == player,
+        RestrictionPlayerScope::TargetedPlayer => {
+            debug_assert!(
+                false,
+                "TargetedPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::ParentTargetedPlayer => {
+            debug_assert!(
+                false,
+                "ParentTargetedPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::DefendingPlayer => {
+            // CR 508.5a: resolved to `SpecificPlayer` by `add_restriction` when
+            // the restriction is created. An unresolved scope here means the
+            // source was not attacking, so it restricts no one.
+            debug_assert!(
+                false,
+                "DefendingPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::ScopedPlayer => {
+            // CR 109.5: resolved to `SpecificPlayer` by `add_restriction` when
+            // the restriction is created, so an unresolved scope here is a bug.
+            debug_assert!(false, "ScopedPlayer should be resolved by add_restriction");
+            false
+        }
+        RestrictionPlayerScope::ParentObjectTarget { .. } => {
+            // CR 608.2h: add_restriction resolves the affected player from the
+            // referenced object. Without a referent the scope matches no player.
+            false
+        }
+        RestrictionPlayerScope::OpponentsOfSourceController => source_is_opponent(),
+        // CR 109.5 + CR 611.2a: the affected "you" ("you can't cast additional
+        // spells this turn" — Conduit of Worlds) is the player who activated the
+        // ability (CR 109.5: an activated ability's "you" is the activator), fixed
+        // at resolution, and the resulting continuous effect lasts until end of
+        // turn independent of its source (CR 611.2a). `add_restriction` lowers
+        // `SourceController` to `SpecificPlayer` at creation so the ban stays with
+        // the activator even after the source leaves play or changes controller —
+        // reading it live here would silently drop the ban when the source is
+        // gone (`source_controller == None`). An unresolved scope here is a bug:
+        // a corrupt/forged snapshot is scrubbed of it on restore by
+        // `GameState::drop_unresolved_source_controller_restrictions`, so a raw
+        // scope reaching this arm means the invariant was violated in a live state.
+        RestrictionPlayerScope::SourceController => {
+            debug_assert!(
+                false,
+                "SourceController should be resolved by add_restriction"
+            );
+            false
+        }
+    }
+}
+
+/// CR 602.5b / CR 602.5d: which source kinds can currently grant
+/// `ActivateAsInstant` — the typed presence value behind
+/// [`ActivationRestrictionStaticGates`]. `StaticOnly` is the O(1) presence
+/// index (printed/emblem statics); `TransientOnly` is the live player-scoped
+/// transient grant authority. `None` skips both exact scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivateAsInstantSources {
+    None,
+    StaticOnly,
+    TransientOnly,
+    Both,
+}
+
+impl ActivateAsInstantSources {
+    fn from_presence(static_present: bool, transient_present: bool) -> Self {
+        match (static_present, transient_present) {
+            (false, false) => Self::None,
+            (true, false) => Self::StaticOnly,
+            (false, true) => Self::TransientOnly,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
 /// CR 602.5b / CR 602.5d: loop-invariant existence gates for rare static modes
 /// consulted by activation restrictions. A false gate is a sound skip because
-/// it is computed from currently-functioning statics; a true gate falls through
-/// to the exact per-ability scan so semantics stay unchanged.
+/// it is computed from currently-functioning statics and player-scoped transient
+/// continuous effects; a true gate falls through to the exact per-ability scan
+/// so semantics stay unchanged.
 #[derive(Debug, Clone, Copy)]
 pub struct ActivationRestrictionStaticGates {
     has_modify_activation_limit: bool,
-    has_activate_as_instant: bool,
+    activate_as_instant_sources: ActivateAsInstantSources,
 }
 
 impl ActivationRestrictionStaticGates {
@@ -41,14 +134,32 @@ impl ActivationRestrictionStaticGates {
         // Read the two discriminants from the O(1) `StaticModePresence` index (Unit 1)
         // instead of sweeping `game_functioning_statics`. A post-flush-precise superset:
         // a spurious `true` falls through to the exact per-ability `check_static_ability`.
+        let has_static_activate_as_instant =
+            static_kind_present(state, StaticModeKind::ActivateAsInstant);
+        let has_transient_activate_as_instant = transient_activate_as_instant_present(state);
         ActivationRestrictionStaticGates {
             has_modify_activation_limit: static_kind_present(
                 state,
                 StaticModeKind::ModifyActivationLimit,
             ),
-            has_activate_as_instant: static_kind_present(state, StaticModeKind::ActivateAsInstant),
+            activate_as_instant_sources: ActivateAsInstantSources::from_presence(
+                has_static_activate_as_instant,
+                has_transient_activate_as_instant,
+            ),
         }
     }
+}
+
+/// CR 611.2 + CR 606.3 + CR 304.5: cheap presence check for resolution-installed
+/// player-scoped `ActivateAsInstant` continuous effects (e.g. Jace's Machinations).
+/// Shares `static_abilities::player_scoped_transient_grant_definitions` with the
+/// exact permission scan, so the player scope and the liveness gate have one
+/// authority; only the mode shape is decided here. Keeps the common path (empty
+/// `transient_continuous_effects` or no `ActivateAsInstant` grants) free of
+/// exact permission scans.
+fn transient_activate_as_instant_present(state: &crate::types::game_state::GameState) -> bool {
+    super::static_abilities::player_scoped_transient_grant_definitions(state, None)
+        .any(|(_, _, definition)| matches!(definition.mode, StaticMode::ActivateAsInstant { .. }))
 }
 
 /// CR 601.3: A player can begin to cast a spell only if a rule or effect allows that player
@@ -1195,7 +1306,12 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
             leaf.clear();
         }
     });
-    format!("{value:?}")
+    // CR 113.2c + CR 602.5c: Identical abilities carrying concessions from
+    // different transient modifications have independent activation budgets.
+    match definition.activated_ability_grant {
+        Some(grant) => format!("{value:?}@{}:{}", grant.transient_id, grant.mod_index),
+        None => format!("{value:?}"),
+    }
 }
 
 /// CR 602.2a: pure constructor for the per-instance usage key from an
@@ -1350,6 +1466,60 @@ fn effective_activation_limit_per_game(
     activation_limit_from_statics(state, player, source_id, tag.keyword_str(), gates)
 }
 
+/// CR 606.3 + CR 304.5 + CR 702.6a: Single matching authority for an
+/// `ActivateAsInstant` static definition, shared by printed/emblem statics
+/// (`game_active_statics`) and live player-scoped transient continuous effects.
+fn activate_as_instant_def_matches(
+    state: &crate::types::game_state::GameState,
+    source_id: ObjectId,
+    ability_tag: Option<AbilityTag>,
+    cost_categories: &[CostCategory],
+    def: &StaticDefinition,
+    static_source_id: ObjectId,
+    controller: PlayerId,
+) -> bool {
+    let StaticMode::ActivateAsInstant {
+        cost_category: permitted_category,
+        keyword,
+    } = &def.mode
+    else {
+        return false;
+    };
+    // CR 702.6a class-narrowing: when the static names an ability tag
+    // (Leonin Shikari's "equip abilities"), match the activating
+    // ability's `AbilityTag` directly instead of its cost category.
+    // The tagged class isn't defined by cost shape — an Equip ability
+    // with a non-mana cost (e.g. a sacrifice cost) still carries
+    // `AbilityTag::Equip` and must still gain the permission — so
+    // `cost_category` is only consulted when there's no tag to match.
+    match keyword {
+        Some(keyword) => {
+            if ability_tag != Some(*keyword) {
+                return false;
+            }
+        }
+        None => {
+            if !cost_categories.contains(permitted_category) {
+                return false;
+            }
+        }
+    }
+    // CR 109.5 + CR 608.2c: Evaluate the affected filter against the granting
+    // player's controller context (safe even when a resolution-installed source
+    // has moved to graveyard or exile).
+    def.affected.as_ref().is_some_and(|filter| {
+        super::filter::matches_target_filter(
+            state,
+            source_id,
+            filter,
+            &super::filter::FilterContext::from_source_with_controller(
+                static_source_id,
+                controller,
+            ),
+        )
+    })
+}
+
 fn has_activate_as_instant_permission(
     state: &crate::types::game_state::GameState,
     player: PlayerId,
@@ -1373,61 +1543,74 @@ fn has_activate_as_instant_permission(
         return false;
     }
 
-    if !gates.has_activate_as_instant {
-        return false;
-    }
-
     let ability_tag = ability.ability_tag;
 
-    crate::game::perf_counters::record_restriction_static_exact_scan();
-    // CR 114.4: emblem abilities function in the command zone, so the
+    // CR 114.4: emblem abilities function in the command zone, so the static
     // permission scan is game-scoped (battlefield + command zone), not
     // battlefield-only — Teferi's Talent / Temporal Archmage emblems grant
-    // instant loyalty timing from the command zone. This aligns the exact
-    // scan with its presence gate, which already folds command-zone statics
-    // (the layers refresh builds it from `game_functioning_statics`).
-    crate::game::functioning_abilities::game_active_statics(state).any(|(static_source, def)| {
-        if static_source.controller != player {
-            return false;
-        }
-        let StaticMode::ActivateAsInstant {
-            cost_category: permitted_category,
-            keyword,
-        } = &def.mode
-        else {
-            return false;
-        };
-        // CR 702.6a class-narrowing: when the static names an ability tag
-        // (Leonin Shikari's "equip abilities"), match the activating
-        // ability's `AbilityTag` directly instead of its cost category.
-        // The tagged class isn't defined by cost shape — an Equip ability
-        // with a non-mana cost (e.g. a sacrifice cost) still carries
-        // `AbilityTag::Equip` and must still gain the permission — so
-        // `cost_category` is only consulted when there's no tag to match.
-        match keyword {
-            Some(keyword) => {
-                if ability_tag != Some(*keyword) {
-                    return false;
+    // instant loyalty timing from the command zone. This aligns the exact scan
+    // with its presence gate, which already folds command-zone statics (the
+    // layers refresh builds it from `game_functioning_statics`).
+    let static_scan = || {
+        crate::game::perf_counters::record_restriction_static_exact_scan();
+        crate::game::functioning_abilities::game_active_statics(state).any(
+            |(static_source, def)| {
+                static_source.controller == player
+                    && activate_as_instant_def_matches(
+                        state,
+                        source_id,
+                        ability_tag,
+                        &cost_categories,
+                        def,
+                        static_source.id,
+                        static_source.controller,
+                    )
+            },
+        )
+    };
+
+    // CR 611.2 + CR 611.2c + CR 606.3 + CR 304.5: Resolution-installed
+    // player-scoped instant-timing permissions (e.g. Jace's Machinations).
+    // `player_scoped_transient_grant_definitions` owns the player scope and the
+    // CR 611.2b liveness gate; this scan only decides whether a live grant of
+    // this definition matches the activating ability. Unlike object-targeted
+    // continuous effects, rules-modifying continuous effects apply dynamically
+    // to objects matching `definition.affected` throughout their duration
+    // (CR 611.2c) and survive their source leaving the stack/graveyard.
+    let transient_scan = || {
+        super::static_abilities::player_scoped_transient_grant_definitions(state, Some(player)).any(
+            |(static_source_id, controller, definition)| {
+                // CR 611.2c: This resolution-generated rules effect applies dynamically.
+                // Evaluate the granted definition's condition against the current state.
+                if let Some(ref condition) = definition.condition {
+                    if !super::layers::evaluate_condition(
+                        state,
+                        condition,
+                        player,
+                        static_source_id,
+                    ) {
+                        return false;
+                    }
                 }
-            }
-            None => {
-                if !cost_categories.contains(permitted_category) {
-                    return false;
-                }
-            }
-        }
-        def.affected.as_ref().is_some_and(|filter| {
-            super::filter::matches_target_filter(
-                state,
-                source_id,
-                filter,
-                &super::filter::FilterContext::from_source_with_controller(
-                    static_source.id,
-                    static_source.controller,
-                ),
-            )
-        })
-    })
+                activate_as_instant_def_matches(
+                    state,
+                    source_id,
+                    ability_tag,
+                    &cost_categories,
+                    definition,
+                    static_source_id,
+                    controller,
+                )
+            },
+        )
+    };
+
+    match gates.activate_as_instant_sources {
+        ActivateAsInstantSources::None => false,
+        ActivateAsInstantSources::StaticOnly => static_scan(),
+        ActivateAsInstantSources::TransientOnly => transient_scan(),
+        ActivateAsInstantSources::Both => static_scan() || transient_scan(),
+    }
 }
 
 /// CR 307.5: Does `restriction` confine `player`'s activation of ability

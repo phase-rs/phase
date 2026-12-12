@@ -6,8 +6,6 @@ pub mod combo_table;
 pub mod contraptions;
 pub mod embalm_eternalize;
 pub mod encore;
-#[cfg(feature = "forge")]
-pub mod forge;
 pub mod haunt;
 pub mod hideaway;
 #[cfg(feature = "test-support")]
@@ -41,7 +39,7 @@ mod unearth_tests;
 pub use bracket_lists::{
     BracketCardClass, BracketLists, BracketSignals, CuratedList, LoadedList, PolicySource,
 };
-pub use card_db::CardDatabase;
+pub use card_db::{CardDataLoadError, CardDatabase};
 pub use combo_table::{
     combo_cardinality, detect_combos, ComboCardinality, ComboCoverage, ComboEntry,
     ComboFilterCounts, ComboMatch, ComboOmission, ComboOutcome, ComboPiece, ComboPieceZone,

@@ -94,6 +94,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         e.stopPropagation();
         if (canActivate) activate();
       }}
+      data-fan-edge=""
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
@@ -105,7 +106,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       }
     >
       <div
-        className={`relative overflow-hidden rounded-lg border ${theme.cardBorder}`}
+        className="relative overflow-hidden rounded-lg"
       >
         {src ? (
           <CardFoilImage
@@ -120,12 +121,13 @@ const CompanionFanCard = memo(function CompanionFanCard({
         ) : (
           <div className="h-[var(--hand-card-h)] w-[var(--hand-card-w)] bg-gray-700" />
         )}
-        {/* Translucent wash marking the companion affordance. */}
-        <div className={`pointer-events-none absolute inset-0 transition-colors ${theme.overlayCard}`} />
+        {/* Translucent wash marking the companion affordance, with the border
+            drawn over the face so the card keeps a hand card's width. */}
+        <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
       </div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
-      <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
+      <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
         {t("zone.companion")}
       </div>
       {/* Activatable glow ring (sibling of the clipped image so it isn't cropped). */}

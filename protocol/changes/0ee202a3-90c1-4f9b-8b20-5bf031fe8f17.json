@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Track the declared origin of a spell's cost-paid object through payment and resolution"
+}

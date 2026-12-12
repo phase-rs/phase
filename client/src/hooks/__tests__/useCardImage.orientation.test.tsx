@@ -2,7 +2,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useCardImage } from "../useCardImage.ts";
-import { loadScryfallData } from "../../services/scryfall.ts";
+import { loadScryfallData, printingsShardUrl } from "../../services/scryfall.ts";
+import { printingsFixtureFetch } from "../../services/__tests__/printingsFixture.ts";
 import { assetKey, catalogRoot, decodeCandidateKey, packId } from "../../services/visualPacks/types.ts";
 import type { CardImageSource } from "../../services/visualPacks/types.ts";
 import type { VisualRepositoryRequest } from "../../services/visualPacks/repository.ts";
@@ -14,11 +15,12 @@ vi.mock("../../services/visualPacks/repository.ts", () => ({
   visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve: repository.resolve },
 }));
 
-const ORACLE = "33333333-3333-4333-8333-333333333333";
+// Invasion of Alara // Awaken the Maelstrom (shard `8`): mom 230 and pmom 230s.
+const ORACLE = "8faa4330-07bb-4b65-810a-bbce29d3cd42";
 const FRONT = "Invasion of Alara";
 const BACK = "Awaken the Maelstrom";
-const PIN = "44444444-4444-4444-8444-444444444444";
-const OTHER_PIN = "55555555-5555-4555-8555-555555555555";
+const PIN = "318c363b-61cc-4e2f-8f86-a4287539ea07";
+const OTHER_PIN = "4b717f04-4162-4d80-a739-5d848481d2bf";
 const card = {
   oracle_id: ORACLE, name: `${FRONT} // ${BACK}`, face_names: [FRONT.toLowerCase(), BACK.toLowerCase()],
   layout: "transform", mana_cost: "{W}{U}{B}{R}{G}", cmc: 5, type_line: "Battle — Siege // Sorcery",
@@ -26,7 +28,10 @@ const card = {
   faces: [{ normal: "https://img.example/default-front.jpg", orientation: "landscape" }, { normal: "https://img.example/default-back.jpg", orientation: "portrait" }],
 };
 const printing = (id: string) => ({
-  id, set: "mom", set_name: "March of the Machine", collector_number: id === PIN ? "230" : "231",
+  id,
+  set: id === PIN ? "mom" : "pmom",
+  set_name: id === PIN ? "March of the Machine" : "March of the Machine Promos",
+  collector_number: id === PIN ? "230" : "230s",
   released_at: "2023-04-21", border_color: "black", frame_effects: [], full_art: false,
   faces: [{ normal: `https://img.example/${id}-front.jpg` }, { normal: `https://img.example/${id}-back.jpg` }],
 });
@@ -37,9 +42,9 @@ describe("warm per-face image orientation through the real service", () => {
   it("binds default, installed and explicit pin art to the engine face before the numeric index", async () => {
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
     usePreferencesStore.setState({ language: "en", artChain: [], artOverrides: {} });
-    vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(
-      url === "/scryfall-data.json" ? { [ORACLE]: card, [FRONT.toLowerCase()]: card } : { [ORACLE]: [printing(PIN), printing(OTHER_PIN)] },
-    )))));
+    const fetchMock = vi.fn(printingsFixtureFetch({ [ORACLE]: [printing(PIN), printing(OTHER_PIN)] }, (url) =>
+      new Response(JSON.stringify(url === "/scryfall-data.json" ? { [ORACLE]: card, [FRONT.toLowerCase()]: card } : {}))));
+    vi.stubGlobal("fetch", fetchMock);
     repository.resolve.mockImplementation(async (request: VisualRepositoryRequest) => {
       let sources: CardImageSource[] = [{ kind: "fallback", src: null }];
       if (repository.installed && !request.allowRemote) {
@@ -72,7 +77,7 @@ describe("warm per-face image orientation through the real service", () => {
       expect(localBack.result.current.isRotated).toBe(false);
     });
     localFront.unmount(); localBack.unmount(); repository.installed = false;
-    act(() => usePreferencesStore.getState().setArtOverride(ORACLE, { scryfallId: OTHER_PIN, setCode: "mom", collectorNumber: "231" }));
+    act(() => usePreferencesStore.getState().setArtOverride(ORACLE, { scryfallId: OTHER_PIN, setCode: "pmom", collectorNumber: "230s" }));
     const pinnedFront = renderHook(() => useCardImage(FRONT, { oracleId: ORACLE, faceName: FRONT, scryfallId: PIN }));
     const pinnedBack = renderHook(() => useCardImage(FRONT, { oracleId: ORACLE, faceName: BACK, faceIndex: 0, scryfallId: PIN }));
     await waitFor(() => {
@@ -84,6 +89,8 @@ describe("warm per-face image orientation through the real service", () => {
       expect(pinnedBack.result.current.isLoading).toBe(false);
     });
     expect(repository.resolve).toHaveBeenCalledWith(expect.objectContaining({ allowRemote: true, remote: expect.objectContaining({ src: `https://img.example/${PIN}-back.jpg` }) }));
+    expect(fetchMock).toHaveBeenCalledWith(printingsShardUrl("8"));
+    expect(fetchMock).not.toHaveBeenCalledWith("/scryfall-printings.json");
     usePreferencesStore.getState().clearAllArtOverrides();
   });
 });

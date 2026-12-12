@@ -1,6 +1,12 @@
 /// <reference lib="dom" />
+import { readFileSync } from "node:fs";
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
+import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
+
+// The shard prefix width this build declares; the printings route serves the
+// full catalog and every shard of that width from one map.
+const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 
 const endpoint = "wss://native-draft.example/ws";
 const draftCode = "NAT001";
@@ -65,16 +71,18 @@ test("native draft confirmation sends the selected physical twin", async ({ page
       },
     },
   }));
-  await page.route((url) => url.pathname === "/scryfall-printings.json", (route) => route.fulfill({
-    json: {
-      [oracleId]: [{
-        id: printingId, set: "isd", collector_number: "126", finishes: ["nonfoil", "foil"],
-        set_name: "Innistrad", released_at: "2011-09-30", border_color: "black",
-        frame_effects: [], full_art: false, games: ["paper", "mtgo"], promo_types: [],
-        faces: [{ normal: image }],
-      }],
-    },
-  }));
+  const catalog = {
+    [oracleId]: [{
+      id: printingId, set: "isd", collector_number: "126", finishes: ["nonfoil", "foil"],
+      set_name: "Innistrad", released_at: "2011-09-30", border_color: "black",
+      frame_effects: [], full_art: false, games: ["paper", "mtgo"], promo_types: [],
+      faces: [{ normal: image }],
+    }],
+  };
+  await page.route((url) => /^\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/.test(url.pathname), (route) => {
+    const fileName = new URL(route.request().url()).pathname.split("/").pop() ?? "";
+    return route.fulfill({ json: printingsFixtureBody(catalog, fileName, width) ?? {} });
+  });
   await page.route((url) => url.pathname === "/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://cards.scryfall.io/**", (route) => route.fulfill({
     contentType: "image/svg+xml",

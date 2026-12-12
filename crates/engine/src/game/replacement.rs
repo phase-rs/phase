@@ -11,8 +11,8 @@ use crate::types::ability::{
     CombatDamageScope, ContinuousModification, ControllerRef, CopyTargetPurpose,
     DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
     DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
-    EffectScope, EntryAttackDestination, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
+    EffectScope, EntryAttackDestination, LibraryPosition, ManaSpendPermission, PermissionGrantee,
+    PlayerFilter, PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
     QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
     ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
@@ -1220,6 +1220,7 @@ fn mandatory_post_drain(
         // `active_player` here would stamp a confident wrong answer in
         // place of that fallback.
         controller,
+        enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
     }
 }
@@ -2169,6 +2170,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 | TargetFilter::ChosenCard
                 | TargetFilter::TrackedSet { .. }
                 | TargetFilter::TrackedSetFiltered { .. }
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 | TargetFilter::ExiledBySource
                 | TargetFilter::ExiledCardByIndex { .. }
@@ -3076,6 +3078,32 @@ fn moved_applier(
 
 fn discard_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(event, ProposedEvent::Discard { .. })
+}
+
+/// CR 614.6 + CR 701.9c: Putting the discarded card in a library specifies
+/// the destination of the discard itself.
+fn discard_library_placement<'a>(
+    event: &ProposedEvent,
+    ability: Option<&'a AbilityDefinition>,
+) -> Option<&'a LibraryPosition> {
+    let ability = ability?;
+    if !matches!(event, ProposedEvent::Discard { .. })
+        || ability.sub_ability.is_some()
+        || ability.else_ability.is_some()
+        || ability.condition.is_some()
+        || ability.optional
+    {
+        return None;
+    }
+    match ability.effect.as_ref() {
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::ParentTarget,
+            count: QuantityExpr::Fixed { value: 1 },
+            position: position @ LibraryPosition::Top,
+            arranger: None,
+        } => Some(position),
+        _ => None,
+    }
 }
 
 fn discard_applier(
@@ -6252,6 +6280,7 @@ fn gain_life_applier(
             player_id,
             amount,
             applied,
+            damage_source,
         } = event
         {
             // `Minus` floors at zero.
@@ -6267,10 +6296,13 @@ fn gain_life_applier(
                 // saturates.
                 ScaledQuantity::Unrepresentable => u32::MAX,
             };
+            // CR 120.3f + CR 702.15b: a modified amount is still the result of the
+            // same damage, so the rebuilt event keeps naming its source.
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
                 amount: new_amount,
                 applied,
+                damage_source,
             });
         }
         // qmod set but event isn't LifeGain — fall through (no-op).
@@ -6286,13 +6318,19 @@ fn gain_life_applier(
     // new event (the replaced amount), not an additive delta.
     if let Some(new_amount) = gain_life_replacement_amount(state, rid, &event) {
         if let ProposedEvent::LifeGain {
-            player_id, applied, ..
+            player_id,
+            applied,
+            damage_source,
+            ..
         } = event
         {
+            // CR 120.3f + CR 702.15b: the substituted amount is still the result
+            // of the same damage, so the rebuilt event keeps naming its source.
             return ApplyResult::Modified(ProposedEvent::LifeGain {
                 player_id,
                 amount: new_amount,
                 applied,
+                damage_source,
             });
         }
         return ApplyResult::Modified(event);
@@ -6430,6 +6468,7 @@ fn lose_life_applier(
             player_id,
             amount,
             applied,
+            damage_source,
         } = event
         else {
             return ApplyResult::Modified(event);
@@ -6443,10 +6482,12 @@ fn lose_life_applier(
             // saturates.
             ScaledQuantity::Unrepresentable => u32::MAX,
         };
+        // CR 614.1a: a changed amount is still the same hit's loss.
         return ApplyResult::Modified(ProposedEvent::LifeLoss {
             player_id,
             amount: new_amount,
             applied,
+            damage_source,
         });
     }
 
@@ -6459,6 +6500,7 @@ fn lose_life_applier(
                 player_id,
                 amount,
                 applied,
+                damage_source,
             },
             Effect::LoseLife {
                 amount: replacement_amount,
@@ -6471,6 +6513,7 @@ fn lose_life_applier(
                     player_id: *player_id,
                     amount: new_amount,
                     applied: applied.clone(),
+                    damage_source: *damage_source,
                 });
             }
         }
@@ -7922,19 +7965,33 @@ fn mill_applier(
         }
     };
 
-    let new_count = state
+    let definition = state
         .objects
         .get(&rid.source)
-        .and_then(|source| source.replacement_definitions.get_by_rid(rid))
-        .and_then(|def| def.execute.as_deref())
-        .and_then(|execute| match &*execute.effect {
-            Effect::Mill { count: qty, .. } if execute.sub_ability.is_none() => {
-                resolve_event_replacement_quantity(qty, count)
+        .and_then(|source| source.replacement_definitions.get_by_rid(rid));
+    let new_count =
+        if let Some(modification) = definition.and_then(|def| def.quantity_modification.as_ref()) {
+            // CR 614.6 + CR 701.17a: Replace the number of cards in the same mill event.
+            match scale_event_quantity(count, modification) {
+                ScaledQuantity::Scaled(count) => count,
+                // CR 701.17b: The player mills as many cards as possible.
+                ScaledQuantity::Unrepresentable => u32::MAX,
+                ScaledQuantity::Prevented => return ApplyResult::Prevented,
             }
-            _ => None,
-        })
-        .map(|resolved| resolved.max(0) as u32)
-        .unwrap_or(count);
+        } else {
+            // Saves and card exports from before structured mill replacements
+            // carry the quantity expression in an unchained Mill execute.
+            definition
+                .and_then(|def| def.execute.as_deref())
+                .and_then(|execute| match &*execute.effect {
+                    Effect::Mill { count: qty, .. } if execute.sub_ability.is_none() => {
+                        resolve_event_replacement_quantity(qty, count)
+                    }
+                    _ => None,
+                })
+                .map(|resolved| resolved.max(0) as u32)
+                .unwrap_or(count)
+        };
 
     ApplyResult::Modified(ProposedEvent::Mill {
         player_id,
@@ -8129,11 +8186,13 @@ fn bind_search_found_definition(
                         granted_to,
                         frequency,
                         source_id: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission,
                         card_filter: None,
                         single_use_group: None,
                         single_use: false,
+                        graveyard_replacement: None,
                         cast_cost_modifier: None,
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
@@ -8888,6 +8947,10 @@ fn matches_damage_target_filter(
                 // persisted choice.
                 crate::game::game_object::source_chosen_player(state, repl_source)
                     .is_some_and(|chosen| player == chosen)
+            }
+            DamageTargetPlayerScope::InstallTarget => {
+                debug_assert!(false, "damage recipient should be bound at installation");
+                false
             }
             DamageTargetPlayerScope::Specific(specific) => player == *specific,
         }
@@ -9718,24 +9781,31 @@ fn evaluate_replacement_condition(
         ReplacementCondition::EventSourceControlledBy {
             controller: ctrl_ref,
         } => {
-            let event_source = match event {
-                ProposedEvent::Discard {
-                    source_id: Some(source_id),
-                    ..
-                } => *source_id,
-                _ => return false,
+            let ProposedEvent::Discard {
+                source_id: Some(source_id),
+                source_controller,
+                ..
+            } = event
+            else {
+                return false;
             };
-            let event_source_controller = state
-                .objects
-                .get(&event_source)
-                .map(|o| o.controller)
-                .or_else(|| state.lki_cache.get(&event_source).map(|lki| lki.controller));
+            // CR 603.3a: Prefer the resolving ability's controller to its source's.
+            let event_source_controller = source_controller.or_else(|| {
+                state
+                    .objects
+                    .get(source_id)
+                    .map(|o| o.controller)
+                    .or_else(|| state.lki_cache.get(source_id).map(|lki| lki.controller))
+            });
             let Some(event_source_controller) = event_source_controller else {
                 return false;
             };
             match ctrl_ref {
                 ControllerRef::You => event_source_controller == controller,
-                ControllerRef::Opponent => event_source_controller != controller,
+                // CR 102.3: a teammate is not an opponent.
+                ControllerRef::Opponent => {
+                    super::topology::is_opponent(state, controller, event_source_controller)
+                }
                 ControllerRef::ScopedPlayer
                 | ControllerRef::TargetPlayer
                 | ControllerRef::TargetOpponent
@@ -13065,6 +13135,28 @@ fn record_proposed_event(event: &ProposedEvent) {
     });
 }
 
+/// CR 101.2 + CR 701.26b: Read-only probe for whether `object_id` can't become
+/// untapped right now — a mandatory `Untap` replacement with no alternative
+/// effect applies to it (Blossombind, Frozen in Ice: "can't become untapped").
+/// The untap event would be prevented outright, so an effect that lets a player
+/// choose permanents to untap must not offer it (CR 608.2d). An untap
+/// replacement that substitutes another effect, or an optional one, does not
+/// make the untap impossible and is not reported. Like
+/// [`begin_turn_would_be_prevented`], this never calls `replace_event`.
+pub(crate) fn untap_would_be_prevented(state: &GameState, object_id: ObjectId) -> bool {
+    let proposed = ProposedEvent::Untap {
+        object_id,
+        applied: HashSet::new(),
+    };
+    find_applicable_replacements(state, &proposed, replacement_registry())
+        .into_iter()
+        .any(|rid| {
+            replacement_definition_for_id(state, rid).is_some_and(|def| {
+                def.execute.is_none() && !replacement_mode_is_optional(&def.mode)
+            })
+        })
+}
+
 /// CR 614.1b + CR 614.10: Read-only probe for whether a turn-start skip
 /// replacement would replace the proposed turn with nothing. This deliberately
 /// does not call `replace_event`, so projection code can answer display-only
@@ -14327,6 +14419,13 @@ fn apply_single_replacement(
     }
 
     let repl_def_ref = stored_replacement_definition(state, rid);
+    let discard_placement = repl_def_ref
+        .and_then(|def| match branch {
+            ReplacementBranch::Execute => def.execute.as_deref(),
+            ReplacementBranch::Decline => replacement_mode_decline(&def.mode),
+        })
+        .and_then(|ability| discard_library_placement(&proposed, Some(ability)))
+        .cloned();
     let unpreventable_removal_host = if branch == ReplacementBranch::Execute
         && is_prevention_disabled(state, &proposed)
     {
@@ -14447,7 +14546,8 @@ fn apply_single_replacement(
                     // Delivery owns both steps (including a paused zone move), so
                     // the generic continuation must not resolve the grant twice.
                     (ReplacementBranch::Execute, ReplacementMode::Mandatory)
-                        if matches!(proposed, ProposedEvent::SearchFound { .. }) =>
+                        if matches!(proposed, ProposedEvent::SearchFound { .. })
+                            || discard_placement.is_some() =>
                     {
                         None
                     }
@@ -14648,64 +14748,11 @@ fn apply_single_replacement(
                         | (ProposedEvent::Scry { .. }, Effect::Scry { .. })
                         | (ProposedEvent::Proliferate { .. }, Effect::Proliferate)
                         | (ProposedEvent::LifeGain { .. }, Effect::GainLife { .. })
-                        // CR 614.6 + CR 701.17a: `mill_applier` folds the execute's
-                        // resolved count into the substituted Mill event, and
-                        // `apply_mill_after_replacement` mills the event's own
-                        // `player_id`. After the `sub_ability` escape above, a Mill
-                        // execute is a bare `Effect::Mill` with no residual work, so
-                        // a continuation could only re-run the mill — and because
-                        // `ProposedEvent::Mill::affected_object_id()` is `None`, the
-                        // stash binds to `rid.source`, resolving the execute's
-                        // `TargetFilter::Controller` to the REPLACEMENT's controller
-                        // instead of the affected player.
-                        //
-                        // PREMISES this arm depends on. Suppressing is safe only
-                        // because the applier's fold is total over what a
-                        // continuation would have done, and the fold reads ONLY the
-                        // count:
-                        //
-                        //   1. COUNT is statically resolvable. Every form
-                        //      `parse_mill_replacement_count` emits is rooted in
-                        //      `QuantityRef::EventContextAmount`, so
-                        //      `resolve_event_replacement_quantity` never returns
-                        //      `None` for it. A count form that is NOT statically
-                        //      resolvable must re-check this arm. (`None` now also
-                        //      covers an `i32` overflow, which folds to the unchanged
-                        //      count: the same silent no-op as an unresolvable count,
-                        //      and unreachable from printed cards.)
-                        //   2. `mill_applier` IGNORES the execute's `target` and
-                        //      `destination` — it passes the EVENT's `player_id` and
-                        //      `destination` through. Every production Mill execute
-                        //      is `TargetFilter::Controller` / `Zone::Graveyard`, so
-                        //      the fold loses nothing today. A Mill execute targeting
-                        //      anyone but the affected player must re-check this arm:
-                        //      the fold would silently drop that target, and the
-                        //      continuation this arm suppresses is the only thing
-                        //      that would have honoured it.
-                        //   3. The def is read solely via `state.objects.get(&rid
-                        //      .source)`, with no `ObjectId(0)` sentinel branch. A
-                        //      FLOATING Mill def would fail that lookup, stay
-                        //      UNFOLDED, and still be suppressed here — a silent
-                        //      no-op. Unreachable today (no production path pushes a
-                        //      Mill def into `pending_damage_replacements`), which is
-                        //      why "suppressed implies folded" holds in practice but
-                        //      is not entailed by premise 1 alone.
-                        //
-                        // WHERE A MILL DEFINITION CAN ORIGINATE. `ReplacementEvent
-                        // ::Mill` definitions come from exactly one production
-                        // producer today, `parse_mill_count_replacement`. (This is a
-                        // claim about MILL definitions only — `ReplacementDefinition`
-                        // itself has many production producers, e.g.
-                        // `database/synthesis.rs`, `effects/create_damage_replacement
-                        // .rs`, and `Deserialize`.) The other door one could appear
-                        // through is the Forge translator: add a `"Mill"` arm to
-                        // `database/forge/replacement.rs::translate_replacement_event`
-                        // (16 arms today, no `Mill`) and its caller
-                        // `translate_replacement` would build the definition,
-                        // resolving the execute from `ReplaceWith$` via
-                        // `resolver.resolve_ability`. That door is the wider one: an
-                        // SVar-resolved execute can carry both an unresolvable count
-                        // and a `sub_ability` rider.
+                        // CR 614.6 + CR 701.17a: Legacy saves and exports carry
+                        // an unchained Mill execute. The applier folds its count
+                        // into the event, whose recipient and destination still
+                        // govern delivery. Running that execute again would mill
+                        // the replacement source's controller.
                         | (ProposedEvent::Mill { .. }, Effect::Mill { .. })
                         // CR 614.1a: these specialized appliers already perform
                         // their exact, unchained execute body inline. Parking it
@@ -14959,6 +15006,18 @@ fn apply_single_replacement(
         };
         match applier_result {
             ApplyResult::Modified(mut new_event) => {
+                if let (
+                    Some(position),
+                    ProposedEvent::ZoneChange {
+                        to,
+                        library_placement,
+                        ..
+                    },
+                ) = (discard_placement, &mut new_event)
+                {
+                    *to = Zone::Library;
+                    *library_placement = Some(Box::new(position));
+                }
                 if modifiers.etb_tap_state != EtbTapState::Unspecified {
                     if let Some(enter_tapped) = new_event.battlefield_entry_tap_state_mut() {
                         *enter_tapped = modifiers.etb_tap_state;
@@ -20910,7 +20969,26 @@ fn continue_replacement_impl(
             }
         }
 
-        let (branch, post_effect) = if chosen_index == 0 && paid_may_cost {
+        let accept = chosen_index == 0 && paid_may_cost;
+        let folds_discard_placement = discard_library_placement(
+            &proposed,
+            if accept {
+                accept_effect.as_deref()
+            } else {
+                decline_effect.as_deref()
+            },
+        )
+        .is_some();
+        let (branch, post_effect) = if folds_discard_placement {
+            (
+                if accept {
+                    ReplacementBranch::Execute
+                } else {
+                    ReplacementBranch::Decline
+                },
+                None,
+            )
+        } else if accept {
             // CR 614.1c: Accept path — walk past modifier-only effects (already
             // applied to ProposedEvent by event_modifiers_for_ability) to find the
             // first non-modifier as the real post-replacement work. Covers composed
@@ -21036,6 +21114,7 @@ fn continue_replacement_impl(
                     // zone-change drain rebinds `source` to the entering /
                     // moving object, so the branch's "you" needs its own slot.
                     controller: branch_controller,
+                    enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
                 };
                 // CR 616.1: a damage batch settling its original choices holds the branch's
@@ -21068,6 +21147,7 @@ fn continue_replacement_impl(
             // `CallerEpilogue` drain; a Paused one is retired by its own
             // dispatch lifecycle.
             (ReplacementBranch::Decline, None) => {}
+            (ReplacementBranch::Execute, None) if folds_discard_placement => {}
             // Accept with no post-effect (Obstinate Familiar's skip, a shock
             // land's paid life): unchanged, it still abandons the resident
             // drains. (A MayCost life payment first runs
@@ -22816,6 +22896,7 @@ mod tests {
                 player_id: PlayerId(0),
                 object_id: ObjectId(10),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: false,
                 discard_frame: None,
                 applied: HashSet::new(),
@@ -23357,6 +23438,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 vec![
                     ReplacementEvent::LoseLife,
@@ -23470,6 +23552,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 vec![ReplacementEvent::GainLife],
             ),
@@ -23501,6 +23584,7 @@ mod tests {
                     player_id: PlayerId(0),
                     object_id: ObjectId(1),
                     source_id: None,
+                    source_controller: None,
                     caused_by_effect: false,
                     discard_frame: None,
                     applied: HashSet::new(),
@@ -25277,6 +25361,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         let result = replace_event(&mut state, proposed, &mut events);
@@ -25323,6 +25408,7 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         let result = replace_event(&mut state, proposed, &mut events);
@@ -25331,6 +25417,77 @@ mod tests {
                 assert_eq!(amount, 4);
             }
             other => panic!("expected Execute with LifeGain, got {:?}", other),
+        }
+    }
+
+    /// CR 120.3f + CR 702.15b: a lifelink gain that a life-gain replacement
+    /// rebuilds is still the result of the same damage, so the rebuilt event keeps
+    /// naming its source. Boon Reflection ("If you would gain life, you gain twice
+    /// that much life instead.") and Heron of Hope ("If you would gain life, you
+    /// gain that much life plus 1 instead.") are the cards; the definitions are
+    /// built by hand to drive each branch of `gain_life_applier` regardless of
+    /// which form the parser gives the card. `DamageResultSource` equality is
+    /// transparent, so the source is read by `.0`.
+    #[test]
+    fn a_rebuilt_lifelink_gain_keeps_naming_its_damage_source() {
+        use crate::types::events::DamageResultSource;
+        let event_amount = || {
+            Box::new(QuantityExpr::Ref {
+                qty: crate::types::ability::QuantityRef::EventContextAmount,
+            })
+        };
+        let expr_def = |amount: QuantityExpr| {
+            ReplacementDefinition::new(ReplacementEvent::GainLife).execute(AbilityDefinition::new(
+                crate::types::ability::AbilityKind::Spell,
+                Effect::GainLife {
+                    amount,
+                    player: TargetFilter::Controller,
+                },
+            ))
+        };
+        let cases = [
+            (
+                "quantity_modification branch: twice",
+                life_qmod_def(ReplacementEvent::GainLife, QuantityModification::DOUBLE),
+                6,
+            ),
+            (
+                "event-amount branch: twice",
+                expr_def(QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: event_amount(),
+                }),
+                6,
+            ),
+            (
+                "event-amount branch: plus one",
+                expr_def(QuantityExpr::Offset {
+                    inner: event_amount(),
+                    offset: 1,
+                }),
+                4,
+            ),
+        ];
+        for (label, repl, expected) in cases {
+            let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, vec![repl]);
+            let proposed = ProposedEvent::LifeGain {
+                player_id: PlayerId(0),
+                amount: 3,
+                applied: HashSet::new(),
+                damage_source: DamageResultSource(Some(ObjectId(77))),
+            };
+            match replace_event(&mut state, proposed, &mut Vec::new()) {
+                ReplacementResult::Execute(ProposedEvent::LifeGain {
+                    amount,
+                    damage_source,
+                    ..
+                }) => assert_eq!(
+                    (amount, damage_source.0),
+                    (expected, Some(ObjectId(77))),
+                    "{label}"
+                ),
+                other => panic!("{label}: expected Execute with LifeGain, got {other:?}"),
+            }
         }
     }
 
@@ -25346,6 +25503,7 @@ mod tests {
             player_id: PlayerId(0),
             amount,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         }
     }
 
@@ -25354,6 +25512,7 @@ mod tests {
             player_id: PlayerId(1),
             amount,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         }
     }
 
@@ -26031,49 +26190,106 @@ mod tests {
         }
     }
 
-    /// Non-life count replacements keep the lenient fallback: an overflowing
-    /// mill count stays unchanged (a mill count has no ingress contract).
     #[test]
-    fn mill_applier_overflow_falls_back_to_the_unchanged_count() {
-        let repl =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(event_amount_expr()),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
+    fn mill_applier_preserves_legacy_execute_counts() {
+        let cases = [
+            (
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: Box::new(event_amount_expr()),
                 },
-            ));
-        let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, vec![repl]);
-        let mut events = Vec::new();
-        let rid = ReplacementId {
-            source: ObjectId(10),
-            index: 0,
-        };
-        for (count, expected) in [(1_500_000_000u32, 1_500_000_000u32), (1_000_000, 2_000_000)] {
-            let ApplyResult::Modified(ProposedEvent::Mill {
-                count: new_count, ..
-            }) = mill_applier(
+                3,
+                6,
+            ),
+            (
+                QuantityExpr::Offset {
+                    inner: Box::new(event_amount_expr()),
+                    offset: 4,
+                },
+                3,
+                7,
+            ),
+            (QuantityExpr::Fixed { value: 11 }, 3, 11),
+            (
+                QuantityExpr::Multiply {
+                    factor: 2,
+                    inner: Box::new(event_amount_expr()),
+                },
+                1_500_000_000,
+                1_500_000_000,
+            ),
+        ];
+
+        for (expression, count, expected) in cases {
+            let mut replacement =
+                ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::Mill {
+                        count: expression,
+                        target: TargetFilter::Controller,
+                        destination: Zone::Graveyard,
+                        position: crate::types::ability::LibraryPosition::Top,
+                    },
+                ));
+            replacement.valid_player = Some(ReplacementPlayerScope::Opponent);
+            let mut state =
+                test_state_with_object(ObjectId(10), Zone::Battlefield, vec![replacement]);
+            let mut events = Vec::new();
+            let result = replace_event(
+                &mut state,
                 ProposedEvent::Mill {
-                    player_id: PlayerId(0),
+                    player_id: PlayerId(1),
                     count,
                     destination: Zone::Graveyard,
                     applied: HashSet::new(),
                 },
-                rid,
-                &mut state,
                 &mut events,
-            )
+            );
+            let ReplacementResult::Execute(ProposedEvent::Mill {
+                player_id,
+                count,
+                destination,
+                applied,
+            }) = result
             else {
-                panic!("expected a modified Mill");
+                panic!("expected a modified mill, got {result:?}");
             };
-            assert_eq!(new_count, expected);
+            assert_eq!(player_id, PlayerId(1));
+            assert_eq!(count, expected);
+            assert_eq!(destination, Zone::Graveyard);
+            assert_eq!(applied.len(), 1);
+            assert!(!state.has_post_replacement_drain());
+            assert_eq!(state.replacement_quantity_overflow, None);
         }
-        assert_eq!(state.replacement_quantity_overflow, None);
+    }
+
+    /// CR 701.17b: The instruction mills as many as possible when the scaled
+    /// count exceeds the event's capacity.
+    #[test]
+    fn structured_mill_applier_saturates_only_unrepresentable_counts() {
+        let replacement = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
+        let source = ObjectId(10);
+        let mut state = test_state_with_object(source, Zone::Battlefield, vec![replacement]);
+
+        for (count, expected) in [(3_000_000_000, u32::MAX), (2_000_000_000, 4_000_000_000)] {
+            let result = mill_applier(
+                ProposedEvent::Mill {
+                    player_id: PlayerId(1),
+                    count,
+                    destination: Zone::Graveyard,
+                    applied: HashSet::new(),
+                },
+                ReplacementId { source, index: 0 },
+                &mut state,
+                &mut Vec::new(),
+            );
+            let ApplyResult::Modified(ProposedEvent::Mill { count, .. }) = result else {
+                panic!("expected a modified mill");
+            };
+            assert_eq!(count, expected);
+            assert_eq!(state.replacement_quantity_overflow, None);
+        }
     }
 
     /// Fourteen Bloodletter of Aclazotz ("If an opponent would lose life during
@@ -26209,22 +26425,9 @@ mod tests {
     }
 
     #[test]
-    fn mill_replacement_uses_event_context_amount_multiplier() {
-        let repl =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                crate::types::ability::AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: crate::types::ability::QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+    fn mill_replacement_scales_the_event_count() {
+        let repl = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         let mut state = test_state_with_object(ObjectId(10), Zone::Battlefield, vec![repl]);
         let mut events = Vec::new();
 
@@ -26939,7 +27142,7 @@ mod tests {
     }
 
     /// CR 106.7 + CR 616.1e + CR 616.1f, on the read path a Reflecting Pool's
-    /// mana display takes (`display_land_mana_pips` to `types_for_clause` to
+    /// mana display takes (`display_land_mana_pips` to `options_for_clause` to
     /// this authority), at the scale of a legal Legacy board: Doppelgang for
     /// X = 29 copies each of Contamination, Ritual of Subdual, Mana Reflection
     /// and Nyxbloom Ancient 29 times, so thirty of each. An order search would
@@ -28257,6 +28460,7 @@ mod tests {
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     controller: Some(PlayerId(0)),
+                    enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
                 },
                 ResidentDrainPolicy::KeepResident,
@@ -28435,21 +28639,8 @@ mod tests {
 
     #[test]
     fn opponent_mill_replacement_does_not_apply_to_controller() {
-        let mut repl =
-            ReplacementDefinition::new(ReplacementEvent::Mill).execute(AbilityDefinition::new(
-                crate::types::ability::AbilityKind::Spell,
-                Effect::Mill {
-                    count: QuantityExpr::Multiply {
-                        factor: 2,
-                        inner: Box::new(QuantityExpr::Ref {
-                            qty: crate::types::ability::QuantityRef::EventContextAmount,
-                        }),
-                    },
-                    target: TargetFilter::Controller,
-                    destination: Zone::Graveyard,
-                    position: crate::types::ability::LibraryPosition::Top,
-                },
-            ));
+        let mut repl = ReplacementDefinition::new(ReplacementEvent::Mill)
+            .quantity_modification(QuantityModification::DOUBLE);
         repl.valid_player = Some(ReplacementPlayerScope::Opponent);
         let state = test_state_with_object(ObjectId(10), Zone::Battlefield, vec![repl]);
         let registry = build_replacement_registry();
@@ -28498,11 +28689,13 @@ mod tests {
             player_id: PlayerId(0),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let opponent_event = ProposedEvent::LifeGain {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
 
         assert_eq!(
@@ -30061,6 +30254,7 @@ mod tests {
                 player_id: PlayerId(1),
                 object_id: ObjectId(40),
                 source_id: None,
+                source_controller: None,
                 caused_by_effect: true,
                 discard_frame: None,
                 applied: HashSet::new(),
@@ -35526,6 +35720,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -35593,6 +35788,7 @@ mod tests {
                         player_id: *recipient,
                         amount: 3,
                         applied: HashSet::new(),
+                        damage_source: Default::default(),
                     },
                     &mut events,
                 );
@@ -35628,6 +35824,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             &mut events,
         );
@@ -35658,6 +35855,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             &mut events,
         );
@@ -35701,6 +35899,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -37145,6 +37344,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 3,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
             ),
         ];

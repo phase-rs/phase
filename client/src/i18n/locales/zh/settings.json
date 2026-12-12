@@ -155,7 +155,7 @@
     "confirmActivationsDescription": "起动牌自身的异能（包括忠诚异能、牌上印有的佩带和从手牌筹谋）或忍术前询问。默认关闭。不会为法术力异能或横置地增加步骤。由其他牌赋予的异能不一定会询问。搭载、蓄势和乘驾保留各自的生物选择步骤。",
     "priorityAlertsDescription": "在等待之后优先权回到你手上时通知你。当你在其他标签页或窗口，或对手回合中的窗口{{seconds}}秒内未处理时会响起提示音，此时光效也会增强。开启“发光”时，轮到你做决定期间“你的优先权”框的边框会闪动；关闭后边框保持常亮。",
     "skipLowUsePriorityWindows": "跳过少用的优先权窗口（实验性）",
-    "skipLowUsePriorityWindowsDescription": "自动让过你在堆叠为空时的维持、抓牌和结束步骤优先权窗口。阶段停止点和完全控制仍会暂停。",
+    "skipLowUsePriorityWindowsDescription": "堆叠为空时，每个回合都会让过维持、抓牌和结束步骤，即使你能施放瞬间或起动异能。阶段停止点和完全控制仍会暂停。",
     "spellPayment": "咒语支付",
     "spellPaymentOptions": {
       "auto": "自动",

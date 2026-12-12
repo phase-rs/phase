@@ -926,26 +926,13 @@ fn cloudseeder_token_blocks_flying_but_not_ground() {
             payment_mode: CastPaymentMode::Auto,
         })
         .unwrap();
-    let WaitingFor::PayCost {
-        player,
-        choices,
-        count,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected discard prompt, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(*player, P0);
-    assert_eq!(*count, 1);
-    assert!(choices.contains(&discarded));
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discarded],
-        })
-        .unwrap();
+    // CR 701.9b + CR 400.2: the Island is the whole hand, so the discard is
+    // paid without a prompt.
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "the only card is discarded without a prompt, got {:?}",
+        runner.state().waiting_for
+    );
     runner.advance_until_stack_empty();
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&discarded].zone, Zone::Graveyard);

@@ -11,6 +11,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildPriorityWaitingFor } from "../../../test/factories/gameStateFactory.ts";
+import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
@@ -90,6 +91,7 @@ function renderOverflow(options: {
   selectableSacrificeObjectIds?: Set<number>;
   validTargetObjectIds?: Set<number>;
   committedAttackerIds?: Set<number>;
+  showActivationRings?: boolean;
   zone?: "lands" | "support" | "creatures";
 } = {}) {
   const groups = options.groups ?? makeGroups(9);
@@ -108,6 +110,7 @@ function renderOverflow(options: {
         manaTappableObjectIds: new Set([1]),
         selectableSacrificeObjectIds: options.selectableSacrificeObjectIds ?? new Set(),
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings: options.showActivationRings ?? true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: options.validTargetObjectIds ?? new Set(),
@@ -233,6 +236,25 @@ describe("BattlefieldZoneOverflow", () => {
     expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
   });
 
+  it("keeps active prompt cues and drawer access while passive summary cues are paused", () => {
+    renderOverflow({
+      showActivationRings: false,
+      activatableObjectIds: new Set([1]),
+      boardChoiceObjectIds: new Set([1, 2]),
+      selectableSacrificeObjectIds: new Set([1]),
+      validTargetObjectIds: new Set([2]),
+    });
+    const summary = screen.getByRole("button", { name: /open lands drawer/i });
+    expect(summary.classList.contains("ring-cyan-300/40")).toBe(true);
+    expect(summary.querySelector(".bg-cyan-400")).toBeNull();
+    expect(summary.querySelector(".bg-indigo-400")).toBeNull();
+    expect(summary.querySelector(".bg-lime-300")).not.toBeNull();
+    expect(summary.querySelector(".bg-red-500")).not.toBeNull();
+    expect(summary.querySelector(".bg-sky-400")).not.toBeNull();
+    fireEvent.click(summary);
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+  });
+
   describe("global activation boundary", () => {
     const legacyDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
 
@@ -312,7 +334,11 @@ describe("BattlefieldZoneOverflow", () => {
       fireEvent.keyDown(outside, { key: " " });
       fireEvent.keyDown(outside, { key: "Enter" });
       act(() => {
-        useGameStore.setState({ gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } } });
+        // The engine publishes that the viewer can cancel its own armed request.
+        useGameStore.setState({
+          gameState: { ...gameState, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
+          viewerInteraction: passTurnEnvelopes.plainOwnRequest.viewerInteraction,
+        });
       });
       fireEvent.keyDown(outside, { key: "Enter" });
 

@@ -4754,6 +4754,40 @@ fn count_constraint(min: usize, max: usize) -> SelectionConstraint {
     }
 }
 
+/// CR 608.2d + CR 202.3: the client contract for a resolution-time chosen set
+/// under an optional whole-set constraint. An aggregate is projected only when
+/// the count cannot bind (an up-to choice whose maximum covers every offered
+/// card); otherwise the engine validates.
+fn chosen_set_selection_constraint(
+    constraint: Option<&ChooseFromZoneConstraint>,
+    up_to: bool,
+    max: usize,
+    offered: usize,
+) -> SelectionConstraint {
+    let min = if up_to { 0 } else { max };
+    match constraint {
+        None => count_constraint(min, max),
+        Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value })
+            if up_to && max >= offered =>
+        {
+            SelectionConstraint::Aggregate {
+                function: InteractionAggregateFunction::Sum,
+                property: InteractionObjectProperty::ManaValue,
+                comparator: comparator_dto(*comparator),
+                amount: *value,
+            }
+        }
+        Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
+        | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
+            SelectionConstraint::EngineValidatedCount {
+                min: min.min(u32::MAX as usize) as u32,
+                max: max.min(u32::MAX as usize) as u32,
+            }
+        }
+    }
+}
+
 /// The most objects a selection admits, or `None` when an aggregate bounds it
 /// by a property total rather than by a count. The read-side counterpart of
 /// [`count_constraint`]; [`selection_progress`] publishes it as
@@ -5342,12 +5376,18 @@ fn selection_projection(
             keep_count,
             up_to,
             source_id,
+            constraint,
             ..
         } => {
             let maximum = (*keep_count).min(selectable_cards.len());
             Some(SelectionProjection {
                 object_ids: selectable_cards.clone(),
-                constraint: count_constraint(if *up_to { 0 } else { maximum }, maximum),
+                constraint: chosen_set_selection_constraint(
+                    constraint.as_ref(),
+                    *up_to,
+                    maximum,
+                    selectable_cards.len(),
+                ),
                 confirm: ConfirmSemantics::Explicit,
                 intent: InteractionIntentCode::Keep,
                 action: SelectionAction::SelectCards,
@@ -5428,26 +5468,12 @@ fn selection_projection(
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            constraint: match constraint {
-                None => count_constraint(if *up_to { 0 } else { *count }, *count),
-                Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value })
-                    if *up_to && *count >= cards.len() =>
-                {
-                    SelectionConstraint::Aggregate {
-                        function: InteractionAggregateFunction::Sum,
-                        property: InteractionObjectProperty::ManaValue,
-                        comparator: comparator_dto(*comparator),
-                        amount: *value,
-                    }
-                }
-                Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-                | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
-                    SelectionConstraint::EngineValidatedCount {
-                        min: if *up_to { 0 } else { *count }.min(u32::MAX as usize) as u32,
-                        max: (*count).min(u32::MAX as usize) as u32,
-                    }
-                }
-            },
+            constraint: chosen_set_selection_constraint(
+                constraint.as_ref(),
+                *up_to,
+                *count,
+                cards.len(),
+            ),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
@@ -5827,6 +5853,40 @@ pub(super) fn pass_submission(
         interaction_id: slot.interaction_id.clone(),
         response: InteractionResponse::Choose {
             choice_id: pass_choice_id(&slot.interaction_id, state),
+        },
+    })
+}
+
+/// Dedicated opaque choice for the engine-authored Pass turn install. It is not
+/// an index into the candidate list: the choice is the standing request itself.
+fn pass_turn_choice_id(interaction: &InteractionId) -> InteractionChoiceId {
+    InteractionChoiceId(format!("{}.pass_turn", interaction.0))
+}
+
+/// The viewer's engine-authored "Pass turn" install, if this prompt admits one.
+///
+/// The submission is bound to the exact semantic seat the `SetAutoPass` reducer
+/// would store the request under (`engine::pass_turn_install_seat`), not to the
+/// viewer's first authorized slot, so a controller of several seats targets the
+/// same seat the reducer targets. It is published from unfiltered authority and
+/// deliberately does not depend on the live priority-passing preference, the
+/// manual pass destination, `pass_offered`, or pending-decision bindings: a
+/// teammate who already passed has no manual pass left but may still arm this
+/// request for its own seat, and an explicit `UnlessResponse` intent is
+/// authoritative whatever mode its submitter stands on.
+pub(super) fn pass_turn_submission(
+    state: &GameState,
+    viewer: PlayerId,
+) -> Option<InteractionSubmission> {
+    let owner = super::engine::pass_turn_install_seat(state, viewer)?;
+    let slot = state.active_interaction_slots.iter().find(|slot| {
+        slot.semantic_owner == owner.0 && interaction_submitter_for_owner(state, owner) == viewer
+    })?;
+    slot_for_submission(state, viewer, &slot.interaction_id).ok()?;
+    Some(InteractionSubmission {
+        interaction_id: slot.interaction_id.clone(),
+        response: InteractionResponse::Choose {
+            choice_id: pass_turn_choice_id(&slot.interaction_id),
         },
     })
 }
@@ -9841,6 +9901,13 @@ pub fn derive_viewer_interaction(
     // place allowed to decide what an unbounded projection becomes.
     let attachment_views = attachment_views_for_viewer(filtered_state);
     let authorized_submitters = interaction_authorized_submitters(authoritative_state);
+    // CR 723.5: what the viewer's `CancelAutoPass` would withdraw, from the
+    // authoritative state (the viewer's filtered state carries only its own entry).
+    let pass_turn_cancel_seats: Vec<u8> =
+        crate::game::priority::pass_turn_cancel_seats(authoritative_state, viewer)
+            .into_iter()
+            .map(|seat| seat.0)
+            .collect();
     let can_submit = authorized_submitters.contains(&viewer);
     let kind = waiting_for_kind(&authoritative_state.waiting_for);
     if kind.terminal {
@@ -9850,6 +9917,8 @@ pub fn derive_viewer_interaction(
                 authorized_submitters: Vec::new(),
                 can_submit: false,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9870,6 +9939,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: false,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9892,6 +9963,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9912,6 +9985,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9941,6 +10016,8 @@ pub fn derive_viewer_interaction(
                     .collect(),
                 can_submit: true,
                 auto_pass_recommended: false,
+                pass_turn_response_to: None,
+                pass_turn_cancel_seats: pass_turn_cancel_seats.clone(),
                 opportunities: Vec::new(),
                 attachment_fans: BTreeMap::new(),
                 attachment_views: BTreeMap::new(),
@@ -9996,6 +10073,14 @@ pub fn derive_viewer_interaction(
         bind_attachment_view_submissions(&mut views, &attachment_fans);
         views
     });
+    // CR 117.3d: the recommendation and the object a reaction-aware Pass turn
+    // is held for come from one evaluation of the authoritative state.
+    let (auto_pass_recommended, pass_turn_response_to) =
+        crate::ai_support::viewer_pass_recommendation_with_reason(
+            authoritative_state,
+            viewer,
+            None,
+        );
     finalize_viewer_interaction(
         ViewerInteraction {
             waiting_for_kind: kind,
@@ -10004,11 +10089,9 @@ pub fn derive_viewer_interaction(
                 .map(|player| player.0)
                 .collect(),
             can_submit: true,
-            auto_pass_recommended: crate::ai_support::viewer_pass_recommendation(
-                authoritative_state,
-                viewer,
-                None,
-            ),
+            auto_pass_recommended,
+            pass_turn_response_to: pass_turn_response_to.map(|id| id.0),
+            pass_turn_cancel_seats,
             opportunities,
             attachment_fans,
             attachment_views: BTreeMap::new(),
@@ -10389,12 +10472,12 @@ pub struct InteractionSubmitError {
     pub code: InteractionReasonCode,
 }
 
-/// Successful interaction submission. The action is the exact opaque response
-/// materialized by the engine and is available to trusted adapters solely for
-/// post-success replay recording.
+/// Successful interaction submission. The exact materialized response and its
+/// slot owner are available to trusted adapters for post-success replay recording.
 #[derive(Debug, Clone)]
 pub struct AppliedInteraction {
     pub action: GameAction,
+    pub semantic_owner: PlayerId,
     pub result: ActionResult,
 }
 
@@ -12070,11 +12153,8 @@ fn decode_amount_assignments(
 }
 
 fn decoded_total(decoded: &[(usize, u32)]) -> Result<u32, InteractionReasonCode> {
-    decoded.iter().try_fold(0u32, |total, (_, amount)| {
-        total
-            .checked_add(*amount)
-            .ok_or(InteractionReasonCode::PayloadTooLarge)
-    })
+    crate::game::ability_utils::checked_division_total(decoded.iter().map(|(_, amount)| *amount))
+        .ok_or(InteractionReasonCode::PayloadTooLarge)
 }
 
 fn materialize_amount_assignment_response(
@@ -12248,6 +12328,28 @@ fn materialize_response(
         .find(|slot| slot.interaction_id == *interaction_id)
         .map(|slot| PlayerId(slot.semantic_owner))
         .ok_or(InteractionReasonCode::StaleInteraction)?;
+    // The engine-authored Pass turn is a standing install, not a choice in the
+    // live response model: its dedicated opaque choice becomes `SetAutoPass`.
+    // Recognize it before response-model dispatch because the declaration
+    // boundaries (`DeclareAttackers`/`DeclareBlockers`) select models that
+    // return through their own handler long before the standalone pass branch.
+    // Recheck the same admission predicate the producer asked, against the
+    // slot's authenticated submitter.
+    if matches!(
+        response,
+        InteractionResponse::Choose { choice_id }
+            if *choice_id == pass_turn_choice_id(interaction_id)
+    ) {
+        let actor = interaction_submitter_for_owner(authoritative_state, semantic_owner);
+        if super::engine::pass_turn_install_seat(authoritative_state, actor) != Some(semantic_owner)
+        {
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
+        }
+        return Ok((
+            super::engine::pass_turn_action(),
+            InteractionProgress::default(),
+        ));
+    }
     match human_response_model(&filtered_state.waiting_for, semantic_owner) {
         HumanResponseModel::LibraryTopArrangement => {
             let InteractionResponse::LibraryTopArrangement { arrangements } = response else {
@@ -12745,7 +12847,11 @@ pub fn submit_interaction(
             code: InteractionReasonCode::ReducerRejected,
         },
     )?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 /// Submits an opaque interaction with stable rejection metadata. The legacy
@@ -12773,12 +12879,19 @@ pub fn submit_interaction_with_rejection(
             .semantic_owner,
     );
     let result = apply_interaction_with_rejection(state, actor, semantic_owner, action.clone())?;
-    Ok(AppliedInteraction { action, result })
+    Ok(AppliedInteraction {
+        action,
+        semantic_owner,
+        result,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, resolve_dig, BudgetPile, P0,
+    };
     use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
     use crate::types::game_state::{DistributionScope, DistributionUnit};
 
@@ -13003,6 +13116,63 @@ mod tests {
             assert_eq!(runner.state().objects[&ids[0]].zone, Zone::Battlefield);
             assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Battlefield);
         }
+    }
+
+    /// CR 608.2d + CR 202.3: a budgeted dig keep projects the budget as a sum
+    /// the client can show when the count cannot bind; a bounded keep (or any
+    /// other whole-set constraint) is engine-validated within its count bounds,
+    /// and an unbudgeted keep keeps its plain count.
+    #[test]
+    fn budgeted_dig_choice_projects_the_budget_when_the_count_cannot_bind() {
+        let projected = |constraint, keep_count: Option<u32>| {
+            let BudgetPile {
+                mut state, source, ..
+            } = BudgetPile::new();
+            let mut effect = budget_dig(constraint);
+            let Effect::Dig { keep_count: k, .. } = &mut effect else {
+                unreachable!("budget_dig builds a Dig");
+            };
+            *k = keep_count;
+            resolve_dig(&mut state, source, effect);
+            let own = selection_projection(&state.waiting_for, &state, P0)
+                .unwrap()
+                .unwrap()
+                .constraint;
+            let filtered = visibility::filter_state_for_viewer(&state, P0);
+            let chooser_view = selection_projection(&filtered.waiting_for, &filtered, P0)
+                .unwrap()
+                .unwrap()
+                .constraint;
+            assert_eq!(own, chooser_view, "the chooser's view keeps the budget");
+            own
+        };
+
+        assert_eq!(
+            projected(Some(budget_le_4()), Some(u32::MAX)),
+            SelectionConstraint::Aggregate {
+                function: InteractionAggregateFunction::Sum,
+                property: InteractionObjectProperty::ManaValue,
+                comparator: AggregateComparator::AtMost,
+                amount: 4,
+            }
+        );
+        assert_eq!(
+            projected(Some(budget_le_4()), Some(2)),
+            SelectionConstraint::EngineValidatedCount { min: 0, max: 2 }
+        );
+        assert_eq!(
+            projected(
+                Some(ChooseFromZoneConstraint::DistinctCardTypes {
+                    categories: vec![CoreType::Artifact, CoreType::Creature],
+                }),
+                Some(u32::MAX),
+            ),
+            SelectionConstraint::EngineValidatedCount { min: 0, max: 5 }
+        );
+        assert_eq!(
+            projected(None, Some(u32::MAX)),
+            SelectionConstraint::Count { min: 0, max: 5 }
+        );
     }
 
     #[test]

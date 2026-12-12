@@ -276,10 +276,18 @@ fn skirge_familiar_cannot_discard_the_spell_being_cast() {
 }
 
 /// Positive control: with one other card in hand, Skirge Familiar pays for the
-/// untargeted spell by discarding that card, the only choice.
+/// untargeted spell by discarding that card, the only choice. CR 701.9b +
+/// CR 400.2: the spell being cast is not discardable, so the other card is
+/// the whole discardable hand and is discarded without a prompt.
 #[test]
 fn skirge_familiar_pays_by_discarding_another_card() {
     let mut b = skirge_board(false, true);
+    let other = b.runner.state().players[0]
+        .hand
+        .iter()
+        .copied()
+        .find(|&id| id != b.spell)
+        .expect("the other card is in hand");
     let action = auto_cast(&b.runner, b.spell);
     assert!(legal_actions(b.runner.state()).contains(&action));
     announce_and_target(&mut b.runner, action, None);
@@ -290,17 +298,21 @@ fn skirge_familiar_pays_by_discarding_another_card() {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("Skirge Familiar activates during payment");
-    let WaitingFor::PayCost { choices, .. } = b.runner.state().waiting_for.clone() else {
-        panic!(
-            "the discard cost asks for a card: {:?}",
-            b.runner.state().waiting_for
-        )
-    };
-    assert_eq!(choices.len(), 1, "only the other card can be discarded");
-    assert!(!choices.contains(&b.spell));
-    b.runner
-        .act(GameAction::SelectCards { cards: choices })
-        .expect("the other card is discarded");
+    assert!(
+        matches!(b.runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "the other card is discarded without a prompt: {:?}",
+        b.runner.state().waiting_for
+    );
+    assert_eq!(
+        b.runner.state().objects[&other].zone,
+        Zone::Graveyard,
+        "the other card is discarded"
+    );
+    assert_ne!(
+        b.runner.state().objects[&b.spell].zone,
+        Zone::Graveyard,
+        "the spell being cast is not discarded"
+    );
     b.runner
         .act(GameAction::PassPriority)
         .expect("passing finishes the payment");

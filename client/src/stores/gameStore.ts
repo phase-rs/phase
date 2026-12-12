@@ -31,6 +31,7 @@ import type {
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
+import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
@@ -234,6 +235,8 @@ interface GameStoreState {
   nativeEngineFallbackReason: string | null;
   gameState: GameState | null;
   events: GameEvent[];
+  /** Presentation eligibility of `events`; history remains available when false. */
+  eventsPresented: boolean;
   eventHistory: GameEvent[];
   logHistory: GameLogEntry[];
   nextLogSeq: number;
@@ -369,6 +372,7 @@ interface GameStoreState {
  */
 type CommitExtraState = Partial<Omit<GameStoreState,
   | "gameState"
+  | "eventsPresented"
   | "localPosition"
   | "waitingFor"
   | "legalActions"
@@ -453,6 +457,8 @@ interface GameStoreActions {
     opts?: {
       /** Replaces `events`; appended to `eventHistory`. Applied even when the pair is dropped. */
       events?: GameEvent[];
+      /** False for catch-up batches retained as history without presentation. */
+      presentEvents?: boolean;
       /** Seq-stamped and appended to `logHistory`. Applied even when the pair is dropped. */
       logEntries?: GameLogEntry[];
       /**
@@ -1812,6 +1818,7 @@ const initialState: GameStoreState = {
   nativeEngineFallbackReason: null,
   gameState: null,
   events: [],
+  eventsPresented: false,
   eventHistory: [],
   logHistory: [],
   nextLogSeq: 0,
@@ -1970,6 +1977,10 @@ export const useGameStore = create<GameStore>()(
           ...(opts?.events
             ? {
                 events: opts.events,
+                // Visibility can change while the director is awaited. Fence publication,
+                // including unmounted cards' pending tap edges, not just animation startup.
+                eventsPresented: accepted && opts.presentEvents !== false
+                  && (typeof document === "undefined" || !document.hidden),
                 eventHistory: [...prev.eventHistory, ...opts.events].slice(-1000),
               }
             : {}),
@@ -1995,6 +2006,14 @@ export const useGameStore = create<GameStore>()(
       });
       if (batch?.count && binding) {
         for (const receipt of batch.receipts) binding.publicationWaiters.get(receipt)?.(true);
+        // Each delivered receipt's rolls, scry and Un-card gestures show once the
+        // board they produced is committed, whichever route submitted it: a
+        // modal's `dispatch` reaches the engine without `runAction`, which shows
+        // its own receipts as it animates them (`presentBatchOnce` keeps one).
+        for (const receipt of batch.receipts) {
+          const sidecar = localMutationSidecars(receipt);
+          if (sidecar) presentBatchOnce(receipt, sidecar.events);
+        }
         if (!opts?.localRecovery && !pendingRead && ownsCapture) void finishLocalDeliveryCapture(binding, snapshot, batch, turnCheckpoint);
       }
       if (accepted && binding && !installation && pendingLocalReplacementSave(binding)) releaseLocalAttempt(binding);
@@ -2345,12 +2364,18 @@ export const useGameStore = create<GameStore>()(
       // that finishes while it runs would publish a board and history the
       // recovery then resets, or leaves behind if it is refused.
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
-      get().commitEngineSnapshot(snapshot, {
+      const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
       });
+      // A reply that settles this dispatch reaches no remote-update listener
+      // (a P2P host's own roll, a WebSocket reply to a pending action), and a
+      // modal answers through here without `runAction`. Show the batch's rolls
+      // and scry once its board is committed; `result.events` is also what
+      // `runAction` presents, so the board's own dispatch still shows it once.
+      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

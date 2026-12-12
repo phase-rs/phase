@@ -64,8 +64,8 @@ class LocalizedImageFallbackTests(unittest.TestCase):
             self.assertEqual(MODULE.augment_maps(bulk, root), {"zh": 1})
             result = json.loads(map_path.read_text(encoding="utf-8"))
             self.assertEqual(result["en-missing"],
-                             {"id": "zhs-forest", "faces": [face("simplified")]})
-            self.assertEqual(result["en-exact"], exact["en-exact"])
+                             {"id": "zhs-forest", "faces": [face("simplified")], "oracle_id": "forest"})
+            self.assertEqual(result["en-exact"], {**exact["en-exact"], "oracle_id": "forest"})
             self.assertNotIn("en-traditional-only", result)
 
     def test_exact_wins_and_matching_candidates_preserve_faces(self) -> None:
@@ -116,7 +116,7 @@ class LocalizedImageFallbackTests(unittest.TestCase):
 
             self.assertEqual(MODULE.augment_maps(bulk, output), {"de": 0, "ja": 3})
             result = json.loads((output / "scryfall-images.v2.ja.json").read_text(encoding="utf-8"))
-            self.assertEqual(result["en-exact"], exact["en-exact"])
+            self.assertEqual(result["en-exact"], {**exact["en-exact"], "oracle_id": "forest"})
             self.assertEqual(result["en-missing"]["id"], "ja-forest")
             self.assertEqual(result["en-dfc"]["faces"][1]["normal"], "back-normal")
             self.assertEqual(result["en-root"]["faces"], [face("root")])
@@ -143,8 +143,65 @@ class LocalizedImageFallbackTests(unittest.TestCase):
             result = json.loads(map_path.read_text(encoding="utf-8"))["en-reversible"]
             self.assertEqual(result["id"], "ja-reversible")
             self.assertEqual(result["faces"], [face("front"), face("back")])
+            self.assertEqual(result["oracle_id"], "front")
         self.assertIsNone(MODULE.card_identity(dict(english, card_faces=[])))
         self.assertIsNone(MODULE.card_identity(dict(english, card_faces=[{"name": "Front"}])))
+
+    def test_every_entry_is_stamped_with_its_printings_oracle(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            map_path = root / "scryfall-images.v2.ja.json"
+            # An MTGJSON foreign-only printing: the map key is a Japanese record.
+            exact = {"ja-only": {"id": "ja-only", "faces": [face("foreign")]}}
+            map_path.write_text(json.dumps(exact), encoding="utf-8")
+            bulk = root / "all-cards.json"
+            bulk.write_text(json.dumps([
+                card("ja-only", "ja", "foreign", "Foreign", image_uris=face("foreign")),
+                card("en-a", "en", "o", "Shared"),
+                card("en-b", "en", "o", "Shared"),
+                card("ja-o", "ja", "o", "Shared", image_uris=face("shared")),
+            ]), encoding="utf-8")
+
+            self.assertEqual(MODULE.augment_maps(bulk, root), {"ja": 2})
+            result = json.loads(map_path.read_text(encoding="utf-8"))
+            self.assertEqual(result["ja-only"], {**exact["ja-only"], "oracle_id": "foreign"})
+            # Both English printings are filled from the one Japanese candidate,
+            # and each carries its own stamp.
+            for printing in ("en-a", "en-b"):
+                self.assertEqual(result[printing],
+                                 {"id": "ja-o", "faces": [face("shared")], "oracle_id": "o"})
+
+    def test_a_key_without_a_bulk_oracle_publishes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            map_path = root / "scryfall-images.v2.ja.json"
+            original = json.dumps({"en-ghost": {"id": "ja-ghost", "faces": [face("ghost")]}})
+            map_path.write_text(original, encoding="utf-8")
+            marker = root / "scryfall-images.v2.fallback.json"
+            bulk = root / "all-cards.json"
+            cards = [card("en-forest", "en", "forest", "Forest")]
+            bulk.write_text(json.dumps(cards), encoding="utf-8")
+
+            with self.assertRaises(ValueError) as raised:
+                MODULE.augment_maps(bulk, root)
+            self.assertIn("en-ghost", str(raised.exception))
+            self.assertEqual(map_path.read_text(encoding="utf-8"), original)
+            self.assertFalse(marker.exists())
+
+            # Reach guard: the same fixture with the key's own record succeeds.
+            bulk.write_text(json.dumps([*cards, card("en-ghost", "en", "ghost", "Ghost")]),
+                            encoding="utf-8")
+            self.assertEqual(MODULE.augment_maps(bulk, root), {"ja": 0})
+            self.assertEqual(json.loads(map_path.read_text(encoding="utf-8"))["en-ghost"]["oracle_id"],
+                             "ghost")
+            self.assertTrue(marker.exists())
+
+    def test_shard_files_are_not_locale_maps(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scryfall-images.v2.ja.json").write_text("{}", encoding="utf-8")
+            (root / "scryfall-images.v2.ja.shard-0.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(set(MODULE._maps(root, "v2")), {"ja"})
 
     def test_stream_boundaries_and_incomplete_input_do_not_publish(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

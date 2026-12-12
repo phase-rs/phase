@@ -219,11 +219,13 @@ export function init_panic_hook(): void;
 export function llmProviderCatalog(): any;
 
 /**
- * Load the card database from a JSON string (card-data.json contents).
+ * Load the card database from the bytes of card-data.json.
  * Required for Hard/VeryHard bot AI evaluation and accurate deck suggestion.
- * Returns the number of cards loaded.
+ * Returns the number of cards loaded. The bytes become the database's backing text without a
+ * further copy. A malformed export throws `Failed to parse card database: …`, naming the
+ * offending record's key; the previously loaded database stays installed.
  */
-export function load_card_database(json_str: string): number;
+export function load_card_database(card_data: Uint8Array): number;
 
 /**
  * Let the engine make the local human's selection on the prompt

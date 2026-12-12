@@ -9,7 +9,8 @@ use engine::game::ability_utils::{
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, MultiTargetSpec, QuantityExpr,
-    ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    ResolvedAbility, SharedQualityRelation, TargetFilter, TargetRef, TriggerDefinition,
+    TypedFilter,
 };
 use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, TargetSelectionConstraint, WaitingFor};
@@ -29,7 +30,9 @@ fn generated_ability(root: TargetFilter, child: TargetFilter) -> AbilityDefiniti
         },
     )
     .multi_target(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }))
-    .target_constraint(TargetSelectionConstraint::DifferentObjectControllers)
+    .target_constraint(TargetSelectionConstraint::ObjectControllers {
+        relation: SharedQualityRelation::DoesNotShare,
+    })
     .sub_ability(AbilityDefinition::new(
         AbilityKind::Database,
         Effect::Destroy {

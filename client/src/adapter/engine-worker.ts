@@ -122,7 +122,7 @@ function readLocalSnapshot(viewerId: number, position?: LocalGamePosition): Loca
 
 type EngineRequest =
   | { type: "init"; id: number }
-  | { type: "loadCardDb"; id: number; cardDataText: string }
+  | { type: "loadCardDb"; id: number; cardData: Uint8Array }
   | {
       type: "initializeGame";
       id: number;
@@ -361,7 +361,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "loadCardDb": {
-        const count = load_card_database(msg.cardDataText);
+        const count = load_card_database(msg.cardData);
         cardDbLoaded = true;
         result(msg.id, count);
         break;
@@ -373,8 +373,9 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           throw new Error(
             `Failed to load card-data.json (${resp.status})`,
           );
-        const text = await resp.text();
-        const count = load_card_database(text);
+        // Bytes, never text: the bridge copies them into WASM memory, where they become the
+        // database's backing text, and nothing here keeps the buffer past the call.
+        const count = load_card_database(new Uint8Array(await resp.arrayBuffer()));
         if (count <= 0) throw new Error("Failed to load card-data.json (no cards loaded)");
         cardDbLoaded = true;
         result(msg.id, count);

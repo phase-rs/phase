@@ -2388,7 +2388,7 @@ mod tests {
                 ability.targets = vec![crate::types::ability::TargetRef::Player(PlayerId(1))];
             }),
             ("starting_with override", |ability| {
-                ability.starting_with = Some(crate::types::ability::ControllerRef::You);
+                ability.starting_with = Some(crate::types::ability::ControllerRef::You.into());
             }),
             ("applied replacement", |ability| {
                 ability

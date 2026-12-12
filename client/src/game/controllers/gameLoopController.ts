@@ -5,6 +5,7 @@ import { pressureMultiplier } from "../../utils/stackPressure";
 import { effectiveStackPressure } from "../../utils/stackThroughput";
 import { currentPass, needsBoundPass } from "../../viewmodel/passAdmission";
 import { shouldAutoPass } from "../autoPass";
+import { isAutomaticPassHeld } from "../automaticPassHold";
 import { dispatchAction } from "../dispatch";
 import { createAIController, type AISeatBinding } from "./aiController";
 import { createStaleStateWatchdog } from "../staleStateWatchdog";
@@ -122,7 +123,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     }
   }
 
-  function scheduleAutoPass(): void {
+  function scheduleAutoPass(atLeast = 0): void {
     clearAutoPassTimeout();
     // Scale the auto-pass beat by stack pressure. A low-depth-high-churn loop
     // (Exquisite Blood + Sanguine Bond) keeps depth < Elevated forever, so the
@@ -135,12 +136,17 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     // the pass still dispatches — we never skip it, only its wait.
     const stackLen = useGameStore.getState().gameState?.stack?.length ?? 0;
     const speed = usePreferencesStore.getState().animationSpeedMultiplier;
-    const beat = Math.round(
+    const beat = Math.max(atLeast, Math.round(
       AUTO_PASS_BEAT_MS * pressureMultiplier(effectiveStackPressure(stackLen)) * speed,
-    );
+    ));
     autoPassTimeout = setTimeout(() => {
       autoPassTimeout = null;
       if (!active) return;
+      // A press is deciding this window: look again later, using no attempt.
+      if (isAutomaticPassHeld()) {
+        scheduleAutoPass(AUTO_PASS_BEAT_MS);
+        return;
+      }
       const key = currentOfferKey();
       if (key === null || key !== offered) {
         onWaitingForChanged();

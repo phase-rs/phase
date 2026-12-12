@@ -17,7 +17,7 @@ use crate::types::events::GameEvent;
 /// (`SpellContext::discard_cause`, `PendingDiscardBatch::cause`) and
 /// re-exported for this layer's callers.
 pub(crate) use crate::types::game_state::DiscardCause;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{DiscardOccurrenceOwner, GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, ProposedEvent};
@@ -247,6 +247,7 @@ fn park_discard_batch(
     events: &mut Vec<GameEvent>,
     events_before_self: usize,
     completion: crate::types::game_state::PendingDiscardBatchCompletion,
+    occurrence_owner: DiscardOccurrenceOwner,
 ) {
     let preceding_events = events[events_before_self..].to_vec();
     state.pending_discard_batch = Some(Box::new(crate::types::game_state::PendingDiscardBatch {
@@ -262,6 +263,7 @@ fn park_discard_batch(
         // as it unwinds — this layer only knows about one seat.
         fan_out: None,
         preceding_events,
+        occurrence_owner: Some(occurrence_owner),
     }));
     crate::game::triggers::defer_observer_triggers_for_paused_choice(
         state,
@@ -289,16 +291,20 @@ pub(crate) fn pin_paused_occurrence(
         .unwrap_or_else(|| ObjectIncarnationRef::of(object_id, LEGACY_INCARNATION))
 }
 
-/// CR 608.2c + CR 101.4: a standalone hand-pool discard in the active stack
-/// resolution owns one instruction. A list slot, seat leg or counted repeat
-/// still belongs to the instruction that is delivering the rest of its members.
-fn owns_hand_discard_instruction(
+/// CR 608.2c + CR 101.4: a standalone discard in the active stack resolution
+/// owns one instruction — a hand-pool discard ("discards a card at random")
+/// or a specific-card discard ("discards that card", Tourach's Canticle). A
+/// list slot, seat leg or counted repeat still belongs to the instruction that
+/// is delivering the rest of its members.
+fn owns_discard_instruction(
     state: &GameState,
     ability: &ResolvedAbility,
     discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
 ) -> bool {
-    matches!(&ability.effect, Effect::Discard { .. })
-        && ability.instruction_join == Some(InstructionJoin::Own)
+    matches!(
+        &ability.effect,
+        Effect::Discard { .. } | Effect::DiscardCard { .. }
+    ) && ability.instruction_join == Some(InstructionJoin::Own)
         && ability
             .sub_ability
             .as_deref()
@@ -397,6 +403,17 @@ pub fn resolve(
         return Ok(());
     }
 
+    // CR 608.2c + CR 603.2c: the positions of the discard reports this
+    // instruction delivers, when it is a standalone instruction whose discards
+    // form one occurrence of their own (see `collect_completed_hand_discard`).
+    let occurrence_owner = if owns_discard_instruction(state, ability, discard_frame) {
+        DiscardOccurrenceOwner::Instruction
+    } else {
+        DiscardOccurrenceOwner::EnclosingAction
+    };
+    let mut member_positions =
+        (occurrence_owner == DiscardOccurrenceOwner::Instruction).then(Vec::new);
+
     if let Some(specific_targets) = specific_discard_cards(state, ability) {
         // CR 608.2c: Apply `card_filter` to object-bound / declared-target hand
         // discards before proposing any discard. Done inside this branch so a
@@ -452,7 +469,10 @@ pub fn resolve(
             if cause == DiscardCause::Effect
                 && crate::game::static_abilities::forced_action_muzzled(
                     state,
-                    ability.controller,
+                    ability
+                        .context
+                        .resolving_controller
+                        .unwrap_or(ability.controller),
                     player_id,
                     crate::types::ability::CostCategory::Discards,
                 )
@@ -464,6 +484,7 @@ pub fn resolve(
                 player_id,
                 object_id: obj_id,
                 source_id: Some(ability.source_id),
+                source_controller: None,
                 caused_by_effect: cause == DiscardCause::Effect,
                 discard_frame,
                 applied: HashSet::new(),
@@ -479,17 +500,19 @@ pub fn resolve(
                             applied,
                             ..
                         } => {
-                            if let DiscardOutcome::NeedsReplacementChoice(player) =
-                                complete_discard_to_graveyard(
-                                    state,
-                                    oid,
-                                    pid,
-                                    Some(ability.source_id),
-                                    discard_frame,
-                                    applied,
-                                    events,
-                                )
-                            {
+                            let (outcome, position) = deliver_discard_to_graveyard(
+                                state,
+                                oid,
+                                pid,
+                                Some(ability.source_id),
+                                discard_frame,
+                                applied,
+                                events,
+                            );
+                            if let Some(member_positions) = &mut member_positions {
+                                member_positions.extend(position);
+                            }
+                            if let DiscardOutcome::NeedsReplacementChoice(player) = outcome {
                                 state.waiting_for =
                                     crate::game::replacement::replacement_choice_waiting_for(
                                         player, state,
@@ -512,6 +535,7 @@ pub fn resolve(
                                     events,
                                     events_before_self,
                                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                                    occurrence_owner,
                                 );
                                 return Ok(());
                             }
@@ -536,6 +560,9 @@ pub fn resolve(
                             );
                             if discard_frame.is_none() {
                                 crate::game::restrictions::record_discard(state, player_id);
+                                if let Some(member_positions) = &mut member_positions {
+                                    member_positions.push(events.len());
+                                }
                                 events.push(GameEvent::Discarded {
                                     player_id,
                                     object_id: oid,
@@ -572,6 +599,7 @@ pub fn resolve(
                         events,
                         events_before_self,
                         crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                        occurrence_owner,
                     );
                     return Ok(());
                 }
@@ -615,8 +643,6 @@ pub fn resolve(
                 }
             };
         let num_cards = discard_count(state, ability, discard_player);
-        let mut member_positions =
-            owns_hand_discard_instruction(state, ability, discard_frame).then(Vec::new);
 
         // CR 701.9b: For "up to N" discards, present the full N to the player.
         // The available cards list naturally constrains actual selection.
@@ -678,6 +704,7 @@ pub fn resolve(
                     events,
                     events_before_self,
                     crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                    occurrence_owner,
                 );
                 return Ok(());
             }
@@ -720,6 +747,7 @@ pub fn resolve(
                         events,
                         events_before_self,
                         crate::types::game_state::PendingDiscardBatchCompletion::Standard,
+                        occurrence_owner,
                     );
                     return Ok(());
                 }
@@ -738,22 +766,31 @@ pub fn resolve(
                 up_to,
                 unless_filter,
                 discard_frame,
+                // CR 608.2f + CR 603.2c: the answer discards the selected
+                // cards simultaneously; a replacement pause among them parks
+                // this instruction's owner so its pauses hold the cards
+                // already discarded (Mind Rot choosing two from three).
+                occurrence_owner: Some(occurrence_owner),
             };
             // EffectResolved is emitted by the engine handler after the player chooses.
             return Ok(());
         }
-        if let Some(member_positions) = member_positions {
-            if matches!(state.waiting_for, WaitingFor::Priority { .. })
-                && state.pending_replacement.is_none()
-                && owns_hand_discard_instruction(state, ability, discard_frame)
-            {
-                crate::game::triggers::collect_completed_hand_discard(
-                    state,
-                    events,
-                    events_before_self,
-                    &member_positions,
-                );
-            }
+    }
+    // CR 608.2c + CR 603.2c: a completed standalone instruction's discards are
+    // one occurrence. "That player discards that card, then discards a card at
+    // random" (Tourach's Canticle) is two instructions, so each one's reports
+    // are collected here before the next instruction can discard.
+    if let Some(member_positions) = member_positions {
+        if matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && state.pending_replacement.is_none()
+            && owns_discard_instruction(state, ability, discard_frame)
+        {
+            crate::game::triggers::collect_completed_hand_discard(
+                state,
+                events,
+                events_before_self,
+                &member_positions,
+            );
         }
     }
 
@@ -894,12 +931,15 @@ pub(super) fn player_hand_discard_pool(
         return Ok(PlayerHandDiscardPool::NoPlayer);
     };
 
-    // CR 701.9a + CR 609.3: Tamiyo, Collector of Tales class — an
-    // opponent's spell or ability can't force the protected player to
-    // discard ANY card, regardless of which one.
+    // CR 608.2d + CR 609.3: Tamiyo's controller cannot choose an impossible
+    // discard. The resolving ability's controller is the cause even when
+    // the scoped actor is the player choosing from their hand.
     if crate::game::static_abilities::forced_action_muzzled(
         state,
-        ability.controller,
+        ability
+            .context
+            .resolving_controller
+            .unwrap_or(ability.controller),
         discard_player,
         crate::types::ability::CostCategory::Discards,
     ) {
@@ -1388,6 +1428,7 @@ fn route_discard(
         player_id: player,
         object_id,
         source_id,
+        source_controller: None,
         caused_by_effect: cause == DiscardCause::Effect,
         discard_frame,
         applied: HashSet::new(),
@@ -3041,6 +3082,9 @@ mod tests {
             up_to: true,
             unless_filter: None,
             discard_frame: None,
+            occurrence_owner: Some(
+                crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+            ),
         };
 
         // Select zero cards — should succeed with up_to=true

@@ -60,7 +60,7 @@ pub(super) fn maybe_offer_after_cast_triggers(
 
     let responders: Vec<PlayerId> = crate::game::players::apnap_order_from(
         state,
-        Some(crate::types::ability::ControllerRef::You),
+        Some(crate::types::ability::ControllerRef::You.into()),
         caster,
     )
     .into_iter()

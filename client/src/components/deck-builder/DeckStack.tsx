@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { useCardImage } from "../../hooks/useCardImage";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
-import { hasAlternatePrintingsSync, resolveOracleIdSync } from "../../services/scryfall";
+import { resolveOracleIdSync } from "../../services/scryfall";
 import { deckEntryKey, type DeckEntry, type ParsedDeck } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -11,7 +11,7 @@ import type { GameFormat } from "../../adapter/types";
 import { DeckCardContextMenu } from "./DeckCardContextMenu";
 import { PrintingPickerModal } from "./PrintingPickerModal";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { commanderRowKey, isCurrentDeckCardTarget, type CommanderTarget, groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
+import { commanderRowKey, isCurrentDeckCardTarget, type CommanderTarget, groupAccent, groupKey, groupRank, printingLabel, repeatedEntryNames, useDeckCardMenuTrigger, useDeckEntryPrinting, useHasAlternatePrintings, type ChangeDeckCardPrinting, type DeckCardTarget, type DeckGroup, type GroupMode } from "./deckGrouping";
 import { isMaybeboardPolicy, useSideboardPolicy } from "./useSideboardPolicy";
 
 interface DeckStackProps {
@@ -204,7 +204,7 @@ function DeckStackCard({
   const { src, isLoading, rungs, advanceFailedSource } = useCardImage(item.name, {
     size: "normal", sourcePrinting: item.sourcePrinting, scryfallId,
   });
-  const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
+  const hasAlternates = useHasAlternatePrintings(oracleId);
   const isCommander = item.section === "commander";
   const hoverInfo = {
     name: item.name,
@@ -569,6 +569,7 @@ export function DeckStack({
 
   const contextItem = contextMenu?.item;
   const contextOracleId = contextItem && resolveOracleIdSync(contextItem.name);
+  const contextHasAlternates = useHasAlternatePrintings(contextOracleId ?? null);
   const contextTarget = contextItem && contextItem.section !== "commander"
     ? { entry: contextItem, section: contextItem.section } satisfies DeckCardTarget
     : contextItem?.commanderTarget;
@@ -665,7 +666,7 @@ export function DeckStack({
           y={contextMenu.y}
           cardName={contextMenu.item.name}
           hasOverride={!!artOverrides[contextOracleId ?? ""]}
-          hasAlternates={hasAlternatePrintingsSync(contextOracleId ?? "")}
+          hasAlternates={contextHasAlternates}
           entry={contextTarget?.entry}
           oracleId={contextOracleId}
           onFinish={onChangePrinting && contextTarget && ((finish) => onChangePrinting(contextTarget, finish))}

@@ -917,6 +917,7 @@ fn player_action_label(action: PlayerActionKind) -> &'static str {
         PlayerActionKind::Investigate => "investigates",
         PlayerActionKind::Forage => "forages",
         PlayerActionKind::Draw => "draws",
+        PlayerActionKind::Discard => "discards",
         PlayerActionKind::FaceDilemma => "faces a dilemma",
     }
 }
@@ -1519,6 +1520,10 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             text(" life to mana burn"),
         ],
 
+        // CR 702.179b: speed belongs to a player, who has none until a rule or
+        // effect sets it, so the line names it as that player's speed. The log
+        // shows an absent speed as 0, the value CR 702.179f gives it for effects
+        // that refer to speed.
         GameEvent::SpeedChanged {
             player,
             old_speed,
@@ -1528,7 +1533,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             let new_speed = i32::from(new_speed.unwrap_or(0));
             vec![
                 player_seg(state, *player),
-                text(" speed changes from "),
+                text("'s speed changes from "),
                 num(old_speed),
                 text(" to "),
                 num(new_speed),
@@ -1633,7 +1638,7 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
             segs
         }
 
-        GameEvent::BlockersDeclared { assignments } => {
+        GameEvent::BlockersDeclared { assignments, .. } => {
             if assignments.is_empty() {
                 return vec![text("No blockers declared")];
             }
@@ -2182,9 +2187,13 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
                     text(" energy"),
                 ]
             } else {
+                // CR 107.14: paying {E} removes energy counters, and an effect such
+                // as Final Act's "Each opponent loses all counters" removes them
+                // without a payment. `EnergyChanged` does not say which, so the
+                // removal reads as a loss, which is true of both.
                 vec![
                     player_seg(state, *player),
-                    text(" pays "),
+                    text(" loses "),
                     num(-*delta),
                     text(" energy"),
                 ]
@@ -2515,6 +2524,42 @@ mod tests {
     use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
 
+    /// CR 107.14 + CR 122.1: an energy decrease is narrated as a loss, since the same event
+    /// records both a payment of {E} and Final Act's "Each opponent loses all counters"; an
+    /// increase is still narrated as getting energy.
+    #[test]
+    fn energy_decrease_reads_as_a_loss_and_increase_as_a_gain() {
+        let state = GameState::new_two_player(42);
+        let words = |delta: i32| -> Vec<LogSegment> {
+            format_segments(
+                &GameEvent::EnergyChanged {
+                    player: PlayerId(1),
+                    delta,
+                },
+                &state,
+            )
+            .into_iter()
+            .filter(|segment| !matches!(segment, LogSegment::PlayerName { .. }))
+            .collect()
+        };
+        assert_eq!(
+            words(-3),
+            vec![
+                LogSegment::Text(" loses ".to_string()),
+                LogSegment::Number(3),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+        assert_eq!(
+            words(2),
+            vec![
+                LogSegment::Text(" gets ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" energy".to_string()),
+            ]
+        );
+    }
+
     /// CR 701.17a + CR 701.17c: the paired `ZoneChanged` names the milled card, so the
     /// trigger-facing mill event is dropped rather than narrated twice.
     #[test]
@@ -2739,6 +2784,63 @@ mod tests {
                 LogSegment::Text(")".to_string()),
                 LogSegment::Text(": ".to_string()),
                 LogSegment::Text("Create a Treasure token.".to_string()),
+            ]
+        );
+    }
+
+    /// A player's speed change logs possessively ("Bob's speed changes from 2
+    /// to 3"), with the player kept as a structured segment.
+    #[test]
+    fn speed_changed_log_line_is_possessive() {
+        let mut state = GameState::new_two_player(42);
+        state.log_player_names = vec!["Alice".to_string(), "Bob".to_string()];
+
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(1),
+                old_speed: Some(2),
+                new_speed: Some(3),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Bob".to_string(),
+                    player_id: PlayerId(1),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(2),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(3),
+            ]
+        );
+
+        // CR 704.5aa + CR 702.179b: a first-time gain starts from no speed, shown as 0.
+        let entries = resolve_log_entries(
+            &[GameEvent::SpeedChanged {
+                player: PlayerId(0),
+                old_speed: None,
+                new_speed: Some(1),
+            }],
+            &state,
+            &state,
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].segments,
+            vec![
+                LogSegment::PlayerName {
+                    name: "Alice".to_string(),
+                    player_id: PlayerId(0),
+                },
+                LogSegment::Text("'s speed changes from ".to_string()),
+                LogSegment::Number(0),
+                LogSegment::Text(" to ".to_string()),
+                LogSegment::Number(1),
             ]
         );
     }
@@ -3242,6 +3344,7 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: 3,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             &state,
         );
@@ -3258,6 +3361,7 @@ mod tests {
                 player_id: PlayerId(0),
                 amount: -3,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             },
             &state,
         );
@@ -3276,6 +3380,7 @@ mod tests {
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::ReplacementApplied {
                     source_id: ObjectId(9),
@@ -3365,6 +3470,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: -5,
                 new_total: crate::types::events::LifeTotalReading::default(),
+                damage_source: Default::default(),
             }],
             &state,
             &state,
@@ -3386,6 +3492,7 @@ mod tests {
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::EffectResolved {
                     kind: crate::types::ability::EffectKind::LoseLife,
@@ -3396,6 +3503,7 @@ mod tests {
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
                     source_id: ObjectId(7),
@@ -3591,11 +3699,13 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 3,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::LifeChanged {
                     player_id: PlayerId(1),
                     amount: -3,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::TappedForMana {
                     source_id: ObjectId(1),
@@ -3634,6 +3744,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 LogImportance::Essential,
                 LogTone::Positive,
@@ -4534,6 +4645,7 @@ mod counter_count_log_tests {
                     player_id: PlayerId(1),
                     amount: -amount,
                     new_total: crate::types::events::LifeTotalReading::default(),
+                    damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
                     source_id: source,

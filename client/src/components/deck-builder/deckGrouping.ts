@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useReducer, useRef, useState, type PointerEvent } from "react";
 import { useLongPress } from "../../hooks/useLongPress";
-import { usePrintingsLoaded } from "../../hooks/usePrintingsLoaded";
 import { hasAutomaticBasicLandArt, selectSubmissionPrinting } from "../../services/artSelection";
-import { getCardPrintings, getCanonicalFinishPrinting, loadScryfallData, resolveOracleIdSync, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
+import { getCardPrintings, getCanonicalFinishPrinting, hasAlternatePrintingsSync, loadScryfallData, resolveOracleIdSync, type FinishPrintingEntry, type PrintingEntry } from "../../services/scryfall";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import type { DeckEntry, FinishIntent } from "../../services/deckParser";
 import type { ScryfallCard } from "../../services/scryfall";
@@ -267,22 +266,53 @@ export function useFinishPrinting(
   };
 }
 
-export function useDeckEntryPrinting(entry: DeckEntry) {
-  const printingsLoaded = usePrintingsLoaded();
-  const oracleId = printingsLoaded ? resolveOracleIdSync(entry.name) : null;
-  const explicitEntry = entry.sourcePrinting?.selection === "explicit" ? entry : undefined;
-  const resolveExplicitOracle = explicitEntry !== undefined && oracleId === null;
-  const [loadedIdentity, setLoadedIdentity] = useState<{ name: string; oracleId: string | null }>();
+/**
+ * A card's oracle id, read by name from scryfall-data (`resolveOracleIdSync`).
+ * When scryfall-data is not yet resident, loads it and re-renders once it is.
+ * Null for no name, until scryfall-data is resident, and for a name it lacks.
+ */
+export function useCardOracleId(cardName: string | null): string | null {
+  const resident = cardName ? resolveOracleIdSync(cardName) : null;
+  const loads = Boolean(cardName) && resident === null;
+  const [loaded, setLoaded] = useState<{ name: string; oracleId: string | null }>();
   useEffect(() => {
-    if (!resolveExplicitOracle) return;
+    if (!loads || !cardName) return;
     let active = true;
     void loadScryfallData().then(() => {
-      if (active) setLoadedIdentity({ name: entry.name, oracleId: resolveOracleIdSync(entry.name) });
+      if (active) setLoaded({ name: cardName, oracleId: resolveOracleIdSync(cardName) });
     });
     return () => { active = false; };
-  }, [entry.name, resolveExplicitOracle]);
-  const explicitOracleId = oracleId ?? (loadedIdentity?.name === entry.name ? loadedIdentity.oracleId : null);
-  const { art } = useFinishPrinting(explicitEntry, explicitOracleId);
+  }, [cardName, loads]);
+  return resident ?? (loaded?.name === cardName ? loaded.oracleId : null);
+}
+
+/**
+ * Whether a surface shows the alternate-printings indicator for this oracle:
+ * `hasAlternatePrintingsSync`, read once the oracle's printings list is
+ * resident. Requests that one list through `getCardPrintings` (never the full
+ * catalog) and re-renders when the request settles. False until then, and
+ * false when the accessor yields no list.
+ */
+export function useHasAlternatePrintings(oracleId: string | null): boolean {
+  // A counter, so every settle re-renders even when the id is unchanged since
+  // the last one (X -> null -> X after a failed first request).
+  const [, bump] = useReducer((settles: number) => settles + 1, 0);
+  useEffect(() => {
+    if (!oracleId) return;
+    let active = true;
+    const settle = () => {
+      if (active) bump();
+    };
+    void getCardPrintings(oracleId).then(settle, settle);
+    return () => { active = false; };
+  }, [oracleId]);
+  return oracleId ? hasAlternatePrintingsSync(oracleId) : false;
+}
+
+export function useDeckEntryPrinting(entry: DeckEntry) {
+  const oracleId = useCardOracleId(entry.name);
+  const explicitEntry = entry.sourcePrinting?.selection === "explicit" ? entry : undefined;
+  const { art } = useFinishPrinting(explicitEntry, oracleId);
   return { oracleId, scryfallId: art?.id };
 }
 

@@ -261,7 +261,7 @@ describe("DraftPodHostAdapter", () => {
   function stubCardDataFetch() {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ ok: true, text: async () => "{}" })),
+      vi.fn(async () => new Response("{}", { status: 200 })),
     );
   }
 

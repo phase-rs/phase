@@ -263,6 +263,16 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn parse_enchant_target_modified_creature() {
+        let (rest, filter) = parse_enchant_target_full("modified creature").unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Modified]))
+        );
+    }
+
     /// CR 205.4a + CR 702.5a: Multi-leg inline Enchant phrases must keep a
     /// qualified leg's supertype property scoped to that leg.
     #[test]

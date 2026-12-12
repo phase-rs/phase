@@ -390,28 +390,19 @@ fn gathan_raiders_turn_face_up_discard_cost() {
     runner.resolve_top();
     assert!(runner.state().objects[&raiders].face_down);
 
+    // CR 701.9b + CR 400.2 (#11684): the Mountain is the whole discardable hand,
+    // so the morph discard is paid without a prompt.
     runner
         .act(GameAction::TurnFaceUp {
             object_id: raiders,
             x: 0,
         })
         .expect("turn face up");
-    match &runner.state().waiting_for {
-        WaitingFor::PayCost {
-            kind: PayCostKind::Discard,
-            count,
-            choices,
-            ..
-        } => {
-            assert_eq!(*count, 1);
-            assert!(choices.contains(&discard_card));
-        }
-        other => panic!("expected PayCost(Discard), got {other:?}"),
-    }
-    let res = runner.act(GameAction::SelectCards {
-        cards: vec![discard_card],
-    });
-    assert!(res.is_ok(), "discarding card as cost succeeds: {res:?}");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
+    );
     assert_eq!(runner.state().objects[&discard_card].zone, Zone::Graveyard);
     assert!(!runner.state().objects[&raiders].face_down);
     assert_eq!(runner.state().objects[&raiders].power, Some(3));

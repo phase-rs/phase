@@ -466,6 +466,7 @@ fn handle_opponent_may_choice_inner(
         remaining,
         decision_subject_id,
         source_id,
+        source_display_name,
         description,
     } = waiting_for
     else {
@@ -487,9 +488,12 @@ fn handle_opponent_may_choice_inner(
                 return advance_opponent_may_offer(
                     state,
                     &remaining,
-                    decision_subject_id,
-                    source_id,
-                    description,
+                    OpponentMayPrompt {
+                        decision_subject_id,
+                        source_id,
+                        source_display_name,
+                        description,
+                    },
                     events,
                     events_before,
                 );
@@ -636,6 +640,7 @@ fn handle_opponent_may_choice_inner(
                                     player: next,
                                     decision_subject_id,
                                     source_id,
+                                    source_display_name,
                                     description,
                                     remaining: rest,
                                 },
@@ -655,6 +660,7 @@ fn handle_opponent_may_choice_inner(
                         remaining: rest.to_vec(),
                         decision_subject_id,
                         source_id,
+                        source_display_name,
                         description,
                     }));
                     state
@@ -667,9 +673,12 @@ fn handle_opponent_may_choice_inner(
         return advance_opponent_may_offer(
             state,
             &remaining,
-            decision_subject_id,
-            source_id,
-            description,
+            OpponentMayPrompt {
+                decision_subject_id,
+                source_id,
+                source_display_name,
+                description,
+            },
             events,
             events_before,
         );
@@ -680,6 +689,16 @@ fn handle_opponent_may_choice_inner(
     Ok(state.waiting_for.clone())
 }
 
+/// The prompt fields carried from one opponent-may offer to the next. Grouped
+/// so the re-offer forwards the captured source name instead of re-deriving it
+/// from a source that may have changed since the trigger fired.
+struct OpponentMayPrompt {
+    decision_subject_id: Option<ObjectId>,
+    source_id: ObjectId,
+    source_display_name: crate::types::display_only::DisplayOnly<Option<String>>,
+    description: Option<String>,
+}
+
 /// CR 608.2d + CR 101.4: the handler's single advance past the seat that just
 /// declined or could not accept. The next seat in `remaining` that can be offered
 /// is asked (`effects::next_offerable_seat`, which judges each seat at its own
@@ -688,9 +707,7 @@ fn handle_opponent_may_choice_inner(
 fn advance_opponent_may_offer(
     state: &mut GameState,
     remaining: &[PlayerId],
-    decision_subject_id: Option<ObjectId>,
-    source_id: ObjectId,
-    description: Option<String>,
+    prompt: OpponentMayPrompt,
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) -> Result<WaitingFor, EngineError> {
@@ -705,9 +722,10 @@ fn advance_opponent_may_offer(
     if let Some((next, rest)) = next {
         state.waiting_for = WaitingFor::OpponentMayChoice {
             player: next,
-            decision_subject_id,
-            source_id,
-            description,
+            decision_subject_id: prompt.decision_subject_id,
+            source_id: prompt.source_id,
+            source_display_name: prompt.source_display_name,
+            description: prompt.description,
             remaining: rest,
         };
         return Ok(state.waiting_for.clone());
@@ -809,6 +827,7 @@ pub(crate) fn arm_parked_opponent_may_poll(
         player: next,
         decision_subject_id: poll.decision_subject_id,
         source_id: poll.source_id,
+        source_display_name: poll.source_display_name,
         description: poll.description,
         remaining: rest,
     };
@@ -3647,6 +3666,7 @@ fn optional_effect_payment_resume(
         player,
         decision_subject_id,
         source_id,
+        source_display_name,
         description,
         may_trigger_key,
         same_card_may_trigger_choice_available,
@@ -3662,6 +3682,7 @@ fn optional_effect_payment_resume(
             player,
             decision_subject_id,
             source_id,
+            source_display_name,
             description,
             may_trigger_key,
             same_card_may_trigger_choice_available,
@@ -3791,12 +3812,6 @@ fn hand_offer_prompt_to_mana_ability_child(state: &mut GameState, waiting_for: &
 /// activation is rooted at this offer, and its payer has left. Runs after the
 /// departure sweep and before those reconcilers.
 pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
-    if !state
-        .active_optional_effect_frame()
-        .is_some_and(|frame| frame.prompt_owner == OptionalEffectPromptOwner::ManaAbility)
-    {
-        return;
-    }
     let Some((carrier, root)) =
         optional_offer_activation_root(state).map(|(carrier, root)| (carrier, root.clone()))
     else {
@@ -3831,6 +3846,16 @@ pub(crate) fn return_departed_payer_to_optional_offer(state: &mut GameState) {
         }
     }
     state.waiting_for = mana_abilities::restore_optional_effect_offer(state, player, root);
+}
+
+pub(super) fn optional_offer_owns_live_mana_prompt(state: &GameState) -> bool {
+    matches!(
+        optional_offer_activation_root(state),
+        Some((
+            OfferActivationCarrier::LivePrompt,
+            ManaAbilityResume::OptionalEffectPayment { .. }
+        ))
+    )
 }
 
 /// CR 616.1: the replacement choice a retired activation's cost payment was
@@ -3879,6 +3904,10 @@ fn optional_offer_activation_root(
     use crate::types::game_state::{
         DeferredLifeCostResume, ManaChoiceContext, ManaTriggerFixedPointResume,
     };
+    let frame = state.active_optional_effect_frame()?;
+    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
+        return None;
+    }
     if let Some(carrier) = state.pending_triggered_mana_resume.as_deref() {
         return match &carrier.outer_resume {
             ManaTriggerFixedPointResume::Root { resume, .. } => Some((
@@ -3892,6 +3921,10 @@ fn optional_offer_activation_root(
                 )),
                 ManaChoiceContext::ResolvingEffect(_) => None,
             },
+            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some((
+                OfferActivationCarrier::TriggeredMana,
+                outermost_suspended_root(&choice.pending),
+            )),
             ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
                 .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
         };
@@ -7625,6 +7658,7 @@ mod tests {
             player: PlayerId(0),
             decision_subject_id: Some(ObjectId(44)),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             description: Some("optional test effect".to_string()),
             remaining,
         };
@@ -8034,6 +8068,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8072,6 +8107,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8116,6 +8152,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8157,6 +8194,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8196,6 +8234,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8234,6 +8273,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(100),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: None,
@@ -8272,6 +8312,7 @@ mod tests {
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: None,
             may_trigger_key: Some(key.clone()),
@@ -8284,6 +8325,7 @@ mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id,
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: Some(key.clone()),
@@ -8310,6 +8352,7 @@ mod tests {
             WaitingFor::OptionalEffectChoice {
                 player: PlayerId(0),
                 source_id: ObjectId(100),
+                source_display_name: Default::default(),
                 decision_subject_id: None,
                 description: None,
                 may_trigger_key: None,

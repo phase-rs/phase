@@ -204,6 +204,20 @@ fn set_cards_per_pack(set_pool: &LimitedSetPool) -> Result<u8, String> {
     })
 }
 
+/// Admission-time catalog exclusion for client-supplied pools, which may
+/// come from a stale or cached `draft-pools.json`. Refuses the selection,
+/// naming the set, when a pool cannot collate once its removed cards are gone.
+fn exclude_removed_cards_from_pools(pools: &mut [LimitedSetPool]) -> Result<(), String> {
+    pools.iter_mut().try_for_each(|pool| {
+        pool.exclude_removed_cards().map_err(|reason| {
+            format!(
+                "Set {} cannot be drafted after removing excluded cards: {reason}",
+                pool.code
+            )
+        })
+    })
+}
+
 /// The sets backing a draft and the order their boosters are opened in.
 ///
 /// `pools` carries each distinct set once; `sequence` names which of them fills
@@ -244,7 +258,7 @@ impl ResolvedSetSelection {
     /// Validate an already-deserialized selection. The pod boundary reaches
     /// this directly, since its sequence arrives inside a `PoolInput` frame
     /// rather than as a JSON string of its own.
-    fn resolve(selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
+    fn resolve(mut selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
         let named = u8::try_from(selection.sequence.len())
             .ok()
             .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
@@ -262,6 +276,8 @@ impl ResolvedSetSelection {
                 "This event opens {pack_count} packs, but {named} sets were named"
             ));
         }
+
+        exclude_removed_cards_from_pools(&mut selection.pools)?;
 
         // Resolve every named set against the supplied pools up front, so a set
         // with no pool data names itself here instead of surfacing as a short
@@ -357,11 +373,12 @@ struct ResolvedChaosSelection {
 
 impl ResolvedChaosSelection {
     fn resolve(
-        selection: ChaosPackSelection,
+        mut selection: ChaosPackSelection,
         seat_count: u8,
         pack_count: u8,
         seed: u64,
     ) -> Result<Self, String> {
+        exclude_removed_cards_from_pools(&mut selection.pools)?;
         let (candidate_codes, cards_per_pack) =
             preflight_chaos_pools(&selection.pools, &selection.candidate_codes)?;
         let assignments =
@@ -396,18 +413,119 @@ pub fn init_panic_hook() {
     console_error_panic_hook::set_once();
 }
 
-/// Load the card database from a JSON string (card-data.json contents).
+/// Load the card database from the bytes of card-data.json.
 /// Required for Hard/VeryHard bot AI evaluation and accurate deck suggestion.
-/// Returns the number of cards loaded.
+/// Returns the number of cards loaded. The bytes become the database's backing text without a
+/// further copy. A malformed export throws `Failed to parse card database: …`, naming the
+/// offending record's key; the previously loaded database stays installed.
 #[wasm_bindgen]
-pub fn load_card_database(json_str: &str) -> Result<u32, JsValue> {
-    let db = CardDatabase::from_json_str(json_str)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse card database: {}", e)))?;
+pub fn load_card_database(card_data: Vec<u8>) -> Result<u32, JsValue> {
+    install_card_database(card_data).map_err(|message| JsValue::from_str(&message))
+}
+
+/// Load `card_data` through the production loader and install it; on failure, return the
+/// message the export throws and leave the installed database unchanged.
+fn install_card_database(card_data: Vec<u8>) -> Result<u32, String> {
+    let db = CardDatabase::from_export_bytes(card_data)
+        .map_err(|error| format!("Failed to parse card database: {error}"))?;
     let count = db.card_count() as u32;
     CARD_DB.with(|cell| {
         *cell.borrow_mut() = Some(db);
     });
     Ok(count)
+}
+
+#[cfg(test)]
+mod card_database_bridge_tests {
+    use super::*;
+    use engine::types::card::CardFace;
+    use serde_json::json;
+
+    /// A card-data export: one JSON object of `(key, record)` pairs.
+    fn export(records: &[(&str, serde_json::Value)]) -> Vec<u8> {
+        let object: serde_json::Map<String, serde_json::Value> = records
+            .iter()
+            .map(|(key, record)| ((*key).to_string(), record.clone()))
+            .collect();
+        serde_json::to_vec(&object).unwrap()
+    }
+
+    fn face(name: &str) -> serde_json::Value {
+        serde_json::to_value(CardFace {
+            name: name.to_string(),
+            ..CardFace::default()
+        })
+        .unwrap()
+    }
+
+    fn installed_card_count() -> Option<usize> {
+        CARD_DB.with(|cell| cell.borrow().as_ref().map(|db| db.card_count()))
+    }
+
+    #[test]
+    fn the_bridge_installs_the_loaded_database() {
+        let count = load_card_database(export(&[("alpha", face("Alpha")), ("beta", face("Beta"))]))
+            .expect("a well-formed export loads");
+
+        assert_eq!(count, 2);
+        CARD_DB.with(|cell| {
+            let installed = cell.borrow();
+            let db = installed
+                .as_ref()
+                .expect("the bridge installs the database");
+            assert_eq!(db.card_count(), 2);
+            let alpha = db
+                .get_face_by_name("Alpha")
+                .expect("Alpha is in the database");
+            assert_eq!(alpha.name, "Alpha");
+        });
+    }
+
+    #[test]
+    fn a_malformed_export_fails_naming_its_key_and_keeps_the_installed_database() {
+        assert_eq!(
+            install_card_database(export(&[("alpha", face("Alpha"))])),
+            Ok(1)
+        );
+
+        let message = install_card_database(export(&[
+            ("alpha", face("Alpha")),
+            ("lightning bolt", json!(5)),
+        ]))
+        .expect_err("a record that is not a card fails the load");
+        assert!(
+            message.starts_with(
+                "Failed to parse card database: card-data record `lightning bolt` does not deserialize: "
+            ),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+
+        let message = install_card_database(b"[]".to_vec())
+            .expect_err("an export that is not an object of records fails the load");
+        assert!(
+            message.starts_with(
+                "Failed to parse card database: card data is not a JSON object of card records"
+            ),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+
+        // A byte sequence a `&str` parameter could never carry.
+        let mut not_utf8 = export(&[("alpha", face("Alpha"))]);
+        let name_at = not_utf8
+            .windows(b"Alpha".len())
+            .position(|window| window == b"Alpha")
+            .expect("the export carries the face name");
+        not_utf8.insert(name_at + 1, 0xFF);
+        let message =
+            install_card_database(not_utf8).expect_err("bytes that are not UTF-8 fail the load");
+        assert!(
+            message.starts_with("Failed to parse card database: card data is not UTF-8"),
+            "{message}"
+        );
+        assert_eq!(installed_card_count(), Some(1));
+    }
 }
 
 /// Start a Quick Draft on the local FIFO runtime: one human and seven bots.
@@ -4508,6 +4626,8 @@ mod pool_input_tests {
 mod set_selection_tests {
     use std::collections::BTreeMap;
 
+    use draft_core::set_pool::{PackSlot, SheetCard, SheetDefinition, WeightedSheetChoice};
+
     use super::*;
 
     fn declared_pool(code: &str, variant_sizes: &[u8]) -> LimitedSetPool {
@@ -4583,6 +4703,54 @@ mod set_selection_tests {
             pools.join(","),
             sequence.join(",")
         )
+    }
+
+    fn sheet_card(code: &str, name: &str, weight: u64) -> SheetCard {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "set_code": code,
+            "collector_number": "41",
+            "rarity": "common",
+            "weight": weight,
+        }))
+        .expect("sheet card fixture")
+    }
+
+    /// A 15-card `pool_json` pool whose duplicate-drawing `common` sheet also
+    /// holds `removed` at weight 1000, so a deal that skips the catalog
+    /// exclusion is near-certain to include it. Without it the sheet still fills.
+    pub(super) fn pool_dominated_by(code: &str, removed: &str) -> LimitedSetPool {
+        let mut pool: LimitedSetPool =
+            serde_json::from_str(&pool_json(code, 15)).expect("pool fixture");
+        let common = pool.sheets.get_mut("common").expect("common sheet");
+        common.allow_duplicates = true;
+        common.cards.push(sheet_card(code, removed, 1000));
+        common.total_weight += 1000;
+        pool
+    }
+
+    /// A 15-card pool: 14 of `pool_json`'s commons and a `rare` slot whose
+    /// sheet holds only `rare`.
+    pub(super) fn pool_with_sole_rare(code: &str, rare: &str) -> LimitedSetPool {
+        let mut pool: LimitedSetPool =
+            serde_json::from_str(&pool_json(code, 14)).expect("pool fixture");
+        pool.pack_variants[0].contents.push(PackSlot {
+            slot: "rare".to_string(),
+            count: 1,
+            choices: vec![WeightedSheetChoice {
+                sheet: "rare".to_string(),
+                weight: 1,
+            }],
+        });
+        pool.sheets.insert(
+            "rare".to_string(),
+            SheetDefinition {
+                cards: vec![sheet_card(code, rare, 1)],
+                total_weight: 1,
+                ..Default::default()
+            },
+        );
+        pool
     }
 
     #[test]
@@ -6287,6 +6455,51 @@ mod create_multiplayer_draft_tests {
             .expect("assignment rows")
             .iter()
             .all(|row| row.as_array().map(Vec::len) == Some(3)));
+        clear_state();
+    }
+
+    /// A browser Chaos pod never deals a removed card, even from stale pools
+    /// whose duplicate-drawing sheets are dominated by one.
+    #[test]
+    fn a_chaos_pod_deals_no_removed_card() {
+        const REMOVED: &str = "Pradesh Gypsies";
+        clear_state();
+        let codes = ["AAA".to_string(), "BBB".to_string()];
+        let pools: Vec<LimitedSetPool> = codes
+            .iter()
+            .map(|code| super::set_selection_tests::pool_dominated_by(code, REMOVED))
+            .collect();
+        let assignments = PackGenerator::chaos_assignments(&codes, 2, 3, 42).unwrap();
+        let unpruned = PackGenerator::for_chaos(pools.clone(), &codes, &assignments, 2, 3).unwrap();
+        let mut rng = ChaCha20Rng::seed_from_u64(42);
+        assert!(
+            unpruned
+                .generate_pack(&mut rng, 0, 0)
+                .0
+                .iter()
+                .any(|card| card.name == REMOVED),
+            "control: the unpruned pools deal the removed card"
+        );
+
+        let input = serde_json::json!({
+            "type": "Chaos",
+            "data": { "pools": pools, "candidate_codes": codes }
+        })
+        .to_string();
+        create_multiplayer_draft_inner(
+            &input,
+            two_human_seats_json(),
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+        )
+        .expect("the pruned pools still collate");
+        let session = export_draft_session().expect("host session exports");
+        assert!(session.contains(" Card "), "reach: the pod dealt commons");
+        assert!(!session.contains(REMOVED));
         clear_state();
     }
 
@@ -10620,6 +10833,63 @@ mod local_fifo_runtime_tests {
             Err(FIFO_UNSUPPORTED_BY_RUNTIME.to_string())
         );
         assert_eq!(local_fifo_view_inner(a).unwrap_err(), STALE_LOCAL_OWNER);
+        reset();
+    }
+
+    /// A browser Quick Draft never deals a removed card, even from a stale pool
+    /// whose duplicate-drawing sheet is dominated by one.
+    #[test]
+    fn the_quick_set_constructor_deals_no_removed_card() {
+        const REMOVED: &str = "Stone-Throwing Devils";
+        reset();
+        let pool = super::set_selection_tests::pool_dominated_by("AAA", REMOVED);
+        let unpruned =
+            PackGenerator::for_sequence(vec![pool.clone()], &["AAA".to_string()]).unwrap();
+        let mut rng = ChaCha20Rng::seed_from_u64(7);
+        assert!(
+            unpruned
+                .generate_pack(&mut rng, 0, 0)
+                .0
+                .iter()
+                .any(|card| card.name == REMOVED),
+            "control: the unpruned pool deals the removed card"
+        );
+
+        let selection = serde_json::json!({ "pools": [pool], "sequence": ["AAA"] }).to_string();
+        start_quick_draft_inner(&selection, 2, 7, "\"EngineBots\"", QUICK_START_MS)
+            .expect("the pruned pool still collates");
+        let session = serde_json::to_string(&installed()).unwrap();
+        assert!(
+            session.contains("AAA Card "),
+            "reach: the draft dealt commons"
+        );
+        assert!(!session.contains(REMOVED));
+        reset();
+    }
+
+    /// A browser Quick Draft refuses, naming the set, a pool that cannot
+    /// collate once its removed cards are gone.
+    #[test]
+    fn the_quick_set_constructor_refuses_a_pool_emptied_by_exclusion() {
+        reset();
+        let selection = |rare| {
+            let pool = super::set_selection_tests::pool_with_sole_rare("AAA", rare);
+            serde_json::json!({ "pools": [pool], "sequence": ["AAA"] }).to_string()
+        };
+        let start = |rare| {
+            start_quick_draft_inner(&selection(rare), 2, 7, "\"EngineBots\"", QUICK_START_MS)
+        };
+        assert!(
+            start("Cathars' Crusade").is_ok(),
+            "reach: the same pool with a legit rare starts"
+        );
+        let Err(error) = start("Crusade") else {
+            panic!("a pool emptied by the exclusion started");
+        };
+        assert!(
+            error.contains("Set AAA") && error.contains("Sheet rare is empty"),
+            "{error}"
+        );
         reset();
     }
 
