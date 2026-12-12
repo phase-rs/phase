@@ -131,14 +131,17 @@ export function ActionButton() {
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
 
-  // Reset skip-confirm when mode changes
+  // Reset skip-confirm when mode changes, or when the declaration decision it was armed
+  // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
+  // decision, so the first tap must not carry over to it).
+  const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
     setSkipArmed(null);
     if (skipTimerRef.current) {
       clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
     }
-  }, [mode]);
+  }, [mode, blockOfferKey]);
 
   // Set combat mode and register click handlers
   useEffect(() => {

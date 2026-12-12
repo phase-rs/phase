@@ -225,6 +225,21 @@ describe("an offer is only editable while it is live", () => {
     expect(toggleBlock(offer, 102, 200)).toBe(false);
   });
 
+  it("refuses edits the moment the engine's interaction id changes, before any rebind", () => {
+    // No hook is mounted here, so nothing rebinds the offer: the live check alone must refuse it.
+    act(() => useGameStore.setState({ viewerInteraction: viewAt("s.1.1") }));
+    const offer = seedBlockRooms(ROOMS);
+    expect(isLiveBlockOffer(offer)).toBe(true);
+    expect(useUiStore.getState().blockOffer).toBe(offer);
+
+    act(() => useGameStore.setState({ viewerInteraction: viewAt("t.9.1") }));
+
+    expect(useUiStore.getState().blockOffer).toBe(offer);
+    expect(isLiveBlockOffer(offer)).toBe(false);
+    expect(toggleBlock(offer, 100, 200)).toBe(false);
+    expect(canSubmitBlockDraft(offer, new Map())).toBe(false);
+  });
+
   it("refuses edits while an undo is pending", () => {
     const offer = seedBlockRooms(ROOMS);
     act(() => useGameStore.setState({ pendingUndoId: 7 }));
@@ -302,6 +317,14 @@ describe("useBlockDraft", () => {
     const a = blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0);
     expect(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0)).toBe(a);
     expect(blockOfferKey(prompt(), 1, viewAt("t.9.1"), 0)).not.toBe(a);
+  });
+
+  it("falls back to the rewind count only when the engine published no interaction id", () => {
+    // With an id, the late takeback notice (rewind count + 1) is not part of the identity ...
+    expect(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 1)).toBe(blockOfferKey(prompt(), 1, viewAt("s.1.1"), 0));
+    // ... without one, it is the only identity there is.
+    const noOpportunities = { canSubmit: true, authorizedSubmitters: [0], opportunities: [] } as never;
+    expect(blockOfferKey(prompt(), 1, noOpportunities, 1)).not.toBe(blockOfferKey(prompt(), 1, noOpportunities, 0));
   });
 });
 
@@ -394,6 +417,32 @@ describe("useBindBlockOffer", () => {
     expect(useUiStore.getState().blockOffer?.key).not.toBe(old?.key);
     // The old offer and its staged edges can no longer be submitted.
     expect(canSubmitBlockDraft(old, staged)).toBe(false);
+  });
+
+  it("keeps what is staged on the restored decision when the takeback notice arrives after it", () => {
+    act(() => useGameStore.setState({ viewerInteraction: viewAt("s.1.1") }));
+    renderHook(() => useBindBlockOffer(true));
+    const restored = prompt();
+    act(() =>
+      useGameStore.setState({
+        gameState: gameState(restored),
+        waitingFor: restored,
+        viewerInteraction: viewAt("t.9.1"),
+      }),
+    );
+    act(() => {
+      applyBlockClick(useUiStore.getState().blockOffer, 101);
+      applyBlockClick(useUiStore.getState().blockOffer, 200);
+    });
+    expect(held(101)).toEqual([200]);
+    const bound = useUiStore.getState().blockOffer;
+
+    // The approved notice lands after the restored state and bumps the rewind count.
+    act(() => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 }));
+
+    expect(useUiStore.getState().blockOffer).toBe(bound);
+    expect(held(101)).toEqual([200]);
+    expect(useUiStore.getState().pendingBlocker).toBe(101);
   });
 
   it("keeps the staged blocks and the picked blocker across an equal re-issue under the same interaction id", () => {

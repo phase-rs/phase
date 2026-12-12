@@ -64,9 +64,13 @@ const promptJson = new WeakMap<object, string>();
  * server rotates its interaction session on an approved takeback). It is what makes
  * a restored prompt that is byte-equal to the discarded one a different decision the
  * instant the restored state arrives, before the separate takeback notice that bumps
- * `rewindCount`. `rewindCount` stays in the key for the local-engine rewinds that
- * install their own count with the state. An unchanged id (an equal re-issue of the
- * same decision, such as a preference-only action) keeps the key.
+ * `rewindCount`. The rewind count joins the key only when the engine published no
+ * interaction id (an older wire path, or a projection that dropped its opportunities
+ * to stay within its budget): then the count is the only identity there is. With an
+ * id, the late notice must not change the key, or it would wipe what the player staged
+ * on the restored decision in the meantime. An unchanged id (an equal re-issue of the
+ * same decision, such as a preference-only action) keeps the key; actions the engine
+ * itself classifies as a new decision (a hand reorder, a pass-turn press) rotate it.
  */
 export function blockOfferKey(
   prompt: BlockPrompt,
@@ -80,8 +84,9 @@ export function blockOfferKey(
     promptJson.set(prompt, body);
   }
   const submitters = viewer ? `${viewer.canSubmit}:${viewer.authorizedSubmitters?.join(",") ?? ""}` : "-";
-  const interactions = viewer?.opportunities?.map((opportunity) => opportunity.interactionId).join(",") ?? "-";
-  return `${generation}|${rewind}|${interactions}|${submitters}|${body}`;
+  const interactions = viewer?.opportunities?.map((opportunity) => opportunity.interactionId).join(",") ?? "";
+  const identity = interactions === "" ? `r${rewind}` : `i${interactions}`;
+  return `${generation}|${identity}|${submitters}|${body}`;
 }
 
 function liveKey(): string | null {

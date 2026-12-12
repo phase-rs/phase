@@ -665,8 +665,9 @@ describe("ActionButton", () => {
   // (`rebind_interaction_slots_after_action`). A hand reorder keeps the prompt
   // byte-equal but rotates the ids (CR 402.3; `ReorderHand` is `SameWindow`, pinned
   // by the engine's `continuity_table_is_exhaustive_and_exact`), as do a pass-turn
-  // press and a 3+-seat concede. This pins that the draft restarts then, as it does
-  // on main today, and that the restarted draft works under the new id.
+  // press and a 3+-seat concede. This pins that the draft restarts then (the engine's
+  // identity decides, so these are the cost of binding to it) and that the restarted
+  // draft works under the new id.
   it("restarts the draft, and the new draft works, when a hand reorder rotates the id over an equal prompt", () => {
     useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
     seedBlockRooms({ 100: [1] });
@@ -686,6 +687,26 @@ describe("ActionButton", () => {
     act(() => useUiStore.getState().combatClickHandler?.(100));
     act(() => useUiStore.getState().combatClickHandler?.(200));
     expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("does not carry an armed Block with None across to the restored decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    // First tap arms the skip on the old decision.
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+
+    // An equal restored decision under a new id replaces it: the arm is dropped, so the first tap
+    // on the restored board arms again instead of sending an empty declaration.
+    installPrompt("t.9.1");
+    expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
   });
 
   it("clears a pending blocker when the engine supplies a different declaration prompt", () => {
