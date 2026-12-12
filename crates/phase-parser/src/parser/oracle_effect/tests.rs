@@ -59944,7 +59944,13 @@ fn parse_next_face_down_creature_costs_less() {
         AbilityKind::Spell,
     );
     assert!(
-        matches!(*def.effect, Effect::ReduceNextSpellCost { amount: 3, .. }),
+        matches!(
+            *def.effect,
+            Effect::ReduceNextSpellCost {
+                amount: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ),
         "Expected ReduceNextSpellCost {{ amount: 3 }}, got {:?}",
         def.effect
     );
@@ -121041,6 +121047,198 @@ fn sokrates_dialogue_is_not_a_token_creation_replacement() {
                 if replacement.event == ReplacementEvent::CreateToken
         )),
         "{parsed:#?}"
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_binds_where_x_through_full_parser() {
+    let scry = parse_oracle_text(
+        "Whenever you scry, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of cards looked at while scrying this way.",
+        "Elminster", &[], &["Planeswalker".into()], &[],
+    );
+    let wizards = parse_oracle_text(
+        "{T}: The next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of Wizards you control as this ability resolves.",
+        "Kaza, Roil Chaser",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let power = parse_oracle_text(
+        "Whenever this creature attacks, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is this creature's power as this ability resolves.",
+        "Maelstrom Muse", &[], &["Creature".into()], &[],
+    );
+
+    let expected_filter = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+        ],
+    };
+    let amount = |def: &AbilityDefinition| {
+        let Effect::ReduceNextSpellCost {
+            amount,
+            spell_filter,
+        } = def.effect.as_ref()
+        else {
+            panic!("{:?}", def.effect)
+        };
+        assert_eq!(spell_filter.as_ref(), Some(&expected_filter));
+        amount.clone()
+    };
+    assert_eq!(
+        amount(
+            scry.triggers[0]
+                .execute
+                .as_deref()
+                .expect("scry trigger body")
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::TriggeringScryLookCount
+        },
+    );
+    let wizard_count = amount(&wizards.abilities[0]);
+    assert!(
+        matches!(
+            &wizard_count,
+            QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } }
+                if filter.controller == Some(ControllerRef::You)
+                    && filter.type_filters == [TypeFilter::Subtype("Wizard".into())]
+        ),
+        "{wizard_count:?}"
+    );
+    assert_eq!(
+        amount(
+            power.triggers[0]
+                .execute
+                .as_deref()
+                .expect("attack trigger body")
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        },
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_unbound_or_unrepresentable_clauses() {
+    for line in [
+        // Elminster supplies a where-X definition. This probe leaves X unbound.
+        "The next spell you cast this turn costs {X} less to cast.",
+        // Elminster supplies a resolvable quantity. This probe uses an unknown quantity.
+        "The next spell you cast this turn costs {X} less to cast, where X is unknowable.",
+        // Maelstrom Muse has a complete source-power definition. Reject a partial
+        // match that would leave the trailing words unparsed.
+        "The next spell you cast this turn costs {X} less to cast, where X is this creature's power with sprinkles.",
+        // Invasion of the Giants has a complete spell-type filter. Reject a
+        // creature filter with an unrecognized trailing word.
+        "The next creature extra spell you cast this turn costs {1} less to cast.",
+        // Bigger on the Inside grants cascade to another player's next spell.
+        // Reject that third-person caster scope for this controller-only reduction.
+        "The next creature spell they cast this turn costs {1} less to cast.",
+        // Progenitor's Icon prints this chosen-type subject for a flash grant, and
+        // Invasion of the Giants is the nearest printed reduction (a fixed
+        // subtype). Reject the chosen-type subject for a reduction.
+        "The next spell of the chosen type you cast this turn costs {1} less to cast.",
+        // Hardened Berserker ends the clause at "less to cast". Reject a
+        // trailing timing restriction the reduction cannot represent.
+        "The next spell you cast this turn costs {1} less to cast during summer.",
+    ] {
+        let def = parse_effect_chain(line, AbilityKind::Activated);
+        assert!(matches!(*def.effect, Effect::Unimplemented { .. }), "{line}: {:?}", def.effect);
+    }
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_typed_counter_rider() {
+    // Mutated Cultist counts all removed counters. This probe asks for a typed
+    // count that cannot be recovered from the total removal result.
+    let def = parse_effect_chain(
+        "The next spell you cast this turn costs {1} less to cast for each charge counter removed this way.",
+        AbilityKind::Activated,
+    );
+    assert!(
+        matches!(*def.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        def.effect
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_variable_counter_rider() {
+    // Mutated Cultist uses a literal per-counter amount. Use the amount grammar
+    // directly so a missing where-X binding cannot account for this rejection.
+    assert!(all_consuming(parse_next_spell_reduction_amount)
+        .parse("costs {x} less to cast for each counter removed this way")
+        .is_err());
+}
+
+#[test]
+fn next_spell_cost_reduction_preserves_fixed_and_counter_scaled_amounts() {
+    for (line, value, spell_filter) in [
+        (
+            "The next spell you cast this turn costs {1} less to cast.",
+            1,
+            None,
+        ),
+        (
+            "The next Giant spell you cast this turn costs {2} less to cast.",
+            2,
+            Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                "Giant".into(),
+            )))),
+        ),
+    ] {
+        let def = parse_effect_chain(line, AbilityKind::Activated);
+        assert_eq!(
+            *def.effect,
+            Effect::ReduceNextSpellCost {
+                amount: QuantityExpr::Fixed { value },
+                spell_filter,
+            }
+        );
+    }
+
+    let printed = parse_effect_chain(
+        "Remove all counters from up to one target permanent or opponent. The next spell you cast this turn costs {1} less to cast for each counter removed this way.",
+        AbilityKind::Spell,
+    );
+    let counter_amount = QuantityExpr::Ref {
+        qty: QuantityRef::PreviousEffectAmount {
+            channel: crate::types::ability::DamageChannel::Total,
+            aggregate: crate::types::ability::AggregateFunction::Sum,
+        },
+    };
+    assert_eq!(
+        *printed
+            .sub_ability
+            .expect("Mutated Cultist discount")
+            .effect,
+        Effect::ReduceNextSpellCost {
+            amount: counter_amount.clone(),
+            spell_filter: None,
+        }
+    );
+
+    // Mutated Cultist prints {1} per counter. This unprinted {2} probe locks
+    // the multiplier so the literal branch cannot silently assume {1}.
+    let def = parse_effect_chain(
+        "Remove all counters from target permanent. The next spell you cast this turn costs {2} less to cast for each counter removed this way.",
+        AbilityKind::Activated,
+    );
+    assert_eq!(
+        *def.sub_ability
+            .expect("discount follows counter removal")
+            .effect,
+        Effect::ReduceNextSpellCost {
+            amount: QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(counter_amount),
+            },
+            spell_filter: None,
+        },
     );
 }
 

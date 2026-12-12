@@ -14267,11 +14267,22 @@ fn parse_where_x_quantity_with_owner(
     player_antecedents: &PlayerAntecedents,
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
-    let expression_lower = expression.to_ascii_lowercase();
+    let lower = expression.to_ascii_lowercase();
+    // CR 608.2h: "as this ability resolves" restates the default timing (the
+    // quantity is read once, when the effect is applied), so the qualifier is
+    // consumed and the rest must parse as an ordinary quantity.
+    let (expression, expression_lower) = all_consuming(terminated(
+        take_until::<_, _, OracleError<'_>>(" as this ability resolves"),
+        tag(" as this ability resolves"),
+    ))
+    .parse(lower.as_str())
+    .map_or((expression, lower.as_str()), |(_, quantity)| {
+        (&expression[..quantity.len()], quantity)
+    });
     // A recognized player population must bind before the generic readers
     // can apply an implicit controller or drop the zone's owner.
     if let Some(bound) =
-        nom_quantity::bind_where_x_player_population(&expression_lower, player_antecedents)
+        nom_quantity::bind_where_x_player_population(expression_lower, player_antecedents)
     {
         return bound.ok().map(|qty| QuantityExpr::Ref { qty });
     }
@@ -14281,7 +14292,7 @@ fn parse_where_x_quantity_with_owner(
         crate::parser::oracle_nom::condition::parse_apostrophe_s,
         tag(" power"),
     ))
-    .parse(expression_lower.as_str())
+    .parse(expression_lower)
     .is_ok()
     {
         return Some(QuantityExpr::Ref {
@@ -14300,7 +14311,7 @@ fn parse_where_x_quantity_with_owner(
         tag::<_, _, OracleError<'_>>("the number of creatures that convoked "),
         alt((tag("this creature"), tag("~"))),
     ))
-    .parse(expression_lower.as_str())
+    .parse(expression_lower)
     .is_ok()
     {
         return Some(QuantityExpr::Ref {
@@ -14330,8 +14341,7 @@ fn parse_where_x_quantity_with_owner(
     // ("amount of mana", never a resource-generic capture) so it structurally
     // cannot match the energy variants ("amount of {E} paid this way" — CR 106
     // vs CR 122), which are handled elsewhere.
-    if parse_amount_of_mana_paid_this_way(expression_lower.as_str())
-        .is_ok_and(|(rest, ())| rest.is_empty())
+    if parse_amount_of_mana_paid_this_way(expression_lower).is_ok_and(|(rest, ())| rest.is_empty())
     {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -14345,8 +14355,7 @@ fn parse_where_x_quantity_with_owner(
     // only limits what the player may choose — the actual drawn count is the
     // amount paid (resolved via `chosen_x`). Preserving Variable("X") lets the
     // existing PayAmountChoice → chosen_x → draw machinery work correctly.
-    if parse_comparator_prefix(expression_lower.as_str())
-        .is_some_and(|(_, bound)| !bound.trim().is_empty())
+    if parse_comparator_prefix(expression_lower).is_some_and(|(_, bound)| !bound.trim().is_empty())
     {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -14361,7 +14370,7 @@ fn parse_where_x_quantity_with_owner(
             value(-1i32, tag(" minus ")),
         )),
     )
-        .parse(expression_lower.as_str())
+        .parse(expression_lower)
     {
         let consumed = expression_lower.len() - rest_lower.len();
         if let Some(inner) = parse_where_x_quantity_with_owner(
@@ -14403,12 +14412,11 @@ fn parse_where_x_quantity_with_owner(
     if let Some(expr) = parse_where_x_scry_look_count(expression) {
         return Some(expr);
     }
-    if let Some(expr) = parse_where_x_exiled_card_power(expression_lower.as_str()) {
+    if let Some(expr) = parse_where_x_exiled_card_power(expression_lower) {
         return Some(expr);
     }
-    let lower = expression.to_ascii_lowercase();
     if tag::<_, _, OracleError<'_>>("the number of times ")
-        .parse(lower.as_str())
+        .parse(expression_lower)
         .is_ok()
     {
         return None;
@@ -14434,7 +14442,7 @@ fn parse_where_x_quantity_with_owner(
     // `parse_event_context_quantity` would instead emit `Demonstrative` for it.
     // Restricted to the mana-value property only (CR 202.3), never power /
     // toughness.
-    if is_that_card_mana_value_where_x(expression_lower.as_str()) {
+    if is_that_card_mana_value_where_x(expression_lower) {
         // Pass the already-trimmed `expression` (trailing `.` stripped at the top
         // of this fn), not the raw `where_x`: the guard matches the
         // trimmed phrase, so a punctuation-bearing input like "that card's mana
@@ -14446,7 +14454,7 @@ fn parse_where_x_quantity_with_owner(
     // card" (Yuna's Whistle) — the same demonstrative, non-target referent as
     // the possessive above, so it binds the same `ObjectScope::Demonstrative`
     // (the effect-context object: e.g. a reveal-until hit's pre-move LKI).
-    if is_mana_value_of_that_card_where_x(expression_lower.as_str()) {
+    if is_mana_value_of_that_card_where_x(expression_lower) {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::ObjectManaValue {
                 scope: ObjectScope::Demonstrative,
@@ -14478,7 +14486,7 @@ fn parse_where_x_quantity_with_owner(
         relative_opponent_scope: player_antecedents.relative_opponent,
         ..ParseContext::default()
     };
-    let cda_expr = parse_cda_quantity_with_context(where_x, &mut cda_ctx);
+    let cda_expr = parse_cda_quantity_with_context(expression, &mut cda_ctx);
     if let Some(expr) = cda_expr {
         return Some(expr);
     }
@@ -14487,7 +14495,7 @@ fn parse_where_x_quantity_with_owner(
     // them. This supplies a single X value for past-tense event-subject forms
     // such as "the number of counters it had" without a card-name-specific
     // token parser.
-    if let Ok((_, qty)) = nom_quantity::parse_quantity_ref_complete(expression_lower.as_str()) {
+    if let Ok((_, qty)) = nom_quantity::parse_quantity_ref_complete(expression_lower) {
         return Some(QuantityExpr::Ref { qty });
     }
     // CR 107.3i + CR 115.1: Some where-X definitions spell the count as
@@ -14495,7 +14503,7 @@ fn parse_where_x_quantity_with_owner(
     // target player ("Islands target opponent controls"). Keep that grammar in
     // the shared where-X interpreter so every effect family gets the same
     // `ControllerRef::TargetPlayer` quantity binding.
-    if let Some(expr) = parse_where_x_number_of_for_each_clause(expression_lower.as_str()) {
+    if let Some(expr) = parse_where_x_number_of_for_each_clause(expression_lower) {
         return Some(expr);
     }
     // CR 107.3f + CR 113.7: "where X is [printed card name]'s power" refers to the
@@ -14503,7 +14511,7 @@ fn parse_where_x_quantity_with_owner(
     // `parse_event_context_quantity`, which only recognizes anaphoric/participle
     // possessives.
     if possessive == PrintedNamePossessive::Source {
-        if let Some(expr) = parse_where_x_printed_name_possessive_stat(expression_lower.as_str()) {
+        if let Some(expr) = parse_where_x_printed_name_possessive_stat(expression_lower) {
             return Some(expr);
         }
     }
@@ -14515,7 +14523,7 @@ fn parse_where_x_quantity_with_owner(
     // CDA-handled phrases, so CDA must win first. `parse_cda_quantity` returns
     // `None` for the bare die-result phrase (see `cda_quantity_returns_none_for_the_result`),
     // so this fallback is what binds Ancient Bronze Dragon's "where X is the result".
-    crate::parser::oracle_quantity::parse_event_context_quantity(where_x)
+    crate::parser::oracle_quantity::parse_event_context_quantity(expression)
 }
 
 /// CR 607.2a + CR 607.3 + CR 608.2h: "where X is the power of the exiled card"
@@ -14909,6 +14917,12 @@ pub(super) fn apply_where_x_effect_expression(effect: &mut Effect, where_x: Wher
     let mut unbound_where_x: Option<String> = None;
     let mut unbound_prevention_where_x: Option<String> = None;
     match effect {
+        Effect::ReduceNextSpellCost { amount, .. } => {
+            bind_where_x_quantity(amount, where_x, &mut unbound_where_x);
+            if matches!(amount, QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name.eq_ignore_ascii_case("X")) {
+                unbound_where_x = Some(where_x.expression.unwrap_or("missing definition").to_string());
+            }
+        }
         Effect::DealDamage { amount, .. }
         | Effect::DamageAll { amount, .. }
         | Effect::DamageEachPlayer { amount, .. }
@@ -16987,6 +17001,28 @@ mod tests {
                 "tail {tail:?} must bind the owner structurally",
             );
         }
+    }
+
+    #[test]
+    fn where_x_with_owner_binds_pronoun_with_resolution_suffix() {
+        let owner = ObjectScope::EventSource;
+        let bare = parse_where_x_quantity_expression_with_owner("its power", owner);
+        assert!(matches!(
+            bare,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::Power {
+                    scope: ObjectScope::EventSource,
+                    ..
+                },
+            })
+        ));
+        assert_eq!(
+            parse_where_x_quantity_expression_with_owner(
+                "its power as this ability resolves",
+                owner,
+            ),
+            bare,
+        );
     }
 
     #[test]
