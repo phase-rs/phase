@@ -231,8 +231,8 @@ pub enum ChoicePoint {
     /// CR 701.34a: the permanents and/or players a proliferate chooses — a merely CHOSEN
     /// set, not a targeted one.
     ProliferateSet,
-    /// CR 608.2d: a set of objects an effect instructs a player to choose as the spell or
-    /// ability RESOLVES — a choice other than one already made as part of casting.
+    /// CR 608.2d: the objects or the option an effect instructs a player to choose as the spell
+    /// or ability resolves — a choice other than one already made as part of casting.
     ResolutionSet,
     /// CR 608.2d + CR 605.3b: the color an "add one mana of any color" mana ability
     /// produces. CR 605.3b is why that choice never reaches the stack.

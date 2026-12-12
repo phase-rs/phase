@@ -6336,6 +6336,114 @@ fn a_die_roll_whose_unrolled_branch_opens_a_choice_is_offered_a_count() {
     assert!(names.contains(&"Animate Dead"), "{names:?}");
 }
 
+/// `seats` players in P0's main phase: P0 controls Leyline of Anticipation and Dualcaster Mage,
+/// casts Myrkul's Edict, then Animate Dead on its Worldgorger Dragon over it, under `seed`; the
+/// state at the first offer or opponent choice, and the Edict.
+fn dualcaster_edict(
+    db: &'static engine::database::card_db::CardDatabase,
+    seats: u8,
+    seed: u64,
+) -> (GameState, ObjectId) {
+    let mut scenario = GameScenario::new_n_player(seats, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Dualcaster Mage", Zone::Battlefield, db);
+    let edict = scenario.add_real_card(P0, "Myrkul's Edict", Zone::Hand, db);
+    let animate = scenario.add_real_card(P0, "Animate Dead", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    for seat in (0..seats).map(PlayerId) {
+        for _ in 0..10 {
+            scenario.add_real_card(seat, "Swamp", Zone::Library, db);
+        }
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    drop(runner.cast(edict).commit());
+    drop(runner.cast(animate).target_object(dragon).commit());
+    for beat in 0..120 {
+        let state = runner.state();
+        if matches!(
+            state.waiting_for,
+            WaitingFor::LoopShortcut { .. } | WaitingFor::NamedChoice { .. }
+        ) {
+            break;
+        }
+        let Some(action) = archer_beat(state, beat, animate) else {
+            break;
+        };
+        runner.act(action).expect("legal");
+    }
+    (runner.state().clone(), edict)
+}
+
+/// CR 707.10 + CR 101.3 + CR 104.4b: Dualcaster Mage ("When this creature enters, copy target
+/// instant or sorcery spell.") returns with Worldgorger Dragon ("When this creature leaves the
+/// battlefield, return the exiled cards to the battlefield under their owners' control.") each
+/// cycle and copies Myrkul's Edict beneath the loop. The copy's d20 ("1—9 | Choose an opponent.
+/// That player sacrifices a creature of their choice.") resolves inside the mandatory recurrence,
+/// and no opponent controls a creature, so no answer to any result stops it: at three seats and
+/// at two, where the opponent choice has one option, the loop is offered without end, and every
+/// player accepting it draws the game.
+#[test]
+fn a_copied_spells_die_roll_whose_choices_cannot_stop_it_is_a_draw() {
+    let Some(db) = shared_card_db() else { return };
+    for seats in [3u8, 2] {
+        let (opened, edict) = dualcaster_edict(db, seats, 1);
+        assert!(
+            matches!(
+                &opened.waiting_for,
+                WaitingFor::NamedChoice {
+                    player: P0,
+                    choice_type: engine::types::ability::ChoiceType::Opponent { .. },
+                    options,
+                    ..
+                } if options.len() == usize::from(seats) - 1
+            ),
+            "{seats} seats: {:?}",
+            opened.waiting_for
+        );
+        assert!(
+            opened.stack.iter().any(|entry| entry.id == edict),
+            "reach: the cast Edict is still beneath"
+        );
+
+        let (offered, _) = dualcaster_edict(db, seats, 4);
+        assert!(offered.rng.outcome_draws() > 0, "reach: a d20 was rolled");
+        assert_eq!(
+            offered_count(&offered),
+            &IterationCount::WithoutEnd,
+            "{seats} seats"
+        );
+        let mut runner = GameRunner::from_state(offered);
+        runner.act(DECLARE_WITHOUT_END).expect("declare");
+        let mut accepts = 0;
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) && accepts < seats
+        {
+            runner
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accept");
+            accepts += 1;
+        }
+        assert_eq!(
+            (runner.state().waiting_for.clone(), accepts),
+            (WaitingFor::GameOver { winner: None }, seats - 1),
+            "{seats} seats"
+        );
+    }
+}
+
 /// CR 104.4b + CR 109.5 + CR 603.2 + CR 603.4: Goblin Blastronauts on P1's battlefield ("Whenever
 /// you roll a 6, ...") never triggers on P0's d20, so it reads none of the Goblin tokens the roll
 /// makes and the Goblins loop is a draw.

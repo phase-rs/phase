@@ -49,6 +49,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::ManaSourceSelection;
 use crate::types::phase::PhaseStop;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::DrawnResult;
 
 /// Why the confirmer did not confirm a span, in the order its stages read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1390,8 +1391,11 @@ impl Lifetime {
 #[derive(Default)]
 struct OutcomeRecord {
     kept: u64,
-    /// Some outcome of a kept draw, drawn or not, opens a choice a card names.
-    unseen_choice: bool,
+    /// The outcomes of kept draws, drawn or not, that open a choice a card names.
+    choices: Vec<DrawnResult>,
+    /// A step showed what no one forced outcome reproduces: several dice or coins at once, or a
+    /// roll with no numerical result.
+    unforceable: bool,
     written: Written,
     lifetime: Option<Lifetime>,
 }
@@ -1404,8 +1408,8 @@ struct BeforeStep {
     resolving: Option<crate::types::ability::TriggerDefinitionRef>,
     /// What any outcome of the ability resolving, or on top of the stack, can write.
     can_write: Option<OutcomeWrites>,
-    /// An outcome branch of that ability names a choice.
-    branch_choice: bool,
+    /// The outcomes whose branch of that ability names a choice.
+    branch_choices: Vec<DrawnResult>,
 }
 
 /// CR 705.1 + CR 706.1: what any outcome of a coin flip or die roll can write, read from its
@@ -1475,14 +1479,77 @@ fn outcome_names_choice(
         || crate::game::ability_utils::find_first_target_filter_in_chain(&resolved).is_some()
 }
 
-fn branch_names_choice(
+/// CR 706.2 + CR 705.1: the outcomes of `effect`, resolved for `source` under `controller`,
+/// whose branch names a choice. A modifier lets any natural reach any branch (CR 706.2), so a
+/// modified die one of whose branches names a choice opens it on every natural.
+fn branch_choice_outcomes(
     effect: &crate::types::ability::Effect,
     source: ObjectId,
     controller: PlayerId,
-) -> bool {
-    outcome_branches(effect)
+) -> Vec<DrawnResult> {
+    use crate::types::ability::{CoinFlipResult, Effect};
+    let names = |def: &crate::types::ability::AbilityDefinition| {
+        outcome_names_choice(def, source, controller)
+    };
+    match effect {
+        Effect::RollDie {
+            sides,
+            results,
+            modifier,
+            ..
+        } => {
+            let sides = *sides;
+            let naturals: Vec<u8> = if modifier.is_some() {
+                if results.iter().any(|branch| names(&branch.effect)) {
+                    (1..=sides).collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                results
+                    .iter()
+                    .filter(|branch| names(&branch.effect))
+                    .flat_map(|branch| branch.min.max(1)..=branch.max.min(sides))
+                    .collect()
+            };
+            naturals
+                .into_iter()
+                .map(|natural| DrawnResult::Die { sides, natural })
+                .collect()
+        }
+        Effect::FlipCoins {
+            win_effect,
+            lose_effect,
+            ..
+        } => [
+            (CoinFlipResult::Won, win_effect),
+            (CoinFlipResult::Lost, lose_effect),
+        ]
         .into_iter()
-        .any(|branch| outcome_names_choice(branch, source, controller))
+        .filter(|(_, branch)| branch.as_deref().is_some_and(names))
+        .map(|(result, _)| DrawnResult::Coin(result))
+        .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// CR 706.2 + CR 705.1: the drawn result a die roll with a numerical result or a coin flip
+/// shows.
+fn drawn_result(event: &GameEvent) -> Option<DrawnResult> {
+    match event {
+        GameEvent::DieRolled {
+            sides,
+            result: Some(natural),
+            ..
+        } => Some(DrawnResult::Die {
+            sides: *sides,
+            natural: *natural,
+        }),
+        GameEvent::CoinFlipped { won, .. } => Some(DrawnResult::Coin(
+            crate::types::ability::CoinFlipResult::from_won(*won),
+        )),
+        _ => None,
+    }
 }
 
 /// CR 603.5: whether the outcome-keyed trigger `def`, on `source` under `controller`, names a
@@ -1534,8 +1601,8 @@ impl BeforeStep {
             resolving: ability.and_then(|ability| ability.trigger_definition_ref.clone()),
             can_write: ability
                 .and_then(|ability| OutcomeWrites::of(&ability.effect, ability.source_id)),
-            branch_choice: ability.is_some_and(|ability| {
-                branch_names_choice(&ability.effect, ability.source_id, ability.controller)
+            branch_choices: ability.map_or_else(Vec::new, |ability| {
+                branch_choice_outcomes(&ability.effect, ability.source_id, ability.controller)
             }),
         }
     }
@@ -1549,9 +1616,43 @@ impl OutcomeRecord {
             self.kept += drawn;
             let keyed = keyed_triggers(after, events);
             // CR 603.5 + CR 104.4b: an outcome the replay did not draw may still open a choice.
-            self.unseen_choice |= before.branch_choice
-                || (keyed.firing.iter())
-                    .any(|(source, def)| keyed_names_choice(def, source.id, source.controller));
+            let keyed_choices = possible_outcomes(events).into_iter().filter(|outcome| {
+                keyed.firing.iter().any(|(source, def)| {
+                    keyed_names_choice(def, source.id, source.controller)
+                        && crate::analysis::resource::trigger_fires_on(
+                            after,
+                            source,
+                            def,
+                            std::slice::from_ref(outcome),
+                        )
+                })
+            });
+            for choice in (before.branch_choices.iter().copied())
+                .chain(keyed_choices.filter_map(|outcome| drawn_result(&outcome)))
+            {
+                if !self.choices.contains(&choice) {
+                    self.choices.push(choice);
+                }
+            }
+            // One forced outcome cannot stand for several dice or coins shown at once, and a planar
+            // roll has no numerical result to force (CR 706.7).
+            let shown = events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        GameEvent::DieRolled { .. } | GameEvent::CoinFlipped { .. }
+                    )
+                })
+                .count();
+            self.unforceable |= shown > 1
+                || events.iter().any(|event| {
+                    matches!(
+                        event,
+                        GameEvent::DieRolled { result: None, .. }
+                            | GameEvent::PlanarDieRolled { .. }
+                    )
+                });
             let wrote = Written::of_step(&before.objects, after);
             if let Some(lifetime) = &mut self.lifetime {
                 // A sampled outcome is one of many: the subject is what any outcome can write,
@@ -1759,9 +1860,10 @@ impl OutcomesAdmitted {
         self.with(|record| record.kept > 0)
     }
 
-    /// Whether some outcome of a draw kept since this guard was entered opens a named choice.
-    fn unseen_choice(&self) -> bool {
-        self.with(|record| record.unseen_choice)
+    /// The outcomes of draws kept since this guard was entered that open a named choice, and
+    /// whether a step showed what no one forced outcome reproduces.
+    fn choices(&self) -> (Vec<DrawnResult>, bool) {
+        self.with(|record| (record.choices.clone(), record.unforceable))
     }
 
     /// What the replays wrote since this guard was entered.
@@ -1793,7 +1895,12 @@ impl Drop for OutcomesAdmitted {
             let inner = record.replace(self.0.take());
             if let (Some(inner), Some(outer)) = (inner, record.borrow_mut().as_mut()) {
                 outer.kept += inner.kept;
-                outer.unseen_choice |= inner.unseen_choice;
+                for choice in inner.choices {
+                    if !outer.choices.contains(&choice) {
+                        outer.choices.push(choice);
+                    }
+                }
+                outer.unforceable |= inner.unforceable;
                 outer.written.extend(&inner.written);
             }
         });
@@ -1802,6 +1909,47 @@ impl Drop for OutcomesAdmitted {
 
 fn outcomes_admitted() -> bool {
     OUTCOMES.with(|record| record.borrow().is_some())
+}
+
+thread_local! {
+    /// While a forced-outcome proof runs: the result every draw of its kind shows.
+    static FORCED_DRAW: std::cell::Cell<Option<DrawnResult>> = const { std::cell::Cell::new(None) };
+}
+
+/// CR 706.2 + CR 705.1: while held, every die of the held result's sides shows its natural, or
+/// every coin its result.
+#[must_use]
+struct ForcedDraw(Option<DrawnResult>);
+
+impl ForcedDraw {
+    fn enter(drawn: DrawnResult) -> Self {
+        ForcedDraw(FORCED_DRAW.with(|slot| slot.replace(Some(drawn))))
+    }
+}
+
+impl Drop for ForcedDraw {
+    fn drop(&mut self) {
+        FORCED_DRAW.with(|slot| slot.set(self.0));
+    }
+}
+
+/// CR 706.2: the natural a held forced outcome gives a die of `sides` sides.
+pub(crate) fn forced_natural(sides: u8) -> Option<u8> {
+    match FORCED_DRAW.with(std::cell::Cell::get)? {
+        DrawnResult::Die {
+            sides: held,
+            natural,
+        } => (held == sides).then_some(natural),
+        DrawnResult::Coin(_) => None,
+    }
+}
+
+/// CR 705.1: the result a held forced outcome gives a coin.
+pub(crate) fn forced_coin() -> Option<crate::types::ability::CoinFlipResult> {
+    match FORCED_DRAW.with(std::cell::Cell::get)? {
+        DrawnResult::Coin(result) => Some(result),
+        DrawnResult::Die { .. } => None,
+    }
 }
 
 /// Upper bound on the actions one replayed cycle may take.
@@ -2256,12 +2404,42 @@ fn choice_options(replay: &GameState, limit: usize) -> Option<Vec<GameAction>> {
             }
             Some(selections)
         }
+        WaitingFor::NamedChoice { options, .. } => (options.len() <= limit).then(|| {
+            options
+                .iter()
+                .map(|choice| GameAction::ChooseOption {
+                    choice: choice.clone(),
+                })
+                .collect()
+        }),
+        WaitingFor::EffectZoneChoice { cards, count, .. } => {
+            if cards.len() > MAX_SUBSET_WALK {
+                return None;
+            }
+            let mut selections = Vec::new();
+            for mask in 0u32..(1u32 << cards.len()) {
+                if mask.count_ones() as usize != *count {
+                    continue;
+                }
+                if selections.len() == limit {
+                    return None;
+                }
+                let chosen = cards
+                    .iter()
+                    .enumerate()
+                    .filter(|&(bit, _)| mask & (1 << bit) != 0)
+                    .map(|(_, &card)| card)
+                    .collect();
+                selections.push(GameAction::SelectCards { cards: chosen });
+            }
+            Some(selections)
+        }
         _ => Some(Vec::new()),
     }
 }
 
 /// CR 400.7: the triggered ability asking the choice at `replay`, by its source and text: the one
-/// being put on the stack for a target, the one resolving for a card.
+/// being put on the stack for a target, the one resolving for a card; or the resolving spell.
 fn choice_asker(replay: &GameState) -> Option<Occurrence> {
     match &replay.waiting_for {
         WaitingFor::TriggerTargetSelection {
@@ -2272,21 +2450,85 @@ fn choice_asker(replay: &GameState) -> Option<Occurrence> {
             let source = replay.objects.get(&(*source_id)?)?;
             Some(Occurrence::of(&source.name, description.as_ref()))
         }
-        _ => match &replay.resolving_stack_entry.as_ref()?.kind {
-            StackEntryKind::TriggeredAbility {
-                source_name,
-                description,
-                ..
-            } => Some(Occurrence::of(source_name, description.as_ref())),
-            _ => None,
-        },
+        _ => {
+            let entry = replay.resolving_stack_entry.as_ref()?;
+            match &entry.kind {
+                StackEntryKind::TriggeredAbility {
+                    source_name,
+                    description,
+                    ..
+                } => Some(Occurrence::of(source_name, description.as_ref())),
+                // CR 707.10: a resolving spell, a copy included, asks by its object's name.
+                StackEntryKind::Spell { .. } => {
+                    Some(Occurrence::of(&replay.objects.get(&entry.id)?.name, None))
+                }
+                _ => None,
+            }
+        }
     }
+}
+
+/// CR 603.3b + CR 608.2d: the points the every-option proof enumerates: the live classifier's, and
+/// while outcomes are admitted, the named and card choices an undrawn outcome can open with no
+/// live answer to replay.
+fn proof_point(replay: &GameState) -> Option<ChoicePoint> {
+    replay.waiting_for.option_point().or_else(|| {
+        if !outcomes_admitted() {
+            return None;
+        }
+        match &replay.waiting_for {
+            WaitingFor::NamedChoice {
+                options,
+                free_entry: None,
+                ..
+            } if options.len() >= 2 => Some(ChoicePoint::ResolutionSet),
+            WaitingFor::EffectZoneChoice {
+                cards,
+                count,
+                up_to: false,
+                is_cost_payment: false,
+                mass_library_order: None,
+                ..
+            } if 0 < *count && *count < cards.len() => Some(ChoicePoint::ResolutionSet),
+            _ => None,
+        }
+    })
+}
+
+/// CR 608.2d: the only answer a forced one-option choice has, from the live classifier, and
+/// while outcomes are admitted, at a named or card choice [`proof_point`] admits.
+fn proof_forced_answer(replay: &GameState) -> Option<GameAction> {
+    replay.waiting_for.forced_one_option_answer().or_else(|| {
+        if !outcomes_admitted() {
+            return None;
+        }
+        match &replay.waiting_for {
+            WaitingFor::NamedChoice {
+                options,
+                free_entry: None,
+                ..
+            } if options.len() == 1 => Some(GameAction::ChooseOption {
+                choice: options[0].clone(),
+            }),
+            WaitingFor::EffectZoneChoice {
+                cards,
+                count,
+                up_to: false,
+                is_cost_payment: false,
+                mass_library_order: None,
+                ..
+            } if 0 < *count && *count == cards.len() => Some(GameAction::SelectCards {
+                cards: cards.clone(),
+            }),
+            _ => None,
+        }
+    })
 }
 
 /// The decision prompt at `replay`: its key and every answer; `None` past `limit` answers or
 /// where the prompt cannot be keyed.
 fn decision_prompt(replay: &GameState, limit: usize) -> Option<(PromptKey, Vec<PointAnswer>)> {
-    let point = replay.waiting_for.option_point()?;
+    let point = proof_point(replay)?;
     match point {
         ChoicePoint::TriggerOrder => {
             let labels = point_labels(replay)?;
@@ -2386,7 +2628,7 @@ fn decision_paths(prompt: &GameState, limit: usize) -> Option<(PromptKey, Vec<Ke
         let mut next = prompt.clone();
         let action = answer_action(&next, &answer)?;
         apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::RulesOnly).ok()?;
-        let tails = if next.waiting_for.option_point().is_some() {
+        let tails = if proof_point(&next).is_some() {
             decision_paths(&next, limit)?.1
         } else {
             vec![Vec::new()]
@@ -2507,7 +2749,7 @@ fn replay_cycle_ordered(
             }
             continue;
         }
-        if let (Some(stop), Some(_)) = (stop.as_deref_mut(), replay.waiting_for.option_point()) {
+        if let (Some(stop), Some(_)) = (stop.as_deref_mut(), proof_point(replay)) {
             let player = replay
                 .waiting_for
                 .acting_player()
@@ -2614,7 +2856,7 @@ fn replay_cycle_ordered(
             // CR 608.2d: an order the period did not record meets a choice with one option.
             let forced = stop
                 .is_some()
-                .then(|| replay.waiting_for.forced_one_option_answer())
+                .then(|| proof_forced_answer(replay))
                 .flatten()
                 .zip(replay.waiting_for.acting_player());
             let Some((action, seat)) = forced else {
@@ -4979,9 +5221,13 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         None if kept => crate::analysis::resource::BoardDelta::default(),
         None => crate::analysis::resource::board_delta(&s1, &s2),
     };
-    // CR 104.4b + CR 603.5: a loop with an optional action on some outcome is no draw, so its
-    // offer names a count (CR 732.2a).
-    let offered = if kept && outcomes.unseen_choice() {
+    // CR 104.4b + CR 608.2d: a loop is a draw only when no outcome it can show opens a choice
+    // that stops it; an optional action's prompt is never a proof point.
+    let (choices, unforceable) = outcomes.choices();
+    let offered = if kept
+        && an_outcome_may_stop(&choices, unforceable, |drawn| {
+            forced_outcome_proof(frame, span, drawn)
+        }) {
         crate::analysis::decision_template::IterationCount::Fixed(
             crate::game::engine::repetition_budget(frame, &delta, &ResourceVector::default(), None),
         )
@@ -4997,6 +5243,29 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         certificate,
         offered,
     })
+}
+
+/// CR 104.4b + CR 608.2d: whether a recorded choice-opening outcome may stop the loop: one
+/// whose every-option `proof` does not continue, or any when a step showed what no one forced
+/// outcome reproduces.
+fn an_outcome_may_stop(
+    choices: &[DrawnResult],
+    unforceable: bool,
+    mut proof: impl FnMut(DrawnResult) -> OptionProof,
+) -> bool {
+    !choices.is_empty()
+        && (unforceable
+            || choices
+                .iter()
+                .any(|&drawn| proof(drawn) != OptionProof::Continues))
+}
+
+/// CR 104.4b + CR 603.3b: the every-option proof of `span` from `frame` with every draw of
+/// `drawn`'s kind showing it.
+fn forced_outcome_proof(frame: &GameState, span: NamedSpan, drawn: DrawnResult) -> OptionProof {
+    let _forced = ForcedDraw::enter(drawn);
+    let _admitted = OutcomesAdmitted::enter();
+    decision_points(frame, span, None)
 }
 
 /// Whether a replay admitted random outcomes, which keys an every-option proof's memo slot.
@@ -8229,8 +8498,10 @@ mod tests {
         assert!(adoptable(None).take_to(11, &start).is_none());
     }
 
-    /// CR 603.5 + CR 115.1 + CR 608.2d: an outcome names a choice through an optional keyed
-    /// execute, a keyed execute's target, or a drawing branch's target or chosen object.
+    /// CR 603.5 + CR 115.1 + CR 608.2d + CR 706.2: an outcome names a choice through an optional
+    /// keyed execute, a keyed execute's target, or a drawing branch's target or chosen object; a
+    /// branch that names one opens it on each of its naturals, and on every natural under a
+    /// modifier.
     #[test]
     fn an_outcome_names_a_choice_through_a_keyed_trigger_or_a_drawing_branch() {
         use crate::types::ability::{CoinFlipResult, DieResultFilter, TriggerDefinition};
@@ -8301,6 +8572,16 @@ mod tests {
             assert!(!named, "{case}");
         }
         // A drawing branch, read from the ability that draws.
+        let outcomes_of = |def: &crate::types::ability::AbilityDefinition| {
+            let branches: Vec<bool> = outcome_branches(&def.effect)
+                .into_iter()
+                .map(|branch| outcome_names_choice(branch, ObjectId(1), PlayerId(0)))
+                .collect();
+            (
+                branch_choice_outcomes(&def.effect, ObjectId(1), PlayerId(0)),
+                branches,
+            )
+        };
         let drawing = |name: &str| {
             let face = face(name);
             let def = (face.triggers.iter())
@@ -8308,27 +8589,243 @@ mod tests {
                 .chain(face.abilities.iter())
                 .find(|def| !outcome_branches(&def.effect).is_empty())
                 .unwrap_or_else(|| panic!("{name} draws an outcome"));
-            let branches: Vec<bool> = outcome_branches(&def.effect)
-                .into_iter()
-                .map(|branch| outcome_names_choice(branch, ObjectId(1), PlayerId(0)))
-                .collect();
-            (
-                branch_names_choice(&def.effect, ObjectId(1), PlayerId(0)),
-                branches,
-            )
+            outcomes_of(def)
         };
-        assert_eq!(drawing("Myrkul's Edict"), (true, vec![true, true, true]));
+        let every_d20: Vec<DrawnResult> = (1..=20)
+            .map(|natural| DrawnResult::Die { sides: 20, natural })
+            .collect();
+        assert_eq!(
+            drawing("Myrkul's Edict"),
+            (every_d20.clone(), vec![true, true, true])
+        );
+        let earth_cult = {
+            let mut scenario = crate::game::scenario::GameScenario::new();
+            let id = scenario
+                .add_creature_from_oracle(
+                    PlayerId(0),
+                    "Earth-Cult Elemental",
+                    6,
+                    6,
+                    "Siege Monster — When this creature enters, roll a d20.\n1—9 | Each player \
+                     sacrifices a permanent of their choice.\n10—19 | Each opponent sacrifices \
+                     a permanent of their choice.\n20 | Each opponent sacrifices two permanents \
+                     of their choice.",
+                )
+                .id();
+            let runner = scenario.build();
+            (runner.state().objects[&id].trigger_definitions.iter_all())
+                .find_map(|entry| entry.definition.execute.as_deref().map(outcomes_of))
+                .expect("Earth-Cult Elemental's enter trigger rolls")
+        };
+        assert_eq!(earth_cult, (every_d20.clone(), vec![true, true, true]));
+        // "Roll a d20 and subtract the number of cards in your hand.": only the 20 names a
+        // choice, and the modifier lets any natural reach it.
         assert_eq!(
             drawing("The Deck of Many Things"),
-            (true, vec![false, false, true])
+            (every_d20, vec![false, false, true])
         );
-        assert_eq!(drawing("Chaotic Goo"), (false, vec![false, false]));
+        assert_eq!(drawing("Chaotic Goo"), (Vec::new(), vec![false, false]));
         assert_eq!(
             drawing("Swarming Goblins"),
-            (false, vec![false, false, false])
+            (Vec::new(), vec![false, false, false])
         );
-        assert_eq!(drawing("Crazed Firecat"), (false, vec![false]));
-        let (named, branches) = drawing("Strategy, Schmategy");
-        assert!(!named && !branches[4], "Strategy, Schmategy: {branches:?}");
+        assert_eq!(drawing("Crazed Firecat"), (Vec::new(), vec![false]));
+        let (outcomes, branches) = drawing("Strategy, Schmategy");
+        assert!(
+            outcomes.is_empty() && !branches[4],
+            "Strategy, Schmategy: {branches:?}"
+        );
+    }
+
+    /// CR 706.7 + CR 104.4b: a step that shows several dice or coins, or rolls a die with no
+    /// numerical result, is one no forced outcome reproduces, so a recorded choice-opening
+    /// outcome keeps the offer's count; with none recorded the loop is still a draw.
+    #[test]
+    fn a_step_no_forced_outcome_reproduces_keeps_the_count() {
+        let state = GameState::new_two_player(7);
+        let die = |result| GameEvent::DieRolled {
+            player_id: PlayerId(0),
+            sides: 20,
+            result,
+            pre_entry_source: None,
+        };
+        let planar = GameEvent::PlanarDieRolled {
+            player_id: PlayerId(0),
+            face: crate::game::planechase::PlanarDieFace::Blank,
+        };
+        let opened = DrawnResult::Die {
+            sides: 20,
+            natural: 7,
+        };
+        let noted = |events: &[GameEvent], opens: bool| {
+            let mut before = BeforeStep::of(&state);
+            if opens {
+                before.branch_choices = vec![opened];
+            }
+            let mut record = OutcomeRecord::default();
+            record.note(before, &state, 1, events);
+            let stops = an_outcome_may_stop(&record.choices, record.unforceable, |_| {
+                OptionProof::Continues
+            });
+            (record.unforceable, stops)
+        };
+        assert_eq!(noted(&[die(Some(3))], true), (false, false));
+        assert_eq!(noted(&[die(Some(3)), die(Some(9))], true), (true, true));
+        assert_eq!(noted(&[die(None)], true), (true, true));
+        assert_eq!(noted(&[planar], true), (true, true));
+        assert_eq!(noted(&[die(Some(3)), die(Some(9))], false), (true, false));
+        assert!(an_outcome_may_stop(&[opened], false, |_| OptionProof::Ends));
+    }
+
+    /// CR 706.2 + CR 705.1: a held forced outcome shows on every draw of its kind and on no
+    /// other, each draw still advancing the generator as an unforced one would, and dropping the
+    /// guard restores what was held before.
+    #[test]
+    fn a_forced_outcome_shows_on_draws_of_its_kind_while_held() {
+        use crate::game::effects::flip_coin::flip_actual;
+        use crate::game::effects::roll_die::roll_natural;
+        use crate::types::ability::CoinFlipResult;
+        let other = |coin| match coin {
+            CoinFlipResult::Won => CoinFlipResult::Lost,
+            CoinFlipResult::Lost => CoinFlipResult::Won,
+        };
+        let start = GameState::new_two_player(7);
+        let mut free = start.clone();
+        let d20 = roll_natural(&mut free, 20);
+        let d6 = roll_natural(&mut free, 6);
+        let coin = flip_actual(&mut free);
+        let second_coin = flip_actual(&mut free);
+        let second_d20 = roll_natural(&mut free, 20);
+        let third_d20 = roll_natural(&mut free, 20);
+
+        let mut forced = start;
+        let natural = d20 % 20 + 1;
+        {
+            let _die = ForcedDraw::enter(DrawnResult::Die { sides: 20, natural });
+            assert_eq!(roll_natural(&mut forced, 20), natural);
+            assert_eq!(roll_natural(&mut forced, 6), d6);
+            assert_eq!(flip_actual(&mut forced), coin);
+            {
+                let _coin = ForcedDraw::enter(DrawnResult::Coin(other(second_coin)));
+                assert_eq!(flip_actual(&mut forced), other(second_coin));
+                assert_eq!(roll_natural(&mut forced, 20), second_d20);
+            }
+            assert_eq!(forced_natural(20), Some(natural));
+        }
+        assert_eq!(forced_natural(20), None);
+        assert_eq!(roll_natural(&mut forced, 20), third_d20);
+    }
+
+    /// CR 608.2d: while outcomes are admitted the proof also enumerates a named choice among
+    /// several options and an exact card choice short of every card, and answers their one-option
+    /// forms; outside, both readers are the live classifier's. Optional, up-to and cost choices
+    /// stay outside the domain.
+    #[test]
+    fn the_proof_domain_admits_named_and_card_choices_only_while_outcomes_are_admitted() {
+        use crate::types::ability::{
+            ChoiceType, EffectKind, FreeEntry, ObjectSelectionCardinality,
+        };
+        let (a, b) = (ObjectId(11), ObjectId(12));
+        let named = |options: &[&str], free_entry: Option<FreeEntry>| {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = WaitingFor::NamedChoice {
+                decision_subject_id: None,
+                free_entry,
+                player: PlayerId(0),
+                choice_type: ChoiceType::opponent(),
+                options: options.iter().map(|option| option.to_string()).collect(),
+                source: None,
+                persist_player: None,
+            };
+            state
+        };
+        let zone = |cards: Vec<ObjectId>, count: usize, up_to: bool, is_cost_payment: bool| {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = WaitingFor::EffectZoneChoice {
+                performed_by: None,
+                player: PlayerId(0),
+                cards,
+                count,
+                min_count: 0,
+                up_to,
+                source_id: ObjectId(100),
+                effect_kind: EffectKind::Sacrifice,
+                zone: crate::types::zones::Zone::Battlefield,
+                destination: None,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                enter_transformed: false,
+                enters_under_player: None,
+                enters_attacking: false,
+                owner_library: false,
+                track_exiled_by_source: false,
+                face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+                face_down_profile: None,
+                with_entry_effect: None,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                count_param: 0,
+                library_position: None,
+                library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+                mass_library_order: None,
+                is_cost_payment,
+                enters_modified_if: None,
+                duration: None,
+                privacy_zones: None,
+            };
+            state
+        };
+        let choose = |choice: &str| GameAction::ChooseOption {
+            choice: choice.to_string(),
+        };
+        let select = |cards: Vec<ObjectId>| GameAction::SelectCards { cards };
+        let read = |prompt: &GameState| (proof_point(prompt), proof_forced_answer(prompt));
+        let live = [
+            reveal_prompt(vec![a, b], ObjectSelectionCardinality::AnyNumber),
+            reveal_prompt(vec![a], ObjectSelectionCardinality::SINGLE),
+        ];
+        let admitted = [
+            named(&["1", "2"], None),
+            named(&["1"], None),
+            zone(vec![a, b], 1, false, false),
+            zone(vec![a, b], 2, false, false),
+        ];
+        let refused = [
+            named(&["1", "2"], Some(FreeEntry::Number { min: 0, max: 9 })),
+            zone(vec![a, b], 1, true, false),
+            zone(vec![a, b], 1, false, true),
+            zone(vec![a, b], 2, false, true),
+        ];
+        let live_reads = [
+            (Some(ChoicePoint::ResolutionSet), None),
+            (None, Some(select(vec![a]))),
+        ];
+
+        assert_eq!(live.each_ref().map(read), live_reads);
+        for prompt in admitted.iter().chain(&refused) {
+            assert_eq!(read(prompt), (None, None), "{:?}", prompt.waiting_for);
+        }
+
+        let _admitted = OutcomesAdmitted::enter();
+        assert_eq!(live.each_ref().map(read), live_reads);
+        assert_eq!(
+            admitted.each_ref().map(read),
+            [
+                (Some(ChoicePoint::ResolutionSet), None),
+                (None, Some(choose("1"))),
+                (Some(ChoicePoint::ResolutionSet), None),
+                (None, Some(select(vec![a, b]))),
+            ]
+        );
+        for prompt in &refused {
+            assert_eq!(read(prompt), (None, None), "{:?}", prompt.waiting_for);
+        }
+        assert_eq!(
+            choice_options(&admitted[0], ORDER_EDGES),
+            Some(vec![choose("1"), choose("2")])
+        );
+        assert_eq!(
+            choice_options(&admitted[2], ORDER_EDGES),
+            Some(vec![select(vec![a]), select(vec![b])])
+        );
     }
 }

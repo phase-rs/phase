@@ -129,7 +129,10 @@ pub(crate) fn roll_natural(state: &mut GameState, sides: u8) -> u8 {
         return 1;
     }
     state.draw_receipted(|rng| {
-        let natural = sample_natural(rng, sides);
+        // CR 706.2: a forced-outcome proof's natural replaces the sample, which still advances
+        // the generator as an unforced roll would.
+        let sampled = sample_natural(rng, sides);
+        let natural = crate::game::period_confirm::forced_natural(sides).unwrap_or(sampled);
         (natural, DrawnResult::Die { sides, natural })
     })
 }

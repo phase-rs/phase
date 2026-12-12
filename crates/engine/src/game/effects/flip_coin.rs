@@ -88,6 +88,16 @@ pub(crate) fn sample_coin(rng: &mut GameRng) -> CoinFlipResult {
     CoinFlipResult::from_won(rng.draw(RandomDraw::Outcome).random_bool(0.5))
 }
 
+/// CR 705.1: one coin's actual result, drawn with a receipt. A forced-outcome proof's result
+/// replaces the sample, which still advances the generator as an unforced flip would.
+pub(crate) fn flip_actual(state: &mut GameState) -> CoinFlipResult {
+    state.draw_receipted(|rng| {
+        let sampled = sample_coin(rng);
+        let result = crate::game::period_confirm::forced_coin().unwrap_or(sampled);
+        (result, DrawnResult::Coin(result))
+    })
+}
+
 /// CR 705.1 + CR 614.1a: Route one logical coin flip through the CR 614
 /// replacement pipeline before touching the RNG, mirroring `draw`/`scry`/`mill`.
 ///
@@ -152,10 +162,7 @@ fn flip_through_replacement(
     // indicated result replaces each coin's actual result.
     let results: Vec<bool> = (0..count)
         .map(|_| {
-            let actual = state.draw_receipted(|rng| {
-                let result = sample_coin(rng);
-                (result, DrawnResult::Coin(result))
-            });
+            let actual = flip_actual(state);
             fixed.unwrap_or(actual) == CoinFlipResult::Won
         })
         .collect();
