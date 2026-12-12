@@ -227,21 +227,37 @@ for (const seats of [2, 4]) {
 test.describe("iPad landscape, touch hold", () => {
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
 
-  // From 1024 px up a held card gets the ordinary zoom beside it, not one grown
-  // out of the card, so the card must stay as it is and stay uncovered.
-  test("a held card gets a visible zoom that does not cover it", async ({ page }) => {
+  // From 1024 px up a held card opens through the generic long press; a finger
+  // now gets the same centred, viewport-sized hold as the sub-1024 scrub.
+  test("a held card centres on the screen and closes when the finger lifts", async ({ page }) => {
     await loadHand(page, 2, "normal");
     await expect.poll(() => handPoint(page)).not.toBeNull();
     const at = await handPoint(page);
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
 
-    await expect.poll(async () => (await measure(page)).zoom).toBe(1);
-    expect(allVisible((await measure(page)).faces)).toBe(true);
-    const zoom = await page.locator("[data-card-preview]").boundingBox();
-    const covered = zoom != null
-      && at!.x >= zoom.x && at!.x <= zoom.x + zoom.width && at!.y >= zoom.y && at!.y <= zoom.y + zoom.height;
-    expect(covered).toBe(false);
+    // Wait for the HOLD's centring, not a docked hover preview that a hybrid
+    // touch surface may open before the 500 ms long press.
+    await expect.poll(async () => {
+      const centred = await page.evaluate(() =>
+        document.querySelector<HTMLElement>("[data-card-preview]")?.style.left.startsWith("calc(") ?? false);
+      return centred && (await measure(page)).zoom === 1;
+    }).toBe(true);
+    const box = await page.evaluate(() => {
+      const face = document.querySelector("[data-card-preview] [data-preview-face]");
+      if (!face) return null;
+      const r = face.getBoundingClientRect();
+      return { cx: r.x + r.width / 2, cy: r.y + r.height / 2, width: r.width, height: r.height };
+    });
+    expect(box).not.toBeNull();
+    // Centred; 86% of the 768px height with the 5:7 card ratio.
+    expect(Math.abs(box!.cx - 512)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.cy - 384)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.height - 660.48)).toBeLessThanOrEqual(2);
+    expect(Math.abs(box!.width - (660.48 * 5) / 7)).toBeLessThanOrEqual(2);
+
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.mouse.move(2, 2);
+    await expect.poll(async () => (await measure(page)).zoom).toBeNull();
   });
 });

@@ -65,6 +65,7 @@ export function useHandScrubPreview(
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setMobileHandGesture = useUiStore((s) => s.setMobileHandGesture);
+  const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const startRef = useRef({ x: 0, y: 0 });
@@ -175,6 +176,10 @@ export function useHandScrubPreview(
         width: card.offsetWidth || rect.width,
       };
       cardGrabOffsetXRef.current = x - centerX;
+      // Publish the hold before the inspection, so the preview's first render
+      // already knows it is the centred touch hold; the flag also survives
+      // scrubbing onto the next card.
+      beginTouchHold(objectId);
       // A refusal on another surface holds previews back: the held card is still acquired (a
       // release plays it), and its preview is a request that is shown once the refusal ends.
       if (useUiStore.getState().cardReturnPreviewOwners.size > 0) {
@@ -185,7 +190,7 @@ export function useHandScrubPreview(
       setPreviewSticky(true);
       return objectId;
     },
-    [clearActiveCard, containerRef, inspectObject, setPreviewSticky],
+    [beginTouchHold, clearActiveCard, containerRef, inspectObject, setPreviewSticky],
   );
 
   const updateGesture = useCallback(
@@ -375,6 +380,22 @@ export function useHandScrubPreview(
       }
     };
   }, [cancelScrub, enabled]);
+
+  // The card under the hold can leave the DOM while the finger is still down
+  // (a cast, a hide-filter, a breakpoint change). Its owner is gone, so end the
+  // hold here rather than leaving the centred view and the store flag up until
+  // the lift.
+  useEffect(() => {
+    if (!enabled) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new MutationObserver(() => {
+      const card = activeCardRef.current;
+      if (card != null && !card.isConnected) finishScrub(false);
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [containerRef, enabled, finishScrub]);
 
   useEffect(() => {
     const container = containerRef.current;

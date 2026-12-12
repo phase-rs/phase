@@ -14,6 +14,7 @@ vi.mock("../../../hooks/useCardImage.ts", () => ({
 }));
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 
@@ -63,6 +64,15 @@ describe("PlayerHand activation-confirm ring", () => {
 
     act(() => useUiStore.getState().setPendingAbilityChoice(null));
     expect(ringIn(bolt)).toBeNull();
+  });
+
+  it("matches the slim-hand chooser ring to the visible card corners", () => {
+    const { container, getByAltText } = render(<PlayerHand slimBar />);
+    const bolt = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`);
+    act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: HAND_CARD, actions: [castSpell(HAND_CARD)] }));
+
+    expect(getByAltText("Lightning Bolt")).toHaveClass("hand-fan-radius");
+    expect(ringIn(bolt)).toHaveClass("hand-fan-radius", RING);
   });
 
   it("rings a flashback fan card from the graveyard", () => {

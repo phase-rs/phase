@@ -9,7 +9,9 @@ import { printingsFixtureResponse } from "../../../services/__tests__/printingsF
 // Only metadata I/O and action transport are doubled; image resolution and every
 // mounted surface use their production implementations.
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn().mockResolvedValue(undefined), dispatchInteraction: vi.fn(),
+  dispatchAction: vi.fn().mockResolvedValue(undefined),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(),
 }));
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({ useGameDispatch: () => vi.fn() }));
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({

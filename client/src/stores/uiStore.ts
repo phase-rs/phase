@@ -419,6 +419,10 @@ interface UiStoreState {
   attachmentFanHostId: ObjectId | null;
   mobileHandOpen: boolean;
   mobileHandGesture: MobileHandGesture | null;
+  /** The hand-fan card a finger or pen is holding, or null. A touch hold shows
+   *  that card centred and viewport-sized at every breakpoint, whatever the
+   *  preview-mode preference; a mouse hover never sets it. Released on lift. */
+  touchHoldObjectId: ObjectId | null;
   /** Ephemeral hide-filter for the player's own hand (display-only). Lives here
    *  rather than in `preferencesStore` so it resets each game (cleared by
    *  `clearPromptOverlayState`) — a per-game focus aid, not a durable
@@ -588,6 +592,7 @@ interface UiStoreActions {
   setAttachmentFanHost: (id: ObjectId | null) => void;
   setMobileHandOpen: (open: boolean) => void;
   setMobileHandGesture: (gesture: MobileHandGesture | null) => void;
+  beginTouchHold: (id: ObjectId) => void;
   setHandFilter: (filter: FilterKey) => void;
   toggleDebugPanel: () => void;
   setDebugPanelTab: (tab: "console" | "actions") => void;
@@ -694,6 +699,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   attachmentFanHostId: null,
   mobileHandOpen: false,
   mobileHandGesture: null,
+  touchHoldObjectId: null,
   handFilter: "none",
   debugPanelOpen: false,
   debugPanelTab: "console",
@@ -896,7 +902,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 
   dismissPreview: () => {
     cancelPreviewTimers();
-    set({ ...CLEARED_PREVIEW, deliberateInspection: null, mobileHandGesture: null });
+    set({ ...CLEARED_PREVIEW, deliberateInspection: null, mobileHandGesture: null, touchHoldObjectId: null });
   },
 
   addSelectedCard: (cardId) =>
@@ -1216,6 +1222,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
   setMobileHandGesture: (gesture) => set({ mobileHandGesture: gesture }),
+  beginTouchHold: (id) => set({ touchHoldObjectId: id }),
   setHandFilter: (filter) => set({ handFilter: filter }),
   toggleDebugPanel: () => set((state) => ({ debugPanelOpen: !state.debugPanelOpen })),
   setDebugPanelTab: (tab) => set({ debugPanelTab: tab }),

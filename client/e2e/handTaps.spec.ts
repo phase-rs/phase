@@ -304,19 +304,18 @@ for (const [name, viewport, touch] of [["iPad portrait", { width: 768, height: 1
       });
       expect(Object.keys(shared), "faces overlap with each kind on top").toEqual(expect.arrayContaining(["hand", "wing"]));
       const touches = await page.context().newCDPSession(page);
-      // A real hold at a shared point previews the card painted on top there. A hand card's preview closes on release; a wing card's
-      // stays until the next gesture.
-      for (const [points, closes] of [[shared.hand, true], [shared.wing, false]] as const) {
+      // A real hold at a shared point previews the card painted on top there, and either kind closes on release: the holder owns
+      // the hold, so no second gesture is needed to dismiss it.
+      for (const points of [shared.hand, shared.wing]) {
         const point = points[Math.floor(points.length / 2)];
         await touches.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
         const preview = page.locator("[data-card-preview]").first();
         await expect(preview).toBeVisible();
         expect(await preview.innerHTML()).toContain(point.name.trim().split(/\n|\{/)[0].slice(0, 12));
         await touches.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-        if (closes) await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+        await expect(page.locator("[data-card-preview]")).toHaveCount(0);
       }
       // And a drag that starts on the shared point of the wing completes over the hand: the card is cast.
-      // (On a fresh board: the first touch after a wing preview only closes it.)
       await loadBoard(page, 7, 2, true);
       await page.waitForTimeout(1000);
       const from = shared.wing[Math.floor(shared.wing.length / 2)];

@@ -1667,6 +1667,30 @@ function GamePageContent({
     };
   }, [reservesRail, slimBar]);
 
+  useLayoutEffect(() => {
+    if (!slimBar) return;
+    const band = containerRef.current?.querySelector<HTMLElement>("[data-slim-hand-band]");
+    const bar = containerRef.current?.querySelector<HTMLElement>("[data-player-bar-layout]");
+    const widget = bar?.closest('[data-flex-zone="playerHud"]');
+    const row = band?.parentElement;
+    if (!band || !bar || !widget || !row) return;
+
+    const alignBand = () => {
+      band.style.setProperty("--hand-bar-clearance", `${row.getBoundingClientRect().bottom - bar.getBoundingClientRect().top}px`);
+    };
+    alignBand();
+    const resize = new ResizeObserver(alignBand);
+    resize.observe(row);
+    resize.observe(bar);
+    const transform = new MutationObserver(alignBand);
+    transform.observe(widget, { attributes: true, attributeFilter: ["style"] });
+    return () => {
+      resize.disconnect();
+      transform.disconnect();
+      band.style.removeProperty("--hand-bar-clearance");
+    };
+  }, [slimBar]);
+
   const isReconnecting = reconnectState.status !== "idle";
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;
   const gamePageStyle = {
@@ -1983,22 +2007,21 @@ function GamePageContent({
               either. Both tokens are zero below `lg`, so mobile geometry is
               unchanged.
 
-              With the slim bar the hand band is lifted so its bottom edge is the
-              bar's top edge; cards keep their resting geometry and simply run
-              on behind the bar, so the part of every resting card visible above
-              the bar is exactly what was visible on screen before the bar. The
-              band is NOT clipped. A hovered, selected or carried card draws
-              itself above the bar through its own stacking layer (see
-              PlayerHand); resting cards stay below it. */}
+              The slim bar's top edge is the hand band's bottom edge. Keep the
+              band unclipped: only the individual resting card layers clip.
+              Hovered, selected and dragged cards draw above the bar. */}
           <div
             // The row lifts both the hand and HUD above the board. Don't give
             // the band its own layer: card z-indices must interleave with the HUD.
-            className={slimBar ? "absolute inset-x-0" : undefined}
+            // Flex + `justify-end` pins the hand row's bottom to the band's
+            // bottom (the bar top) even when the cards are taller than the row:
+            // the overflow opens ABOVE, so every resting layer's clip edge is
+            // the bar top by construction, without a second measurement.
+            className={slimBar ? "absolute inset-x-0 flex flex-col justify-end" : undefined}
+            data-slim-hand-band={slimBar || undefined}
             style={slimBar
               ? {
-                  // A quarter of a card more than the bar's own height, so
-                  // most of each resting card shows above it.
-                  bottom: "calc(var(--player-bar-clearance, 0px) + var(--hand-card-h, 0px) * 0.25)",
+                  bottom: "var(--hand-bar-clearance, var(--player-bar-clearance, 0px))",
                   height: "var(--game-player-row-height)",
                 }
               : undefined}

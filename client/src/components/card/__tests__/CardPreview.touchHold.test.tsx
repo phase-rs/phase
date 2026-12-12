@@ -1,0 +1,183 @@
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { GameObject } from "../../../adapter/types.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { CardPreview } from "../CardPreview.tsx";
+
+const previewArt = vi.hoisted(() => ({ rotated: false }));
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: vi.fn((cardName: string) => ({
+    src: `${cardName}.png`,
+    isLoading: false,
+    isRotated: previewArt.rotated,
+    isFlip: false,
+  })),
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: (name: string | null) => (name == null ? null : []),
+  useCardRulings: () => [],
+}));
+
+function cardIn(zone: GameObject["zone"], name = "Pithing Needle"): GameObject {
+  return buildGameObject({ id: 101, card_id: 1, zone, name });
+}
+
+function loadCard(object: GameObject) {
+  useGameStore.setState({
+    gameState: buildGameState({
+      objects: buildObjectMap(object),
+      next_object_id: 102,
+      battlefield: object.zone === "Battlefield" ? [object.id] : [],
+      next_timestamp: 2,
+    }),
+    gameSessionGeneration: 0,
+  });
+}
+
+function setViewport(width: number, height: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+  Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+}
+
+/** The hold's card frame: the outer container width less its 1px border each side. */
+function faceBox(container: HTMLElement) {
+  const face = container.querySelector<HTMLElement>("[data-preview-face]");
+  expect(face).not.toBeNull();
+  const holder = face!.parentElement!;
+  return { face: face!, width: Number.parseFloat(holder.style.width) - 2 };
+}
+
+/** The `-Npx)` box-model offset Framer rests the preview at. */
+function holdOffset(style: string) {
+  const match = /- ([\d.]+)px\)$/.exec(style);
+  expect(match).not.toBeNull();
+  return Number.parseFloat(match![1]);
+}
+
+afterEach(() => {
+  cleanup();
+  document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
+  vi.clearAllMocks();
+  previewArt.rotated = false;
+  setViewport(1280, 768);
+  useGameStore.setState({ gameState: null, gameId: null, gameMode: null, spellCosts: {}, gameSessionGeneration: 0 });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
+  useUiStore.getState().dismissPreview();
+});
+
+describe("CardPreview touch hold", () => {
+  it.each([
+    { name: "portrait phone", width: 390, height: 844, drawn: 337.6, long: 472.64 },
+    { name: "portrait tablet", width: 820, height: 1180, drawn: 354, long: 495.6 },
+    { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286, long: 335.4 },
+    { name: "landscape tablet", width: 1180, height: 820, drawn: 503.7142857, long: 705.2 },
+  ])("centres and sizes a $name hold from the viewport", ({ width, height, drawn, long }) => {
+    setViewport(width, height);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]");
+    expect(preview).not.toBeNull();
+    expect(preview).toHaveClass("pointer-events-none");
+    // Safe-area centring is a box-model offset: Framer owns the transform.
+    expect(preview!.style.left).toContain("calc(50%");
+    expect(holdOffset(preview!.style.left)).toBeCloseTo(drawn / 2 + 1, 5);
+    expect(holdOffset(preview!.style.top)).toBeCloseTo(long / 2 + 1, 5);
+
+    const { width: drawnWidth } = faceBox(container);
+    expect(drawnWidth).toBeCloseTo(drawn, 5);
+  });
+
+  it("swaps the long side for a rotated (landscape-art) face", () => {
+    setViewport(390, 844);
+    previewArt.rotated = true;
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    // 56% of 844 is the LONG side (472.64), but 90vw of 390 (351) caps the width.
+    const { face, width: drawnWidth } = faceBox(container);
+    expect(drawnWidth).toBeCloseTo(351, 5);
+    expect(face).toHaveClass("aspect-[7/5]");
+    expect(holdOffset(preview.style.top)).toBeCloseTo((351 * 5) / 7 / 2 + 1, 5);
+  });
+
+  it("keeps the 90vw width cap without distorting the card", () => {
+    setViewport(320, 1400);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    const { width: drawnWidth } = faceBox(container);
+    expect(drawnWidth).toBeCloseTo(288, 5);
+    expect(holdOffset(container.querySelector<HTMLElement>("[data-card-preview]")!.style.top)).toBeCloseTo(403.2 / 2 + 1, 5);
+  });
+
+  it("centres a held exile/graveyard wing, which has no hand-source measurement", () => {
+    setViewport(820, 1180);
+    const object = cardIn("Exile");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]");
+    expect(preview).not.toBeNull();
+    expect(preview!.style.left).toContain("calc(50%");
+    expect(faceBox(container).width).toBeCloseTo(354, 5);
+  });
+
+  it("centres the hold even when the preview-mode preference docks the mouse preview", () => {
+    setViewport(1180, 820);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} dockSide />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(preview.style.left).toContain("calc(50%");
+    expect(preview.style.right).toBe("");
+    expect(preview.style.transformOrigin).toBe("50% 50%");
+  });
+
+  it("leaves the mouse hand hover bottom-anchored when the store names another card", () => {
+    setViewport(390, 844);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(999);
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    Object.defineProperty(source, "offsetWidth", { configurable: true, value: 100 });
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 800, height: 140, left: 200, right: 300, top: 660, width: 100, x: 200, y: 660, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(preview.style.bottom).toBe("0px");
+    expect(preview.style.left).not.toContain("calc(");
+    expect(preview.style.top).toBe("");
+  });
+});

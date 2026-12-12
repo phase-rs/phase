@@ -11,11 +11,13 @@ import { buildGameState, gameStateFactory } from "../../../test/factories/gameSt
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
+const previewArt = vi.hoisted(() => ({ rotated: false }));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
     src: `${options?.oracleId ?? cardName}.png`,
     isLoading: false,
-    isRotated: false,
+    isRotated: previewArt.rotated,
     isFlip: false,
   })),
   useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
@@ -51,6 +53,7 @@ afterEach(() => {
   cleanup();
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
+  previewArt.rotated = false;
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
   Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 768 });
   useGameStore.setState({
@@ -86,7 +89,15 @@ describe("CardPreview chosen attributes", () => {
     });
   });
 
-  it("anchors a hand preview to the viewport bottom and grows from its source card", () => {
+  it.each([
+    { name: "upright", width: 1280, height: 768, rotated: false, drawn: 318.1714286, left: 120.9142857 },
+    { name: "upright with the old width as a floor", width: 1920, height: 520, rotated: false, drawn: 300, left: 130 },
+    { name: "rotated", width: 1440, height: 900, rotated: true, drawn: 522, left: 19 },
+    { name: "rotated and width-capped", width: 1024, height: 1800, rotated: true, drawn: 921.6, left: 16 },
+  ])("sizes and positions a $name hand preview from its source", ({ width, height, rotated, drawn, left }) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
+    previewArt.rotated = rotated;
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
     const source = document.createElement("div");
@@ -116,9 +127,10 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview?.style.transformOrigin).toBe("50% 100%");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    expect(Number.parseFloat(preview!.style.left)).toBeCloseTo(left);
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    expect(frame).toHaveClass(rotated ? "aspect-[7/5]" : "aspect-[5/7]");
+    expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(drawn);
     source.remove();
   });
 
@@ -174,8 +186,8 @@ describe("CardPreview chosen attributes", () => {
     source.remove();
   });
 
-  it("uses the bottom-anchored hand animation for an active mobile scrub", () => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 500 });
+  it.each([500, 1440])("keeps the compact-height hand preview sizing at %ipx", (width) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 440 });
     const source = document.createElement("div");
     source.dataset.handCard = "";

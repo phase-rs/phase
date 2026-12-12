@@ -35,6 +35,7 @@ afterEach(() => {
     inspectedFaceIndex: 0,
     previewSticky: false,
     altHeld: false,
+    touchHoldObjectId: null,
   });
 });
 
@@ -106,6 +107,76 @@ function simulatePointerOver(hovered: Element) {
  * reintroduces a bug.
  */
 describe("castable graveyard/exile wing hover", () => {
+  it("ends a touch hold when the held card unmounts", () => {
+    vi.useFakeTimers();
+    const { handCard } = graveyardWingState();
+    const view = render(<PlayerHand />);
+    const card = view.container.querySelector<HTMLElement>(
+      `[data-hand-card][data-object-id="${handCard.id}"]`,
+    )!;
+    fireEvent.pointerDown(card, {
+      button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 71, pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(500));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(handCard.id);
+
+    // Cast, a hide-filter or a breakpoint change removes the owner mid-hold.
+    view.unmount();
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("ends a touch hold when the slim bar flips and replaces the held card's layer", () => {
+    // A slim-bar flip keeps HandCard mounted but swaps the layer that captured
+    // the press for a plain card, so an unmount-only cleanup would leave the
+    // centred view up with the finger still down.
+    vi.useFakeTimers();
+    const { handCard } = graveyardWingState();
+    const view = render(<PlayerHand slimBar />);
+    expect(
+      view.container.querySelector(`[data-hand-card][data-object-id="${handCard.id}"]`),
+    ).not.toBeNull();
+    act(() => useUiStore.getState().beginTouchHold(handCard.id));
+
+    view.rerender(<PlayerHand />);
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+  });
+
+  it("ends a wing's touch hold when the slim bar flips", () => {
+    vi.useFakeTimers();
+    graveyardWingState();
+    const view = render(<PlayerHand slimBar />);
+    expect(
+      view.container.querySelector('[data-zone-fan-card="Graveyard"][data-object-id="301"]'),
+    ).not.toBeNull();
+    act(() => useUiStore.getState().beginTouchHold(301));
+
+    view.rerender(<PlayerHand />);
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+  });
+
+  it("ends a touch hold when the held wing card unmounts", () => {
+    vi.useFakeTimers();
+    graveyardWingState();
+    const view = render(<PlayerHand />);
+    const wing = view.container.querySelector<HTMLElement>(
+      '[data-zone-fan-card="Graveyard"][data-object-id="301"]',
+    )!;
+    fireEvent.pointerDown(wing, {
+      button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 72, pointerType: "touch",
+    });
+    act(() => vi.advanceTimersByTime(500));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(301);
+
+    view.unmount();
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
   it("keeps the preview open while the pointer rests on a wing card", () => {
     vi.useFakeTimers();
     graveyardWingState();

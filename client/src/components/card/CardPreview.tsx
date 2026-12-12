@@ -17,6 +17,7 @@ import { useCardImage } from "../../hooks/useCardImage.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
 import type { ImageRungs } from "../../services/visualPacks/types.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { cardImageLookup, ownerPrintedRefOf, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
@@ -150,7 +151,7 @@ function nextHandZoomToken(): number {
 }
 
 /** Where an open zoom rests: fully opaque, unrotated, at its own place. */
-function previewRestingPose(left: number | undefined, duration: number) {
+function previewRestingPose(left: number | string | undefined, duration: number) {
   return {
     left,
     opacity: 1,
@@ -233,8 +234,12 @@ export function CardPreview({
     // underneath. Require either desktop hover or the explicit mobile scrub
     // marker so overlays retain their normal preview instead of inheriting the
     // hand-origin animation.
+    // The slim hand's hover surface is the card's layer: a lifted card leaves a
+    // hold patch under the pointer that is in the layer, not in the card.
     const isActiveHandSource =
-      source?.matches(":hover") || source?.dataset.handTouchActive === "true";
+      source?.matches(":hover")
+      || source?.closest("[data-hand-peek]")?.matches(":hover")
+      || source?.dataset.handTouchActive === "true";
     if (!source || !isActiveHandSource) {
       setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null });
       return;
@@ -366,6 +371,27 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
 
 type PreviewGameReads = ReturnType<typeof useLivePreviewGameReads>;
 
+/** The preview container's 1px border on each side; the card frame is inset by it. */
+const PREVIEW_BORDER_PX = 2;
+
+/**
+ * The centred touch hold's card size. The percentage is the card's LONG edge,
+ * taken from the viewport height: 86% in landscape, 56% on a portrait phone and
+ * 42% on a portrait tablet (shorter side >= 600). A rotated (landscape-art)
+ * face swaps which edge that long side is, so its width carries the percentage.
+ * The short edge follows the card's 5:7 ratio and the width never exceeds 90vw.
+ */
+function touchHoldCardSize(viewportWidth: number, viewportHeight: number, rotated: boolean) {
+  const shortSide = Math.min(viewportWidth, viewportHeight);
+  const fraction = viewportWidth > viewportHeight ? 0.86 : shortSide >= 600 ? 0.42 : 0.56;
+  // The hold never shrinks below what the old bottom-anchored Zoom showed on a
+  // narrow viewport: a 190px-wide fan card (266px tall, 5:7), or 80vh when that
+  // is shorter still.
+  const longSide = Math.max(viewportHeight * fraction, Math.min(viewportHeight * 0.8, 266));
+  const width = Math.min(rotated ? longSide : (longSide * 5) / 7, viewportWidth * 0.9);
+  return { width, height: rotated ? (width * 5) / 7 : (width * 7) / 5 };
+}
+
 function CardPreviewInner({
   cardName,
   objectId,
@@ -400,6 +426,13 @@ function CardPreviewInner({
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
+  // A finger/pen held on this card owns a centred, viewport-sized view. The
+  // store only names the hold while the finger is down, so mouse hover and the
+  // board/drawer previews never take this path.
+  const touchHoldObjectId = useUiStore((s) => s.touchHoldObjectId);
+  const touchHoldPreview = touchHoldObjectId != null
+    && previewObjectId != null
+    && touchHoldObjectId === previewObjectId;
   // Past a replaced game the id names whatever the new game put there.
   const inObjectsGame = useGameStore(
     (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
@@ -510,6 +543,7 @@ function CardPreviewInner({
   const altHeld = useUiStore((s) => s.altHeld);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const isMobile = useIsMobile();
+  const isCompactHeight = useIsCompactHeight();
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? 1440 : window.innerWidth,
     height: typeof window === "undefined" ? 900 : window.innerHeight,
@@ -596,6 +630,9 @@ function CardPreviewInner({
   const displayName = showOtherFace ? backFaceName! : cardName;
   const showInfoPanel = obj?.zone === "Battlefield";
   const handPreview = handOrigin != null && !position && !dockSide;
+  const touchHoldCard = touchHoldPreview
+    ? touchHoldCardSize(viewport.width, viewport.height, activeRotated)
+    : null;
   // The face's art lookup settled with no art: the one answer every surface
   // below reads. `isLoading` is load-bearing, not decoration: `useCardImage`
   // assigns `src` in a post-render effect, so `src` is null on EVERY first
@@ -637,9 +674,20 @@ function CardPreviewInner({
   const portraitPreviewWidth = handPreview
     ? Math.min(Math.max(viewport.width * 0.18, 190), 300)
     : Math.min(Math.max(viewport.width * 0.26, 220), 472 * screenScale());
-  const previewWidth = activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth;
-  const previewHeight =
-    (activeRotated
+  const aspect = activeRotated ? 7 / 5 : 5 / 7;
+  // Share the rendered width with the origin transform and window-edge clamp.
+  // For a landscape face, scale the long side before applying the viewport cap.
+  const enlargedHandWidth = handPreview && !isMobile && !isCompactHeight
+    ? Math.min(viewport.width * 0.9,
+      Math.max(portraitPreviewWidth, viewport.height * 0.58 * (5 / 7)) * (activeRotated ? 7 / 5 : 1))
+    : undefined;
+  const previewWidth = touchHoldCard
+    ? touchHoldCard.width + PREVIEW_BORDER_PX
+    : enlargedHandWidth
+      ?? (activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth);
+  const previewHeight = (touchHoldCard
+    ? touchHoldCard.height + PREVIEW_BORDER_PX
+    : enlargedHandWidth != null ? enlargedHandWidth / aspect : activeRotated
       ? portraitPreviewWidth
       : Math.min(viewport.height * 0.8, portraitPreviewWidth * (7 / 5)))
     + infoPanelHeight;
@@ -667,6 +715,7 @@ function CardPreviewInner({
       || isMobile
       || dockSide
       || handOrigin
+      || touchHoldCard
     ) return undefined;
 
     pointerRef.current = lastPointerPosition;
@@ -754,6 +803,7 @@ function CardPreviewInner({
     position,
     previewHeight,
     previewWidth,
+    touchHoldCard,
     viewportHeight,
     viewportWidth,
   ]);
@@ -783,6 +833,32 @@ function CardPreviewInner({
         }
       : undefined;
 
+  // A held card is centred within the safe area. Framer owns the transform, so
+  // the centring offset lives in the box model. Its x/y are numeric, so the
+  // grow-from-card start is measured against an un-inset centre — exact when
+  // the insets are symmetric (their usual state) and off by at most half of
+  // their difference otherwise.
+  const touchHoldLeft = touchHoldCard
+    ? `calc(50% + (env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 - ${previewWidth / 2}px)`
+    : 0;
+  const touchHoldTop = touchHoldCard
+    ? `calc(50% + (env(safe-area-inset-top) - env(safe-area-inset-bottom)) / 2 - ${previewHeight / 2}px)`
+    : 0;
+  const touchHoldRestLeft = touchHoldCard
+    ? Math.max(margin, (viewportWidth - previewWidth) / 2)
+    : 0;
+  const touchHoldRestTop = touchHoldCard
+    ? Math.max(margin, (viewportHeight - previewHeight) / 2)
+    : 0;
+  const touchHoldX = touchHoldCard && handOrigin
+    ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
+    : 0;
+  const touchHoldY = touchHoldCard && handOrigin
+    ? handOrigin.bottom - (touchHoldRestTop + previewHeight)
+    : 0;
+  const touchHoldScale = touchHoldCard && handOrigin
+    ? Math.min(1, Math.max(0.1, handOrigin.width / previewWidth))
+    : 1;
   const handPreviewLeft = handPreview
     ? Math.min(
         Math.max(margin, handOrigin.centerX - previewWidth / 2),
@@ -797,7 +873,12 @@ function CardPreviewInner({
     : 0;
   const handPreviewY = handPreview ? handOrigin.bottom - viewportHeight : 0;
 
-  const style: React.CSSProperties = handPreview
+  const style: React.CSSProperties = touchHoldCard
+    ? {
+        left: touchHoldLeft,
+        top: touchHoldTop,
+      }
+    : handPreview
     ? {
         bottom: 0,
         left: handPreviewLeft,
@@ -831,7 +912,11 @@ function CardPreviewInner({
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
   const previousHandSourceRef = useRef<number | null>(null);
-  const transformOrigin = handPreview
+  const transformOrigin = touchHoldCard
+    ? handOrigin
+      ? "50% 100%"
+      : "50% 50%"
+    : handPreview
     ? "50% 100%"
     : position && position.x <= viewportWidth / 2
       ? "0% 50%"
@@ -890,27 +975,34 @@ function CardPreviewInner({
     }
 
     const handSourceChanged =
-      handPreview
+      handOrigin != null
+      && (handPreview || touchHoldCard)
       && handOrigin.objectId !== previousHandSourceRef.current;
 
-    if (handSourceChanged && previousHandSourceRef.current != null && movePreview) {
+    if (handSourceChanged && handOrigin != null && previousHandSourceRef.current != null && movePreview) {
       // A scrubbed card becomes the preview itself: reset the one persistent
       // layer to the new source card's exact fan geometry, then grow it into
-      // the bottom-pinned inspection size. Starting another scrub cancels this
-      // motion and restarts from the next source, so no exit clones accumulate.
+      // the resting inspection size (centred for a held card). Starting another
+      // scrub cancels this motion and restarts from the next source, so no exit
+      // clones accumulate.
       previewControls.set({
-        left: handPreviewLeft,
+        left: touchHoldCard ? touchHoldLeft : handPreviewLeft,
         opacity: 1,
         rotate: handOrigin.rotation,
-        scale: handPreviewScale,
-        x: handPreviewX,
-        y: handPreviewY,
+        scale: touchHoldCard ? touchHoldScale : handPreviewScale,
+        x: touchHoldCard ? touchHoldX : handPreviewX,
+        y: touchHoldCard ? touchHoldY : handPreviewY,
       });
     }
 
-    previousHandSourceRef.current = handPreview ? handOrigin.objectId : null;
+    previousHandSourceRef.current = handOrigin != null && (handPreview || touchHoldCard)
+      ? handOrigin.objectId
+      : null;
     void previewControls.start(
-      previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration),
+      previewRestingPose(
+        touchHoldCard ? touchHoldLeft : handPreview ? handPreviewLeft : undefined,
+        enterDuration,
+      ),
     );
   }, [
     activeMobileHandDragObjectId,
@@ -925,6 +1017,11 @@ function CardPreviewInner({
     movePreview,
     previewControls,
     shouldReduceMotion,
+    touchHoldCard,
+    touchHoldLeft,
+    touchHoldScale,
+    touchHoldX,
+    touchHoldY,
   ]);
 
   // Tell the hand fan which card this zoom replaced so it can hide that one
@@ -985,7 +1082,10 @@ function CardPreviewInner({
   // is a passive effect so that it lands after framer's own.
   const hasLeftRef = useRef(false);
   const returnPoseRef = useRef(previewRestingPose(undefined, 0));
-  returnPoseRef.current = previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration);
+  returnPoseRef.current = previewRestingPose(
+    touchHoldCard ? touchHoldLeft : handPreview ? handPreviewLeft : undefined,
+    enterDuration,
+  );
   useEffect(() => {
     if (!isPresent) {
       hasLeftRef.current = true;
@@ -1002,10 +1102,11 @@ function CardPreviewInner({
     return () => releaseHandZoomSource(token);
   }, [releaseHandZoomSource]);
 
-  // Generic mobile inspections use the blocking modal. A held hand card is the
-  // exception: it uses the same bottom-anchored Arena animation as desktop so
-  // the player can keep their finger down and scrub the stable fan beneath it.
-  if (isMobile && !handPreview) {
+  // Generic mobile inspections use the blocking modal. A held hand-fan card
+  // (hand, or a castable exile/graveyard wing) is the exception: it renders the
+  // non-blocking centred hold at every breakpoint, so the finger keeps owning
+  // the gesture and a release closes it.
+  if (isMobile && !handPreview && (!touchHoldCard || showsMobileArtFallback)) {
     return (
       <MobilePreviewOverlay
         cardName={cardName}
@@ -1019,6 +1120,11 @@ function CardPreviewInner({
     );
   }
 
+  // An open zoom leaves by shrinking back onto its source card. A centred touch
+  // hold without a measured origin (a wing, or a tablet long press) fades.
+  const holdReturnsToCard = movePreview
+    && (touchHoldCard ? handOrigin != null : handPreview);
+
   return (
     <motion.div
       ref={previewRef}
@@ -1026,15 +1132,25 @@ function CardPreviewInner({
       style={{ ...style, transformOrigin }}
       initial={
         animatePreview
-          ? handPreview && movePreview
-            ? {
-                opacity: 1,
-                rotate: handOrigin.rotation,
-                scale: handPreviewScale,
-                x: handPreviewX,
-                y: handPreviewY,
-              }
-            : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
+          ? touchHoldCard
+            ? handOrigin && movePreview
+              ? {
+                  opacity: 1,
+                  rotate: handOrigin.rotation,
+                  scale: touchHoldScale,
+                  x: touchHoldX,
+                  y: touchHoldY,
+                }
+              : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
+            : handPreview && movePreview
+              ? {
+                  opacity: 1,
+                  rotate: handOrigin.rotation,
+                  scale: handPreviewScale,
+                  x: handPreviewX,
+                  y: handPreviewY,
+                }
+              : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
           : false
       }
       animate={previewControls}
@@ -1043,18 +1159,20 @@ function CardPreviewInner({
         if (isPresent && (definition as { opacity?: number } | undefined)?.opacity !== 0) setFadeSettled(true);
       }}
       exit={{
-        opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
-        rotate: handPreview && movePreview ? handOrigin.rotation : 0,
-        scale: handPreview && movePreview
-          ? handPreviewScale
+        opacity: animatePreview && !holdReturnsToCard ? 0 : 1,
+        rotate: holdReturnsToCard && handOrigin != null ? handOrigin.rotation : 0,
+        scale: holdReturnsToCard
+          ? touchHoldCard
+            ? touchHoldScale
+            : handPreviewScale
           : movePreview
             ? 0.985
             : 1,
-        x: handPreview && movePreview ? handPreviewX : 0,
-        y: handPreview && movePreview ? handPreviewY : movePreview ? 3 : 0,
+        x: holdReturnsToCard ? (touchHoldCard ? touchHoldX : handPreviewX) : 0,
+        y: holdReturnsToCard ? (touchHoldCard ? touchHoldY : handPreviewY) : movePreview ? 3 : 0,
         transition: {
           duration: (
-            shouldReduceMotion ? 0.08 : handPreview ? 0.18 : 0.15
+            shouldReduceMotion ? 0.08 : handPreview || touchHoldCard ? 0.18 : 0.15
           ) * animationSpeedMultiplier,
           ease: [0.4, 0, 1, 1],
         },
@@ -1094,7 +1212,8 @@ function CardPreviewInner({
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
             showFooter={showCardPreviewFooter}
-            compactDesktop={handPreview}
+            compactDesktop={handPreview && !touchHoldCard}
+            handWidth={touchHoldCard ? previewWidth : enlargedHandWidth}
             obj={obj}
             gameReads={gameReads}
             showOtherFace={showOtherFace}
@@ -1373,6 +1492,7 @@ function CardImagePreview({
   showInfoPanel,
   showFooter,
   compactDesktop,
+  handWidth,
   obj,
   gameReads,
   showOtherFace,
@@ -1389,6 +1509,7 @@ function CardImagePreview({
   showInfoPanel?: boolean;
   showFooter?: boolean;
   compactDesktop?: boolean;
+  handWidth?: number;
   obj: GameObject | null;
   /** The game reads, kept with the preview's own object once its game was replaced. */
   gameReads: PreviewGameReads;
@@ -1405,7 +1526,8 @@ function CardImagePreview({
   const src = art.kind === "face" ? art.src : null;
   const isLoading = art.kind === "face" && art.isLoading;
   const isRotated = art.kind === "face" && art.isRotated;
-  const frameClass = mobileMode
+  const handAspectClass = isRotated ? "aspect-[7/5]" : "aspect-[5/7]";
+  const frameClass = handWidth != null ? `w-full ${handAspectClass}` : mobileMode
     ? isRotated
       ? "h-[min(40vw,300px)] w-[min(56vw,420px)] max-h-[75vh] max-w-[84vw]"
       : "max-h-[75vh] w-[40vw] max-w-[300px]"
@@ -1417,7 +1539,7 @@ function CardImagePreview({
         ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
         : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
-  const containerClass = renderInfoPanel
+  const containerClass = handWidth != null ? "" : renderInfoPanel
     ? mobileMode
       ? isRotated
         ? "w-[min(56vw,420px)] max-w-[84vw]"
@@ -1433,9 +1555,11 @@ function CardImagePreview({
   const imageClass = isRotated
     ? mobileMode
       ? "absolute left-1/2 top-1/2 h-[min(56vw,420px)] w-[min(40vw,300px)] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
-      : compactDesktop
-        ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
-        : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
+      : handWidth != null
+        ? "absolute left-1/2 top-1/2 h-[140%] w-[calc(100%*5/7)] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
+        : compactDesktop
+          ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
+          : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
     : `h-full w-full object-cover transition-transform duration-200${flip180 ? " rotate-180" : ""}`;
 
   // Use effective spell cost from engine if available (reflects alt costs, reductions),
@@ -1487,13 +1611,19 @@ function CardImagePreview({
   const displayBackFace = showOtherFace || castCostDisplay == null ? undefined : backFaceCost;
 
   return (
-    <div className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}>
-      <div className={`${frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}>
+    <div
+      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
+      style={handWidth != null ? { width: handWidth } : undefined}
+    >
+      <div
+        data-preview-face
+        className={`${frameClass} ${handWidth == null && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
+      >
         {art.kind === "back" ? (
           <CardBackFallback sleeve={art.sleeve} className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
         ) : isLoading ? (
           <div
-            className={`${frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
+            className={`${frameClass} ${handWidth == null ? "aspect-[488/680]" : ""} animate-pulse rounded-[4%] bg-gray-700`}
             aria-label={t("card.loading", { name: cardName })}
           />
         ) : !src ? (
@@ -1503,7 +1633,7 @@ function CardImagePreview({
             // collapses to a squat strip. The loading branch above compensates
             // the same way; this branch now carries the headline #6156 case
             // (`!src`), so it needs it too.
-            className={`${frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
+            className={`${frameClass} ${handWidth == null && !isRotated ? "aspect-[5/7]" : ""} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
             role="img"
             aria-label={cardName}
           >

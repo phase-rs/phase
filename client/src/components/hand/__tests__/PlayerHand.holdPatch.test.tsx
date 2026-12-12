@@ -1,0 +1,139 @@
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { useGameStore } from "../../../stores/gameStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
+import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { PlayerHand } from "../PlayerHand.tsx";
+
+vi.mock("../../../hooks/useCardImage.ts", () => ({
+  useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
+  useCardBackImage: () => ({ src: "card-back.png", isLoading: false }),
+}));
+
+vi.mock("../../../hooks/useEngineCardData.ts", () => ({
+  useEngineCardData: () => null,
+  useCardParseDetails: () => null,
+  useCardRulings: () => [],
+}));
+
+const CARD_WIDTH = 137;
+const LAYER_WIDTH = 60;
+const BAR_TOP = 700;
+
+const HAND_IDS = Array.from({ length: 15 }, (_, index) => 400 + index);
+
+function rect(left: number, top: number, width: number, height: number): DOMRect {
+  return {
+    bottom: top + height,
+    height,
+    left,
+    right: left + width,
+    top,
+    width,
+    x: left,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function setFifteenCardHand() {
+  const cards = HAND_IDS.map((id) => gameObjectFactory.withId(id).inHand().named(`Card ${id}`).build());
+  const state = gameStateFactory
+    .withPlayers({ id: 0, hand: HAND_IDS })
+    .withObjects(...cards)
+    .activePlayer(0)
+    .inPhase("PreCombatMain")
+    .priority(0)
+    .build();
+  useGameStore.setState({
+    gameMode: "local",
+    gameState: state,
+    waitingFor: state.waiting_for,
+    spellCosts: {},
+    legalActions: [],
+    legalActionsByObject: {},
+  });
+}
+
+function appendBar() {
+  const bar = document.createElement("div");
+  bar.setAttribute("data-player-bar-layout", "");
+  bar.getBoundingClientRect = () => rect(0, BAR_TOP, 1500, 200);
+  document.body.append(bar);
+  return bar;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  document.querySelectorAll("[data-player-bar-layout]").forEach((node) => node.remove());
+  useGameStore.setState({
+    gameMode: null,
+    gameState: null,
+    waitingFor: null,
+    spellCosts: {},
+    legalActions: [],
+    legalActionsByObject: {},
+  });
+  useUiStore.getState().dismissPreview();
+});
+
+describe("PlayerHand slim hold patch", () => {
+  it("keeps a low-hovered end card through jitter and a click, then hands off one strip away", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    appendBar();
+    const { container } = render(<PlayerHand slimBar />);
+    const layers = Array.from(container.querySelectorAll<HTMLElement>("[data-hand-peek]"));
+    expect(layers).toHaveLength(HAND_IDS.length);
+
+    layers.forEach((layer, index) => {
+      layer.getBoundingClientRect = () => rect(100 + index * LAYER_WIDTH, 300, LAYER_WIDTH, 400);
+      const card = layer.querySelector<HTMLElement>("[data-hand-card]")!;
+      Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_WIDTH });
+      // 137 - 77 = 60, the layer width: one visible strip is one layer step.
+      card.style.marginLeft = "-77px";
+    });
+
+    const end = layers[14];
+    const point = { x: 100 + 14 * LAYER_WIDTH + LAYER_WIDTH / 2, y: BAR_TOP - 10 };
+    fireEvent.pointerEnter(end, { pointerType: "mouse", buttons: 0, clientX: point.x, clientY: point.y });
+    act(() => vi.advanceTimersByTime(40));
+
+    expect(end).toHaveAttribute("data-hand-peek", "active");
+    const patch = end.querySelector<HTMLElement>("[data-hand-hold-patch]");
+    expect(patch).not.toBeNull();
+    // The visible strip (card width plus the negative fan margin), kept between
+    // 24px and the card.
+    const width = Number.parseFloat(patch!.style.width);
+    expect(width).toBeGreaterThanOrEqual(24);
+    expect(width).toBeLessThanOrEqual(CARD_WIDTH);
+
+    // One CSS pixel of jitter is still on the patch: the card stays lifted.
+    fireEvent.pointerMove(patch!, { pointerType: "mouse", buttons: 0, clientX: point.x + 1, clientY: point.y });
+    expect(end).toHaveAttribute("data-hand-peek", "active");
+    expect(end.querySelector("[data-hand-hold-patch]")).not.toBeNull();
+
+    // A click low on the card (on the patch, not the face) is the card's click.
+    fireEvent.click(patch!);
+    const endCard = end.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[14]}"]`)!;
+    expect(endCard.querySelector(".hand-fan-glow")).not.toBeNull();
+
+    // One strip to the left is the neighbour, whose own hover takes over.
+    fireEvent.pointerLeave(end, { pointerType: "mouse" });
+    const neighbour = layers[13];
+    fireEvent.pointerEnter(neighbour, {
+      pointerType: "mouse",
+      buttons: 0,
+      clientX: point.x - width,
+      clientY: point.y,
+    });
+    act(() => vi.advanceTimersByTime(40));
+
+    expect(neighbour).toHaveAttribute("data-hand-peek", "active");
+    expect(end.querySelector("[data-hand-hold-patch]")).toBeNull();
+  });
+});

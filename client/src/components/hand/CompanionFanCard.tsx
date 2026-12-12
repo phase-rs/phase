@@ -1,6 +1,7 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { memo, useRef } from "react";
-import { motion } from "framer-motion";
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { CompanionInfo } from "../../adapter/types.ts";
@@ -13,6 +14,14 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
 import { decideCardRelease } from "../../game/cardGesture/release.ts";
 import type { ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
+import { GAME_Z } from "../../constants/ui.ts";
+import { HandFanCardLayer } from "./HandFanCardLayer.tsx";
+import {
+  handHoldPatchGeometry,
+  slimHandCardRotation,
+  slimHandCardTransition,
+} from "./handFanPresentation.ts";
+import { useRestingHover } from "../../hooks/useRestingHover.ts";
 
 interface CompanionFanCardProps {
   companion: CompanionInfo;
@@ -26,6 +35,8 @@ interface CompanionFanCardProps {
   hoverY: number;
   marginLeft: string | number;
   zIndex: number;
+  slimBar?: boolean;
+  fanRaise?: number;
 }
 
 // The perspective player's companion, rendered as the trailing (far-right) card
@@ -49,6 +60,8 @@ const CompanionFanCard = memo(function CompanionFanCard({
   hoverY,
   marginLeft,
   zIndex,
+  slimBar = false,
+  fanRaise = 0,
 }: CompanionFanCardProps) {
   const { t } = useTranslation("game");
   const cardName = companion.card.card.name;
@@ -59,6 +72,26 @@ const CompanionFanCard = memo(function CompanionFanCard({
     oracleId: companion.card.card.scryfall_oracle_id ?? undefined,
     ownerPrinting: companion.printing,
   });
+  const [dragging, setDraggingCard] = useState(false);
+  const reduceMotion = useReducedMotion();
+  // The lift moves the face out from under a still pointer; the hold patch
+  // below keeps the pointer on this card from the moment the lift starts.
+  const [holdLayer, setHoldLayer] = useState<HTMLElement | null>(null);
+  const [holdPatch, setHoldPatch] = useState<CSSProperties | null>(null);
+  const hover = useRestingHover((element, point) => {
+    if (!slimBar) return;
+    setHoldPatch(handHoldPatchGeometry(element, point, gesture.scope.current) ?? null);
+  });
+  const hovered = slimBar && hover.resting;
+  const upright = slimBar && (hovered || dragging);
+  const liftedY = Math.min(0, restingY) - arcOffset - 36;
+  const cardTransition = slimBar
+    ? slimHandCardTransition(upright, hover.visited.current, reduceMotion)
+    : { duration: 0.25, layout: { duration: 0.15, delay: 0 } };
+  const radiusClass = slimBar ? "hand-fan-radius" : "rounded-lg";
+  const layerZ = dragging ? GAME_Z.handDrag : hovered ? GAME_Z.handActive
+    : Math.min((fanRaise < 0 ? GAME_Z.handLifted : 0) + zIndex, GAME_Z.slimBar - 1);
+
   // Both the click and the flick dispatch the GLOBAL `CompanionToHand`; one
   // gesture now covers both, so a successful drag cannot activate twice (the
   // synthetic click is swallowed) and a short/sideways drag sends nothing.
@@ -74,7 +107,9 @@ const CompanionFanCard = memo(function CompanionFanCard({
     draggable: !interactionDisabled,
     playable: canActivate,
     disabled: interactionDisabled,
-    restY: () => restingY + arcOffset,
+    // The return lands on the card's own raised resting spot: the expanded slim
+    // hand lifts each card by `fanRaise`, so the spring home must too.
+    restY: () => fanRaise + (hovered ? liftedY : restingY + arcOffset),
     decide: ({ offset }) => decideCardRelease({
       source: "companion",
       offset,
@@ -84,21 +119,37 @@ const CompanionFanCard = memo(function CompanionFanCard({
       disabled: interactionDisabled,
     }),
     commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
+    onLift: () => setDraggingCard(true),
+    onRelease: () => setDraggingCard(false),
+    onCancel: () => setDraggingCard(false),
   });
   const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
+  useLayoutEffect(() => {
+    setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
+  }, [slimBar, gesture.scope]);
 
   return (
+    <HandFanCardLayer
+      slimBar={slimBar}
+      active={hovered || dragging}
+      zIndex={layerZ}
+      surfaceHandlers={slimBar ? hover.handlers : undefined}
+    >
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
       layout
       initial={{ opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: restingY + arcOffset, rotate: rotation }}
+      animate={{ opacity: 1, y: fanRaise + (hovered ? liftedY : restingY + arcOffset), rotate: slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={{ y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
+      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
       whileDrag={{ scale: 1.05, zIndex: 9999 }}
-      transition={{ duration: 0.25, layout: { duration: 0.15, delay: 0 } }}
+      transition={cardTransition}
       {...gesture.surface}
+      dragListener={slimBar ? false : undefined}
+      onPointerDown={slimBar && gesture.surface.drag
+        ? (event: React.PointerEvent<HTMLDivElement>) => gesture.surface.dragControls.start(event)
+        : undefined}
       onClick={(e) => {
         e.stopPropagation();
         if (canActivate) activate();
@@ -108,7 +159,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
-      style={{ marginLeft, zIndex }}
+      style={{ marginLeft, zIndex: slimBar ? undefined : zIndex }}
       title={
         canActivate
           ? t("zone.companionActivate", { name: cardName })
@@ -117,7 +168,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     >
       <div
         ref={nudgeRef}
-        className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        className={`relative overflow-hidden ${radiusClass} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
       >
         {src ? (
           <CardFoilImage
@@ -134,7 +185,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         )}
         {/* Translucent wash marking the companion affordance, with the border
             drawn over the face so the card keeps a hand card's width. */}
-        <div className={`pointer-events-none absolute inset-0 rounded-lg border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
+        <div className={`pointer-events-none absolute inset-0 ${radiusClass} border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
       </div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
@@ -143,9 +194,14 @@ const CompanionFanCard = memo(function CompanionFanCard({
       </div>
       {/* Activatable glow ring (sibling of the clipped image so it isn't cropped). */}
       {canActivate && !gesture.refusing && (
-        <div className={`pointer-events-none absolute inset-0 rounded-lg ${theme.ring}`} />
+        <div className={`pointer-events-none absolute inset-0 ${radiusClass} ${theme.ring}`} />
+      )}
+      {holdLayer != null && hovered && holdPatch != null && createPortal(
+        <span aria-hidden data-hand-hold-patch="" className="absolute" style={holdPatch} />,
+        holdLayer,
       )}
     </motion.div>
+    </HandFanCardLayer>
   );
 });
 

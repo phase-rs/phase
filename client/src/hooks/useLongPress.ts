@@ -14,6 +14,10 @@ export const OWNS_TAP_ATTRIBUTE = "data-owns-tap";
 
 interface UseLongPressOptions {
   delay?: number;
+  /** Called on lift/cancel of a press that already fired, with the pointer
+   *  type that started it. Lets a touch-only surface close what the long press
+   *  opened without touching mouse behaviour. */
+  onRelease?: (pointerType: string) => void;
 }
 
 /**
@@ -25,14 +29,17 @@ interface UseLongPressOptions {
  *   <div {...handlers} onClick={() => { if (!firedRef.current) handleClick(); }} />
  */
 export function useLongPress(
-  callback: () => void,
+  callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
-  const { delay = LONG_PRESS_DELAY_MS } = options ?? {};
+  const { delay = LONG_PRESS_DELAY_MS, onRelease } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
   const startPos = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  // Kept past `clear()` so the release knows whether a mouse or a finger
+  // started the press whose timer fired.
+  const pointerTypeRef = useRef("mouse");
 
   const clear = useCallback(() => {
     if (timerRef.current) {
@@ -51,6 +58,7 @@ export function useLongPress(
       // A second contact before the first ended takes over: the first press's timer must not fire.
       if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
+      pointerTypeRef.current = e.pointerType;
       startPos.current = { x: e.clientX, y: e.clientY };
       // Capture keeps the rest of the press on this element, but it also sends
       // the press's `pointerup` and `click` here rather than to the element
@@ -71,7 +79,7 @@ export function useLongPress(
       }
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
-        callback();
+        callback(pointerTypeRef.current);
       }, delay);
     },
     [callback, delay],
@@ -97,8 +105,10 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
+    const fired = firedRef.current;
     clear();
-  }, [clear]);
+    if (fired) onRelease?.(pointerTypeRef.current);
+  }, [clear, onRelease]);
 
   const onPointerCancel = useCallback((e: React.PointerEvent) => {
     if (pointerIdRef.current !== e.pointerId) return;
@@ -107,9 +117,11 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
+    const fired = firedRef.current;
     clear();
     firedRef.current = false;
-  }, [clear]);
+    if (fired) onRelease?.(pointerTypeRef.current);
+  }, [clear, onRelease]);
 
   const onPointerLeave = useCallback((e: React.PointerEvent) => {
     if (pointerIdRef.current !== e.pointerId) return;

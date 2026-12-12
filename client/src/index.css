@@ -170,10 +170,8 @@
      so a full fan never starts under the piles. */
   --hand-piles-reserve: 0px;
   --hand-fan-width-budget: 92vw;
-  /* Desktop slim bar: 54px docked 6px above the viewport edge. Resting hand
-     cards run on behind it; the hand band is lifted by exactly the bar's height
-     plus its bottom gap (`--player-bar-clearance`). Zero below `lg` (the
-     stacked HUD keeps today's layout). */
+  /* Desktop slim bar: initial dock clearance, before the hand band measures
+     the actual bar (Flex Layout can move or scale it). Zero below `lg`. */
   --player-bar-height: 0px;
   --player-bar-bottom: 0px;
   --player-bar-clearance: 0px;
@@ -572,9 +570,7 @@ select.select-dark option {
   :root {
     --player-bar-height: calc(54px * var(--screen-scale));
     --player-bar-bottom: 6px;
-    /* Bar height + the gap to the bottom edge: the band's bottom edge lands on
-       the bar's top edge, so the hand is lifted exactly as far as the bar covers
-       and no card is clipped. */
+    /* Bar height plus the gap to the viewport edge. */
     --player-bar-clearance: calc(var(--player-bar-height) + var(--player-bar-bottom));
   }
 
@@ -817,6 +813,35 @@ select.select-dark option {
   [data-mobile-action-right] {
     width: min(calc((100vw - 3rem) / 2), 9.5rem);
   }
+}
+
+[data-slim-player-hand] {
+  --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
+  --hand-card-peek: min(13dvh, calc(var(--hand-card-h) * 0.6));
+}
+
+@media (orientation: portrait) {
+  [data-slim-player-hand] {
+    /* Clear the fan's deepest arc and the bottom corners of its tilted cards. */
+    --hand-card-peek: calc(var(--hand-card-h) + var(--hand-card-w) * 0.105 + var(--hand-fan-max-arc));
+  }
+}
+
+/* Cut at the bar edge without cutting tilted top corners or side shadows. */
+[data-hand-peek="resting"] {
+  clip-path: inset(-100vmax -100vmax 0);
+}
+
+[data-hand-peek] > * {
+  pointer-events: var(--hand-fan-events);
+}
+
+.hand-fan-radius {
+  border-radius: 4.75% / 3.4%;
+}
+
+.hand-fan-glow {
+  box-shadow: 0 0 0 1.5px #22d3ee, 0 0 7px 1px rgb(34 211 238 / 45%);
 }
 
 /* iOS reserves the landscape bottom edge for the Home/App Switcher gesture.

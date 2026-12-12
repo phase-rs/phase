@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   computeHandInsertionSlot,
@@ -13,10 +13,18 @@ import {
 import {
   HAND_FAN_HOVER_Y,
   HAND_FAN_RESTING_Y,
+  HAND_SLIM_MIN_SPACING_PX,
+  handDropZone,
   handFanGeometry,
   handFanVerticalMetrics,
+  handHoldPatchGeometry,
+  insideHandDropZone,
   opponentHandFanSizingStyle,
   playerHandFanSizingStyle,
+  slimHandCardRotation,
+  slimHandCardTransition,
+  slimHandRestingY,
+  slimHandTiltOverhang,
 } from "../handFanPresentation.ts";
 import { spreadFactor } from "../../card/fanGeometry.ts";
 
@@ -32,7 +40,7 @@ describe("player hand fan presentation", () => {
   it("caps a large hand's cards by the same free width as the fan spacing", () => {
     expect(playerHandFanSizingStyle(20)).toMatchObject({
       "--hand-card-w":
-        "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50))",
+        "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50), var(--hand-card-viewport-cap, calc(var(--hand-fan-width-budget, 92vw) / 5.50)))",
       "--hand-card-h": "calc(var(--hand-card-w) * 1.4)",
     });
   });
@@ -73,6 +81,116 @@ describe("player hand fan presentation", () => {
       "--opponent-hand-card-w": "calc(var(--card-w) * 0.78)",
       "--opponent-hand-card-h": "calc(var(--card-h) * 0.78)",
     });
+  });
+
+  it("never shrinks a slim hand's card for the number of cards held", () => {
+    const width = (cards: number) =>
+      String((playerHandFanSizingStyle(cards, 1, true) as Record<string, string>)["--hand-card-w"]);
+    // The base card and the height-driven viewport cap only: no hand-count fan
+    // divisor, unlike the non-slim hand below.
+    const base = "min(calc(var(--card-w) * var(--hand-card-scale)), var(--hand-card-viewport-cap, calc(var(--card-w) * var(--hand-card-scale))))";
+    expect(width(1)).toBe(base);
+    for (const cards of [7, 15, 30, 60]) expect(width(cards), `${cards} cards`).toBe(base);
+    expect(width(60)).not.toContain("--hand-fan-width-budget");
+  });
+
+  it("tightens a slim hand's overlap past the old 0.8 clamp instead of widening the fan", () => {
+    const tight = String(handFanGeometry(60, "--hand-card-w", 1, 1, true).overlap);
+    // The only clamp in a slim fan is one positive spacing, not the profile 0.8.
+    expect(tight).toContain(`var(--hand-card-w) * -1 + ${HAND_SLIM_MIN_SPACING_PX}px`);
+    expect(tight).not.toMatch(/var\(--hand-card-w\) \* -0\.8\)/);
+    expect(HAND_SLIM_MIN_SPACING_PX).toBeGreaterThan(0);
+  });
+
+  it("fits the slim fan (wings, hand, companion runs included) inside its width budget at every size", () => {
+    // 1440x900 desktop: ~1130px budget for one ~137px card.
+    const cardWidth = 137;
+    const budget = cardWidth * 8.25;
+    for (const cards of [1, 7, 15, 30, 60]) {
+      if (cards === 1) {
+        expect(cardWidth).toBeLessThanOrEqual(budget);
+        continue;
+      }
+      const overlap = String(handFanGeometry(cards, "--hand-card-w", 1, 1, true).overlap);
+      const profile = Number(/min\(calc\(var\(--hand-card-w\) \* -([\d.]+)\)/.exec(overlap)?.[1]);
+      // The tilted end cards' corners are held out of the budget.
+      const tilt = 2 * slimHandTiltOverhang(handFanGeometry(cards, "--hand-card-w", 1, 1, true).rotation(0)).x * cardWidth;
+      const fit = (budget - cardWidth - tilt) / (cards - 1) - cardWidth;
+      const chosen = Math.max(-cardWidth + HAND_SLIM_MIN_SPACING_PX, Math.min(-profile * cardWidth, fit));
+      const total = cardWidth + (cards - 1) * (cardWidth + chosen);
+      expect(cardWidth + chosen, `${cards} cards keeps a visible strip`).toBeGreaterThan(0);
+      const natural = -profile * cardWidth <= fit;
+      if (!natural) expect(total + tilt, `${cards} cards with tilted ends`).toBeLessThanOrEqual(budget + 0.01);
+      expect(total, `${cards} cards`).toBeLessThanOrEqual(budget + 0.001);
+      expect(overlap).toContain(`var(--hand-card-w) * ${(1 + tilt / cardWidth).toFixed(4)}`);
+      // One continuous hand: extra runs must not widen the fan.
+      for (const sections of [2, 4]) {
+        expect(handFanGeometry(cards, "--hand-card-w", 1, sections, true).overlap, `${sections} runs`).toBe(overlap);
+      }
+    }
+  });
+
+  it("straightens an active card and returns it to the fan's tilt at rest", () => {
+    expect(slimHandCardRotation(-12, true)).toBe(0);
+    expect(slimHandCardRotation(-12, false)).toBe(-12);
+    expect(slimHandCardRotation(12, true)).toBe(0);
+  });
+
+  it("lifts in 0.12s and settles back in 0.33s, ease-out, and stays instant under reduced motion", () => {
+    expect(slimHandCardTransition(true, true, false)).toMatchObject({ duration: 0.12, ease: "easeOut" });
+    expect(slimHandCardTransition(false, true, false)).toMatchObject({ duration: 0.33, ease: "easeOut" });
+    // A card still dealing in keeps the old stagger timing.
+    expect(slimHandCardTransition(false, false, false)).toMatchObject({ duration: 0.25 });
+    expect(slimHandCardTransition(true, true, true).duration).toBe(0);
+    expect(slimHandCardTransition(false, true, true).duration).toBe(0);
+  });
+
+  it("measures the tilt's overhang from the upright face", () => {
+    expect(slimHandTiltOverhang(0)).toEqual({ x: 0, y: 0 });
+    const overhang = slimHandTiltOverhang(12);
+    // Rotation is about the centre: the painted box loses this much on each side
+    // of the upright face, which is the width the fan budget must hold back.
+    expect(overhang.x).toBeCloseTo(0.1346, 3);
+    expect(overhang.y).toBeCloseTo(0.0887, 3);
+  });
+
+  it("classifies a slim hand's drop by the peek it shows, not the hidden card height", () => {
+    // 400px of container, of which the bar leaves the bottom 80px visible.
+    const bounds = { left: 100, right: 900, top: 200, bottom: 600 };
+    const zone = handDropZone(bounds, true, 80);
+    expect(zone).toEqual({ left: 100, right: 900, top: 520, bottom: 600 });
+    // Released above the peek: a cast, even with the sideways drift a reorder
+    // would otherwise accept.
+    expect(insideHandDropZone(zone, 500, 500)).toBe(false);
+    expect(insideHandDropZone(zone, 500, 560)).toBe(true);
+    expect(insideHandDropZone(zone, 80, 560)).toBe(false);
+  });
+
+  it("keeps a phone or compact hand's full container as its drop band", () => {
+    const bounds = { left: 0, right: 300, top: 100, bottom: 400 };
+    expect(handDropZone(bounds, false, 80)).toMatchObject({ top: 100, bottom: 400 });
+  });
+
+  it("never starts a portrait slim hand's drop band above its own box", () => {
+    const bounds = { left: 0, right: 300, top: 100, bottom: 400 };
+    // Portrait peeks the whole card plus its tilted corners, more than the box.
+    expect(handDropZone(bounds, true, 500).top).toBe(100);
+  });
+
+  it("keeps both tilted upper corners within the landscape peek budget", () => {
+    const width = 100;
+    const height = 140;
+    const visible = 84;
+    const projectedHalfHeight = (height / 2) * Math.cos(Math.PI / 15)
+      + (width / 2) * Math.sin(Math.PI / 15);
+    for (const rotation of [-12, 0, 12]) {
+      const y = slimHandRestingY(height - visible, width, rotation);
+      expect(y - height / 2 - (rotation === 0 ? height / 2 : projectedHalfHeight)).toBeCloseTo(-visible);
+    }
+  });
+
+  it("keeps the portrait clearance instead of applying the landscape adjustment", () => {
+    expect(slimHandRestingY(-32, 100, 12)).toBe(-32);
   });
 
   it("keeps resting cards lower than their hover position", () => {
@@ -289,5 +407,84 @@ describe("isHandPermutation (issue #5913 — stale reorder guard)", () => {
   it("compares as a multiset, not a set", () => {
     expect(isHandPermutation([1, 1, 2], [1, 2, 2])).toBe(false);
     expect(isHandPermutation([1, 1, 2], [1, 2, 1])).toBe(true);
+  });
+});
+
+describe("handHoldPatchGeometry", () => {
+  const CARD_WIDTH = 137;
+  const BAR_TOP = 700;
+  type FanCardKind = "hand" | "wing" | "companion";
+  const FAN_ATTRIBUTES: Record<FanCardKind, [string, string]> = {
+    hand: ["data-hand-card", ""],
+    wing: ["data-zone-fan-card", "Graveyard"],
+    companion: ["data-fan-edge", ""],
+  };
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  function rect(left: number, top: number, width: number, height: number): DOMRect {
+    return {
+      bottom: top + height,
+      height,
+      left,
+      right: left + width,
+      top,
+      width,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    } as DOMRect;
+  }
+
+  /** Render the fan's layer > card shape with one entry per card, and return the
+   *  hold-patch width each card would get. */
+  function buildFan(cards: Array<[marginLeft: string, kind: FanCardKind]>): number[] {
+    const bar = document.createElement("div");
+    bar.setAttribute("data-player-bar-layout", "");
+    bar.getBoundingClientRect = () => rect(0, BAR_TOP, 1500, 200);
+    document.body.append(bar);
+
+    const row = document.createElement("div");
+    const layers: HTMLDivElement[] = [];
+    const cardsAt = cards.map(([marginLeft, kind]) => {
+      const layer = document.createElement("div");
+      layer.getBoundingClientRect = () => rect(100, 0, CARD_WIDTH, 400);
+      const card = document.createElement("div");
+      card.setAttribute(...FAN_ATTRIBUTES[kind]);
+      card.style.marginLeft = marginLeft;
+      Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_WIDTH });
+      layer.append(card);
+      row.append(layer);
+      layers.push(layer);
+      return card;
+    });
+    document.body.append(row);
+    return layers.map((layer, index) => {
+      const patch = handHoldPatchGeometry(layer, { x: 140, y: BAR_TOP - 10 }, cardsAt[index])!;
+      return Number.parseFloat(String(patch.width));
+    });
+  }
+
+  it("takes a first card's strip from the neighbour that covers it", () => {
+    // The first card has margin 0: the second card's -77px margin is the only
+    // part of it left visible. A whole-card patch there swallowed the second
+    // card's click and drag.
+    expect(buildFan([["0px", "hand"], ["-77px", "hand"]])[0]).toBe(60);
+  });
+
+  it("keeps the whole card for a lone card or a fan that does not overlap", () => {
+    expect(buildFan([["0px", "hand"]])[0]).toBe(CARD_WIDTH);
+    expect(buildFan([["0px", "hand"], ["0px", "hand"]])).toEqual([CARD_WIDTH, CARD_WIDTH]);
+  });
+
+  it("keeps a last card's own fan step instead of covering the card before it", () => {
+    expect(buildFan([["-77px", "hand"], ["-77px", "hand"]])[1]).toBe(60);
+  });
+
+  it("reads the next wing or companion as the covering card", () => {
+    expect(buildFan([["0px", "hand"], ["-77px", "wing"], ["-77px", "companion"]])).toEqual([60, 60, 60]);
+    expect(buildFan([["0px", "companion"]])[0]).toBe(CARD_WIDTH);
   });
 });
