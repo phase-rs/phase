@@ -445,7 +445,6 @@ pub(super) fn handle_declare_blockers(
     // locked-in total; on decline, taxed blockers are dropped from the assignment
     // list (CR 509.1c: "that player is not required to pay that cost").
     if let Some((total_cost, per_creature)) = super::combat::compute_block_tax(state, assignments) {
-        super::combat::lock_block_count_limits(state);
         return Ok(WaitingFor::CombatTaxPayment {
             player,
             context: CombatTaxContext::Blocking,
@@ -720,6 +719,15 @@ pub(super) fn handle_pay_combat_tax(
                     .collect(),
             });
             let _ = (context, per_creature);
+            // A payment suspended and then declined held its board for a
+            // proposal that is now gone; a paid teammate's board stays.
+            if state
+                .combat
+                .as_ref()
+                .is_some_and(|combat| combat.chosen_block_pairs.is_none())
+            {
+                super::combat::release_pre_payment_board(state);
+            }
             // A snapshot owned by the decliner predates an abandoned tax
             // attempt (e.g. suspend, then decline instead of paying): it
             // can never back a reopen, so drop it rather than letting a
@@ -779,6 +787,9 @@ fn accept_combat_tax(
     // pool, refreshing only its own seat's snapshot.
     if matches!(pending, CombatTaxPending::Block { .. }) {
         super::combat::refresh_block_declaration_backup_for_reopen(state, player);
+        if super::topology::side_takes_shared_turn(state, player) {
+            super::combat::hold_pre_payment_board(state);
+        }
     }
     // CR 605.4a: the declaration's own tax payment carries this exact
     // continuation, so a pre-spend mana choice suspends the payment before any
@@ -854,8 +865,11 @@ fn accept_combat_tax(
             // (CR 509.1e-f window, CR 400.7). Merged onto the team's
             // locked set (deduped, declaration order); survivors still
             // land alone via the existing path and nothing revalidates
-            // post-payment (the 509.1d lock).
-            if let Some(combat) = state.combat.as_mut() {
+            // post-payment (the 509.1d lock). Only a shared team turn has a
+            // combined declaration to complete (CR 805.10d); other
+            // defenders are judged on their own blocks (CR 802.4b).
+            let combined = super::topology::side_takes_shared_turn(state, player);
+            if let Some(combat) = state.combat.as_mut().filter(|_| combined) {
                 let mut merged: Vec<(ObjectId, ObjectId)> =
                     super::combat::block_legality_pairs(combat).to_vec();
                 for (blocker, attacker) in &snapshot {
@@ -1437,6 +1451,7 @@ pub(super) fn next_blocker_or_finish_declaration(
     // R3-F1: declarations are over — drop the reopen backup so no later
     // decline can rewind a finished split.
     state.block_declaration_backup = None;
+    super::combat::release_pre_payment_board(state);
 
     // CR 509.2a + CR 802.4: After each defending player has declared blockers
     // in APNAP order, put blocker-declaration triggers on the stack before the

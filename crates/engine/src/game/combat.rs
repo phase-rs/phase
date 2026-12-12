@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -400,15 +400,15 @@ pub struct CombatState {
     /// `prune_object_from_combat`).
     #[serde(default)]
     pub chosen_block_pairs: Option<Vec<(ObjectId, ObjectId)>>,
-    /// CR 509.1b + CR 805.10d: each attacker's blocker-count limits as of the
-    /// first taxed declaration's legality check, before its costs were paid.
-    /// The defending team makes one combined declaration, so a limit that
-    /// payment itself changes doesn't affect it. Read only while
-    /// `chosen_block_pairs` marks that declaration as paid (see
-    /// [`locked_block_count_limits`]); empty in older saves, which keep the
-    /// live limits.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub locked_block_limits: BTreeMap<ObjectId, BlockCountLimits>,
+    /// CR 509.1b + CR 805.10d: the board as it was when the team's first block
+    /// cost was about to be paid. The team makes one combined declaration,
+    /// checked before any cost is paid, so the teammates still to complete it
+    /// are judged on this board, not on what the payment left (see
+    /// [`block_judgement_state`]). Exists only while a paid declaration is
+    /// incomplete, on a replayed shadow that is rebuilt from its base and
+    /// never persisted.
+    #[serde(skip)]
+    pub pre_payment_board: Option<Box<GameState>>,
     /// CR 508.6 + CR 702.121a: For each attacking player, the defending players
     /// they attacked in this combat. Declaration history, not live attacker
     /// membership, so Melee counts remain stable if attackers leave combat
@@ -490,7 +490,6 @@ impl PartialEq for CombatState {
             && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
             && self.declared_block_pairs == other.declared_block_pairs
             && self.chosen_block_pairs == other.chosen_block_pairs
-            && self.locked_block_limits == other.locked_block_limits
             && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
             && self.creature_attacked_defenders_this_combat
                 == other.creature_attacked_defenders_this_combat
@@ -519,57 +518,44 @@ pub(crate) fn block_legality_pairs(combat: &CombatState) -> &[(ObjectId, ObjectI
         .unwrap_or(&combat.declared_block_pairs)
 }
 
-/// CR 509.1b + CR 702.111b: how many creatures may block one attacker: the
-/// floor that applies if it is blocked at all (with the objects imposing it),
-/// and the ceiling, if any.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlockCountLimits {
-    pub min: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub min_sources: Vec<ObjectId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<u32>,
-}
-
-/// CR 509.1b + CR 805.10d: the limits a paid combined declaration was checked
-/// against, for the defending teammates still to complete it. `None` when no
-/// declaration has been paid for, or none were recorded for the attacker.
-fn locked_block_count_limits(
-    state: &GameState,
-    attacker_id: ObjectId,
-) -> Option<&BlockCountLimits> {
+/// CR 509.1b + CR 805.10d: the state a teammate's part of a paid combined
+/// declaration is judged on: the board from before its first cost was paid,
+/// with the combat as declared so far. `None` when nothing has been paid, and
+/// the live state is the one to judge.
+fn block_judgement_state(state: &GameState) -> Option<Box<GameState>> {
     let combat = state.combat.as_ref()?;
     combat.chosen_block_pairs.as_ref()?;
-    combat.locked_block_limits.get(&attacker_id)
+    let mut judged = combat.pre_payment_board.clone()?;
+    judged.combat = Some(CombatState {
+        pre_payment_board: None,
+        ..combat.clone()
+    });
+    Some(judged)
 }
 
-/// CR 509.1b + CR 509.1d: record every attacker's blocker-count limits when a
-/// legal declaration is about to have its costs paid. The first payment fixes
-/// them for the whole combined declaration (CR 805.10d); until one is paid, a
-/// new proposal records them afresh.
-pub(super) fn lock_block_count_limits(state: &mut GameState) {
-    let Some(combat) = state.combat.as_ref() else {
-        return;
-    };
-    if combat.chosen_block_pairs.is_some() {
+/// CR 509.1b + CR 805.10d: keep the board the combined declaration is judged
+/// on, before its first cost is paid. A later teammate's payment, or a resumed
+/// one, keeps the board already held.
+pub(super) fn hold_pre_payment_board(state: &mut GameState) {
+    let needed = state.combat.as_ref().is_some_and(|combat| {
+        combat.chosen_block_pairs.is_none() && combat.pre_payment_board.is_none()
+    });
+    if !needed {
         return;
     }
-    let block_restriction = BlockRestrictions::from_statics(state);
-    let limits = combat
-        .attackers
-        .iter()
-        .map(|attacker| {
-            let id = attacker.object_id;
-            let limits = BlockCountLimits {
-                min: min_blockers_required_from_precomputed(state, id, &block_restriction),
-                min_sources: min_blockers_sources_from_precomputed(state, id, &block_restriction),
-                max: max_blockers_allowed_from_precomputed(state, id, &block_restriction),
-            };
-            (id, limits)
-        })
-        .collect();
+    let mut board = Box::new(state.clone());
+    board.combat = None;
+    board.block_declaration_backup = None;
     if let Some(combat) = state.combat.as_mut() {
-        combat.locked_block_limits = limits;
+        combat.pre_payment_board = Some(board);
+    }
+}
+
+/// Drop the held board: the declaration is complete, or its payment was
+/// declined before anything was committed.
+pub(super) fn release_pre_payment_board(state: &mut GameState) {
+    if let Some(combat) = state.combat.as_mut() {
+        combat.pre_payment_board = None;
     }
 }
 
@@ -3780,7 +3766,7 @@ impl SearchPruneBounds {
             for (_, attacker) in block_legality_pairs(combat) {
                 *committed_per_attacker.entry(*attacker).or_default() += 1;
             }
-            committed_blockers.extend(combat.blocker_to_attacker.keys().copied());
+            committed_blockers.extend(self::committed_blockers(combat));
             attackers.extend(combat.attackers.iter().map(|info| info.object_id));
         }
         let block_restriction = collect_block_restriction_statics(state);
@@ -4242,6 +4228,9 @@ fn blocker_assignment_choices(
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare
 /// under the player-scoped and combat-wide caps. Uncapped returns `usize::MAX`.
 pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize {
+    if let Some(judged) = block_judgement_state(state) {
+        return distinct_blocker_allowance(&judged, player);
+    }
     max_blockers_for_player(state, player)
         .map(|max| max as usize)
         .into_iter()
@@ -4277,6 +4266,9 @@ pub fn complete_blocker_proposal(
     proposed: &[(ObjectId, ObjectId)],
     posture: CombatTaxPosture,
 ) -> crate::types::actions::GameAction {
+    if let Some(judged) = block_judgement_state(state) {
+        return complete_blocker_proposal(&judged, player, proposed, posture);
+    }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
     let valid = blocker_proposal_is_accepted(state, &constraints, required, proposed, posture);
@@ -4302,6 +4294,9 @@ pub fn find_blocker_proposal(
     posture: CombatTaxPosture,
     mut prefer: impl FnMut(&[(ObjectId, ObjectId)]) -> bool,
 ) -> Option<crate::types::actions::GameAction> {
+    if let Some(judged) = block_judgement_state(state) {
+        return find_blocker_proposal(&judged, player, posture, prefer);
+    }
     // F2: same materialization bound as the completion fallback — past
     // the cap there is no exhibited declaration to prefer, so report
     // not-found (callers already handle `None`) instead of building
@@ -4373,6 +4368,9 @@ pub fn complete_blocker_proposals(
     proposals: &[Vec<(ObjectId, ObjectId)>],
     posture: CombatTaxPosture,
 ) -> Vec<crate::types::actions::GameAction> {
+    if let Some(judged) = block_judgement_state(state) {
+        return complete_blocker_proposals(&judged, player, proposals, posture);
+    }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
     let witness = constraints.best_free_declaration(state).0;
@@ -5170,14 +5168,15 @@ fn team_max_search(
         }
         // The combat-wide cap spans seats, which the per-seat core calls
         // above cannot see: count committed + joint distinct blockers once.
+        // `committed` keeps a blocker that left to pay; the swapped pairs
+        // above hide it from the live count.
         if legal {
             if let Some(max) = max_blockers_each_combat(scratch) {
-                let mut distinct: std::collections::HashSet<ObjectId> = scratch
-                    .combat
-                    .as_ref()
-                    .map(|combat| combat.blocker_to_attacker.keys().copied().collect())
-                    .unwrap_or_default();
-                distinct.extend(joint.iter().map(|(blocker, _)| *blocker));
+                let distinct: HashSet<ObjectId> = committed
+                    .iter()
+                    .chain(&joint)
+                    .map(|(blocker, _)| *blocker)
+                    .collect();
                 if distinct.len() > max as usize {
                     legal = false;
                 }
@@ -5319,6 +5318,9 @@ pub fn validate_blockers_for_player(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
+    if let Some(judged) = block_judgement_state(state) {
+        return validate_blockers_for_player(&judged, player, assignments);
+    }
     // Score the requirements without the subset universe when there are
     // none to score: a multi-blocker facing N attackers would otherwise
     // materialize 2^N choices to learn that required and score are both
@@ -10078,6 +10080,15 @@ pub(crate) fn land_block_declaration(
     // judge the chosen set (`block_legality_pairs`), which falls back to
     // these when no tax window locked one in, never the propagated
     // settled state below.
+    // Once a paid seat has fixed the chosen set, an untaxed teammate's pairs
+    // join it too, or the combined judgement would miss them.
+    if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+        for pair in assignments {
+            if !chosen.contains(pair) {
+                chosen.push(*pair);
+            }
+        }
+    }
     for &(blocker_id, attacker_id) in assignments {
         if !combat
             .declared_block_pairs
@@ -10155,11 +10166,30 @@ pub(crate) fn land_block_declaration(
     Ok(())
 }
 
+/// CR 509.1b + CR 805.10d: the distinct creatures already committed to this
+/// combat's block, as a combat-wide cap counts them: every blocking creature,
+/// plus each blocker a teammate chose that then left to pay for the block (in
+/// the chosen pairs, but not among the ones that landed).
+fn committed_blockers(combat: &CombatState) -> HashSet<ObjectId> {
+    let departed = combat
+        .chosen_block_pairs
+        .iter()
+        .flatten()
+        .filter(|pair| !combat.declared_block_pairs.contains(pair))
+        .map(|(blocker, _)| *blocker);
+    combat
+        .blocker_to_attacker
+        .keys()
+        .copied()
+        .chain(departed)
+        .collect()
+}
+
 fn declared_blocker_count(state: &GameState) -> usize {
     state
         .combat
         .as_ref()
-        .map_or(0, |combat| combat.blocker_to_attacker.len())
+        .map_or(0, |combat| committed_blockers(combat).len())
 }
 
 /// CR 509.1b + CR 611.2a: Use the tightest in-force cap affecting this defender.
@@ -10573,6 +10603,9 @@ pub fn build_declare_blockers_waiting_for(
     state: &GameState,
     player: PlayerId,
 ) -> crate::types::game_state::WaitingFor {
+    if let Some(judged) = block_judgement_state(state) {
+        return build_declare_blockers_waiting_for(&judged, player);
+    }
     let valid_block_targets = get_valid_block_targets_for_player(state, player);
     let valid_blocker_ids = ordered_valid_blocker_ids(&valid_block_targets);
     let block_requirements = block_requirements_for_player(state, player);
@@ -11004,10 +11037,6 @@ pub fn min_blockers_required_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> u32 {
-    // CR 509.1b: a floor gained or lost while paying doesn't affect the block.
-    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
-        return locked.min;
-    }
     let mut min = 1;
     if state
         .objects
@@ -11040,9 +11069,6 @@ fn min_blockers_sources_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> Vec<ObjectId> {
-    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
-        return locked.min_sources.clone();
-    }
     let mut sources = Vec::new();
     if state
         .objects
@@ -11093,10 +11119,6 @@ pub fn max_blockers_allowed_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> Option<u32> {
-    // CR 509.1b: a ceiling gained or lost while paying doesn't affect the block.
-    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
-        return locked.max;
-    }
     block_restriction_statics_against_from_precomputed(
         state,
         attacker_id,

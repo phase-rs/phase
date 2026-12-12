@@ -84,6 +84,11 @@ const COURTLY_PROVOCATEUR: &str =
 const BOGGART_BRUTE: &str = "Menace";
 const KOZILEKS_PREDATOR: &str = "When this creature enters, create two 0/1 colorless Eldrazi Spawn creature tokens. They have \"Sacrifice this token: Add {C}.\"";
 const ELDRAZI_SPAWN: &str = "Sacrifice this token: Add {C}.";
+const NEUROK_SPY: &str =
+    "This creature can't be blocked as long as defending player controls an artifact.";
+const OPPRESSIVE_RAYS: &str = "Enchant creature\nEnchanted creature can't attack or block unless its controller pays {3}.\nActivated abilities of enchanted creature cost {3} more to activate.";
+const CAVERNS_OF_DESPAIR: &str =
+    "No more than two creatures can attack each combat.\nNo more than two creatures can block each combat.";
 const NIMANA_SKITTER_SNEAK: &str = "As long as an opponent has eight or more cards in their graveyard, this creature gets +1/+0 and has menace.";
 
 fn team_board() -> GameScenario {
@@ -190,9 +195,8 @@ fn blocker_prompt(runner: &GameRunner) -> BlockerPromptView {
 }
 
 /// Suppress the creatureless auto-submit for `seat` at declare-blockers so
-/// the seat holds an explicit prompt and submits through the live split:
-/// without a stop, a seat with no valid blockers auto-declares empty on
-/// the canonical base (bypassing staged teammates) instead of submitting.
+/// the seat holds an explicit prompt and submits its own answer: without a
+/// stop, a seat with no valid blockers declares empty automatically.
 fn hold_declare_blockers_prompt(runner: &mut GameRunner, seat: PlayerId) {
     runner.state_mut().phase_stops.insert(
         seat,
@@ -208,7 +212,7 @@ const CLOUDSHIFT: &str = "Exile target creature you control, then return that ca
 /// Flicker `predator` with a printed Cloudshift at P2's first precombat-main
 /// priority so the blockers enter through Kozilek's Predator's printed ETB
 /// ("create two 0/1 colorless Eldrazi Spawn creature tokens") — real tokens
-/// (CR 111.10a), not creature cards. The `cloudshift` spell must already sit
+/// (CR 111.1), not creature cards. The `cloudshift` spell must already sit
 /// in P2's hand with its {W} seeded in P2's mana pool. Returns the two
 /// spawned token ids in ascending order.
 fn flicker_predator_for_spawn(
@@ -3598,12 +3602,301 @@ fn sacrificed_partial_menace_block_still_owes_its_second_blocker() {
         ) && runner.state().payment_transaction.is_some(),
         "the rejected answer leaves P2's paid declaration staged and P3 to answer again"
     );
+    let staged = runner.state().clone();
+    assert!(
+        game_engine::apply(
+            runner.state_mut(),
+            P3,
+            GameAction::PayCombatTax { accept: false },
+        )
+        .is_err(),
+        "P3 has been quoted no tax to decline"
+    );
+    assert_eq!(
+        (
+            &runner.state().waiting_for,
+            &runner.state().payment_transaction
+        ),
+        (&staged.waiting_for, &staged.payment_transaction),
+        "the stray decline leaves the split as it was"
+    );
     declare_blockers_as(&mut runner, P3, &[(bears, brute)])
         .expect("P3's Bears complete the two chosen blockers");
     let mut events = Vec::new();
     finish_taxed_block_declaration(&mut runner, &mut events);
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert_eq!(combat.blocker_assignments.get(&brute), Some(&vec![bears]));
+}
+
+/// CR 802.4b: defenders who don't share a turn declare separately, so one
+/// player's paid declaration never fixes the board the next is judged on.
+/// P1 blocks Runeclaw Bear with Blood Pet and sacrifices it to pay (7->8),
+/// which gives the Nimana attacking P2 menace before P2 declares.
+#[test]
+fn menace_gained_from_another_defenders_payment_applies_without_shared_turns() {
+    let mut sc = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let runeclaw = sc.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let nimana = sc
+        .add_creature_from_oracle(P0, "Nimana Skitter-Sneak", 3, 4, NIMANA_SKITTER_SNEAK)
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P1, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    for i in 0..7 {
+        sc.add_creature_to_graveyard(P1, &format!("Fodder {i}"), 1, 1);
+    }
+    let bears = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let wall = sc.add_creature(P2, "Wall of Stone", 0, 8).id();
+    sc.add_basic_land(P2, ManaColor::Green);
+    sc.add_basic_land(P2, ManaColor::Green);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P1)),
+            (runeclaw, AttackTarget::Player(P1)),
+            (nimana, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    declare_blockers_as(&mut runner, P1, &[(pet, runeclaw)]).expect("P1's block is legal");
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P1 pays the {1} by sacrificing the Pet");
+    assert_eq!(runner.state().objects[&pet].zone, Zone::Graveyard);
+
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers {
+            player: P2,
+            block_requirements,
+            ..
+        } => assert_eq!(
+            block_requirements.get(&nimana).map(|floor| floor.count),
+            Some(2),
+            "P2's prompt shows the menace Nimana has now"
+        ),
+        other => panic!("expected P2's blocker prompt, got {other:?}"),
+    }
+    let error = declare_blockers_as(&mut runner, P2, &[(bears, nimana)])
+        .expect_err("a lone blocker on a menace attacker is illegal");
+    assert!(
+        format!("{error:?}").contains("must be blocked by 2 or more"),
+        "the rejection names the menace floor: {error:?}"
+    );
+    declare_blockers_as(&mut runner, P2, &[(bears, nimana), (wall, nimana)])
+        .expect("two blockers satisfy menace");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2}");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.blocker_assignments.get(&nimana),
+        Some(&vec![bears, wall])
+    );
+}
+
+/// CR 509.1b + CR 805.10d: a combat-wide blocker cap counts every blocker the
+/// team chose, including one sacrificed to pay. With Caverns of Despair, P2's
+/// Grizzly Bears and Blood Pet use both blocks, so P3 may not add a third after
+/// the Pet pays, but may still decline.
+#[test]
+fn combat_wide_cap_counts_a_blocker_sacrificed_to_pay() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    sc.add_enchantment_from_oracle(P0, "Caverns of Despair", CAVERNS_OF_DESPAIR);
+    let bears = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    sc.add_basic_land(P2, ManaColor::Black);
+    let p3_bear = sc.add_creature(P3, "Runeclaw Bear", 2, 2).id();
+    sc.add_basic_land(P3, ManaColor::Green);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(bears, brute), (pet, brute)])
+        .expect("two blockers satisfy menace and the cap");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} with the Swamp and the Pet");
+
+    let error = declare_blockers_as(&mut runner, P3, &[(p3_bear, brute)])
+        .expect_err("the team already chose two blockers");
+    assert!(
+        format!("{error:?}").contains("No more than 2"),
+        "the rejection names the combat-wide cap: {error:?}"
+    );
+    let mut events = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3 may still decline")
+        .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "reach: the Pet paid"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(combat.blocker_assignments.get(&brute), Some(&vec![bears]));
+}
+
+/// CR 509.1b + CR 805.10d: an evasion ability lost while the team pays doesn't
+/// open a new block. P2's only artifact, a Treasure, makes Neurok Spy
+/// unblockable; paying for a different block with it leaves P3 judged on the
+/// board the declaration was made on, so the Spy still can't be blocked.
+#[test]
+fn evasion_lost_during_tax_payment_still_bars_the_teammates_block() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let runeclaw = sc.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let spy = sc
+        .add_creature_from_oracle(P0, "Neurok Spy", 2, 2, NEUROK_SPY)
+        .id();
+    let p2_bear = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "Balduvian Bears", 2, 2).id();
+    sc.add_basic_land(P3, ManaColor::Green);
+    let mut runner = sc.build();
+    let treasure = make_treasure(runner.state_mut(), P2, 9301);
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (runeclaw, AttackTarget::Player(P2)),
+            (spy, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, runeclaw)]).expect("P2's block is legal");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1} with the Treasure");
+
+    let (seat, _, targets) = blocker_prompt(&runner);
+    assert_eq!(seat, P3);
+    assert_eq!(
+        targets,
+        vec![(p3_bear, vec![runeclaw])],
+        "P3 is offered Runeclaw Bear but not the Spy"
+    );
+    assert!(
+        declare_blockers_as(&mut runner, P3, &[(p3_bear, spy)]).is_err(),
+        "the Spy couldn't be blocked when the team declared"
+    );
+    let mut events = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3 may still decline")
+        .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        runner.state().battlefield.iter().all(|id| *id != treasure),
+        "reach: the Treasure paid"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.blocker_assignments.get(&runeclaw),
+        Some(&vec![p2_bear])
+    );
+    assert!(!combat.blocker_assignments.contains_key(&spy));
+}
+
+/// CR 805.10d + CR 904.2: with three defenders on one team, an untaxed block
+/// made after a teammate paid is still part of the combined block. P1 pays for
+/// Oppressive Rays, P2 blocks Boggart Brute alone and untaxed, and P3 can't
+/// then decline and leave a menace attacker with one blocker.
+#[test]
+fn untaxed_block_after_a_paid_one_counts_toward_the_combined_block() {
+    let mut sc = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    sc.at_phase(Phase::PreCombatMain);
+    let runeclaw = sc.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let p1_bear = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    for _ in 0..3 {
+        sc.add_basic_land(P1, ManaColor::Green);
+    }
+    let rays = sc
+        .add_enchantment_from_oracle(P0, "Oppressive Rays", OPPRESSIVE_RAYS)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_bear = sc.add_creature(P2, "Balduvian Bears", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "Forest Bear", 2, 2).id();
+    let mut runner = sc.build();
+    attach_to_with_events(runner.state_mut(), rays, p1_bear, &mut Vec::new());
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (runeclaw, AttackTarget::Player(P1)),
+            (brute, AttackTarget::Player(P1)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    declare_blockers_as(&mut runner, P1, &[(p1_bear, runeclaw)]).expect("P1's block is legal");
+    game_engine::apply(
+        runner.state_mut(),
+        P1,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P1 pays the {3}");
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, brute)])
+        .expect("P2's partial block defers to P3's bear");
+    assert!(
+        declare_blockers_as(&mut runner, P3, &[]).is_err(),
+        "one blocker on a menace attacker is not a legal combined block"
+    );
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, brute)])
+        .expect("P3's bear completes the block");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.blocker_assignments.get(&brute),
+        Some(&vec![p2_bear, p3_bear])
+    );
+    assert!(
+        combat.pre_payment_board.is_none(),
+        "a finished declaration keeps no pre-payment board"
+    );
 }
 
 /// Default completion for a creatureless teammate (F2g companion to
@@ -6019,7 +6312,7 @@ fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
     // No Spawn on the setup board: both blockers enter through the
-    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // Predator's printed ETB below — real tokens (CR 111.1), never
     // creature cards.
     let cloudshift = sc
         .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
@@ -6179,7 +6472,7 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
         .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
         .id();
     // No Spawn on the setup board: both blockers enter through a
-    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // Predator's printed ETB below — real tokens (CR 111.1), never
     // creature cards. The Predator itself sits out the block.
     let cloudshift_predator = sc
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
@@ -6285,6 +6578,24 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
 /// Predator lands (the sacrificed tokens cease to exist, CR 704.5d).
 #[test]
 fn staged_split_inherits_chosen_pairs_through_replay_commit() {
+    assert_spawn_payment_replay(TeammateCompletion::ExplicitPrompt);
+}
+
+/// The same real-token replay with creatureless P3 left to complete by
+/// default, inside P2's accept, instead of answering a held prompt.
+#[test]
+fn spawn_payment_replay_completes_by_default_for_creatureless_teammate() {
+    assert_spawn_payment_replay(TeammateCompletion::Default);
+}
+
+/// How the creatureless teammate completes the combined block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TeammateCompletion {
+    ExplicitPrompt,
+    Default,
+}
+
+fn assert_spawn_payment_replay(completion: TeammateCompletion) {
     let mut sc = team_board();
     let archangel = sc
         .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
@@ -6296,7 +6607,7 @@ fn staged_split_inherits_chosen_pairs_through_replay_commit() {
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
     // No Spawn on the setup board: both blockers enter through the
-    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // Predator's printed ETB below — real tokens (CR 111.1), never
     // creature cards.
     let cloudshift = sc
         .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
@@ -6319,57 +6630,64 @@ fn staged_split_inherits_chosen_pairs_through_replay_commit() {
     );
     drive_to_declare_blockers(&mut runner);
 
-    // Hold P3's prompt: without the stop the creatureless seat
-    // auto-submits on the canonical base instead of through the split.
-    hold_declare_blockers_prompt(&mut runner, P3);
+    // Without the stop the creatureless seat completes automatically, so
+    // there is no staged position to inspect.
+    if completion == TeammateCompletion::ExplicitPrompt {
+        hold_declare_blockers_prompt(&mut runner, P3);
+    }
     declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
         .expect("the taxed 2-pair menace declaration prompts for payment");
-    game_engine::apply(
+    let mut events = game_engine::apply(
         runner.state_mut(),
         P2,
         GameAction::PayCombatTax { accept: true },
     )
-    .expect("P2's accept stages the split");
-    // The accept staged: a live split descriptor, and nothing committed
-    // on the canonical base.
-    assert!(
-        runner.state().payment_transaction.is_some(),
-        "P2's accept stages the split"
-    );
-    let staged = runner
-        .state()
-        .payment_transaction
-        .as_deref()
-        .expect("staged");
-    assert!(
-        matches!(
-            staged.root,
-            PaymentTransactionRoot::BlockSplit(ref split) if split.opener == P2
-        ),
-        "the staged root is P2's block split"
-    );
-    assert!(
-        !runner
+    .expect("P2's accept stages the split")
+    .events;
+    if completion == TeammateCompletion::ExplicitPrompt {
+        // The accept staged: a live split descriptor, and nothing committed
+        // on the canonical base.
+        assert!(
+            runner.state().payment_transaction.is_some(),
+            "P2's accept stages the split"
+        );
+        let staged = runner
             .state()
-            .combat
-            .as_ref()
-            .expect("combat state")
-            .blockers_declared_by
-            .contains(&P2),
-        "the opener is staged, not committed, on the canonical base"
-    );
-    for spawn in [spawn1, spawn2] {
-        assert_eq!(
-            runner.state().objects[&spawn].zone,
-            Zone::Battlefield,
-            "the provisional payment leaves the Spawn on the canonical base"
+            .payment_transaction
+            .as_deref()
+            .expect("staged");
+        assert!(
+            matches!(
+                staged.root,
+                PaymentTransactionRoot::BlockSplit(ref split) if split.opener == P2
+            ),
+            "the staged root is P2's block split"
+        );
+        assert!(
+            !runner
+                .state()
+                .combat
+                .as_ref()
+                .expect("combat state")
+                .blockers_declared_by
+                .contains(&P2),
+            "the opener is staged, not committed, on the canonical base"
+        );
+        for spawn in [spawn1, spawn2] {
+            assert_eq!(
+                runner.state().objects[&spawn].zone,
+                Zone::Battlefield,
+                "the provisional payment leaves the Spawn on the canonical base"
+            );
+        }
+        // P3's empty completes the split; the replay commit inherits the
+        // staged chosen pairs. Pre-fix this strands on the survivor-only set.
+        events.extend(
+            declare_blockers_as(&mut runner, P3, &[])
+                .expect("P3's empty completes the staged split")
+                .events,
         );
     }
-    // P3's empty completes the split; the replay commit inherits the
-    // staged chosen pairs. Pre-fix this strands on the survivor-only set.
-    let mut events = declare_blockers_as(&mut runner, P3, &[])
-        .expect("P3's empty completes the staged split")
-        .events;
     finish_taxed_block_declaration(&mut runner, &mut events);
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
@@ -6509,7 +6827,7 @@ fn multi_authority_taxed_blocks_accumulate_chosen_across_seats() {
         .add_creature_from_oracle(P2, "Kozilek's Predator", 3, 3, KOZILEKS_PREDATOR)
         .id();
     // No Spawn on the setup board: both blockers enter through the
-    // Predator's printed ETB below — real tokens (CR 111.10a), never
+    // Predator's printed ETB below — real tokens (CR 111.1), never
     // creature cards.
     let cloudshift = sc
         .add_spell_to_hand_from_oracle(P2, "Cloudshift", true, CLOUDSHIFT)
