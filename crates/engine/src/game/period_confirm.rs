@@ -8806,7 +8806,7 @@ mod tests {
     }
 
     /// CR 104.4b + CR 603.6a: the frame's top trigger resolving again over another entry or at
-    /// another depth is a point inside the period, so a draw on each side of it keeps the count;
+    /// another depth can be a point inside the period, so a draw on each side of it keeps the count;
     /// only at the frame's own depth over its own entry did the frame come round.
     #[test]
     fn a_draw_on_each_side_of_a_point_inside_the_period_keeps_the_count() {
@@ -8857,9 +8857,10 @@ mod tests {
                 stack(&["Worldgorger Dragon", TOP]),
                 stack(&["Animate Dead", TOP]),
                 stack(&["Animate Dead", "Worldgorger Dragon", TOP]),
+                stack(&["Worldgorger Dragon", "Animate Dead", TOP]),
             ]
             .map(drawn_across),
-            [true, false, true]
+            [true, false, true, true]
         );
     }
 
