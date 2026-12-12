@@ -46928,11 +46928,8 @@ pub struct StaticDefinition {
     /// unconditional, bare-`SelfRef` `CantAttack` / `CantAttackOrBlock` with an
     /// eligible controller-relative defended scope. `AddStaticMode` separately
     /// sets it for controller-relative `MustBeBlocked*` filters and
-    /// `MustAttackAwayFromSource`. For damage prevention prohibitions,
-    /// `AddStaticMode` leaves the anchor unset and controller-relative
-    /// damage-source filters use the current carrier's controller.
-    /// `AddStaticMode` also copies an
-    /// installer-bound transient's `bound_actor` here, so an actor-scoped
+    /// `MustAttackAwayFromSource`. `AddStaticMode` also copies an installer-bound
+    /// transient's `bound_actor` here, so an actor-scoped
     /// prohibition graft (Call for Aid) carries its exact bound player while
     /// object-wide grafts stay `None`. Other granted statics, including quoted
     /// statics with a nontrivial scope or condition, retain the carrier
