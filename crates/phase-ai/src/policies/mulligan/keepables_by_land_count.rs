@@ -8,28 +8,129 @@
 //! `card_floor::MulliganCardFloor`, the single process-level authority, whose
 //! `ForceKeep` outranks every verdict below.
 //!
+//! CR 103.5: every mulligan draws a full starting-size hand before any cards go
+//! on the bottom, so the land floor below applies to the drawn hand at every
+//! mulligan depth. A one-land seven stays one land after
+//! bottoming and leaves the AI stuck on lands for the whole game.
+//!
 //! Outcomes are translated into structured `MulliganScore` verdicts:
-//! - Post-2-mulligan lenient accept (has land + has spell) → `Score { +2.0 }`.
-//! - Post-2-mulligan lenient reject (missing land or spell) →
+//! - Post-2-mulligan lenient accept (land floor met + has spell) →
+//!   `Score { +2.0 }`. Lenient means "no flood or curve checks", not "one land";
+//!   a castable nonland mana source (dork or rock) counts toward the floor.
+//! - Post-2-mulligan lenient reject (below the land floor or no spell) →
 //!   `ForceMulligan`.
 //! - Full-size hand with bad land ratio → `ForceMulligan`.
 //! - Full-size hand with no early-castable spell → `ForceMulligan`.
+//! - Two-lander kept at seven cards without a bridge to a third mana source —
+//!   a cheap castable mana source, or enough cheap plays (two on the play, one
+//!   on the draw) → `ForceMulligan`.
 //! - Full-size hand that passes all checks → `Score { +3.0 }`.
 
+use engine::game::game_object::GameObject;
+use engine::types::ability::{AbilityDefinition, AbilityKind};
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::GameState;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::ManaCost;
+use engine::types::player::PlayerId;
 
+use crate::features::mana_ramp::is_mana_dork_parts;
 use crate::features::DeckFeatures;
 use crate::plan::PlanSnapshot;
 use crate::policies::registry::{PolicyId, PolicyReason};
 
 use super::{
-    has_spell_face, is_land_source, modal_back_face, MulliganPolicy, MulliganScore, TurnOrder,
+    has_spell_face, is_land_source, modal_back_face, HandProjection, MulliganPolicy, MulliganScore,
+    TurnOrder,
 };
 
 pub struct KeepablesByLandCount;
+
+/// Land sources a hand of six or more cards must hold to be kept. Below this
+/// the AI cannot make its second land drop without drawing into it.
+const MIN_LAND_SOURCES: i64 = 2;
+
+/// Highest mana value that counts as a "cheap play" for a two-land hand: a spell
+/// the hand can cast on curve before it needs a third land.
+const CHEAP_PLAY_MAX_MANA_VALUE: u32 = 2;
+
+/// Land floor for a hand of `hand_size` cards. Short hands (a variant that deals
+/// fewer than six) only need one land; everything else needs two.
+fn min_land_sources(hand_size: usize) -> i64 {
+    if hand_size >= 6 {
+        MIN_LAND_SOURCES
+    } else {
+        1
+    }
+}
+
+/// Cheap plays a two-land seven needs before it is a keep. On the play there is
+/// no extra draw before the third land drop, so the hand must do more by itself.
+fn required_cheap_plays(turn_order: TurnOrder) -> usize {
+    match turn_order {
+        TurnOrder::OnPlay => 2,
+        TurnOrder::OnDraw => 1,
+    }
+}
+
+/// CR 103.5 + CR 103.5c: whether keeping now keeps every card drawn — no
+/// bottoming. True for the opening seven, and for the first mulligan when it is
+/// free. Off the mulligan step there is no discount to read, so none applies.
+fn keep_retains_whole_hand(state: &GameState, hand_size: usize, mulligans_taken: u8) -> bool {
+    let free_first = matches!(
+        state.waiting_for,
+        WaitingFor::MulliganDecision {
+            free_first_mulligan: true,
+            ..
+        }
+    );
+    engine::game::mulligan::kept_hand_size_after(mulligans_taken, free_first) >= hand_size
+}
+
+/// The player whose hand is being evaluated: the controller of its cards.
+fn hand_player(hand: &[ObjectId], state: &GameState) -> Option<PlayerId> {
+    hand.iter()
+        .find_map(|id| state.objects.get(id).map(|object| object.controller))
+}
+
+fn land_cards(hand: &[ObjectId], state: &GameState) -> Vec<ObjectId> {
+    hand.iter()
+        .copied()
+        .filter(|id| state.objects.get(id).is_some_and(is_land_source))
+        .collect()
+}
+
+fn is_creature_face(obj: &GameObject) -> bool {
+    obj.card_types.core_types.contains(&CoreType::Creature)
+        || modal_back_face(obj)
+            .is_some_and(|face| face.card_types.core_types.contains(&CoreType::Creature))
+}
+
+/// Which spell faces a castability count admits.
+#[derive(Debug, Clone, Copy)]
+enum SpellFaceRole {
+    /// Any spell face.
+    AnySpell,
+    /// A nonland permanent with a renewable mana ability (dork or rock). A
+    /// one-shot source (Lotus Petal) is not a standing source and cannot stand in
+    /// for a land.
+    ManaSource,
+}
+
+impl SpellFaceRole {
+    fn admits(self, core_types: &[CoreType], abilities: &[AbilityDefinition]) -> bool {
+        match self {
+            SpellFaceRole::AnySpell => true,
+            SpellFaceRole::ManaSource => {
+                is_mana_dork_parts(core_types, abilities)
+                    && abilities
+                        .iter()
+                        .any(engine::game::mana_abilities::is_renewable_mana_ability)
+            }
+        }
+    }
+}
 
 impl MulliganPolicy for KeepablesByLandCount {
     fn id(&self) -> PolicyId {
@@ -42,41 +143,24 @@ impl MulliganPolicy for KeepablesByLandCount {
         state: &GameState,
         _features: &DeckFeatures,
         _plan: &PlanSnapshot, // input-unused: land-count policy uses mulligan count directly
-        _turn_order: TurnOrder, // input-unused: land-count policy uses mulligan count directly
+        turn_order: TurnOrder,
         mulligans_taken: u8,
     ) -> MulliganScore {
         let hand_size = hand.len();
-        // After 2+ mulligans, be much more lenient — keep any hand with at
-        // least 1 land + 1 spell.
-        if mulligans_taken >= 2 {
-            let has_land = hand
-                .iter()
-                .any(|&oid| state.objects.get(&oid).is_some_and(is_land_source));
-            let has_spell = hand
-                .iter()
-                .any(|&oid| state.objects.get(&oid).is_some_and(has_spell_face));
-            if has_land && has_spell {
-                return MulliganScore::Score {
-                    delta: 2.0,
-                    reason: PolicyReason::new("hand_lenient_after_mulligans")
-                        .with_fact("hand_size", hand_size as i64)
-                        .with_fact("mulligans_taken", mulligans_taken as i64),
-                };
-            }
-            return MulliganScore::ForceMulligan {
-                reason: PolicyReason::new("hand_lenient_reject")
-                    .with_fact("hand_size", hand_size as i64)
-                    .with_fact("mulligans_taken", mulligans_taken as i64)
-                    .with_fact("has_land", i64::from(has_land))
-                    .with_fact("has_spell", i64::from(has_spell)),
+
+        let Some(player) = hand_player(hand, state) else {
+            return MulliganScore::Score {
+                delta: 0.0,
+                reason: PolicyReason::new("hand_no_controller"),
             };
-        }
+        };
+        let lands = HandProjection::for_cards(state, player, land_cards(hand, state));
+        let early_lands = HandProjection::for_cards(state, player, land_cards(hand, state))
+            .with_progression_mana();
 
         let mut land_count: i64 = 0;
         let mut land_only_count: i64 = 0;
         let mut spell_count: i64 = 0;
-        let mut available_colors: Vec<ManaType> = Vec::new();
-        let mut has_two_or_more_color_source = false;
 
         for &oid in hand.iter() {
             let Some(obj) = state.objects.get(&oid) else {
@@ -84,15 +168,6 @@ impl MulliganPolicy for KeepablesByLandCount {
             };
             if is_land_source(obj) {
                 land_count += 1;
-                let produced_colors = land_produced_color_types(obj);
-                for mana_type in &produced_colors {
-                    if !available_colors.contains(mana_type) {
-                        available_colors.push(*mana_type);
-                    }
-                }
-                if produced_colors.len() >= 2 {
-                    has_two_or_more_color_source = true;
-                }
             }
             if has_spell_face(obj) {
                 spell_count += 1;
@@ -101,14 +176,67 @@ impl MulliganPolicy for KeepablesByLandCount {
             }
         }
 
+        let min_lands = min_land_sources(hand_size);
+        // Nonland cards only: a land source is already spent reaching the land
+        // count, so its spell face cannot also be the play that follows it.
+        let nonland_cards = || {
+            hand.iter()
+                .filter_map(|oid| state.objects.get(oid))
+                .filter(|obj| !is_land_source(obj))
+        };
+
+        // After 2+ mulligans, be lenient about flood and curve (bottoming sheds
+        // surplus lands), but still require the land floor: the redraw is seven
+        // cards, and a one-lander stays a one-lander after bottoming. A mana
+        // source the hand's lands can cast stands in for a land.
+        if mulligans_taken >= 2 {
+            let has_spell = spell_count >= 1;
+            let mana_sources = if land_count >= 1 {
+                nonland_cards()
+                    .filter(|obj| {
+                        has_castable_face(
+                            &lands,
+                            state,
+                            hand,
+                            player,
+                            obj,
+                            land_count as u32,
+                            SpellFaceRole::ManaSource,
+                        )
+                    })
+                    .count() as i64
+            } else {
+                0
+            };
+            if land_count + mana_sources >= min_lands && has_spell {
+                return MulliganScore::Score {
+                    delta: 2.0,
+                    reason: PolicyReason::new("hand_lenient_after_mulligans")
+                        .with_fact("hand_size", hand_size as i64)
+                        .with_fact("land_count", land_count)
+                        .with_fact("mana_sources", mana_sources)
+                        .with_fact("mulligans_taken", mulligans_taken as i64),
+                };
+            }
+            return MulliganScore::ForceMulligan {
+                reason: PolicyReason::new("hand_lenient_reject")
+                    .with_fact("hand_size", hand_size as i64)
+                    .with_fact("mulligans_taken", mulligans_taken as i64)
+                    .with_fact("land_count", land_count)
+                    .with_fact("mana_sources", mana_sources)
+                    .with_fact("min_lands", min_lands)
+                    .with_fact("has_spell", i64::from(has_spell)),
+            };
+        }
+
         let land_ok = if hand_size >= 6 {
-            land_count >= 2 && land_only_count <= 5
+            land_count >= min_lands && land_only_count <= 5
         } else {
-            land_count >= 1 && spell_count >= 1
+            land_count >= min_lands && spell_count >= 1
         };
 
         if !land_ok {
-            let kind = if land_count < 2 {
+            let kind = if land_count < min_lands {
                 "hand_too_few_lands"
             } else {
                 "hand_too_many_lands"
@@ -125,25 +253,17 @@ impl MulliganPolicy for KeepablesByLandCount {
         // available land colors and expected mana progression.
         let castable_early = hand
             .iter()
-            .filter(|&&oid| {
-                let Some(obj) = state.objects.get(&oid) else {
-                    return false;
-                };
-                spell_face_is_early_castable(
-                    &obj.card_types.core_types,
-                    &obj.mana_cost,
-                    land_count,
-                    &available_colors,
-                    has_two_or_more_color_source,
-                ) || modal_back_face(obj).is_some_and(|face| {
-                    spell_face_is_early_castable(
-                        &face.card_types.core_types,
-                        &face.mana_cost,
-                        land_count,
-                        &available_colors,
-                        has_two_or_more_color_source,
-                    )
-                })
+            .filter_map(|oid| state.objects.get(oid))
+            .filter(|obj| {
+                has_castable_face(
+                    &early_lands,
+                    state,
+                    hand,
+                    player,
+                    obj,
+                    land_count as u32 + 1,
+                    SpellFaceRole::AnySpell,
+                )
             })
             .count();
 
@@ -156,6 +276,43 @@ impl MulliganPolicy for KeepablesByLandCount {
             };
         }
 
+        // A seven-card keep with exactly two lands needs a bridge to a third mana
+        // source: a cheap castable dork or rock, or enough cheap plays to use the
+        // turns before the third land. Otherwise it stalls on two and should
+        // mulligan for three. Once a keep bottoms cards, the floor above is enough.
+        if hand_size >= 7
+            && land_count == MIN_LAND_SOURCES
+            && keep_retains_whole_hand(state, hand_size, mulligans_taken)
+        {
+            let cheap = |role| {
+                nonland_cards()
+                    .filter(|obj| {
+                        has_castable_face(
+                            &lands,
+                            state,
+                            hand,
+                            player,
+                            obj,
+                            CHEAP_PLAY_MAX_MANA_VALUE,
+                            role,
+                        )
+                    })
+                    .count()
+            };
+            let cheap_mana_sources = cheap(SpellFaceRole::ManaSource);
+            let cheap_plays = cheap(SpellFaceRole::AnySpell);
+            let required = required_cheap_plays(turn_order);
+            if cheap_mana_sources == 0 && cheap_plays < required {
+                return MulliganScore::ForceMulligan {
+                    reason: PolicyReason::new("hand_two_lands_no_cheap_plays")
+                        .with_fact("hand_size", hand_size as i64)
+                        .with_fact("land_count", land_count)
+                        .with_fact("cheap_plays", cheap_plays as i64)
+                        .with_fact("required", required as i64),
+                };
+            }
+        }
+
         MulliganScore::Score {
             delta: 3.0,
             reason: PolicyReason::new("hand_has_land_range")
@@ -166,116 +323,140 @@ impl MulliganPolicy for KeepablesByLandCount {
     }
 }
 
-/// Check whether the colors required by a spell's mana cost can be produced
-/// by the available mana types (from lands in hand). Not a rule-bearing
-/// function — a castability heuristic used only by this policy.
-fn spell_colors_available(
-    cost: &ManaCost,
-    available: &[ManaType],
-    has_two_or_more_color_source: bool,
+/// Whether `obj` has a spell face of `role` (its front, or an MDFC's back
+/// face) with mana value at most `max_mana_value` that the engine's payment
+/// authority can pay from the projected hand lands.
+fn has_castable_face(
+    lands: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    obj: &GameObject,
+    max_mana_value: u32,
+    role: SpellFaceRole,
 ) -> bool {
-    let ManaCost::Cost { shards, .. } = cost else {
-        return true; // NoCost or SelfManaCost — always castable
+    // CR 202.1b + CR 118.6: a card with no mana cost cannot be cast for it.
+    // CR 702.62a: a suspend card is usable from hand by paying its suspend cost
+    // and exiling it (Ancestral Vision), so that cost stands in for it.
+    let front_cost = match &obj.mana_cost {
+        ManaCost::NoCost => engine::game::keywords::effective_suspend_cost(state, obj.id),
+        cost => Some(cost.clone()),
     };
-
-    for shard in shards {
-        let satisfied = match shard {
-            ManaCostShard::White | ManaCostShard::PhyrexianWhite | ManaCostShard::TwoWhite => {
-                available.contains(&ManaType::White)
-            }
-            ManaCostShard::Blue | ManaCostShard::PhyrexianBlue | ManaCostShard::TwoBlue => {
-                available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::Black | ManaCostShard::PhyrexianBlack | ManaCostShard::TwoBlack => {
-                available.contains(&ManaType::Black)
-            }
-            ManaCostShard::Red | ManaCostShard::PhyrexianRed | ManaCostShard::TwoRed => {
-                available.contains(&ManaType::Red)
-            }
-            ManaCostShard::Green | ManaCostShard::PhyrexianGreen | ManaCostShard::TwoGreen => {
-                available.contains(&ManaType::Green)
-            }
-            ManaCostShard::WhiteBlue | ManaCostShard::PhyrexianWhiteBlue => {
-                available.contains(&ManaType::White) || available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::BlueBlack | ManaCostShard::PhyrexianBlueBlack => {
-                available.contains(&ManaType::Blue) || available.contains(&ManaType::Black)
-            }
-            ManaCostShard::BlackRed | ManaCostShard::PhyrexianBlackRed => {
-                available.contains(&ManaType::Black) || available.contains(&ManaType::Red)
-            }
-            ManaCostShard::RedGreen | ManaCostShard::PhyrexianRedGreen => {
-                available.contains(&ManaType::Red) || available.contains(&ManaType::Green)
-            }
-            ManaCostShard::GreenWhite | ManaCostShard::PhyrexianGreenWhite => {
-                available.contains(&ManaType::Green) || available.contains(&ManaType::White)
-            }
-            ManaCostShard::WhiteBlack | ManaCostShard::PhyrexianWhiteBlack => {
-                available.contains(&ManaType::White) || available.contains(&ManaType::Black)
-            }
-            ManaCostShard::BlueRed | ManaCostShard::PhyrexianBlueRed => {
-                available.contains(&ManaType::Blue) || available.contains(&ManaType::Red)
-            }
-            ManaCostShard::BlackGreen | ManaCostShard::PhyrexianBlackGreen => {
-                available.contains(&ManaType::Black) || available.contains(&ManaType::Green)
-            }
-            ManaCostShard::RedWhite | ManaCostShard::PhyrexianRedWhite => {
-                available.contains(&ManaType::Red) || available.contains(&ManaType::White)
-            }
-            ManaCostShard::GreenBlue | ManaCostShard::PhyrexianGreenBlue => {
-                available.contains(&ManaType::Green) || available.contains(&ManaType::Blue)
-            }
-            ManaCostShard::Colorless
-            | ManaCostShard::Snow
-            | ManaCostShard::X
-            | ManaCostShard::ColorlessWhite
-            | ManaCostShard::ColorlessBlue
-            | ManaCostShard::ColorlessBlack
-            | ManaCostShard::ColorlessRed
-            | ManaCostShard::ColorlessGreen => true,
-            ManaCostShard::TwoOrMoreColorSource => has_two_or_more_color_source,
-        };
-        if !satisfied {
-            return false;
-        }
-    }
-    true
-}
-
-fn land_produced_color_types(obj: &engine::game::game_object::GameObject) -> Vec<ManaType> {
-    let mut colors = Vec::new();
-    if obj.card_types.core_types.contains(&CoreType::Land) {
-        colors.extend(crate::mana_colors::land_produced_color_types(
-            &obj.card_types.subtypes,
+    front_cost.is_some_and(|cost| {
+        spell_face_is_castable(
+            lands,
+            state,
+            hand,
+            player,
+            obj.id,
+            &obj.card_types.core_types,
             &obj.abilities,
-        ));
-    }
-    if let Some(face) = modal_back_face(obj) {
-        if face.card_types.core_types.contains(&CoreType::Land) {
-            for color in crate::mana_colors::land_produced_color_types(
-                &face.card_types.subtypes,
-                &face.abilities,
-            ) {
-                if !colors.contains(&color) {
-                    colors.push(color);
-                }
-            }
-        }
-    }
-    colors
+            &cost,
+            max_mana_value,
+            role,
+        )
+    }) || modal_back_face(obj).is_some_and(|face| {
+        spell_face_is_castable(
+            lands,
+            state,
+            hand,
+            player,
+            obj.id,
+            &face.card_types.core_types,
+            &face.abilities,
+            &face.mana_cost,
+            max_mana_value,
+            role,
+        )
+    })
 }
 
-fn spell_face_is_early_castable(
+#[allow(clippy::too_many_arguments)]
+fn spell_face_is_castable(
+    lands: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    source_id: ObjectId,
     core_types: &[CoreType],
+    abilities: &[AbilityDefinition],
     mana_cost: &ManaCost,
-    land_count: i64,
-    available_colors: &[ManaType],
-    has_two_or_more_color_source: bool,
+    max_mana_value: u32,
+    role: SpellFaceRole,
 ) -> bool {
-    if core_types.contains(&CoreType::Land) || mana_cost.mana_value() > (land_count as u32 + 1) {
+    // CR 202.1b + CR 118.6: a face with no mana cost has an unpayable cost and
+    // cannot be cast for it.
+    if core_types.contains(&CoreType::Land)
+        || matches!(mana_cost, ManaCost::NoCost)
+        || mana_cost.mana_value() > max_mana_value
+        || !role.admits(core_types, abilities)
+        || !lands.can_pay_cost(source_id, mana_cost)
+    {
         return false;
     }
-    spell_colors_available(mana_cost, available_colors, has_two_or_more_color_source)
+    match role {
+        SpellFaceRole::AnySpell => true,
+        SpellFaceRole::ManaSource => {
+            renewable_source_activatable(lands, state, hand, player, source_id, max_mana_value)
+        }
+    }
+}
+
+/// CR 602.2b + CR 601.2h: the engine's activation authority decides whether the
+/// projected hand can pay the source's activation cost. Springleaf Drum's
+/// "{T}, Tap an untapped creature you control" needs a creature the hand can
+/// actually deploy; a hand without one does not count the Drum as a source.
+fn renewable_source_activatable(
+    lands: &HandProjection,
+    state: &GameState,
+    hand: &[ObjectId],
+    player: PlayerId,
+    source_id: ObjectId,
+    max_mana_value: u32,
+) -> bool {
+    let Some(object) = state.objects.get(&source_id) else {
+        return false;
+    };
+    let Some(ability_index) = object.abilities.iter().position(|ability| {
+        ability.kind == AbilityKind::Activated
+            && engine::game::mana_abilities::is_renewable_mana_ability(ability)
+    }) else {
+        return false;
+    };
+    let mut cards: Vec<ObjectId> = land_cards(hand, state);
+    cards.push(source_id);
+    for &id in hand {
+        if cards.contains(&id) {
+            continue;
+        }
+        let Some(candidate) = state.objects.get(&id) else {
+            continue;
+        };
+        if is_creature_face(candidate)
+            && has_castable_face(
+                lands,
+                state,
+                hand,
+                player,
+                candidate,
+                max_mana_value,
+                SpellFaceRole::AnySpell,
+            )
+        {
+            cards.push(id);
+        }
+    }
+    let mut projection = HandProjection::for_cards(state, player, cards);
+    engine::game::engine::apply_for_simulation(
+        projection.state_mut(),
+        player,
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
+    )
+    .is_ok()
 }
 
 #[cfg(test)]
@@ -599,8 +780,9 @@ mod tests {
 
     #[test]
     fn lenient_after_two_mulligans() {
-        // 5-card hand at mulligans_taken == 2 → the lenient branch; hand size is
-        // no longer consulted. 1 land + 4 spells — lenient accept.
+        // 5-card hand at mulligans_taken == 2 → the lenient branch. A short hand
+        // falls under the one-land floor; seven-card hands need two (see
+        // `seven_card_one_lander_is_mulliganed_at_every_depth`).
         let state = setup_game(vec![
             land("Mountain", "Mountain"),
             spell_cheap("Bolt 1", ManaCostShard::Red),
@@ -617,13 +799,898 @@ mod tests {
             TurnOrder::OnPlay,
             2,
         );
-        // mulligans_taken == 2 → the lenient branch, which accepts any hand
-        // carrying at least one land and one spell regardless of size.
+        // mulligans_taken == 2 → the lenient branch: one land meets a short
+        // hand's floor, and the hand carries a spell.
         match score {
             MulliganScore::Score { reason, .. } => {
                 assert_eq!(reason.kind, "hand_lenient_after_mulligans");
             }
             _ => panic!("expected Score"),
         }
+    }
+
+    /// The projected lands answer through the engine's own payment authority:
+    /// one Plains pays a white cost and no land does not.
+    #[test]
+    fn projected_lands_pay_through_the_engine() {
+        let state = setup_game(vec![
+            land("Plains", "Plains"),
+            spell_costing("White One", ManaCostShard::White, 0),
+        ]);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let projection = HandProjection::for_cards(&state, PlayerId(0), [hand[0]]);
+        let cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        };
+        assert!(projection.can_pay_cost(hand[1], &cost));
+        let empty = HandProjection::for_cards(&state, PlayerId(0), []);
+        assert!(!empty.can_pay_cost(hand[1], &cost));
+    }
+
+    /// CR 107.4e: `{2/W}` is one white mana or two mana of any type, so a single
+    /// Plains pays it and no land does not. The engine's payment authority owns
+    /// the answer.
+    #[test]
+    fn mono_hybrid_symbol_is_payable_from_one_white_source() {
+        let cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::TwoWhite],
+            generic: 0,
+        };
+        let mut cards = vec![land("Plains", "Plains")];
+        cards.push(HandCard {
+            name: "Mono Hybrid".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: cost.clone(),
+        });
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let spell_id = hand[1];
+        let lands = HandProjection::for_cards(
+            &state,
+            PlayerId(0),
+            hand.iter()
+                .copied()
+                .filter(|id| is_land_source(&state.objects[id])),
+        );
+        assert!(lands.can_pay_cost(spell_id, &cost));
+        let no_lands = HandProjection::for_cards(&state, PlayerId(0), []);
+        assert!(!no_lands.can_pay_cost(spell_id, &cost));
+    }
+
+    /// A five-Plains hand holding Spectral Procession
+    /// (`{2/W}{2/W}{2/W}`, mana value 6) must keep it as an early play; the
+    /// two-units-per-symbol reading demanded six white sources and mulliganed.
+    #[test]
+    fn five_plains_keep_spectral_procession_as_an_early_play() {
+        let mut cards: Vec<HandCard> = (0..5)
+            .map(|i| land(&format!("Plains {i}"), "Plains"))
+            .collect();
+        cards.push(HandCard {
+            name: "Spectral Procession".to_string(),
+            core_types: vec![CoreType::Sorcery],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![
+                    ManaCostShard::TwoWhite,
+                    ManaCostShard::TwoWhite,
+                    ManaCostShard::TwoWhite,
+                ],
+                generic: 0,
+            },
+        });
+        cards.push(spell_costing("Big Spell", ManaCostShard::White, 7));
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let score = KeepablesByLandCount.evaluate(
+            &hand,
+            &state,
+            &features(),
+            &plan(),
+            TurnOrder::OnPlay,
+            0,
+        );
+        match score {
+            MulliganScore::Score { reason, .. } => {
+                assert_eq!(reason.kind, "hand_has_land_range")
+            }
+            MulliganScore::ForceMulligan { reason } => {
+                panic!(
+                    "a five-Plains Spectral Procession hand must not be forced; got {}",
+                    reason.kind
+                )
+            }
+            MulliganScore::ForceKeep { reason } => {
+                panic!("unexpected keep: {}", reason.kind)
+            }
+        }
+    }
+
+    /// F2: a cost's colours are drawn from a per-source budget, not a set. A
+    /// `{R}{R}` card cannot be the cheap play for a hand whose only red source
+    /// is one Mountain, so this two-lander is mulliganed instead of kept on a
+    /// colour that is merely present.
+    #[test]
+    fn two_red_cost_needs_two_red_sources() {
+        let mut cards = vec![land("Mountain", "Mountain"), land("Island", "Island")];
+        cards.push(HandCard {
+            name: "Ash Zealot".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 0,
+            },
+        });
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        let state = setup_game(cards);
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        let score = KeepablesByLandCount.evaluate(
+            &hand,
+            &state,
+            &features(),
+            &plan(),
+            TurnOrder::OnDraw,
+            0,
+        );
+        match score {
+            MulliganScore::ForceMulligan { reason } => {
+                assert_eq!(reason.kind, "hand_two_lands_no_cheap_plays")
+            }
+            MulliganScore::Score { reason, .. } => {
+                panic!(
+                    "a {{R}}{{R}} bridge needs two red sources; got {}",
+                    reason.kind
+                )
+            }
+            MulliganScore::ForceKeep { reason } => {
+                panic!("unexpected keep: {}", reason.kind)
+            }
+        }
+    }
+
+    fn spell_costing(name: &str, color: ManaCostShard, generic: u32) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![color],
+                generic,
+            },
+        }
+    }
+
+    /// `lands` Mountains, `cheap` red one-drops, and red three-drops filling
+    /// the rest of a seven-card hand.
+    fn seven_card_hand(lands: usize, cheap: usize) -> GameState {
+        let mut cards = Vec::new();
+        for i in 0..lands {
+            cards.push(land(&format!("Mountain {i}"), "Mountain"));
+        }
+        for i in 0..cheap {
+            cards.push(spell_cheap(&format!("One Drop {i}"), ManaCostShard::Red));
+        }
+        for i in 0..(7 - lands - cheap) {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        setup_game(cards)
+    }
+
+    fn evaluate(state: &GameState, turn_order: TurnOrder, mulligans_taken: u8) -> MulliganScore {
+        let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+        KeepablesByLandCount.evaluate(
+            &hand,
+            state,
+            &features(),
+            &plan(),
+            turn_order,
+            mulligans_taken,
+        )
+    }
+
+    fn reason_kind(score: &MulliganScore) -> &'static str {
+        match score {
+            MulliganScore::ForceKeep { reason }
+            | MulliganScore::ForceMulligan { reason }
+            | MulliganScore::Score { reason, .. } => reason.kind,
+        }
+    }
+
+    #[test]
+    fn seven_card_one_lander_is_mulliganed_at_every_depth() {
+        // A London redraw is always seven cards, so the land floor must hold at
+        // every depth the card floor has not yet taken over: a one-land seven
+        // stays one land after bottoming.
+        let state = seven_card_hand(1, 6);
+        for mulligans_taken in 0..=3 {
+            for turn_order in [TurnOrder::OnPlay, TurnOrder::OnDraw] {
+                let score = evaluate(&state, turn_order, mulligans_taken);
+                assert!(
+                    matches!(score, MulliganScore::ForceMulligan { .. }),
+                    "one-lander must mulligan at depth {mulligans_taken} {turn_order:?}, got {score:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn seven_card_two_lander_is_lenient_after_two_mulligans() {
+        // Past two mulligans the curve check is waived; two lands is enough.
+        let state = seven_card_hand(2, 0);
+        let score = evaluate(&state, TurnOrder::OnPlay, 2);
+        assert_eq!(reason_kind(&score), "hand_lenient_after_mulligans");
+    }
+
+    #[test]
+    fn free_seven_two_lander_needs_cheap_plays_on_the_play() {
+        for (cheap, keeps) in [(0, false), (1, false), (2, true), (5, true)] {
+            let score = evaluate(&seven_card_hand(2, cheap), TurnOrder::OnPlay, 0);
+            if keeps {
+                assert_eq!(reason_kind(&score), "hand_has_land_range", "cheap={cheap}");
+            } else {
+                assert!(
+                    matches!(
+                        score,
+                        MulliganScore::ForceMulligan { ref reason }
+                            if reason.kind == "hand_two_lands_no_cheap_plays"
+                    ),
+                    "cheap={cheap}: expected two-land mulligan, got {score:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn free_seven_two_lander_needs_one_cheap_play_on_the_draw() {
+        let score = evaluate(&seven_card_hand(2, 0), TurnOrder::OnDraw, 0);
+        assert_eq!(reason_kind(&score), "hand_two_lands_no_cheap_plays");
+        let score = evaluate(&seven_card_hand(2, 1), TurnOrder::OnDraw, 0);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+    }
+
+    #[test]
+    fn cheap_plays_must_be_castable_with_the_hands_colors() {
+        // Two Islands and two red one-drops: the one-drops are cheap but not
+        // castable, so the hand has no bridge to a third land. The blue
+        // three-drops keep it clear of the no-early-castable check.
+        let mut cards = vec![land("Island 1", "Island"), land("Island 2", "Island")];
+        cards.push(spell_cheap("Red One Drop 1", ManaCostShard::Red));
+        cards.push(spell_cheap("Red One Drop 2", ManaCostShard::Red));
+        for i in 0..3 {
+            cards.push(spell_costing(
+                &format!("Blue Three Drop {i}"),
+                ManaCostShard::Blue,
+                2,
+            ));
+        }
+        let state = setup_game(cards);
+        let score = evaluate(&state, TurnOrder::OnPlay, 0);
+        assert_eq!(reason_kind(&score), "hand_two_lands_no_cheap_plays");
+    }
+
+    #[test]
+    fn three_landers_and_post_mulligan_two_landers_skip_the_cheap_play_check() {
+        // Three lands: the curve check does not apply.
+        let score = evaluate(&seven_card_hand(3, 0), TurnOrder::OnPlay, 0);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+        // After one mulligan, two lands with only three-drops is kept.
+        let score = evaluate(&seven_card_hand(2, 0), TurnOrder::OnPlay, 1);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+    }
+
+    use engine::types::ability::{
+        AbilityCost, AbilityKind, Effect, ManaContribution, ManaProduction, QuantityExpr,
+        SacrificeCost, TargetFilter,
+    };
+    use engine::types::mana::ManaColor;
+
+    fn mana_ability(produced: ManaProduction, cost: AbilityCost) -> AbilityDefinition {
+        let mut ability = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Mana {
+                produced,
+                restrictions: Vec::new(),
+                grants: Vec::new(),
+                expiry: None,
+                target: None,
+            },
+        );
+        ability.cost = Some(cost);
+        ability
+    }
+
+    /// Llanowar Elves: "{T}: Add {G}."
+    fn llanowar_elves_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::Fixed {
+                colors: vec![ManaColor::Green],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Tap,
+        )
+    }
+
+    /// Sol Ring and Mana Crypt: "{T}: Add {C}{C}."
+    fn add_two_colorless_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::Colorless {
+                count: QuantityExpr::Fixed { value: 2 },
+            },
+            AbilityCost::Tap,
+        )
+    }
+
+    /// Lotus Petal: "{T}, Sacrifice this artifact: Add one mana of any color."
+    fn lotus_petal_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { value: 1 },
+                color_options: vec![
+                    ManaColor::White,
+                    ManaColor::Blue,
+                    ManaColor::Black,
+                    ManaColor::Red,
+                    ManaColor::Green,
+                ],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+                ],
+            },
+        )
+    }
+
+    fn give_ability(state: &mut GameState, object_id: ObjectId, ability: AbilityDefinition) {
+        let object = state.objects.get_mut(&object_id).expect("hand card");
+        std::sync::Arc::make_mut(&mut object.abilities).push(ability);
+    }
+
+    fn artifact(name: &str, generic: u32) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Artifact],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: Vec::new(),
+                generic,
+            },
+        }
+    }
+
+    fn on_mulligan_step(state: &mut GameState, free_first_mulligan: bool) {
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: Vec::new(),
+            free_first_mulligan,
+            declared: Vec::new(),
+        };
+    }
+
+    /// Forest, Forest, Llanowar Elves, and four green four-drops.
+    fn two_forests_and_a_dork() -> GameState {
+        let mut cards = vec![land("Forest 1", "Forest"), land("Forest 2", "Forest")];
+        cards.push(spell_cheap("Llanowar Elves", ManaCostShard::Green));
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Four Drop {i}"),
+                ManaCostShard::Green,
+                3,
+            ));
+        }
+        let mut state = setup_game(cards);
+        let dork = state.players[0].hand[2];
+        give_ability(&mut state, dork, llanowar_elves_ability());
+        state
+    }
+
+    #[test]
+    fn a_cheap_mana_dork_bridges_a_two_lander_to_its_third_source() {
+        // One cheap play is short of the two required on the play, but the play
+        // is a mana source: the dork is the third source the rule asks for.
+        let score = evaluate(&two_forests_and_a_dork(), TurnOrder::OnPlay, 0);
+        assert_eq!(reason_kind(&score), "hand_has_land_range");
+    }
+
+    #[test]
+    fn registry_keeps_a_ramp_two_lander_with_a_dork() {
+        use crate::features::ManaRampFeature;
+        use crate::policies::mulligan::MulliganRegistry;
+
+        let ramp = DeckFeatures {
+            mana_ramp: ManaRampFeature {
+                dork_count: 8,
+                commitment: 0.8,
+                ..Default::default()
+            },
+            ..DeckFeatures::default()
+        };
+        let keeps = |state: &mut GameState| {
+            // The card floor only participates on the mulligan step, so the
+            // registry test must run there to assert the production aggregate.
+            state.waiting_for = WaitingFor::MulliganDecision {
+                pending: Vec::new(),
+                free_first_mulligan: false,
+                declared: Vec::new(),
+            };
+            let hand: Vec<_> = state.players[0].hand.iter().copied().collect();
+            MulliganRegistry::default()
+                .evaluate_hand(&hand, state, &ramp, &plan(), TurnOrder::OnPlay, 0)
+                .keep
+        };
+        assert!(keeps(&mut two_forests_and_a_dork()));
+        // Reach guard: the same deck still mulligans two lands and only
+        // three-drops on the play.
+        assert!(!keeps(&mut seven_card_hand(2, 0)));
+    }
+
+    #[test]
+    fn lenient_branch_counts_a_castable_mana_rock_toward_the_land_floor() {
+        // One Mountain plus Sol Ring: two mana sources.
+        let mut cards = vec![land("Mountain", "Mountain")];
+        cards.push(artifact("Sol Ring", 1));
+        for i in 0..5 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        let mut state = setup_game(cards);
+        // Reach guard: without the mana ability the rock is an ordinary spell
+        // and the one-lander is rejected.
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_reject"
+        );
+        let rock = state.players[0].hand[1];
+        give_ability(&mut state, rock, add_two_colorless_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_after_mulligans"
+        );
+    }
+
+    #[test]
+    fn a_land_source_mdfc_is_not_also_the_cheap_play() {
+        // Mountain + Spikefield Hazard // Spikefield Cave ({R} instant / land):
+        // two land sources only if the MDFC is played as a land, so its {R}
+        // front is not a cheap play.
+        let mut cards = vec![
+            land("Mountain", "Mountain"),
+            HandCard {
+                name: "Spikefield Hazard".to_string(),
+                core_types: vec![CoreType::Instant],
+                subtypes: Vec::new(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 0,
+                },
+            },
+        ];
+        for i in 0..5 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        let mut state = setup_game(cards);
+        let modal = state.players[0].hand[1];
+        add_modal_back_face(
+            &mut state,
+            modal,
+            vec![CoreType::Land],
+            vec!["Mountain"],
+            ManaCost::NoCost,
+        );
+        let score = evaluate(&state, TurnOrder::OnDraw, 0);
+        assert_eq!(reason_kind(&score), "hand_two_lands_no_cheap_plays");
+    }
+
+    #[test]
+    fn an_mdfc_back_face_can_be_the_cheap_play() {
+        // Two Mountains, Toralf, God of Fury ({2}{R}{R}) // Toralf's Hammer
+        // ({1}{R} artifact), and three-drops: on the draw the back face is the
+        // one cheap play.
+        let mut cards = vec![
+            land("Mountain 1", "Mountain"),
+            land("Mountain 2", "Mountain"),
+        ];
+        cards.push(HandCard {
+            name: "Toralf, God of Fury".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["God".to_string()],
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 2,
+            },
+        });
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Red,
+                2,
+            ));
+        }
+        let mut state = setup_game(cards);
+        // Reach guard: with only the four-mana front the hand has no cheap play.
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+        let modal = state.players[0].hand[2];
+        add_modal_back_face(
+            &mut state,
+            modal,
+            vec![CoreType::Artifact],
+            Vec::new(),
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+
+    #[test]
+    fn a_free_first_mulligan_keeps_seven_so_the_two_land_check_applies() {
+        // CR 103.5c: after a free first mulligan the keep is still seven cards.
+        let mut state = seven_card_hand(2, 0);
+        on_mulligan_step(&mut state, true);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 1)),
+            "hand_two_lands_no_cheap_plays"
+        );
+        // Without the discount the depth-one keep is six cards and the check
+        // does not apply.
+        on_mulligan_step(&mut state, false);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 1)),
+            "hand_has_land_range"
+        );
+    }
+
+    #[test]
+    fn a_one_shot_mana_source_does_not_stand_in_for_a_land() {
+        // Lotus Petal is spent when used, so it is no third source and does not
+        // lift a one-lander over the floor.
+        let mut two_lands = vec![land("Forest 1", "Forest"), land("Forest 2", "Forest")];
+        two_lands.push(artifact("Lotus Petal", 0));
+        for i in 0..4 {
+            two_lands.push(spell_costing(
+                &format!("Four Drop {i}"),
+                ManaCostShard::Green,
+                3,
+            ));
+        }
+        let mut state = setup_game(two_lands);
+        let petal = state.players[0].hand[2];
+        give_ability(&mut state, petal, lotus_petal_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+
+        let mut one_land = vec![land("Forest", "Forest"), artifact("Lotus Petal", 0)];
+        for i in 0..5 {
+            one_land.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Green,
+                2,
+            ));
+        }
+        let mut state = setup_game(one_land);
+        let petal = state.players[0].hand[1];
+        give_ability(&mut state, petal, lotus_petal_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_reject"
+        );
+        // Reach guard: Mana Crypt, a renewable {0} rock, in the same slot lifts it.
+        let mut one_land = vec![land("Forest", "Forest"), artifact("Mana Crypt", 0)];
+        for i in 0..5 {
+            one_land.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Green,
+                2,
+            ));
+        }
+        let mut state = setup_game(one_land);
+        let crypt = state.players[0].hand[1];
+        give_ability(&mut state, crypt, add_two_colorless_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 2)),
+            "hand_lenient_after_mulligans"
+        );
+    }
+
+    /// A hand card with no mana cost whose only way to be played is its printed
+    /// Suspend `count`—`cost` (CR 702.62a).
+    fn suspend_card(
+        state: &mut GameState,
+        name: &str,
+        core_type: CoreType,
+        count: u32,
+        cost: ManaCost,
+    ) -> ObjectId {
+        use engine::types::keywords::Keyword;
+        let object_id = create_object(
+            state,
+            CardId(2000),
+            PlayerId(0),
+            name.to_string(),
+            Zone::Hand,
+        );
+        let object = state.objects.get_mut(&object_id).expect("just created");
+        object.card_types = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![core_type],
+            subtypes: Vec::new(),
+        };
+        object.mana_cost = ManaCost::NoCost;
+        let suspend = Keyword::Suspend { count, cost };
+        object.keywords.push(suspend.clone());
+        object.base_keywords.push(suspend);
+        object_id
+    }
+
+    /// Swamp, Swamp, and four {2}{B} three-drops (six cards).
+    fn two_swamps_and_three_drops() -> GameState {
+        let mut cards = vec![land("Swamp 1", "Swamp"), land("Swamp 2", "Swamp")];
+        for i in 0..4 {
+            cards.push(spell_costing(
+                &format!("Three Drop {i}"),
+                ManaCostShard::Black,
+                2,
+            ));
+        }
+        setup_game(cards)
+    }
+
+    #[test]
+    fn a_card_without_a_mana_cost_counts_only_through_its_suspend_cost() {
+        // Living End: no mana cost, "Suspend 3—{2}{B}{B}". Its mana value of zero
+        // does not make it a cheap play; its four-mana suspend cost is not cheap.
+        let mut state = two_swamps_and_three_drops();
+        suspend_card(
+            &mut state,
+            "Living End",
+            CoreType::Sorcery,
+            3,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 2,
+            },
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+
+        // Ancestral Vision: no mana cost, "Suspend 4—{U}". Suspending it on turn
+        // one is the cheap play.
+        let mut cards = vec![land("Island 1", "Island"), land("Island 2", "Island")];
+        for i in 0..4 {
+            cards.push(HandCard {
+                name: format!("Vendilion Clique {i}"),
+                core_types: vec![CoreType::Creature],
+                subtypes: Vec::new(),
+                mana_cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+                    generic: 1,
+                },
+            });
+        }
+        let mut state = setup_game(cards);
+        suspend_card(
+            &mut state,
+            "Ancestral Vision",
+            CoreType::Sorcery,
+            4,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 0,
+            },
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+    // -----------------------------------------------------------------------
+    // F1: the engine's own payability. A dual land supplies one unit, so it
+    // cannot pay two symbols; a land that makes two mana can.
+    // -----------------------------------------------------------------------
+
+    fn stone_rains(count: usize) -> Vec<HandCard> {
+        (0..count)
+            .map(|i| spell_costing(&format!("Stone Rain {i}"), ManaCostShard::Red, 2))
+            .collect()
+    }
+
+    fn dual_land(name: &str, subtypes: &[&str]) -> HandCard {
+        HandCard {
+            name: name.to_string(),
+            core_types: vec![CoreType::Land],
+            subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
+            mana_cost: ManaCost::NoCost,
+        }
+    }
+
+    fn strix() -> HandCard {
+        HandCard {
+            name: "Baleful Strix".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue, ManaCostShard::Black],
+                generic: 0,
+            },
+        }
+    }
+
+    fn ash_zealot() -> HandCard {
+        HandCard {
+            name: "Ash Zealot".to_string(),
+            core_types: vec![CoreType::Creature],
+            subtypes: Vec::new(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+                generic: 0,
+            },
+        }
+    }
+
+    /// Underground Sea ({T}: Add {U} or {B}.) plus a Mountain cannot pay
+    /// Baleful Strix's {U}{B}: one source supplies one symbol, and the Mountain
+    /// supplies neither. The hand has no cheap play and mulligans.
+    #[test]
+    fn a_dual_land_cannot_pay_two_symbols_from_one_source() {
+        let mut cards = vec![
+            dual_land("Underground Sea", &["Island", "Swamp"]),
+            land("Mountain", "Mountain"),
+            strix(),
+        ];
+        cards.extend(stone_rains(4));
+        let state = setup_game(cards);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+    }
+
+    /// Separate blue and black sources pay the Strix, so the same shell keeps.
+    #[test]
+    fn separate_blue_and_black_sources_pay_the_strix() {
+        let mut cards = vec![land("Island", "Island"), land("Swamp", "Swamp"), strix()];
+        cards.extend(stone_rains(4));
+        let state = setup_game(cards);
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+
+    /// Dwarven Ruins' "{T}, Sacrifice this land: Add {R}{R}" pays both symbols
+    /// of Ash Zealot, so the two-lander keeps on the draw.
+    #[test]
+    fn a_land_that_makes_two_mana_pays_a_two_symbol_cost() {
+        let mut cards = vec![
+            land("Dwarven Ruins", "Ruins"),
+            land("Island", "Island"),
+            ash_zealot(),
+        ];
+        cards.extend(stone_rains(4));
+        let mut state = setup_game(cards);
+        let ruins = state.players[0].hand[0];
+        give_ability(
+            &mut state,
+            ruins,
+            mana_ability(
+                ManaProduction::Fixed {
+                    colors: vec![ManaColor::Red, ManaColor::Red],
+                    contribution: ManaContribution::Base,
+                },
+                AbilityCost::Composite {
+                    costs: vec![
+                        AbilityCost::Tap,
+                        AbilityCost::Sacrifice(SacrificeCost::count(TargetFilter::SelfRef, 1)),
+                    ],
+                },
+            ),
+        );
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnDraw, 0)),
+            "hand_has_land_range"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // F2: a renewable source counts only when its activation cost is payable.
+    // -----------------------------------------------------------------------
+
+    fn springleaf_drum_ability() -> AbilityDefinition {
+        mana_ability(
+            ManaProduction::AnyOneColor {
+                count: QuantityExpr::Fixed { value: 1 },
+                color_options: vec![
+                    ManaColor::White,
+                    ManaColor::Blue,
+                    ManaColor::Black,
+                    ManaColor::Red,
+                    ManaColor::Green,
+                ],
+                contribution: ManaContribution::Base,
+            },
+            AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Tap,
+                    AbilityCost::TapCreatures {
+                        requirement: engine::types::ability::TapCreaturesRequirement::count(1),
+                        filter: TargetFilter::Typed(
+                            engine::types::ability::TypedFilter::creature()
+                                .controller(engine::types::ability::ControllerRef::You),
+                        ),
+                    },
+                ],
+            },
+        )
+    }
+
+    /// Springleaf Drum ("{T}, Tap an untapped creature you control") needs a
+    /// creature. Without one it is not a bridge on the play, even though the
+    /// Drum itself is a cheap play.
+    #[test]
+    fn springleaf_drum_without_a_creature_is_not_a_bridge() {
+        let mut cards = vec![
+            land("Mountain 1", "Mountain"),
+            land("Mountain 2", "Mountain"),
+            artifact("Springleaf Drum", 1),
+        ];
+        cards.extend(stone_rains(4));
+        let mut state = setup_game(cards);
+        let drum = state.players[0].hand[2];
+        give_ability(&mut state, drum, springleaf_drum_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
+            "hand_two_lands_no_cheap_plays"
+        );
+    }
+
+    /// With a deployable one-drop creature, the same Drum counts and the hand
+    /// keeps on the play.
+    #[test]
+    fn springleaf_drum_with_a_creature_counts_as_a_bridge() {
+        let mut cards = vec![
+            land("Mountain 1", "Mountain"),
+            land("Mountain 2", "Mountain"),
+            artifact("Springleaf Drum", 1),
+            spell_cheap("Goblin One Drop", ManaCostShard::Red),
+        ];
+        cards.extend(stone_rains(3));
+        let mut state = setup_game(cards);
+        let drum = state.players[0].hand[2];
+        give_ability(&mut state, drum, springleaf_drum_ability());
+        assert_eq!(
+            reason_kind(&evaluate(&state, TurnOrder::OnPlay, 0)),
+            "hand_has_land_range"
+        );
     }
 }

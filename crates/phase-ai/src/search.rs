@@ -5931,6 +5931,7 @@ mod tests {
     };
     use engine::types::ability::{ChoiceType, ChosenAttribute};
     use engine::types::card::LayoutKind;
+    use engine::types::card_type::CardType;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::custom_format::CustomFormatDef;
@@ -19128,7 +19129,7 @@ mod tests {
         push("MulliganDecision::BottomCards", &|state| {
             hand_pool(state, PlayerId(0), 7);
             WaitingFor::MulliganDecision {
-                pending: vec![MulliganDecisionEntry {
+                pending: vec![engine::types::game_state::MulliganDecisionEntry {
                     free_reveals_taken: 0,
                     player: PlayerId(0),
                     mulligan_count: 2,
@@ -20175,6 +20176,108 @@ mod tests {
             contract.contains_action(&state, &action),
             "the answer must be in P1's issued domain"
         );
+    }
+
+    /// A live `MulliganDecision` at the Declare phase for P0, with `lands` basic
+    /// Plains, `cheap` one-drop creatures, and three-drops filling the hand.
+    fn live_mulligan_state(lands: usize, cheap: usize, free_first: bool) -> GameState {
+        fn push_hand_card(
+            state: &mut GameState,
+            serial: &mut u64,
+            name: String,
+            core: Vec<CoreType>,
+            subtypes: Vec<String>,
+            cost: ManaCost,
+        ) {
+            let id = create_object(state, CardId(*serial), PlayerId(0), name, Zone::Hand);
+            *serial += 1;
+            let object = state.objects.get_mut(&id).expect("hand card");
+            object.card_types = CardType {
+                supertypes: Vec::new(),
+                core_types: core,
+                subtypes,
+            };
+            object.mana_cost = cost;
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let mut serial = 6_000;
+        state.players[0].hand.clear();
+        for i in 0..lands {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Plains {i}"),
+                vec![CoreType::Land],
+                vec!["Plains".to_string()],
+                ManaCost::NoCost,
+            );
+        }
+        for i in 0..cheap {
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Cheap {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 0,
+                },
+            );
+        }
+        while state.players[0].hand.len() < 7 {
+            let i = state.players[0].hand.len();
+            push_hand_card(
+                &mut state,
+                &mut serial,
+                format!("Three Drop {i}"),
+                vec![CoreType::Creature],
+                Vec::new(),
+                ManaCost::Cost {
+                    shards: vec![ManaCostShard::White],
+                    generic: 2,
+                },
+            );
+        }
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: vec![engine::types::game_state::MulliganDecisionEntry {
+                free_reveals_taken: 0,
+                player: PlayerId(0),
+                mulligan_count: 0,
+                phase: MulliganDecisionPhase::Declare,
+            }],
+            free_first_mulligan: free_first,
+            declared: Vec::new(),
+        };
+        state
+    }
+
+    /// The live AI chooser answers the free-first Declare through the registry:
+    /// a two-lander with a bridge keeps, the same hand without one mulligans,
+    /// and a one-lander mulligans. Reverting the land floor or the two-lander
+    /// check flips the corresponding assertion.
+    #[test]
+    fn live_mulligan_chooser_answers_the_free_first_declare() {
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let answer = |state: &GameState| {
+            deterministic_choice(state, PlayerId(0), &config, &[], None)
+                .expect("the live chooser answers a pending Declare")
+        };
+        for (lands, cheap, expected_keep, label) in [
+            (2, 2, true, "two lands with a bridge"),
+            (2, 0, false, "two lands without a bridge"),
+            (1, 3, false, "one land"),
+        ] {
+            let state = live_mulligan_state(lands, cheap, true);
+            match answer(&state) {
+                GameAction::MulliganDecision { choice } => {
+                    let keeps = matches!(choice, MulliganChoice::Keep);
+                    assert_eq!(keeps, expected_keep, "{label}: got {choice:?}");
+                }
+                other => panic!("{label}: expected a MulliganDecision, got {other:?}"),
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
