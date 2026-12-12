@@ -1245,6 +1245,24 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
         }
     }
 
+    // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
+    // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
+    // Beast Tracker) or allowing a creature with hexproof to be targeted as
+    // though it didn't have hexproof (Glaring Spotlight) must match both bare
+    // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
+    // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
+    // Kathril's bare hexproof counter) concrete.
+    if let Ok((rest, kind)) = value(
+        KeywordKind::Hexproof,
+        tag::<_, _, OracleError<'_>>("hexproof"),
+    )
+    .parse(text)
+    {
+        if rest.is_empty() {
+            return Some(KeywordMatch::Kind(kind));
+        }
+    }
+
     // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
     // keywords) is a keyword-presence meta-reference that must match by
     // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`

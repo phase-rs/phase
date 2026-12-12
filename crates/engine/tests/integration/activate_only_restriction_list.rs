@@ -934,15 +934,7 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
         runner.act(GameAction::PassPriority).unwrap();
         tap_blue_sources(&mut runner, &lands);
         let gain = ability_index(runner.state(), source, |effect| {
-            matches!(
-                effect,
-                Effect::GainActivatedAbilitiesOfTarget {
-                    target: _,
-                    recipient: _,
-                    scope: _,
-                    duration: _,
-                }
-            )
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
         });
         runner.activate(source, gain).target_object(donor).resolve();
         if matches!(

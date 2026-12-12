@@ -10807,6 +10807,8 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         target_prompt: _,
         activation_restrictions: _,
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,

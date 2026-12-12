@@ -603,6 +603,87 @@ select.select-dark option {
   zoom: var(--screen-scale);
 }
 
+/* Decorations that protrude past a permanent's face (attachment and keyword
+   badges, peeks, exile ghosts). A fitted opponent row sets --deco-scale so they
+   grow with the screen only into room the row has to spare; the faces keep the
+   fit they have on main. */
+.game-deco-chrome {
+  zoom: var(--deco-scale, var(--screen-scale));
+}
+
+/* The corner column grows only into the room the hand's fan leaves beside it
+   (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
+.game-scaled-chrome[data-corner-controls] {
+  zoom: min(var(--corner-scale), var(--corner-grow-cap, 99));
+}
+
+/* Split pile faces stop growing in dense lanes; their badges follow the same
+   scale, so a count never grows across its own wordmark or the next pile. */
+.game-scaled-chrome[data-pile-count] {
+  zoom: var(--split-face-scale, var(--screen-scale));
+}
+
+/* Only dense split lanes need to trade surplus summary width for room beside
+   the compact dock. Never take ordinary lanes' intrinsic width (or card height). */
+[data-dense-split] [data-split-summary] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-dense-split] [data-split-summary] > button {
+  min-width: calc(6.5rem / var(--screen-scale));
+}
+
+/* Touch tablets: extend isolated controls without changing their positioning.
+   Crowded card/corner controls keep their existing targets instead of taking
+   taps from neighbouring cards or nested controls. A mouse sees no change. */
+@media (pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
+  .touch-hit {
+    isolation: isolate;
+  }
+
+  .touch-hit::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, min(2.75rem, var(--pile-hit-width, 2.75rem)));
+    height: 100%;
+    min-height: 2.75rem;
+    translate: -50% -50%;
+    /* Behind the control's own descendants, never over nested controls. */
+    z-index: -1;
+  }
+
+  /* Group counts sit 4px inside the first face. Extend inward only, capped
+     by that face, so the extension cannot reach a neighbouring group/card. */
+  .touch-group-count::after {
+    top: 0;
+    left: 0;
+    translate: none;
+    min-width: 0;
+    min-height: 0;
+    width: max(100%, min(2.75rem, calc(var(--card-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--card-h) - 0.25rem)));
+  }
+
+  .touch-group-count-art::after {
+    width: max(100%, min(2.75rem, calc(var(--art-crop-w) - 0.25rem)));
+    height: max(100%, min(2.75rem, calc(var(--art-crop-h) - 0.25rem)));
+  }
+
+
+  .touch-wide {
+    min-width: 2.75rem;
+  }
+
+  .touch-size,
+  [data-combat-phase-indicator] > button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
 .split-seat-band {
   /* The seat header zooms itself; the band grows by what that adds. */
   flex-basis: calc(60% + 3.5rem * (var(--split-chrome-scale, var(--screen-scale)) - 1));
@@ -611,7 +692,9 @@ select.select-dark option {
 @media (min-width: 1200px) {
   :root {
     /* Above 1080p, keep the shipped face's share of the tighter viewport axis.
-       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below. */
+       Tall viewports (aspect ratio 10:11 or narrower) keep the caps set below.
+       The floor is viewport-derived, so it holds on every route (the replay
+       board does not publish `--screen-scale`). */
     --card-base: max(clamp(4.5rem, calc((5.9vw + 12vh) / 2), 7.25rem), min(10.74vh, 6.04vw));
     --card-radius: 8px;
     --art-crop-base: max(clamp(6.5rem, calc((8.2vw + 15.5vh) / 2), 10rem), min(14.82vh, 8.33vw));
@@ -1278,13 +1361,16 @@ select.select-dark option {
    not at the board's edge: `--wash-below` is the room between the board row
    and the screen's bottom, published by the page. Every bottom-side tone puts
    its gradient origin on that edge and reaches as far up as it did, plus that
-   room: 50% of the board row for amber and rose, 58% for emerald. */
+   room: 50% of the board row for amber and rose, 58% for emerald. Where no
+   page publishes the room (the replay board), amber and rose keep the 8% below
+   the board that they had, and emerald none. */
 .state-light[data-state-side="bottom"] {
-  bottom: calc(0px - var(--wash-below, 0px));
-  height: calc(50% + var(--wash-below, 0px));
+  bottom: calc(0px - var(--wash-below, 8%));
+  height: calc(50% + var(--wash-below, 8%));
 }
 
 .state-light[data-state-tone="emerald"][data-state-side="bottom"] {
+  bottom: calc(0px - var(--wash-below, 0px));
   height: calc(58% + var(--wash-below, 0px));
 }
 

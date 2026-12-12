@@ -16927,6 +16927,10 @@ pub struct PendingManaAbility {
     /// chosen-color resume can resolve from LKI even when `source_id` is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_snapshot: Option<AbilityDefinition>,
+    /// CR 605.3b + CR 609.4b: The frozen payment context for an announced grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_activation_payment:
+        Option<Box<crate::types::ability::GrantedActivationPaymentSnapshot>>,
     /// CR 400.7 + CR 602.2a + CR 605.3b: the source's incarnation captured at
     /// this mana ability's announcement — before any cost is paid (CR 601.2h).
     /// A mana ability resolves inline rather than through the stack, but its
@@ -47489,14 +47493,32 @@ impl GameState {
         });
     }
 
-    /// CR 117.3d: True when `player` has a standing yield matching the top stack
-    /// entry, meaning they have pre-committed to pass priority while it resolves.
+    /// CR 117.3d + CR 723.5: True when the player who answers for `player`'s
+    /// priority window has a standing yield matching the top stack entry,
+    /// meaning they have pre-committed to pass priority while it resolves.
+    ///
+    /// `player` is the seat whose window is being read, not a storage key. A
+    /// yield is a standing preference stored under the seat that submitted it
+    /// (`SetPriorityYield` is actor-keyed), so this reads the yields of
+    /// `player`'s authorized submitter, as `phase_stop_hit` reads phase stops.
+    /// A caller that wants the raw storage by owner reads `priority_yields`
+    /// directly.
+    ///
     /// Only triggered abilities can be yielded — spells, activated abilities, and
     /// keyword actions never match (a player never pre-declines those). A
     /// `ThisObject` yield matches only while the source keeps the same
     /// incarnation (CR 400.7); an `AllCopies` yield matches any trigger sharing
     /// the latched card identity, even after the original source ceases to exist.
     pub fn is_priority_yielded(&self, player: PlayerId, entry: &StackEntry) -> bool {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's yields and the controlled seat's
+        // own are inert while it is controlled. CR 723.8: the controller's yield
+        // keeps governing their own seat's windows. Translation is idempotent:
+        // `authorized_submitter_for_player` maps the controller's own seat to
+        // itself (including CR 723.9 self-control and a Two-Headed Giant
+        // teammate controller, CR 805.8), so even a pre-translated seat would
+        // read the same yields.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
         match &entry.kind {
             StackEntryKind::TriggeredAbility {
                 source_id,
@@ -47504,7 +47526,7 @@ impl GameState {
                 description,
                 ..
             } => self.priority_yields.iter().any(|y| {
-                y.player == player
+                y.player == owner
                     && match &y.target {
                         YieldTarget::ThisObject {
                             source_id: yielded_id,
@@ -62944,6 +62966,7 @@ mod tests {
                         ability_index: None,
                         rules_execution_node: None,
                         ability_snapshot: None,
+                        granted_activation_payment: None,
                         announced_source_incarnation: None,
                         announced_usage_key: None,
                         color_override: None,
@@ -63063,6 +63086,7 @@ mod tests {
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -70638,6 +70662,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -75753,6 +75778,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -76018,6 +76044,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(1),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: Some(3),
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Blue)),
@@ -76111,6 +76138,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -81813,6 +81841,7 @@ mod restored_exact_attack_authority_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -83317,6 +83346,7 @@ mod announcement_in_flight_recipient_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

@@ -23462,6 +23462,21 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Cycled, def));
     }
 
+    // CR 702.143a + CR 603.2: The controller's foretell special action is the
+    // triggering event. The cast from exile happens separately on a later turn.
+    if all_consuming(preceded(
+        parse_trigger_keyword_prefix,
+        tag("you foretell a card"),
+    ))
+    .parse(lower)
+    .is_ok()
+    {
+        let mut def = make_base();
+        def.mode = TriggerMode::Foretell;
+        def.valid_target = Some(TargetFilter::Controller);
+        return Some((TriggerMode::Foretell, def));
+    }
+
     // CR 601.1a + CR 701.18b: "whenever you play a card" — playing a card means
     // playing it as a land OR casting it as a spell, so this fires on both
     // events. A single `PlayCard` trigger mode (Recycle, Null Profusion) covers

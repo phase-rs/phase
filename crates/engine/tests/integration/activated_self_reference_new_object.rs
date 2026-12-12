@@ -1536,6 +1536,7 @@ fn self_ref_donor_completion_and_draw(stale: bool) {
             target: TargetFilter::SelfRef,
             recipient: TargetFilter::SpecificObject { id: recipient },
             scope: GrantedAbilityScope::AllOther,
+            mana_spend_concession: None,
             duration: Some(Duration::UntilEndOfTurn),
         },
     )
