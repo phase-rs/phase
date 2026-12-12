@@ -2,8 +2,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
+import {
+  applyBlockClick,
+  canSubmitBlockDraft,
+  useBindBlockOffer,
+  useBlockDraft,
+} from "../../game/choiceDraft.ts";
 import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
 import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
@@ -52,7 +58,7 @@ export function ActionButton() {
   const passToEndTooltipId = useId();
   const playerId = usePlayerId();
   const stateDisplay = useStateDisplay();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer, assignments: blockerAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const stackLength = useGameStore((s) => s.gameState?.stack.length ?? 0);
@@ -68,23 +74,13 @@ export function ActionButton() {
   // real row stays, with Stop passing in it (PassPriority keeps the armed
   // request).
   const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
-  const combatAttackers = useGameStore(
-    (s) => s.gameState?.combat?.attackers,
-  );
-  const combatAttackerIds = useMemo(
-    () => combatAttackers?.map((a) => a.object_id) ?? [],
-    [combatAttackers],
-  );
 
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const selectAllAttackers = useUiStore((s) => s.selectAllAttackers);
-  const blockerAssignments = useUiStore((s) => s.blockerAssignments);
-  const assignBlocker = useUiStore((s) => s.assignBlocker);
-  const removeBlockerAssignment = useUiStore((s) => s.removeBlockerAssignment);
   const clearCombatSelection = useUiStore((s) => s.clearCombatSelection);
   const setCombatMode = useUiStore((s) => s.setCombatMode);
   const setCombatClickHandler = useUiStore((s) => s.setCombatClickHandler);
-  const pendingBlocker = useUiStore((s) => s.pendingBlocker);
+  const pendingBlocker = useUiStore((s) => (offer ? s.pendingBlocker : null));
   const setPendingBlocker = useUiStore((s) => s.setPendingBlocker);
 
   const blockerPairs = useMemo(
@@ -135,14 +131,17 @@ export function ActionButton() {
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
 
-  // Reset skip-confirm when mode changes
+  // Reset skip-confirm when mode changes, or when the declaration decision it was armed
+  // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
+  // decision, so the first tap must not carry over to it).
+  const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
     setSkipArmed(null);
     if (skipTimerRef.current) {
       clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
     }
-  }, [mode]);
+  }, [mode, blockOfferKey]);
 
   // Set combat mode and register click handlers
   useEffect(() => {
@@ -158,54 +157,23 @@ export function ActionButton() {
     };
   }, [mode, setCombatMode, clearCombatSelection]);
 
-  // Valid blocker IDs from engine
-  const validBlockerIds = useMemo(
-    () =>
-      waitingFor?.type === "DeclareBlockers"
-        ? (waitingFor.data.valid_blocker_ids ?? [])
-        : [],
-    [waitingFor],
-  );
-
-  // Per-blocker valid attacker targets from engine
-  const validBlockTargets = useMemo(
-    () =>
-      waitingFor?.type === "DeclareBlockers"
-        ? (waitingFor.data.valid_block_targets ?? {})
-        : {},
-    [waitingFor],
-  );
-
-  // A new declaration prompt invalidates a partially selected blocker from the
-  // prior prompt, even though both prompts share the same combat mode.
-  const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
-  useEffect(() => {
-    setPendingBlocker(null);
-  }, [blockerPrompt, setPendingBlocker]);
+  // The offer binding owns the whole blocker draft lifecycle, the picked blocker
+  // included: a different decision (another prompt, acting seat, engine
+  // interaction id or rewind) starts empty, while an equal re-issue of the same
+  // decision keeps the picked blocker and every staged edge.
+  useBindBlockOffer(canActForWaitingState);
 
   // Blocker click handler
   const handleBlockerClick = useCallback(
     (objectId: ObjectId) => {
       // Selecting a blocker never clears its other assignments: one blocker can
       // be assigned to multiple attackers. A second click on an attacker toggles
-      // only that pair, using the engine-provided candidate list.
-      if (validBlockerIds.includes(objectId) && validBlockTargets[objectId]?.length > 0) {
-        setPendingBlocker(pendingBlocker === objectId ? null : objectId);
-        return;
-      }
-
-      if (pendingBlocker !== null) {
-        const validTargetsForBlocker = validBlockTargets[pendingBlocker] ?? [];
-        if (combatAttackerIds.includes(objectId) && validTargetsForBlocker.includes(objectId)) {
-          if (blockerAssignments.get(pendingBlocker)?.has(objectId)) {
-            removeBlockerAssignment(pendingBlocker, objectId);
-          } else {
-            assignBlocker(pendingBlocker, objectId);
-          }
-        }
-      }
+      // only that pair, and only where the engine's rooms for the blocker allow
+      // it (a removal never needs room). Without a live offer (the seat cannot
+      // act, or an undo is pending) a click stages nothing.
+      applyBlockClick(offer, objectId);
     },
-    [pendingBlocker, setPendingBlocker, validBlockerIds, validBlockTargets, combatAttackerIds, assignBlocker, blockerAssignments, removeBlockerAssignment],
+    [offer],
   );
 
   useEffect(() => {
@@ -285,6 +253,7 @@ export function ActionButton() {
   }
 
   function handleConfirmBlockers() {
+    if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
     dispatchAction({
       type: "DeclareBlockers",
       data: { assignments: blockerPairs },
@@ -297,8 +266,8 @@ export function ActionButton() {
   }
 
   function handleClearBlockers() {
-    clearCombatSelection();
-    setCombatMode("blockers");
+    // Drop the staged edges only: the bound offer and the click handler stay.
+    useUiStore.setState({ blockerAssignments: new Map(), pendingBlocker: null });
   }
 
   // The one displayed decision model classifies the armed auto-pass. A

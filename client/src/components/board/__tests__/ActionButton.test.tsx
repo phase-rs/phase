@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, PassDestination, StackRunPause, WaitingFor } from "../../../adapter/types";
+import { canSubmitBlockDraft } from "../../../game/choiceDraft";
 import { dispatchAction, dispatchResolveAll } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerDraftStore } from "../../../stores/multiplayerDraftStore";
@@ -16,11 +17,21 @@ import {
   buildPriorityWaitingFor,
   buildStackEntry,
 } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
   dispatchResolveAll: vi.fn(),
+}));
+
+// The rooms ride in the prompt (`block_draft_rooms`), so the shared browser
+// adapter is never asked for them: a query that never answers stands for the
+// second runtime being cold, wedged or absent (an online or native game), and no
+// real engine loads.
+const queryMock = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})));
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ query: queryMock }),
 }));
 
 function blockerPrompt(): WaitingFor {
@@ -30,6 +41,8 @@ function blockerPrompt(): WaitingFor {
       player: 0,
       valid_blocker_ids: [100],
       valid_block_targets: { "100": [200] },
+      block_capacities: { "100": 1 },
+      block_draft_rooms: { "100": [1] },
     },
   };
 }
@@ -90,19 +103,23 @@ const initialVisualPreference = usePreferencesStore.getState().priorityAlertVisu
 
 describe("ActionButton", () => {
   beforeEach(() => {
+    queryMock.mockClear();
     const waitingFor = blockerPrompt();
     useGameStore.setState({
       gameState: createGameState(waitingFor),
       waitingFor,
       legalActions: [],
+      viewerInteraction: null,
     });
     useUiStore.setState({
       combatMode: null,
       selectedAttackers: [],
       pendingBlocker: null,
       blockerAssignments: new Map(),
+      blockOffer: null,
       combatClickHandler: null,
     });
+    seedBlockRooms({ 100: [1] });
     useMultiplayerStore.setState({ actionPending: false });
     useMultiplayerDraftStore.setState({ matchPairing: null });
   });
@@ -556,6 +573,7 @@ describe("ActionButton", () => {
         player: 0,
         valid_blocker_ids: [100],
         valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 2 },
         blocker_constraints: { "100": { kind: "MustBlock" } },
       },
     };
@@ -564,6 +582,7 @@ describe("ActionButton", () => {
       selectedAttackers: [],
       blockerAssignments: new Map([[100, new Set([200, 201])]]),
     });
+    seedBlockRooms({ 100: [2, 1] });
 
     render(<ActionButton />);
     const confirm = screen.getByRole("button", { name: "Confirm Blockers (2)" });
@@ -575,14 +594,137 @@ describe("ActionButton", () => {
     });
   });
 
-  it("clears a pending blocker when the engine supplies a new declaration prompt", () => {
+  // The engine's own identity for a blocker decision is its interaction id, bound
+  // in the same snapshot as the prompt (the server rotates it on an approved
+  // takeback). Two byte-equal prompts with different ids are different decisions.
+  function viewAt(interactionId: string) {
+    return {
+      canSubmit: true,
+      authorizedSubmitters: [0],
+      opportunities: [{ interactionId, response: { type: "action" } }],
+    } as never;
+  }
+
+  function installPrompt(interactionId: string) {
+    const next = blockerPrompt();
+    act(() => {
+      useGameStore.setState({
+        gameState: createGameState(next),
+        waitingFor: next,
+        viewerInteraction: viewAt(interactionId),
+      });
+    });
+  }
+
+  it("keeps the picked blocker and every staged edge across an equal re-issue of the same decision", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
     render(<ActionButton />);
 
     act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    // A new, equal prompt object with the same engine interaction id: the same
+    // decision, so nothing the player picked is lost.
+    installPrompt("s.1.1");
+
+    expect(useUiStore.getState().pendingBlocker).toBe(100);
     expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("drops the old draft and refuses its Confirm the moment an equal restored decision arrives, before any takeback notice", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    const oldOffer = seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    const staged = useUiStore.getState().blockerAssignments;
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(true);
+
+    // The restored StateUpdate: byte-equal prompt, a rotated interaction id, and
+    // the takeback notice (which bumps `rewindCount`) still withheld.
+    const rewindBefore = useGameStore.getState().rewindCount;
+    installPrompt("t.9.1");
+    expect(useGameStore.getState().rewindCount).toBe(rewindBefore);
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+    expect(canSubmitBlockDraft(oldOffer, staged)).toBe(false);
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+  });
+
+  // The engine's own decision identity decides what is "the same decision"
+  // (`rebind_interaction_slots_after_action`). A hand reorder keeps the prompt
+  // byte-equal but rotates the ids (CR 402.3; `ReorderHand` is `SameWindow`, pinned
+  // by the engine's `continuity_table_is_exhaustive_and_exact`), as do a pass-turn
+  // press and a 3+-seat concede. This pins that the draft restarts then (the engine's
+  // identity decides, so these are the cost of binding to it) and that the restarted
+  // draft works under the new id.
+  it("restarts the draft, and the new draft works, when a hand reorder rotates the id over an equal prompt", () => {
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+
+    installPrompt("s.1.2");
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: "Confirm Blockers (1)" })).not.toBeInTheDocument();
+
+    // The same blocker can be picked and staged again under the new id.
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeEnabled();
+  });
+
+  it("does not carry an armed Block with None across to the restored decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
+    seedBlockRooms({ 100: [1] });
+    render(<ActionButton />);
+
+    // First tap arms the skip on the old decision.
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+
+    // An equal restored decision under a new id replaces it: the arm is dropped, so the first tap
+    // on the restored board arms again instead of sending an empty declaration.
+    installPrompt("t.9.1");
+    expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
+
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Block with None" })).not.toBeInTheDocument();
+  });
+
+  it("clears a pending blocker when the engine supplies a different declaration prompt", () => {
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
     expect(useUiStore.getState().pendingBlocker).toBe(100);
 
-    const nextPrompt = blockerPrompt();
+    const nextPrompt: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [2, 1] },
+      },
+    };
     act(() => {
       useGameStore.setState({
         gameState: createGameState(nextPrompt),
@@ -607,6 +749,111 @@ describe("ActionButton", () => {
     expect(screen.queryByText("Select the attacker this blocker should defend against")).not.toBeInTheDocument();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+  });
+
+  it("stages a second block only where the engine's rooms allow it, by click", () => {
+    // Grizzly Bears (100) blocks one creature; Foriysian Brigade (101) blocks two.
+    // Three Grizzly Bears (200-202) attack.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100, 101],
+        valid_block_targets: { "100": [200, 201, 202], "101": [200, 201, 202] },
+        block_capacities: { "100": 1, "101": 2 },
+      },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1], 101: [2, 1] });
+    render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
+    const staged = () => [...useUiStore.getState().blockerAssignments.entries()]
+      .map(([blocker, attackers]) => [blocker, [...attackers].sort()]);
+
+    click(100);
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [200]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (1)" })).toBeInTheDocument();
+
+    // Removing the held edge frees the slot for another attacker.
+    click(200);
+    click(201);
+    expect(staged()).toEqual([[100, [201]]]);
+
+    click(101);
+    click(200);
+    click(202);
+    click(201);
+    expect(staged()).toEqual([[100, [201]], [101, [200, 202]]]);
+    expect(screen.getByRole("button", { name: "Confirm Blockers (3)" })).toBeInTheDocument();
+  });
+
+  it("stages and completes the required Taunting Elf block from the prompt's own rooms while the second engine never answers", () => {
+    // Taunting Elf (200: "All creatures able to block this creature do so.") and Savannah Lions (201)
+    // attack; the only blocker is Grizzly Bears (100), who may block one creature.
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: {
+        player: 0,
+        valid_blocker_ids: [100],
+        valid_block_targets: { "100": [200, 201] },
+        block_capacities: { "100": 1 },
+        block_draft_rooms: { "100": [1] },
+        must_be_blocked_targets: { "100": [200] },
+      },
+    };
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+    const click = (id: number) => act(() => useUiStore.getState().combatClickHandler?.(id));
+
+    // The very first click lands: there is nothing to wait for.
+    click(100);
+    click(200);
+    click(201);
+
+    expect(queryMock).not.toHaveBeenCalled();
+    expect([...(useUiStore.getState().blockerAssignments.get(100) ?? [])]).toEqual([200]);
+    vi.mocked(dispatchAction).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("never submits a staged set that exceeds the engine's rooms, whoever wrote it", () => {
+    const wf: WaitingFor = {
+      type: "DeclareBlockers",
+      data: { player: 0, valid_blocker_ids: [100], valid_block_targets: { "100": [200, 201] }, block_capacities: { "100": 1 } },
+    };
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    seedBlockRooms({ 100: [1] });
+    // A writer that bypasses the guarded mutators: Grizzly Bears (100) can block one creature.
+    useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200, 201])]]) });
+    render(<ActionButton />);
+    vi.mocked(dispatchAction).mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" }));
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    act(() => useUiStore.setState({ blockerAssignments: new Map([[100, new Set([200])]]) }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+  });
+
+  it("opens no draft for a prompt that publishes no rooms, and Block with None still submits", () => {
+    const wf = blockerPrompt();
+    delete (wf as { data: { block_draft_rooms?: unknown } }).data.block_draft_rooms;
+    useUiStore.setState({ blockOffer: null, blockerAssignments: new Map() });
+    useGameStore.setState({ gameState: createGameState(wf), waitingFor: wf, legalActions: [] });
+    render(<ActionButton />);
+
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(screen.queryByRole("button", { name: /Confirm Blockers/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Block with None" })).toBeEnabled();
   });
 
   it("shows blocker controls when turn decision controller differs from blocking player (issue #1199)", () => {

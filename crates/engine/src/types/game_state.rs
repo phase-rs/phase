@@ -26523,10 +26523,10 @@ pub enum WaitingFor {
         )]
         must_be_blocked_targets: HashMap<ObjectId, Vec<ObjectId>>,
         /// CR 509.1a + CR 101.1: per creature able to block, how many
-        /// attackers it may block — `None` for any number. Display-only —
-        /// computed by `combat::block_capacity`; the declaration validator's
-        /// own authority is `combat::extra_block_limit`, the same function's
-        /// numeric form.
+        /// attackers it may block. An explicit `None` allows any number; an
+        /// absent row grants no draft additions. Computed by
+        /// `combat::block_capacity`, the same grant the declaration validator
+        /// reads (`combat::block_draft_slots`).
         #[serde(
             default,
             skip_serializing_if = "HashMap::is_empty",
@@ -26534,6 +26534,22 @@ pub enum WaitingFor {
             deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
         )]
         block_capacities: HashMap<ObjectId, Option<u32>>,
+        /// CR 509.1a + CR 101.1: per creature able to block, the room left
+        /// for its draft: entry `n` is how many more of its offered attackers
+        /// it may take once it holds `n` of them directly (trailing zero
+        /// entries omitted). Built by `combat::block_draft_room_rows` from
+        /// `combat::block_draft_rooms`, the same arithmetic the declaration
+        /// validator reads, out of the rows of
+        /// `block_capacities` and the creature's offered targets, so a client
+        /// drafts a block from the prompt itself with no capacity arithmetic
+        /// of its own. A creature with no row has no room.
+        #[serde(
+            default,
+            skip_serializing_if = "HashMap::is_empty",
+            serialize_with = "crate::types::deterministic_serde::hash_map",
+            deserialize_with = "crate::types::deterministic_serde::deserialize_numeric_hash_map"
+        )]
+        block_draft_rooms: HashMap<ObjectId, Vec<u32>>,
     },
     /// CR 502.3: During the untap step, the active player may choose not to
     /// untap permanents with "You may choose not to untap..." static abilities.
@@ -74727,6 +74743,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             blocker_constraints: Default::default(),
             must_be_blocked_targets: Default::default(),
             block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
         }));
         variants.push(Box::new(WaitingFor::GameOver {
             winner: Some(PlayerId(0)),

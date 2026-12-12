@@ -2,7 +2,7 @@ import { act } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { usePreferencesStore } from "../preferencesStore";
-import { blockerAssignmentPairs, useUiStore } from "../uiStore";
+import { useUiStore } from "../uiStore";
 
 describe("uiStore", () => {
   beforeEach(() => {
@@ -130,44 +130,6 @@ describe("uiStore", () => {
     expect(useUiStore.getState().autoPass).toBe(false);
     act(() => useUiStore.getState().toggleAutoPass());
     expect(useUiStore.getState().autoPass).toBe(true);
-  });
-
-  it("retains multiple attackers for one blocker and removes only the chosen pair", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().assignBlocker(10, 101);
-      useUiStore.getState().assignBlocker(10, 100);
-    });
-
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments)).toEqual([
-      [10, 100],
-      [10, 101],
-    ]);
-
-    act(() => useUiStore.getState().removeBlockerAssignment(10, 100));
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments)).toEqual([[10, 101]]);
-  });
-
-  it("setGroupBlockerAssignments replaces only in-group attackers, keeping out-of-group ones", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().assignBlocker(10, 200);
-      useUiStore.getState().setGroupBlockerAssignments(10, [100, 101], [101]);
-    });
-
-    expect(blockerAssignmentPairs(useUiStore.getState().blockerAssignments).sort()).toEqual([
-      [10, 101],
-      [10, 200],
-    ].sort());
-  });
-
-  it("setGroupBlockerAssignments deletes the blocker's key when the result is empty", () => {
-    act(() => {
-      useUiStore.getState().assignBlocker(10, 100);
-      useUiStore.getState().setGroupBlockerAssignments(10, [100], []);
-    });
-
-    expect(useUiStore.getState().blockerAssignments.has(10)).toBe(false);
   });
 
   it("clearCombatSelection resets pendingBlocker", () => {
