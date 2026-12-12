@@ -235,10 +235,22 @@ describe("PlayerHand zoom source with the real preview", () => {
         <GameCardPreview />
       </>,
     );
-    // The backdrop plus one badge each for {3}, {W} and {W}.
+    // The backdrop plus one badge each for the cost's three symbols.
     const pips = () => outer(container, 402).querySelector<HTMLElement>("[data-mana-cost-backdrop]")?.parentElement;
+    // The symbols the fan draws, read from each badge's glyph label ("3", "W", "W").
+    const symbols = () => Array.from(pips()?.children ?? [])
+      .filter((badge) => !badge.hasAttribute("data-mana-cost-backdrop"))
+      .map((badge) => badge.querySelector("img")?.getAttribute("alt") ?? badge.textContent);
+    const reduced = () => Array.from(pips()?.children ?? []).some((badge) => badge.className.includes("ring-green-400"));
+    // Serra Angel's printed cost, with no reduction styling.
+    expect(symbols()).toEqual(["3", "W", "W"]);
+    expect(reduced()).toBe(false);
+    // The engine's live cost for the card has the same number of symbols as its printed
+    // cost ({1}{W}{W} against {3}{W}{W}), so only the symbols themselves tell them apart.
+    act(() => useGameStore.setState({ spellCosts: { "402": { type: "Cost", generic: 1, shards: ["White", "White"] } } }));
     const expectPips = (hidden: boolean) => {
-      expect(pips()?.children).toHaveLength(4);
+      expect(symbols()).toEqual(["1", "W", "W"]);
+      expect(reduced()).toBe(true);
       expect(pips()!.closest(".opacity-0") !== null).toBe(hidden);
     };
     expectPips(false);

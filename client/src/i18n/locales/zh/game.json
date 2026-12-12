@@ -597,6 +597,8 @@
       "subtitleSplit_other": "安排这些牌：{{count}}张置于你牌库顶，其余的{{remaining}}张置于牌库底",
       "subtitleUpTo_one": "至多选择{{count}}张牌置于{{destination}}",
       "subtitleUpTo_other": "至多选择{{count}}张牌置于{{destination}}",
+      "subtitleManaValueUpTo_one": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
+      "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
       "titleSplit": "分配剩余的牌"

@@ -4,36 +4,51 @@
 //!
 //! Cards (printed text, from the integration fixture): Lightning Bolt
 //! ("Lightning Bolt deals 3 damage to any target."), Counterspell ("Counter
-//! target spell."). The client arms UnlessResponse only from "Fewer stops"; the
-//! request's meaning is its own, latched at install, so a later priority-passing
-//! mode write does not downgrade it. A plain request still stops at opposing
-//! objects; standing Auto-pass passes them (and recurring-trigger hand-backs)
-//! even with an armed request, and Full Control takes every window.
+//! target spell."), Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control
+//! target player during that player's next turn. (You see all cards that player
+//! could see and make all decisions for them.)"), Soul Warden ("Whenever
+//! another creature enters, you gain 1 life."), Tendershoot Dryad ("Ascend (If
+//! you control ten or more permanents, you get the city's blessing for the rest
+//! of the game.)\nAt the beginning of each upkeep, create a 1/1 green Saproling
+//! creature token.\nSaprolings you control get +2/+2 as long as you have the
+//! city's blessing.") and Verdant Force ("At the beginning of each upkeep,
+//! create a 1/1 green Saproling creature token."). The client arms
+//! UnlessResponse only from "Fewer stops"; the request's meaning is its own,
+//! latched at install, so a later priority-passing mode write does not
+//! downgrade it. A plain request still stops at opposing objects; standing
+//! Auto-pass passes them (and recurring-trigger hand-backs) even with an armed
+//! request, and Full Control takes every window.
+//!
+//! On a Mindslaver turn the request, its record, the yields and the published
+//! hand-back all belong to the player who answers for the controlled seat (CR
+//! 723.5): the tests in the "Pass turn on a Mindslaver turn" section drive that
+//! through the public actions only.
 
 use super::support::shared_card_db;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::derived_views::derive_filtered_views;
-use engine::game::engine::apply;
+use engine::game::engine::{apply, EngineError};
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::turn_control::authorized_submitter_for_player;
 use engine::game::turns::start_next_turn;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{Effect, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, PriorityYieldOp};
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
-    AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, ManaChoice, ManaChoicePrompt,
-    PassTurnShortcut, PayCostKind, PendingTriggerSummary, PriorityPassingMode, TurnBoundary,
-    WaitingFor,
+    AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, GameState, ManaChoice,
+    ManaChoicePrompt, PassTurnShortcut, PayCostKind, PendingTriggerSummary, PriorityPassingMode,
+    StackEntryKind, TurnBoundary, WaitingFor, YieldScope,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{InteractionSessionId, InteractionSubmission, ViewerInteraction};
-use engine::types::mana::{ManaColor, ManaType};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -1383,7 +1398,12 @@ fn pass_turn_passes_the_trigger_of_a_second_spell_cast_over_the_first() {
 
 /// How many rounds P0's live record has counted for `source`'s trigger.
 fn rounds_of(runner: &GameRunner, source: &str) -> u8 {
-    record(runner, P0)
+    rounds_for(runner, P0, source)
+}
+
+/// How many rounds `seat`'s live record has counted for `source`'s trigger.
+fn rounds_for(runner: &GameRunner, seat: PlayerId, source: &str) -> u8 {
+    record(runner, seat)
         .expect("the record is live")
         .passed_triggers
         .iter()
@@ -1667,7 +1687,7 @@ fn pass_turn_upkeep_triggers_with_different_effects_are_ordered_by_p1() {
     ));
 }
 
-/// One window handed back to P0: how many tokens had entered, how many Warden
+/// One window handed back to its seat: how many tokens had entered, how many Warden
 /// triggers were stacked together on top, and the rounds the record counted.
 #[derive(Debug, PartialEq, Eq)]
 struct HandBack {
@@ -1932,6 +1952,530 @@ fn pass_turn_publishes_nothing_for_a_standard_seat() {
 
     let view = view_of(&mut runner, P0);
     assert_eq!(view.pass_turn_response_to, None);
+}
+
+// ---------------------------------------------------------------------------
+// Pass turn on a Mindslaver turn (CR 723.5), through the public actions only
+// ---------------------------------------------------------------------------
+
+/// Three seats: P0 is the controller, P1 the controlled seat (the active player
+/// of the controlled turn), P2 the owner of the recurring trigger. P0 activates
+/// Mindslaver ("{4}, {T}, Sacrifice Mindslaver: You control target player during
+/// that player's next turn. (You see all cards that player could see and make
+/// all decisions for them.)") on P1 and selects "Fewer stops". P2 controls four
+/// Tendershoot Dryads ("Ascend (If you control ten or more permanents, you get
+/// the city's blessing for the rest of the game.)\nAt the beginning of each
+/// upkeep, create a 1/1 green Saproling creature token.\nSaprolings you control
+/// get +2/+2 as long as you have the city's blessing."), one Verdant Force ("At
+/// the beginning of each upkeep, create a 1/1 green Saproling creature token.")
+/// and one Soul Warden ("Whenever another creature enters, you gain 1 life.").
+///
+/// The recurrence needs five rounds of one trigger with no spell, ability or
+/// land of a player's between them (a spell or ability on the stack makes
+/// `priority::note_pass` forget the chain, and so does any other action at the
+/// action boundary, a land play included), so the chain is the upkeep token makers' triggers: each of the
+/// five Saprolings fires the Warden once, one batch at a time. Plays public
+/// passes from P0's main phase to P1's upkeep, where P2's five upkeep triggers
+/// are on the stack and P1 holds priority, and returns the runner, the Warden
+/// and the battlefield size at that point.
+fn controlled_recurring_upkeep(db: &CardDatabase) -> (GameRunner, ObjectId, usize) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    for _ in 0..DRYADS {
+        scenario.add_real_card(P2, "Tendershoot Dryad", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P2, "Verdant Force", Zone::Battlefield, db);
+    let warden = scenario.add_real_card(P2, "Soul Warden", Zone::Battlefield, db);
+    fill_libraries(&mut scenario, db, &[P0, P1, P2]);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let mut runner = scenario.build();
+
+    runner
+        .activate(mindslaver, 0)
+        .target_player(P1)
+        .pay_with(&[mindslaver])
+        .resolve();
+    let scheduled = &runner.state().scheduled_turn_controls;
+    assert_eq!(scheduled.len(), 1, "reach guard: the activation resolved");
+    assert_eq!(scheduled[0].target_player, P1);
+    assert_eq!(scheduled[0].controller, P0);
+
+    // "Fewer stops" is the mode the client arms the reaction-aware request from.
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::SetPriorityPassingMode {
+            mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
+        },
+    )
+    .expect("a seat may always set its own mode");
+
+    // From P0's main phase to P1's upkeep: three seats pass in every step, so
+    // the bound is generous. P2 orders its five triggers if it is asked to.
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => order_reversed(&mut runner, &triggers),
+            WaitingFor::Priority { player }
+                if player == P1
+                    && runner.state().phase == Phase::Upkeep
+                    && runner.state().active_player == P1
+                    && runner.state().stack.len() == DRYADS + 1 =>
+            {
+                break
+            }
+            _ => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("the window passes");
+            }
+        }
+    }
+    let state = runner.state();
+    assert_eq!(
+        (state.phase, state.active_player),
+        (Phase::Upkeep, P1),
+        "reach guard: P1's upkeep"
+    );
+    assert_eq!(
+        waiting_player(&runner),
+        P1,
+        "reach guard: P1 holds priority"
+    );
+    assert_eq!(state.turn_decision_controller, Some(P0));
+    for (seat, answers) in [(P0, P0), (P1, P0), (P2, P2)] {
+        assert_eq!(
+            authorized_submitter_for_player(state, seat),
+            answers,
+            "reach guard: {seat:?} is answered for by {answers:?}"
+        );
+    }
+    assert_eq!(state.stack.len(), DRYADS + 1);
+    assert!(
+        state.stack.iter().all(|entry| entry.controller == P2),
+        "reach guard: the stack holds P2's upkeep triggers only"
+    );
+    let battlefield_before = state.battlefield.len();
+    (runner, warden, battlefield_before)
+}
+
+/// CR 723.5: only the player who answers for the controlled seat arms its Pass
+/// turn (P1 is the seat the controller answers for, and P2 is no authorized
+/// submitter of P1's window). P1 and P2 are refused, and nothing was stored by the refusals; P0's
+/// request lands on the controlled seat as a reaction-aware record installed by
+/// P0, and P1, with no response of its own, has its first window passed.
+fn arm_through_the_controller(runner: &mut GameRunner) {
+    for seat in [P1, P2] {
+        let refused = apply(runner.state_mut(), seat, armed());
+        assert!(
+            matches!(refused, Err(EngineError::WrongPlayer)),
+            "{seat:?} does not answer for P1's window, so its request is refused"
+        );
+    }
+    assert!(
+        runner.state().auto_pass.is_empty() && runner.state().pass_turn_shortcuts.is_empty(),
+        "the refusals stored nothing"
+    );
+
+    let result = runner
+        .act(armed())
+        .expect("P0 arms the Pass turn of the seat it controls");
+    let installed = record(runner, P1).expect("the request left a record on the controlled seat");
+    assert_eq!(installed.installer, P0, "the controller installed it");
+    assert!(record(runner, P0).is_none() && record(runner, P2).is_none());
+    assert_eq!(
+        runner.state().auto_pass.keys().copied().collect::<Vec<_>>(),
+        vec![P1],
+        "the request is stored under the controlled seat"
+    );
+    assert_eq!(
+        waiting_player(runner),
+        P2,
+        "reach guard: P1 has no response, so its first window was passed"
+    );
+    assert_eq!(result.waiting_for, runner.state().waiting_for);
+}
+
+/// `seat` pre-commits to pass Soul Warden's trigger: a public `SetPriorityYield`
+/// stored under the submitting seat. The Warden's trigger is on the stack, as
+/// the latch needs.
+fn yield_to_the_warden(runner: &mut GameRunner, seat: PlayerId, warden: ObjectId) {
+    apply(
+        runner.state_mut(),
+        seat,
+        GameAction::SetPriorityYield {
+            op: PriorityYieldOp::Add {
+                source_id: warden,
+                scope: YieldScope::AllCopies,
+            },
+        },
+    )
+    .expect("a seat may always set its own yield");
+    // An `AllCopies` add silently does nothing without a latched card id.
+    assert_eq!(
+        runner
+            .state()
+            .priority_yields
+            .iter()
+            .filter(|pre_commitment| pre_commitment.player == seat)
+            .count(),
+        1,
+        "reach guard: the yield is stored under {seat:?}"
+    );
+}
+
+fn top_is_a_warden_trigger(runner: &GameRunner, warden: ObjectId) -> bool {
+    runner.state().stack.back().is_some_and(|top| {
+        top.source_id == warden && matches!(top.kind, StackEntryKind::TriggeredAbility { .. })
+    })
+}
+
+/// `viewer`'s interaction, taken on a copy of the state: binding the interaction
+/// authority writes to the state it binds, and the game goes on after this view.
+fn view_in(state: &GameState, viewer: PlayerId) -> ViewerInteraction {
+    let mut projected = state.clone();
+    bind_interaction_authority(
+        &mut projected,
+        InteractionSessionId("pass-turn".to_string()),
+    )
+    .expect("a fresh session binds the live slots");
+    let filtered = filter_state_for_viewer(&projected, viewer);
+    derive_viewer_interaction(&projected, &filtered, viewer)
+}
+
+/// Plays the controlled upkeep out from the armed request, where P1's windows are
+/// the runner's to pass and P2 and P0 pass by hand (`GameRunner::act` is the
+/// controller's client for P1's window and each seat's own elsewhere).
+/// `yielders` yield to the Warden at the first window of a seat other than P1
+/// with the Warden's trigger on top. Each window handed back to P1, the
+/// controlled seat, is recorded and then answered by `at_hold`, which must pass
+/// it or leave the game where it is. An ordering prompt is answered in reverse.
+/// The runner's own return for the action that handed the window back must be
+/// that same window.
+fn run_controlled_upkeep(
+    runner: &mut GameRunner,
+    warden: ObjectId,
+    battlefield_before: usize,
+    yielders: &[PlayerId],
+    mut at_hold: impl FnMut(&mut GameRunner),
+) -> Vec<HandBack> {
+    let mut hand_backs = Vec::new();
+    let mut returned = runner.state().waiting_for.clone();
+    let mut yielded = false;
+    for _ in 0..200 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                order_reversed(runner, &triggers);
+                returned = runner.state().waiting_for.clone();
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { player } if player == P1 => {
+                assert_eq!(
+                    returned,
+                    WaitingFor::Priority { player: P1 },
+                    "the runner returned the controlled seat's window"
+                );
+                let state = runner.state();
+                hand_backs.push(HandBack {
+                    tokens: state.battlefield.len() - battlefield_before,
+                    wardens_on_top: state
+                        .stack
+                        .iter()
+                        .rev()
+                        .take_while(|entry| entry.source_id == warden)
+                        .count(),
+                    rounds: rounds_for(runner, P1, "Soul Warden"),
+                });
+                at_hold(runner);
+                returned = runner.state().waiting_for.clone();
+            }
+            WaitingFor::Priority { .. } => {
+                if !yielded && top_is_a_warden_trigger(runner, warden) {
+                    for &seat in yielders {
+                        yield_to_the_warden(runner, seat, warden);
+                    }
+                    yielded = true;
+                }
+                returned = runner
+                    .act(GameAction::PassPriority)
+                    .expect("the seat passes")
+                    .waiting_for;
+            }
+            ref other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: the upkeep stack emptied"
+    );
+    hand_backs
+}
+
+/// The window handed back for the fifth Warden batch: five tokens in, one
+/// Warden trigger on top, four rounds counted.
+fn held_batch_five() -> HandBack {
+    HandBack {
+        tokens: 5,
+        wardens_on_top: 1,
+        rounds: 4,
+    }
+}
+
+/// What the game publishes at a hand-back to the controlled seat's controller
+/// (CR 723.5), and to nobody else: P0 is told the window is its own, names the
+/// Warden's trigger on top, and holds the request's cancellation; P1 and P2 are
+/// told nothing and cannot submit. The projections are taken on copies.
+fn assert_held_for_the_controller(runner: &GameRunner, warden: ObjectId) {
+    let state = runner.state();
+    let top = state
+        .stack
+        .back()
+        .expect("reach guard: the held window has a trigger on top");
+    assert!(
+        matches!(
+            &top.kind,
+            StackEntryKind::TriggeredAbility { source_name, .. } if source_name == "Soul Warden"
+        ),
+        "reach guard: the trigger on top is Soul Warden's"
+    );
+    assert_eq!((top.controller, top.source_id), (P2, warden));
+    assert_eq!(authorized_submitter_for_player(state, P1), P0);
+
+    let controller = view_in(state, P0);
+    assert!(controller.can_submit, "the window is P0's to answer");
+    assert!(
+        !controller.auto_pass_recommended,
+        "the controller is not told to pass the held window"
+    );
+    assert_eq!(
+        controller.pass_turn_response_to,
+        Some(top.id.0),
+        "the trigger is named to the authorized viewer"
+    );
+    assert_eq!(
+        controller.pass_turn_cancel_seats,
+        vec![1],
+        "the request armed for P1 is the controller's to cancel"
+    );
+    for viewer in [P1, P2] {
+        let view = view_in(state, viewer);
+        assert!(!view.can_submit, "{viewer:?} cannot answer P1's window");
+        assert!(!view.auto_pass_recommended);
+        assert_eq!(
+            view.pass_turn_response_to, None,
+            "{viewer:?} is told nothing"
+        );
+        assert!(view.pass_turn_cancel_seats.is_empty());
+    }
+
+    // The controller's filtered state shows the record it installed and the
+    // trigger named to it; a bystander's shows no record.
+    let seen = filter_state_for_viewer(state, P0);
+    assert_eq!(
+        seen.pass_turn_shortcuts.get(&P1).map(|rec| rec.installer),
+        Some(P0)
+    );
+    assert!(
+        seen.stack
+            .iter()
+            .any(|entry| Some(entry.id.0) == controller.pass_turn_response_to
+                && entry.source_id == warden
+                && entry.controller == P2),
+        "the named trigger is in the controller's view of the stack"
+    );
+    assert!(filter_state_for_viewer(state, P2)
+        .pass_turn_shortcuts
+        .is_empty());
+}
+
+/// The same window once the controller's yield covers the Warden: the viewer is
+/// told to pass it and no trigger is named; the other seats are unchanged.
+fn assert_released_to_the_controller(runner: &GameRunner) {
+    let state = runner.state();
+    let controller = view_in(state, P0);
+    assert!(controller.can_submit);
+    assert!(
+        controller.auto_pass_recommended,
+        "the controller's yield authorizes the pass"
+    );
+    assert_eq!(controller.pass_turn_response_to, None);
+    for viewer in [P1, P2] {
+        let view = view_in(state, viewer);
+        assert!(!view.can_submit);
+        assert!(!view.auto_pass_recommended);
+        assert_eq!(view.pass_turn_response_to, None);
+    }
+}
+
+/// CR 117.3d + CR 723.5 + CR 603.2: P0 arms the controlled seat's Pass turn
+/// through the public `SetAutoPass`, and four ordinary rounds of Soul Warden's
+/// trigger spend the record. The fifth round, the trigger from the last
+/// Saproling, is handed back to the seat that answers for P1: the runner
+/// returns P1's window, the controller's view names the trigger, and no other
+/// seat is told. This is the engine's own recurrence rule (`pass_turn_hands_back`),
+/// not a comprehensive rule: a standing request passes four rounds of one
+/// opposing trigger and hands the fifth back.
+/// The controller's own explicit pass of the window then ends the round.
+#[test]
+fn pass_turn_armed_through_the_controller_is_handed_back_to_the_controller() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut runner, warden, battlefield_before) = controlled_recurring_upkeep(db);
+    let life_before = runner.life(P2);
+    arm_through_the_controller(&mut runner);
+
+    let hand_backs =
+        run_controlled_upkeep(&mut runner, warden, battlefield_before, &[], |runner| {
+            assert_held_for_the_controller(runner, warden);
+            assert_eq!(
+                runner.life(P2),
+                life_before + 4,
+                "reach guard: four Warden rounds were passed, the fifth is the one held"
+            );
+            p0_passes(runner);
+        });
+
+    assert_eq!(
+        hand_backs,
+        [held_batch_five()],
+        "only the fifth round comes back, and only once"
+    );
+    assert_eq!(runner.state().battlefield.len() - battlefield_before, 5);
+    assert_eq!(
+        runner.life(P2),
+        life_before + 5,
+        "the fifth trigger resolved"
+    );
+    assert!(
+        runner.state().auto_pass.contains_key(&P1),
+        "the request runs on"
+    );
+    assert_eq!(rounds_for(&runner, P1, "Soul Warden"), 4);
+}
+
+/// CR 723.5: a yield stored by the controlled seat, or by a bystander, is not
+/// the controller's pre-commitment, so the fifth round is still handed back and
+/// published exactly as without a yield. P1's own yield is inert while P0
+/// answers for it; P2, the trigger's own controller, yields to its own Warden.
+#[test]
+fn a_controlled_seats_own_yield_leaves_the_recurring_trigger_handed_back() {
+    let Some(db) = shared_card_db() else { return };
+    for yielder in [P1, P2] {
+        let (mut runner, warden, battlefield_before) = controlled_recurring_upkeep(db);
+        arm_through_the_controller(&mut runner);
+
+        let hand_backs = run_controlled_upkeep(
+            &mut runner,
+            warden,
+            battlefield_before,
+            &[yielder],
+            |runner| {
+                let yields: Vec<PlayerId> = runner
+                    .state()
+                    .priority_yields
+                    .iter()
+                    .map(|pre_commitment| pre_commitment.player)
+                    .collect();
+                assert_eq!(
+                    yields,
+                    [yielder],
+                    "reach guard: only {yielder:?} yielded, never the controller"
+                );
+                assert_held_for_the_controller(runner, warden);
+                p0_passes(runner);
+            },
+        );
+
+        assert_eq!(
+            hand_backs,
+            [held_batch_five()],
+            "{yielder:?}'s yield does not stop the hand-back"
+        );
+        assert_eq!(runner.state().battlefield.len() - battlefield_before, 5);
+    }
+}
+
+/// CR 723.5 + CR 117.3d: the controller's yield is the pre-commitment that
+/// counts for the controlled seat's window. Yielded from the first Warden
+/// trigger on, the record still spends its four rounds and the fifth is passed
+/// like the others, with or without P1's own yield beside it. And yielded at the
+/// held window itself, the published recommendation flips with nothing else
+/// moving: P0 is told to pass and no trigger is named. The runner half asserts
+/// an absence (no hand-back), so the hold that this board produces without a
+/// yield is pinned by the first test of this section, on the same board and seed.
+#[test]
+fn the_controllers_yield_passes_the_recurring_trigger_for_the_controlled_seat() {
+    let Some(db) = shared_card_db() else { return };
+
+    // The runner: the controller yielded before the fifth round comes.
+    for yielders in [&[P0][..], &[P0, P1][..]] {
+        let (mut runner, warden, battlefield_before) = controlled_recurring_upkeep(db);
+        let life_before = runner.life(P2);
+        arm_through_the_controller(&mut runner);
+
+        let hand_backs =
+            run_controlled_upkeep(&mut runner, warden, battlefield_before, yielders, |_| {
+                panic!(
+                    "{yielders:?}: the controller's yield was not read, a window was handed back"
+                )
+            });
+
+        assert!(
+            hand_backs.is_empty(),
+            "{yielders:?}: the controller's yield passed every window, got {hand_backs:?}"
+        );
+        assert!(
+            yielders.iter().all(|seat| runner
+                .state()
+                .priority_yields
+                .iter()
+                .any(|pre_commitment| pre_commitment.player == *seat)),
+            "{yielders:?}: reach guard: each yielder's yield is stored"
+        );
+        assert_eq!(
+            rounds_for(&runner, P1, "Soul Warden"),
+            4,
+            "{yielders:?}: reach guard: the rounds were spent, so the yield is what passed the fifth"
+        );
+        assert_eq!(runner.state().battlefield.len() - battlefield_before, 5);
+        assert_eq!(
+            runner.life(P2),
+            life_before + 5,
+            "{yielders:?}: all five resolved"
+        );
+        assert!(runner.state().auto_pass.contains_key(&P1));
+    }
+
+    // The viewer: the controller yields at the held window.
+    let (mut runner, warden, battlefield_before) = controlled_recurring_upkeep(db);
+    let life_before = runner.life(P2);
+    arm_through_the_controller(&mut runner);
+    let hand_backs =
+        run_controlled_upkeep(&mut runner, warden, battlefield_before, &[], |runner| {
+            assert_held_for_the_controller(runner, warden);
+            let held: Vec<ObjectId> = runner.state().stack.iter().map(|entry| entry.id).collect();
+            for yielder in [P0, P1] {
+                yield_to_the_warden(runner, yielder, warden);
+                assert_eq!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P1 },
+                    "{yielder:?}: a yield is a preference, the window stays"
+                );
+                let now: Vec<ObjectId> =
+                    runner.state().stack.iter().map(|entry| entry.id).collect();
+                assert_eq!(now, held, "{yielder:?}: the stack is unchanged");
+                assert_released_to_the_controller(runner);
+            }
+            p0_passes(runner);
+        });
+    assert_eq!(hand_backs, [held_batch_five()], "reach guard: it was held");
+    assert_eq!(runner.state().battlefield.len() - battlefield_before, 5);
+    assert_eq!(runner.life(P2), life_before + 5);
 }
 
 /// Budget: one evaluation of the viewer's interaction runs the response probe

@@ -7828,6 +7828,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_library_position: alt_rest_library_position,
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
+        constraint: alt_constraint,
         ..
     } = alt_continuation
     else {
@@ -7939,6 +7940,14 @@ pub(crate) fn try_parse_dig_instead_alternative(
         // from the base branch it replaces.
         enter_with_counters: prev_enter_with_counters.clone(),
         second_keep: prev_second_keep.clone(),
+        constraint: None,
+    };
+    // CR 608.2d: no printed "instead" alternative carries a budget; fail
+    // closed rather than accept a shape no card exercises.
+    let alt_effect = if alt_constraint.is_some() {
+        super::sequence::unsupported_budgeted_keep_effect()
+    } else {
+        alt_effect
     };
 
     Some(AbilityIr {

@@ -5380,6 +5380,54 @@ fn finalize_awaiting_damage_result(
     Some(dealt)
 }
 
+/// CR 608.2c + CR 614.6: pin the tracked-set readers after a draw to the set
+/// the chain already has open, before the draw begins.
+///
+/// A replaced draw never happens. Its substitute runs as its own chain
+/// (`engine_replacement::resolve_post_replacement_chain`), which may publish a
+/// set of its own at a higher id (Abundance's revealed cards) or stop on a
+/// prompt before the enclosing set can be handed back. Either way the
+/// `TrackedSetId(0)` sentinel would then name the substitute's cards. Hex
+/// Magic's "you may play cards exiled this way" names the cards its exile
+/// moved, so its grant is bound to that concrete set here, the way
+/// `ResolvedAbility::bind_tracked_set_sentinel_recursive` binds a
+/// cost-published set across the activation gap. When the draw happens, its
+/// result is published separately so the earlier set still names only the
+/// objects the earlier instructions affected.
+///
+/// CR 608.2c + CR 700.2: stop at another mode root or after binding the
+/// inputs to a later producer. That producer's readers must remain free to
+/// bind the set it publishes. `None` when no reader was rebound.
+fn pin_draw_continuation_to_chain_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    fn pin(node: &mut ResolvedAbility, set: TrackedSetId, rebound: &mut bool) {
+        if crosses_modal_boundary(node) {
+            return;
+        }
+        let before = node.effect.clone();
+        node.effect.bind_tracked_set_sentinel(set);
+        *rebound |= node.effect != before;
+        if next_sub_needs_tracked_set(node) {
+            return;
+        }
+        for (_, child) in node.child_links_mut() {
+            pin(child, set, rebound);
+        }
+    }
+    if !matches!(ability.effect, Effect::Draw { .. }) {
+        return None;
+    }
+    let set = state.chain_tracked_set_id?;
+    let mut owned = Box::new(ability.clone());
+    let mut rebound = false;
+    for (_, child) in owned.child_links_mut() {
+        pin(child, set, &mut rebound);
+    }
+    rebound.then_some(owned)
+}
+
 /// CR 608.2c + CR 616.1: publish the accumulated result of a paused damage
 /// instruction when the node parked behind it begins to resolve — the same amount,
 /// excess and recipient the instruction publishes when it completes without
@@ -20155,6 +20203,17 @@ fn affected_objects_from_events(
             destination: crate::types::zones::Zone::Graveyard,
             ..
         } => mill::public_milled_results(events),
+        // CR 121.1 + CR 614.6: a draw's result is the cards actually drawn. A
+        // replaced draw never happens, so what its substitute moved (Uba Mask's
+        // exile of the top card) is not a drawn card, even though the
+        // substitute's events share this instruction's slice.
+        Effect::Draw { .. } => events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CardDrawn { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect(),
         _ => {
             let dest_zone = match effect {
                 Effect::ChangeZone { destination, .. }
@@ -30585,6 +30644,8 @@ fn resolve_chain_body(
     // conditions and quantities do.
     let awaited_damage_owned = publish_awaited_damage_result(state, ability);
     let ability = awaited_damage_owned.as_deref().unwrap_or(ability);
+    let draw_pinned_owned = pin_draw_continuation_to_chain_set(state, ability);
+    let ability = draw_pinned_owned.as_deref().unwrap_or(ability);
 
     let mut progress = ResolutionProgress::Complete;
     let mut tail_ownership = TailOwnership::Caller;
@@ -33864,6 +33925,12 @@ fn resolve_chain_body(
     ) && state.staged_population_parent.is_some();
     let mut window_cleanup_owned = None;
     if !counter_result_pending && resolution_next_needs_tracked_set(state, ability) {
+        // CR 608.2c + CR 121.1: a continuation pinned to an earlier result
+        // must keep reading that population. Start the draw's publication
+        // in a fresh set so cards put into hand do not join the earlier set.
+        if draw_pinned_owned.is_some() {
+            state.chain_tracked_set_id = None;
+        }
         publish_tracked_set_with_damage_delivery(
             state,
             ability,
@@ -44789,6 +44856,7 @@ mod tests {
             source,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         };
         let reveal_top = |player: TargetFilter| Effect::RevealTop { player, count: 1 };
         let player = |id: u8| TargetRef::Player(PlayerId(id));
@@ -60306,6 +60374,53 @@ mod tests {
     }
 
     #[test]
+    fn draw_continuation_leaves_later_producer_readers_unbound() {
+        let mut state = GameState::new_two_player(42);
+        let prior_set = publish_fresh_tracked_set(&mut state, vec![ObjectId(2)]);
+        let node = |effect| ResolvedAbility::new(effect, vec![], ObjectId(1), P0);
+        let draw = node(Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        });
+        let reader = node(Effect::CastFromZone {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+        });
+
+        // Hex Magic's immediate reader still names the set from before the draw.
+        let direct = draw.clone().sub_ability(reader.clone());
+        let pinned = pin_draw_continuation_to_chain_set(&state, &direct).unwrap();
+        assert_eq!(
+            pinned.sub_ability.unwrap().effect.target_filter(),
+            Some(&TargetFilter::TrackedSet { id: prior_set })
+        );
+
+        // Composed resolver fixture. The later exile and its reader have the
+        // producer/consumer shape of Light Up the Stage. Inserting the exile
+        // between draw and reader must leave the reader's sentinel late-bound.
+        let exile = node(Effect::ExileTop {
+            player: TargetFilter::Controller,
+            count: QuantityExpr::Fixed { value: 2 },
+            position: LibraryPosition::Top,
+            face_down: false,
+            actor: LibraryInstructionActor::Controller,
+        });
+        let later = draw.sub_ability(exile.sub_ability(reader));
+        assert!(pin_draw_continuation_to_chain_set(&state, &later).is_none());
+    }
+
+    #[test]
     fn tracked_set_sentinel_does_not_reuse_prior_non_empty_set_when_current_move_is_empty() {
         let mut state = GameState::new_two_player(42);
         let stale = create_object(
@@ -66493,6 +66608,7 @@ mod tests {
                     source: DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 }),
             ),
             (
@@ -67515,6 +67631,7 @@ mod tests {
                     with_mode(StaticMode::SpendManaAsAnyColor {
                         spell_filter: Some(filter),
                         activation_source_filter: None,
+                        input_type: None,
                         concession: crate::types::ability::ManaSpendPermission::AnyColor,
                     })
                 })),
@@ -67839,6 +67956,7 @@ mod tests {
                     source: crate::types::ability::DigSource::Library,
                     enter_with_counters: vec![],
                     second_keep: None,
+                    constraint: None,
                 })),
             ),
             (
@@ -76466,6 +76584,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(sub)
@@ -77916,6 +78035,7 @@ mod tests {
                 source: DigSource::Library,
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
         )
         .sub_ability(cast_sub);
@@ -83623,6 +83743,7 @@ mod parser_oracle_effect_tests {
                 source: crate::types::ability::DigSource::default(),
                 enter_with_counters: vec![],
                 second_keep: None,
+                constraint: None,
             },
             Effect::ExileHaunting {
                 target: TargetFilter::Any,

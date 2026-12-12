@@ -6773,7 +6773,16 @@ fn trigger_combat_damage_installs_until_next_turn_damage_doubler() {
         replacement.damage_modification,
         Some(DamageModification::Double)
     );
-    assert!(replacement.damage_target_filter.is_none());
+    assert_eq!(
+        replacement.damage_target_filter,
+        Some(
+            crate::types::ability::DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: crate::types::ability::DamageTargetPlayerScope::InstallTarget,
+                permanent_type: None,
+                source_scope: crate::types::ability::SourceExclusion::Include,
+            }
+        )
+    );
 }
 
 #[test]
@@ -16723,6 +16732,25 @@ fn trigger_you_cycle_a_card() {
     let def = parse_trigger_line("Whenever you cycle a card, draw a card.", "Drake Haven");
     assert_eq!(def.mode, TriggerMode::Cycled);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+}
+
+#[test]
+fn trigger_you_foretell_a_card() {
+    let def = parse_trigger_line(
+        "Whenever you foretell a card, this creature gets +2/+0 until end of turn.",
+        "Dream Devourer",
+    );
+    assert_eq!(def.mode, TriggerMode::Foretell);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+}
+
+#[test]
+fn foretell_trigger_rejects_unrecognized_suffix() {
+    let def = parse_trigger_line(
+        "Whenever you foretell a card from your graveyard, draw a card.",
+        "Dream Devourer",
+    );
+    assert_ne!(def.mode, TriggerMode::Foretell);
 }
 
 #[test]
@@ -27197,6 +27225,14 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
     );
 
     let execute = def.execute.as_deref().expect("execute ability");
+    // CR 102.3: "each other player" means all players except the controller (teammates included)
+    assert_eq!(
+        execute.player_scope,
+        Some(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::Controller),
+            relation: PlayerRelation::All,
+        })
+    );
     match &*execute.effect {
         Effect::Sacrifice {
             target,
@@ -27204,10 +27240,10 @@ fn grave_pact_scopes_sacrifice_to_other_players() {
             ..
         } => {
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
-            assert_eq!(
-                *target,
-                TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You))
-            );
+            // CR 701.21a: the filter carries no controller because the actor
+            // default (`chunk_actor`) stamps `You` only for an `Opponent` scope. The
+            // sacrifice resolver still limits each player to permanents they control.
+            assert_eq!(*target, TargetFilter::Typed(TypedFilter::creature()));
         }
         other => panic!("expected Sacrifice, got {other:?}"),
     }

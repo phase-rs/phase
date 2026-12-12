@@ -57,51 +57,28 @@ pub(crate) fn parse_loyalty_activation_timing_permission(
     )
 }
 
-/// CR 606.3 + CR 304.5: "You may activate [the] loyalty abilities of
-/// \<subject\> [on any player's turn] any time you could cast an instant." —
-/// the loyalty-activation TIMING permission with an "of \<subject\>" axis
-/// (Teferi, Master of Time: subject `~` after card-name normalization;
-/// Teferi's Talent's emblem: subject "planeswalkers you control").
-///
-/// Lowers to the existing `StaticMode::ActivateAsInstant { PaysLoyalty, None }`
-/// the Wandering Emperor's conditional possessive form already uses, so the
-/// runtime gate is untouched. CR 304.5 subsumes the "on any player's turn"
-/// infix (instant timing needs only priority), so the infix is accepted but
-/// optional, in both apostrophe spellings (the source text is not
-/// apostrophe-normalized). An unrecognized subject (including empty) is
-/// rejected rather than emitting a match-anything filter, mirroring the limit
-/// static below.
-///
-/// Start-anchored on "you may activate", so the duration-scoped instant form
-/// ("Until end of turn, you may activate ...", Jace's Machinations) never
-/// matches here — that line owns a duration the static surface cannot carry
-/// and must keep falling through to the effect pipeline.
-pub(crate) fn parse_loyalty_timing_permission_of_subject(
-    tp: &TextPair<'_>,
-    text: &str,
-) -> Option<StaticDefinition> {
-    let subject = nom_on_lower(tp.original, tp.lower, |i| {
-        let (i, _) = tag("you may activate ").parse(i)?;
-        let (i, _) = opt(tag("the ")).parse(i)?;
-        let (i, _) = tag("loyalty abilities of ").parse(i)?;
-        let (i, subject) = alt((
-            terminated(
-                take_until(" on any player"),
-                alt((
-                    tag(" on any player's turn "),
-                    tag(" on any player\u{2019}s turn "),
-                )),
-            ),
-            terminated(take_until(" any time you could cast an instant"), tag(" ")),
-        ))
-        .parse(i)?;
-        let (i, _) = tag("any time you could cast an instant").parse(i)?;
-        let (i, _) = opt(tag(".")).parse(i)?;
-        let (i, _) = all_consuming(value((), tag(""))).parse(i)?;
-        Ok((i, subject.to_string()))
-    })
-    .map(|(subject, _)| subject)?;
+fn parse_loyalty_timing_permission_of_subject_body(input: &str) -> OracleResult<'_, String> {
+    let (i, _) = tag("activate ").parse(input)?;
+    let (i, _) = opt(tag("the ")).parse(i)?;
+    let (i, _) = tag("loyalty abilities of ").parse(i)?;
+    let (i, subject) = alt((
+        terminated(
+            take_until(" on any player"),
+            alt((
+                tag(" on any player's turn "),
+                tag(" on any player\u{2019}s turn "),
+            )),
+        ),
+        terminated(take_until(" any time you could cast an instant"), tag(" ")),
+    ))
+    .parse(i)?;
+    let (i, _) = tag("any time you could cast an instant").parse(i)?;
+    let (i, _) = opt(tag(".")).parse(i)?;
+    let (i, _) = all_consuming(value((), tag(""))).parse(i)?;
+    Ok((i, subject.to_string()))
+}
 
+fn build_loyalty_timing_permission_static(subject: &str, text: &str) -> Option<StaticDefinition> {
     // CR 201.5 + CR 201.5c: a self-reference subject scopes the static to its
     // source (the `dispatch.rs` "~" pattern); anything else folds through the
     // typed subject phrase. Reject an empty or unrecognized subject outright.
@@ -129,6 +106,95 @@ pub(crate) fn parse_loyalty_timing_permission_of_subject(
     )
 }
 
+fn parse_tagged_ability_activation_timing_permission_body(
+    input: &str,
+) -> OracleResult<'_, AbilityTag> {
+    let (i, _) = tag("activate ").parse(input)?;
+    let (i, tag_value) = parse_taggable_ability_tag(i)?;
+    let (i, _) = tag(" abilities any time you could cast an instant").parse(i)?;
+    let (i, _) = opt(tag(".")).parse(i)?;
+    let (i, _) = all_consuming(value((), tag(""))).parse(i)?;
+    Ok((i, tag_value))
+}
+
+fn build_tagged_ability_activation_timing_permission_static(
+    tag_value: AbilityTag,
+    text: &str,
+) -> StaticDefinition {
+    StaticDefinition::new(StaticMode::ActivateAsInstant {
+        cost_category: CostCategory::ManaOnly,
+        keyword: Some(tag_value),
+    })
+    .affected(TargetFilter::Typed(TypedFilter::permanent()))
+    .description(text.to_string())
+}
+
+/// CR 606.3 + CR 304.5 + CR 602.5e + CR 702.6a: Single grammar authority for
+/// loyalty-subject and tagged-ability instant-timing permissions, shared by
+/// permanent statics, the clause shell, and duration-scoped effect clauses
+/// (Jace's Machinations class). Accepts both `[you may ]activate ...` surfaces
+/// because the chunk loop may peel a leading `"You may "` on trailing-duration
+/// clauses while `clause_shell` preserves it on leading-duration clauses.
+pub(crate) fn parse_activate_as_instant_permission_body(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    if let Some((subject, _)) = nom_on_lower(tp.original, tp.lower, |i| {
+        preceded(
+            opt(tag("you may ")),
+            parse_loyalty_timing_permission_of_subject_body,
+        )
+        .parse(i)
+    }) {
+        return build_loyalty_timing_permission_static(&subject, text);
+    }
+    let (tag_value, _) = nom_on_lower(tp.original, tp.lower, |i| {
+        preceded(
+            opt(tag("you may ")),
+            parse_tagged_ability_activation_timing_permission_body,
+        )
+        .parse(i)
+    })?;
+    Some(build_tagged_ability_activation_timing_permission_static(
+        tag_value, text,
+    ))
+}
+
+/// CR 606.3 + CR 304.5: "You may activate [the] loyalty abilities of
+/// \<subject\> [on any player's turn] any time you could cast an instant." —
+/// the loyalty-activation TIMING permission with an "of \<subject\>" axis
+/// (Teferi, Master of Time: subject `~` after card-name normalization;
+/// Teferi's Talent's emblem: subject "planeswalkers you control").
+///
+/// Lowers to the existing `StaticMode::ActivateAsInstant { PaysLoyalty, None }`
+/// the Wandering Emperor's conditional possessive form already uses, so the
+/// runtime gate is untouched. CR 304.5 subsumes the "on any player's turn"
+/// infix (instant timing needs only priority), so the infix is accepted but
+/// optional, in both apostrophe spellings (the source text is not
+/// apostrophe-normalized). An unrecognized subject (including empty) is
+/// rejected rather than emitting a match-anything filter, mirroring the limit
+/// static below.
+///
+/// Start-anchored on "you may activate", so the duration-scoped instant form
+/// ("Until end of turn, you may activate ...", Jace's Machinations) never
+/// matches here — that line owns a duration the static surface cannot carry
+/// and routes through `oracle_effect` via [`parse_activate_as_instant_permission_body`].
+pub(crate) fn parse_loyalty_timing_permission_of_subject(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let subject = nom_on_lower(tp.original, tp.lower, |i| {
+        preceded(
+            tag("you may "),
+            parse_loyalty_timing_permission_of_subject_body,
+        )
+        .parse(i)
+    })
+    .map(|(subject, _)| subject)?;
+
+    build_loyalty_timing_permission_static(&subject, text)
+}
+
 /// CR 602.5e + CR 702.6a: "You may activate equip abilities any time you could
 /// cast an instant." (Leonin Shikari) and its class — any "You may activate
 /// [tagged] abilities any time you could cast an instant" permission keyed to
@@ -150,23 +216,17 @@ pub(crate) fn parse_tagged_ability_activation_timing_permission(
     text: &str,
 ) -> Option<StaticDefinition> {
     let tag_value = nom_on_lower(tp.original, tp.lower, |i| {
-        let (i, _) = tag("you may activate ").parse(i)?;
-        let (i, tag_value) = parse_taggable_ability_tag(i)?;
-        let (i, _) = tag(" abilities any time you could cast an instant").parse(i)?;
-        let (i, _) = opt(tag(".")).parse(i)?;
-        let (i, _) = all_consuming(value((), tag(""))).parse(i)?;
-        Ok((i, tag_value))
+        preceded(
+            tag("you may "),
+            parse_tagged_ability_activation_timing_permission_body,
+        )
+        .parse(i)
     })
     .map(|(tag_value, _)| tag_value)?;
 
-    Some(
-        StaticDefinition::new(StaticMode::ActivateAsInstant {
-            cost_category: CostCategory::ManaOnly,
-            keyword: Some(tag_value),
-        })
-        .affected(TargetFilter::Typed(TypedFilter::permanent()))
-        .description(text.to_string()),
-    )
+    Some(build_tagged_ability_activation_timing_permission_static(
+        tag_value, text,
+    ))
 }
 
 /// CR 606.3: "You may activate [the] loyalty abilities of \<subject\> \<count\>

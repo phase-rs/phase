@@ -6,8 +6,6 @@ pub mod combo_table;
 pub mod contraptions;
 pub mod embalm_eternalize;
 pub mod encore;
-#[cfg(feature = "forge")]
-pub mod forge;
 pub mod haunt;
 pub mod hideaway;
 #[cfg(feature = "test-support")]

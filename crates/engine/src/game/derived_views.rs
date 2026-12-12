@@ -1631,16 +1631,20 @@ pub struct ClientGameState {
 /// Uses the payment's typed mana-spend permission when matching pinned units to
 /// colored or colorless requirements. This projection subtracts only pinned
 /// mana units; it does not subtract life payments.
-fn pending_payment_remaining(state: &GameState, viewer: PlayerId) -> Option<ManaCost> {
-    if let Some(pending) = manual_mana_ability_payment(state, viewer) {
-        let cost = crate::game::mana_abilities::pending_mana_sub_cost(state, pending).ok()??;
-        let activation_context = crate::game::casting::activation_payment_context(
-            state,
-            pending.source_id,
-            pending.ability_index,
-        );
+fn pending_payment_remaining(
+    state: &GameState,
+    authority: &GameState,
+    viewer: PlayerId,
+) -> Option<ManaCost> {
+    if let Some(pending) = manual_mana_ability_payment(authority, viewer) {
+        let cost =
+            crate::game::mana_abilities::pending_mana_sub_cost(authority, pending).ok()??;
+        // CR 602.2a + CR 609.4b: use the announced grant for the residual,
+        // just as confirmation does. Viewer filtering clears that snapshot.
+        let activation_context =
+            crate::game::casting::pending_mana_ability_payment_context(authority, pending);
         return remaining_after_pins(
-            state,
+            authority,
             viewer,
             pending.source_id,
             &pending.pinned_pool_units,
@@ -2502,7 +2506,7 @@ fn derive_views_with_authority(
     // CR 118.3a + CR 601.2g: viewer-scoped remaining cost after the caster's
     // pinned (selected) pool mana — drives the payment UI's live-shrinking cost.
     if let Some(viewer) = viewer {
-        views.pending_payment_remaining = pending_payment_remaining(state, viewer);
+        views.pending_payment_remaining = pending_payment_remaining(state, authority, viewer);
         views.mana_ability_payment = mana_ability_payment_view(state, viewer);
         views.undoable_mana_taps =
             crate::game::interaction::undoable_mana_taps_for_submitter(state, viewer);

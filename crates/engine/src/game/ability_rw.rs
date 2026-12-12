@@ -3412,6 +3412,7 @@ fn legacy_effect(x: &Effect) -> bool {
         Effect::GainActivatedAbilitiesOfTarget {
             target,
             recipient,
+            mana_spend_concession: _,
             duration,
             // CR 602.1: `GrantedAbilityScope` (ActivatedOnly / AllOther) is a leaf
             // grant-scope enum carrying no TargetFilter / QuantityExpr / ControllerRef
@@ -5034,6 +5035,8 @@ fn walk_definition(
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,
@@ -6028,6 +6031,9 @@ fn rw_effect(
             source: _,
             enter_with_counters,
             second_keep,
+            // The whole-set keep constraint is a fixed printed bound over the
+            // looked-at cards (like `filter`); it reads no quantity.
+            constraint: _,
         } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::HandLibrary);
