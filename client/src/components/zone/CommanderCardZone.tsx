@@ -210,7 +210,7 @@ function CommanderCard({
   // Only the viewer's own command zone answers a refused drag or click; an
   // opponent's commander is there to be inspected.
   const ownCommander = commander.owner === usePerspectivePlayerId();
-  const { rose: refusalRose, nudge, roseFade } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
   const carry = useCardCarry();
   const castLook = isSignatureSpell ? "signature" : "commander";
@@ -352,9 +352,10 @@ function CommanderCard({
       <CardCarrySurface carry={carry}>
       <AbilityChoiceRing objectId={commander.id} />
       {/* Card image */}
-      <div
+      <motion.div
         ref={nudgeRef}
-        className={`relative h-full w-full overflow-hidden rounded-lg border shadow-md ${castArmed ? theme.armed : theme.border} ${roseEdge ? `${UNPLAYABLE_ROSE_EDGE} ${gesture.refusing ? gesture.roseFade : refusalRose ? roseFade : ""}` : ""}`}
+        className={`relative h-full w-full overflow-hidden rounded-lg border shadow-md ${castArmed ? theme.armed : theme.border} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : undefined }}
       >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know
@@ -390,7 +391,7 @@ function CommanderCard({
               : "bg-gray-900/50"
           }`}
         />
-      </div>
+      </motion.div>
 
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}

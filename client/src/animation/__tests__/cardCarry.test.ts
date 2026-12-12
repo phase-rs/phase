@@ -1,55 +1,97 @@
-import { describe, expect, it } from "vitest";
-import { advanceCarry, beginCarry, carryTransform, createCarrySimulation, sampleCarry } from "../cardCarry.ts";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-const runSeconds = (sim: Parameters<typeof advanceCarry>[0], seconds: number) => {
-  for (let time = 0; time < seconds; time += 0.004) advanceCarry(sim, 0.004);
-};
+import { useUiStore } from "../../stores/uiStore.ts";
+import { useCardCarry } from "../cardCarry.ts";
+
+const returns = vi.hoisted(() => ({ paused: false, completions: [] as (() => void)[] }));
+vi.mock("framer-motion", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("framer-motion")>();
+  return {
+    ...actual,
+    animate: (...args: unknown[]) => {
+      const options = args[2] as { stiffness?: number } | undefined;
+      if (returns.paused && args[1] === 0 && (options?.stiffness === 180 || options?.stiffness === 340)) {
+        return new Promise<void>((resolve) => {
+          returns.completions.push(() => resolve());
+        });
+      }
+      return Reflect.apply(actual.animate, undefined, args);
+    },
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  returns.paused = false;
+  returns.completions.length = 0;
+});
 
 describe("card carry", () => {
-  it("lifts and straightens a fanned card, then restores exactly the resting pose", () => {
-    const sim = createCarrySimulation(-13);
-    const rest = carryTransform(sim);
-    beginCarry(sim, { centerX: 100, centerY: 200 }, -13);
-    sampleCarry(sim, { x: 10, y: -10 }, { x: 110, y: 190 });
-    runSeconds(sim, 0.6);
-    expect(carryTransform(sim)).toContain("rotate(0deg) scale(1.21)");
+  it("lifts and straightens a fanned face, then releases its hold at the exact resting pose", async () => {
+    const { result } = renderHook(() => useCardCarry(-13));
+    const carry = result.current;
+    const rest = carry.transform.get();
+    act(() => {
+      carry.begin({ centerX: 100, centerY: 200 });
+      carry.sample({ x: 10, y: -10 }, { x: 110, y: 190 });
+      carry.holdForReturn();
+    });
+    await waitFor(() => expect(carry.transform.get()).toContain("rotate(0deg) scale(1.21)"));
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(1);
 
-    sim.held = false;
-    runSeconds(sim, 1.6);
-    expect(carryTransform(sim)).toBe(rest);
+    act(carry.release);
+    await waitFor(() => {
+      expect(carry.transform.get()).toBe(rest);
+      expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0);
+    }, { timeout: 2000 });
   });
 
-  it("trails in screen axes and swings in opposite directions above and below the grip center", () => {
-    const above = createCarrySimulation(12);
-    const below = createCarrySimulation(12);
-    for (const [sim, y] of [[above, 180], [below, 220]] as const) {
-      beginCarry(sim, { centerX: 100, centerY: 200 }, 12);
-      sampleCarry(sim, { x: 0, y: 0 }, { x: 100, y });
-      runSeconds(sim, 0.4);
-      sampleCarry(sim, { x: 120, y: -80 });
-      runSeconds(sim, 0.028);
+  it("trails a pointer sample and rolls oppositely on either side of the grip center", async () => {
+    const above = renderHook(() => useCardCarry()).result.current;
+    const below = renderHook(() => useCardCarry()).result.current;
+    const abovePoses: string[] = [];
+    const belowPoses: string[] = [];
+    const stopAbove = above.transform.on("change", (pose) => abovePoses.push(pose));
+    const stopBelow = below.transform.on("change", (pose) => belowPoses.push(pose));
+    try {
+      act(() => {
+        for (const [carry, y] of [[above, 180], [below, 220]] as const) {
+          carry.begin({ centerX: 100, centerY: 200 });
+          carry.sample({ x: 0, y: 0 }, { x: 100, y });
+          carry.sample({ x: 120, y: -80 });
+        }
+      });
+      await waitFor(() => {
+        expect(abovePoses).toContainEqual(expect.stringMatching(/translate3d\(-[\d.]+px, [\d.]+px/));
+        expect(abovePoses).toContainEqual(expect.stringMatching(/rotate\(-[\d.]+deg\)/));
+        expect(belowPoses).toContainEqual(expect.stringMatching(/rotate\([1-9][\d.]*deg\)/));
+      });
+    } finally {
+      stopAbove();
+      stopBelow();
     }
-    expect(above.smooth.x - above.target.x).toBeLessThan(0);
-    expect(above.smooth.y - above.target.y).toBeGreaterThan(0);
-    expect(above.tiltX.value).toBeGreaterThan(0);
-    expect(above.tiltY.value).toBeGreaterThan(0);
-    expect(above.roll.value).toBeLessThan(0);
-    expect(below.roll.value).toBeGreaterThan(0);
-    expect(carryTransform(above)).toMatch(/^perspective\(520px\) translate3d\(.*\) rotateX\(.*\) rotateY\(.*\) rotate\(.*\) scale\(.*\)$/);
   });
 
-  it("preserves its spring pose when re-grabbed before landing, without inheriting the earlier pointer velocity", () => {
-    const sim = createCarrySimulation();
-    beginCarry(sim, null, 0);
-    sampleCarry(sim, { x: 0, y: 0 });
-    sampleCarry(sim, { x: 80, y: -100 });
-    runSeconds(sim, 0.12);
-    expect(sim.lift.value).toBeGreaterThan(0.5);
-    expect(sim.velocity.x).toBeGreaterThan(0);
-    const { value, velocity } = sim.lift;
-    sim.held = false;
-    beginCarry(sim, null, 0);
-    expect(sim.lift).toEqual({ value, velocity });
-    expect(sim.velocity).toEqual({ x: 0, y: 0 });
+  it("keeps the new return held until its own final Motion spring completes", async () => {
+    returns.paused = true;
+    const { result } = renderHook(() => useCardCarry(-13));
+    act(() => {
+      result.current.begin(null);
+      result.current.release();
+    });
+    const first = returns.completions.splice(0);
+    act(() => {
+      result.current.begin(null);
+      result.current.release();
+    });
+
+    await act(async () => { first.forEach((finish) => finish()); });
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(1);
+    const last = returns.completions.pop();
+    await act(async () => { returns.completions.forEach((finish) => finish()); });
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(1);
+    await act(async () => { last?.(); });
+    expect(useUiStore.getState().cardCarrySettleOwners.size).toBe(0);
   });
 });

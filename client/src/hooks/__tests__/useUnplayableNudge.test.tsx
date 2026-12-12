@@ -1,41 +1,45 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UNPLAYABLE_ROSE_FADE_CLICK, UNPLAYABLE_ROSE_MS } from "../../animation/unplayableCard.ts";
+import { UNPLAYABLE_ROSE_MS, UNPLAYABLE_ROSE_SHADOW } from "../../animation/unplayableCard.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUnplayableNudge } from "../useUnplayableNudge.ts";
 
-afterEach(() => vi.useRealTimers());
-
-function cardWithFade() {
-  const card = document.createElement("div");
-  const fade = { animationName: "rose-edge-fade-click", currentTime: 600 };
-  Object.defineProperty(card, "getAnimations", { value: () => [fade] });
-  Object.defineProperty(card, "animate", { value: () => ({ finished: Promise.resolve(), cancel: () => {} }) });
-  return { card, fade };
-}
+const initialSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  usePreferencesStore.setState({ animationSpeedMultiplier: initialSpeed });
+});
 
 describe("useUnplayableNudge", () => {
-  it("fades out only for the click's own hold, ending at the old cut", () => {
-    expect(UNPLAYABLE_ROSE_FADE_CLICK).toContain("--rose-fade-delay:560ms");
-    expect(UNPLAYABLE_ROSE_MS).toBe(900);
+  it("restores the full rose edge on a second press and retires only that press's fade", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     const { result } = renderHook(() => useUnplayableNudge());
-    expect(result.current.roseFade).toBe(UNPLAYABLE_ROSE_FADE_CLICK);
+    act(() => result.current.nudge(null));
+    const edge = result.current.roseShadow!;
+    const glowAlpha = () => Number(/rgba\(\s*232,\s*160,\s*168,\s*([\d.]+)\)$/.exec(edge.get())?.[1]);
+    expect(edge.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
+    await waitFor(() => expect(glowAlpha()).toBeLessThan(0.4));
+    expect(result.current.rose).toBe(true);
+
+    act(() => result.current.nudge(null));
+    expect(edge.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
+    // Once the new edge begins fading, the first press's 900ms hold has expired.
+    await waitFor(() => expect(glowAlpha()).toBeLessThan(0.4));
+    expect(result.current.rose).toBe(true);
+    await waitFor(() => expect(result.current.rose).toBe(false));
   });
 
-  it("starts the fade again when a second click lands inside the first hold", () => {
+  it("holds a full static edge until the original 900ms cut at zero speed", () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     vi.useFakeTimers();
     const { result } = renderHook(() => useUnplayableNudge());
-    const { card, fade } = cardWithFade();
-    act(() => result.current.nudge(card));
-    expect(fade.currentTime).toBe(0);
-    fade.currentTime = 600;
-    act(() => { vi.advanceTimersByTime(500); });
-    act(() => result.current.nudge(card));
-    expect(fade.currentTime).toBe(0);
-    // The hold runs the full length again from the second click.
-    act(() => { vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1); });
+    act(() => result.current.nudge(null));
+    act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1));
     expect(result.current.rose).toBe(true);
-    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current.roseShadow).toBeUndefined();
+    act(() => vi.advanceTimersByTime(1));
     expect(result.current.rose).toBe(false);
   });
 });

@@ -18,6 +18,8 @@
  * drag offset, and both must survive the nudge untouched.
  */
 
+import { animate, type MotionValue } from "framer-motion";
+
 /** The rose edge: 2px ring plus a soft 14px glow. */
 export const UNPLAYABLE_ROSE_EDGE =
   "shadow-[0_0_0_2px_#e8a0a8,0_0_14px_3px_rgba(232,160,168,0.4)]";
@@ -34,17 +36,20 @@ export const UNPLAYABLE_HOP_PX = 9;
 /** How long a click keeps the rose edge, in milliseconds. */
 export const UNPLAYABLE_ROSE_MS = 900;
 /** How long the rose edge fades out, in milliseconds. It ends where the edge used to be cut. */
-export const UNPLAYABLE_ROSE_FADE_MS = 340;
-/**
- * The fade is a CSS animation on the card's own element, so it rides with the card and cannot
- * lag it. Each class starts it `UNPLAYABLE_ROSE_FADE_MS` before the cut it replaces: a click
- * cut at 900ms fades from 560ms; a release cut when the glide ends (shake 240ms + glide 450ms
- * = 690ms) fades from 350ms, which is 110ms into the glide. The two have their own animation names,
- * so a click followed by a refused drag on the same card starts the release fade afresh instead of
- * running the click's on with a new delay. Literal strings, so Tailwind sees them.
- */
-export const UNPLAYABLE_ROSE_FADE_CLICK = "rose-edge-fade rose-edge-fade-click [--rose-fade-delay:560ms]";
-export const UNPLAYABLE_ROSE_FADE_RELEASE = "rose-edge-fade rose-edge-fade-release [--rose-fade-delay:350ms]";
+const UNPLAYABLE_ROSE_FADE_MS = 340;
+export const UNPLAYABLE_ROSE_SHADOW = "0 0 0 2px #e8a0a8, 0 0 14px 3px rgba(232, 160, 168, 0.4)";
+const CLEAR_ROSE_SHADOW = "0 0 0 2px rgba(232, 160, 168, 0), 0 0 14px 3px rgba(232, 160, 168, 0)";
+
+/** Restart at full strength and fade during the last 340ms of the cue. */
+export function fadeUnplayableRose(shadow: MotionValue<string>, cueMs: number, onComplete?: () => void) {
+  shadow.jump(UNPLAYABLE_ROSE_SHADOW);
+  return animate(shadow, CLEAR_ROSE_SHADOW, {
+    delay: (cueMs - UNPLAYABLE_ROSE_FADE_MS) / 1000,
+    duration: UNPLAYABLE_ROSE_FADE_MS / 1000,
+    ease: [0, 0, 0.2, 1],
+    onComplete,
+  });
+}
 /** `1 - (1 - t) ** 3`, as a cubic-bezier. */
 export const UNPLAYABLE_GLIDE_EASE: [number, number, number, number] = [0.215, 0.61, 0.355, 1];
 

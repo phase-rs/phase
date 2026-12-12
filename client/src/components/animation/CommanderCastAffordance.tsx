@@ -202,21 +202,19 @@ function CommanderCastBurst({ burst, remove }: { burst: CommanderCastBurstState;
   const pace = usePreferencesStore((s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects);
   const round = burst.look === "signature";
   const diameter = round ? 100 * screenScale() : 0;
-  const duration = (round ? 560 : 420) * pace;
-  useEffect(() => {
-    const timer = window.setTimeout(() => remove(burst.key), duration + 60);
-    return () => window.clearTimeout(timer);
-  }, [burst.key, duration, remove]);
+  const duration = (round ? 0.56 : 0.42) * pace;
   const color = PALETTES[burst.look].solid;
   return createPortal(
-    <span
+    <motion.span
       aria-hidden
       data-testid="commander-cast-burst"
       data-look={burst.look}
-      className={`pointer-events-none fixed ${round ? "commander-cast-ripple" : "commander-cast-spark"}`}
-      onAnimationEnd={() => remove(burst.key)}
+      className="pointer-events-none fixed"
+      initial={{ opacity: 0.9, scale: 1 }}
+      animate={{ opacity: 0, scale: round ? 2.6 : 1.7 }}
+      transition={{ duration, ease: [0.3, 0.7, 0.3, 1] }}
+      onAnimationComplete={() => remove(burst.key)}
       style={{
-        animationDuration: `${duration}ms`,
         left: round ? burst.left + (burst.width - diameter) / 2 : burst.left,
         top: round ? burst.top + (burst.height - diameter) / 2 : burst.top,
         width: round ? diameter : burst.width,

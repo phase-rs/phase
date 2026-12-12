@@ -102,6 +102,8 @@ export interface MobileHandGesture {
   grabY?: number;
   /** An above-line refusal or a cast submission the engine refused. */
   refused?: boolean;
+  /** Settles the animated refusal that owns this exact return pose. */
+  completeReturn?: () => void;
   playable: boolean;
   castReady: boolean;
 }

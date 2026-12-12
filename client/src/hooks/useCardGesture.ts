@@ -19,16 +19,18 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, RefObject } from "react";
-import { useAnimate, useDragControls, useIsPresent, useReducedMotion } from "framer-motion";
-import type { DragControls, PanInfo, Transition } from "framer-motion";
+import { useAnimate, useDragControls, useIsPresent, useMotionValue, useReducedMotion } from "framer-motion";
+import type { DragControls, MotionValue, PanInfo, Transition } from "framer-motion";
 
 import type { CardCarry } from "../animation/cardCarry.ts";
 import {
+  fadeUnplayableRose,
   playUnplayableShake,
   UNPLAYABLE_GLIDE_EASE,
   UNPLAYABLE_GLIDE_MS,
-  UNPLAYABLE_ROSE_FADE_RELEASE,
   UNPLAYABLE_ROSE_MS,
+  UNPLAYABLE_ROSE_SHADOW,
+  UNPLAYABLE_SHAKE_MS,
 } from "../animation/unplayableCard.ts";
 import { markPlaySurface } from "../animation/playSurface.ts";
 import type { DispatchOutcome } from "../game/dispatch.ts";
@@ -119,9 +121,8 @@ export interface CardGestureBindings<T extends HTMLElement = HTMLElement> {
   /** True from an ineligible release above the line until the glide home
    *  settles; the surface keeps its rose refusal edge visible. */
   readonly refusing: boolean;
-  /** The class that fades the refusal's rose edge out over the glide home, or "" when motion
-   *  is off and the edge is cut as before. Only meaningful while `refusing`. */
-  readonly roseFade: string;
+  /** The fading release edge, absent when the rose cue is held whole. */
+  readonly roseShadow: MotionValue<string> | undefined;
 }
 
 interface CardGesture {
@@ -154,7 +155,7 @@ function stopReturn(gesture: CardGesture) {
 }
 
 /** How long past an animation's own length a return may take to report that it ended. */
-const RETURN_SETTLE_FALLBACK_MS = 1500;
+export const RETURN_SETTLE_FALLBACK_MS = 1500;
 
 /**
  * Settle when the animation ends, or after `budgetMs` if it never reports it.
@@ -162,16 +163,20 @@ const RETURN_SETTLE_FALLBACK_MS = 1500;
  * the same value (a click that selects the card, say) replaces mid-flight, and a
  * return that never settles would keep its preview suppression for good.
  */
-function settleWhenDone(animation: unknown, settle: () => void, budgetMs: number): void {
+export function settleWhenDone(animation: unknown, settle: () => void, budgetMs: number): () => void {
   let done = false;
-  const once = () => {
-    if (done) return;
+  const cancel = () => {
     done = true;
     clearTimeout(timer);
+  };
+  const once = () => {
+    if (done) return;
+    cancel();
     settle();
   };
   const timer = setTimeout(once, budgetMs);
   void Promise.resolve(animation).then(once, once);
+  return cancel;
 }
 
 function pointerIdOf(event: MouseEvent | TouchEvent | PointerEvent): number | null {
@@ -196,7 +201,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const dragControls = useDragControls();
   const [state, setState] = useState<CardGestureState>(CARD_GESTURE_IDLE);
   const [refusing, setRefusing] = useState(false);
-  const [roseFade, setRoseFade] = useState("");
+  const [fadingRefusal, setFadingRefusal] = useState(false);
+  const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
   const shouldReduceMotion = useReducedMotion();
   // Speed is read at the release, not subscribed: one store subscription per fan
   // card would re-render every card on a preference change.
@@ -258,13 +264,14 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const finish = useCallback((gesture: CardGesture) => {
     gesture.returnAnimation = null;
     if (gestureRef.current === gesture) {
+      roseShadow.stop();
       setRefusing(false);
       apply({ type: "settle" });
       gestureRef.current = null;
     }
     endHold(gesture.owner);
     useUiStore.getState().releaseCardReturnPreview(gesture.owner);
-  }, [apply, endHold]);
+  }, [apply, endHold, roseShadow]);
 
   /**
    * The refusal cue without motion: the pose snaps home and the rose edge stays
@@ -307,7 +314,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     }
     // A refusal resumed after a press: the fade ran on the clock while the card stood still, so
     // the edge is held whole for the rest of the way home instead.
-    setRoseFade("");
+    roseShadow.stop();
+    setFadingRefusal(false);
     const animation = animate(
       element,
       { x: 0, y: optionsRef.current.restY() },
@@ -318,7 +326,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (gesture.returnAnimation === animation) finish(gesture);
     };
     settleWhenDone(animation, settle, RETURN_SETTLE_FALLBACK_MS);
-  }, [animate, apply, endHold, finish, holdStaticRefusal, motionOff, scope]);
+  }, [animate, apply, endHold, finish, holdStaticRefusal, motionOff, roseShadow, scope]);
 
   /**
    * The refusal: shake the card where it was let go, then glide it home. A
@@ -344,11 +352,19 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     setRefusing(true);
     optionsRef.current.carry?.holdForReturn();
     const still = motionOff();
-    setRoseFade(still ? "" : UNPLAYABLE_ROSE_FADE_RELEASE);
+    setFadingRefusal(!still);
+    if (!still) fadeUnplayableRose(roseShadow, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS);
     const shake = playUnplayableShake(element, still);
-    gesture.returnAnimation = shake;
-    void shake.promise.then(() => {
-      if (gestureRef.current !== gesture || gesture.returnAnimation !== shake) return;
+    const pendingShake = {
+      stop: () => {
+        cancelShakeSettlement();
+        shake.stop();
+      },
+    };
+    gesture.returnAnimation = pendingShake;
+    const cancelShakeSettlement = settleWhenDone(shake.promise, () => {
+      if (gestureRef.current !== gesture || gesture.returnAnimation !== pendingShake) return;
+      shake.stop();
       optionsRef.current.carry?.release();
       apply({ type: "cancel" });
       if (still) {
@@ -365,8 +381,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         finish(gesture);
       };
       settleWhenDone(glide, settle, UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS);
-    });
-  }, [animate, apply, endHold, holdStaticRefusal, motionOff, returnToRest, scope]);
+    }, UNPLAYABLE_SHAKE_MS + RETURN_SETTLE_FALLBACK_MS);
+  }, [animate, apply, endHold, finish, holdStaticRefusal, motionOff, returnToRest, roseShadow, scope]);
 
   /**
    * Cancel from any source the surface cannot see. The card goes home and its
@@ -450,6 +466,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       liveRef.current = true;
       movedRef.current = movedPastPanStart(info.offset);
       if (movedRef.current) clickGuardRef.current = gesture.pointerId ?? true;
+      roseShadow.stop();
       setRefusing(false);
       // Claim the new hold before dropping the stopped return's, so auto-pass
       // never sees the board unheld between the two. A previous submission that
@@ -472,7 +489,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       optionsRef.current.carry?.begin(scope.current);
       optionsRef.current.onLift?.();
     },
-    [acquireHold, apply, endHold, scope],
+    [acquireHold, apply, endHold, roseShadow, scope],
   );
 
   const onDrag = useCallback(
@@ -576,6 +593,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     const heldOwners = heldOwnersRef.current;
     return () => {
       mountedRef.current = false;
+      roseShadow.stop();
       clearPlaySurface.current();
       const lifted = liveRef.current;
       const pressed = pressRef.current?.down;
@@ -596,7 +614,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
       heldOwners.clear();
     };
-  }, [dragControls]);
+  }, [dragControls, roseShadow]);
 
   // Motion tracks only the primary pan. Track contacts from the initial press,
   // including the interval before its pan threshold.
@@ -686,6 +704,6 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     phase: state.phase,
     armed: state.armed,
     refusing,
-    roseFade,
+    roseShadow: refusing && fadingRefusal ? roseShadow : undefined,
   };
 }

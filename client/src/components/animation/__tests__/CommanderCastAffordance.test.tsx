@@ -1,9 +1,31 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { CommanderCastAffordance } from "../CommanderCastAffordance.tsx";
+import { useCommanderCastStore } from "../../../stores/commanderCastStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { CommanderCastAffordance, CommanderCastBurstLayer } from "../CommanderCastAffordance.tsx";
 
-afterEach(cleanup);
+const initialSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
+
+afterEach(() => {
+  cleanup();
+  usePreferencesStore.setState({ animationSpeedMultiplier: initialSpeed });
+});
+
+describe("command-zone acknowledgements", () => {
+  it.each(["commander", "signature"] as const)("fades and expands the %s burst before it retires", async (look) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    render(<CommanderCastBurstLayer />);
+    act(() => useCommanderCastStore.getState().show({ look, left: 20, top: 40, width: 63, height: 88 }));
+    const burst = screen.getByTestId("commander-cast-burst");
+    await waitFor(() => {
+      expect(Number(burst.style.opacity)).toBeGreaterThan(0);
+      expect(Number(burst.style.opacity)).toBeLessThan(0.9);
+      expect(burst.style.transform).toContain("scale(");
+    }, { interval: 10 });
+    await waitFor(() => expect(burst).not.toBeInTheDocument());
+  });
+});
 
 describe("command-zone guide", () => {
   it("shows a blocked release without the release-to-cast label even above the line", () => {

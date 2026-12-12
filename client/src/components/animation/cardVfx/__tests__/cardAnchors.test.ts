@@ -67,6 +67,41 @@ describe("zone-scoped anchors", () => {
     expect(ownNode({ from: "Stack", to: "Graveyard", ownerId: 1 }, X)).toBe(pile);
   });
 
+  it("lands a draw on the angled hand face but keeps the slot as the destination node", () => {
+    const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
+    hand.style.opacity = "0.8";
+    const face = mount({ "data-card-carry": "" }, { left: 130, top: 186, width: 84, height: 100 }, hand);
+    face.style.width = "63px";
+    face.style.height = "88px";
+    face.style.transform = "rotate(-13deg)";
+
+    const aim = resolveAim({ from: "Library", to: "Hand", ownerId: 0 }, X, ORIGIN, null);
+    expect(aim.kind).toBe("own");
+    if (aim.kind !== "own") throw new Error("the draw must have a hand destination");
+    expect(aim.el).toBe(hand);
+    expect(aim.opacity).toBeCloseTo(0.8);
+    expect(aim.pose).toMatchObject({ x: 172, y: 236 });
+    expect(aim.pose.w).toBeCloseTo(63);
+    expect(aim.pose.h).toBeCloseTo(88);
+    expect(aim.pose.angleDeg).toBeCloseTo(-13);
+  });
+
+  it("takes cast departure geometry from the translated, scaled carry face instead of the slot", () => {
+    const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
+    const face = mount({ "data-card-carry": "" }, { left: 200, top: 90, width: 100, height: 126 }, hand);
+    face.style.width = "63px";
+    face.style.height = "88px";
+    face.style.transform = "rotate(7deg) scale(1.21)";
+
+    const source = sourceElement(CAST, X);
+    expect(source).toBe(hand);
+    const pose = measureCardPose(source!, new DOMRect(10, 20, 1000, 800));
+    expect(pose).toMatchObject({ x: 240, y: 133 });
+    expect(pose.w).toBeCloseTo(63 * 1.21);
+    expect(pose.h).toBeCloseTo(88 * 1.21);
+    expect(pose.angleDeg).toBeCloseTo(7);
+  });
+
   it("V3-5a: a coalesced stack entry stands in for its member", () => {
     const representative = mount({ "data-stack-entry": "9", "data-grouped-ids": `9 ${X}` });
 

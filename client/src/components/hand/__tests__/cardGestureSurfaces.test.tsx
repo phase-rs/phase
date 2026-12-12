@@ -42,7 +42,7 @@ vi.mock("framer-motion", async (importOriginal) => {
     "dragConstraints", "dragElastic", "dragMomentum", "dragPropagation",
     "dragSnapToOrigin", "dragControls", "dragListener", "onDragStart", "onDrag", "onDragEnd",
     "onDirectionLock", "onDragTransitionEnd", "viewport", "transformTemplate",
-    "custom", "inherit", "variants",
+    "custom", "inherit", "variants", "onAnimationComplete",
   ]);
 
   /** Resolve MotionValues and drop transform shortcuts a plain element cannot render. */
@@ -246,15 +246,10 @@ async function expectRefusalRose(card: Element) {
     drive(card, { x: 0, y: -120 });
     await waitFor(() => expect(dragDouble.animate).toHaveBeenCalledOnce());
     expect(adapter.submitAction).toHaveBeenCalledOnce();
-    // The edge lives on the card's own element tree (not a sibling) and takes no timeline of its
-    // own: a shadow transition would fade it in late and out after the card is already home.
-    const roseNodes = [...card.querySelectorAll("[class]")].filter((node) => node.classList.contains(UNPLAYABLE_ROSE_EDGE));
-    expect(roseNodes).toHaveLength(1);
-    expect(roseNodes[0].className).not.toMatch(/\btransition/);
-    // It fades out over the glide home, ending where it used to be cut: a CSS animation on that
-    // same element, 110ms into the glide (240ms shake + 110ms).
-    expect(roseNodes[0].classList.contains("rose-edge-fade")).toBe(true);
-    expect(roseNodes[0].className).toContain("--rose-fade-delay:350ms");
+    // The rose is painted on the card itself while it glides, not on a sibling.
+    const rose = card.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
+    expect(rose).toBeInTheDocument();
+    expect(rose?.style.boxShadow).toContain("0 0 14px 3px");
   } finally {
     endGlide();
     await settle();
@@ -522,7 +517,7 @@ describe("hand card surface", () => {
       drive(card, { x: 0, y: -120 });
       expect(hasRose()).toBe(true);
       // Motion off: the edge is held then cut, as before; nothing fades.
-      expect(card.querySelector(".rose-edge-fade")).toBeNull();
+      expect(card.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)?.style.boxShadow).toBe("");
       await settle();
       expect(shake).not.toHaveBeenCalled();
       expect(dragDouble.animate).toHaveBeenCalledExactlyOnceWith(
@@ -1341,8 +1336,6 @@ describe("commander surface", () => {
     act(() => useGameStore.setState({ gameState: { ...state, command_zone: [] } }));
     expect(card).not.toBeInTheDocument();
     expect(burst).toBeInTheDocument();
-    fireEvent.animationEnd(burst);
-    expect(burst).not.toBeInTheDocument();
   });
 
   it("shows the reference acknowledgement spark when payment is still open", async () => {

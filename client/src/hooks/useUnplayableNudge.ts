@@ -1,19 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useReducedMotion } from "framer-motion";
+import { useMotionValue, useReducedMotion } from "framer-motion";
 
 import {
   animateUnplayableNudge,
-  UNPLAYABLE_ROSE_FADE_CLICK,
+  fadeUnplayableRose,
   UNPLAYABLE_ROSE_MS,
+  UNPLAYABLE_ROSE_SHADOW,
 } from "../animation/unplayableCard.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
-
-function restartRoseFade(element: HTMLElement | null) {
-  if (element === null || typeof element.getAnimations !== "function") return;
-  for (const animation of element.getAnimations({ subtree: true })) {
-    if ((animation as CSSAnimation).animationName === "rose-edge-fade-click") animation.currentTime = 0;
-  }
-}
 
 /**
  * The click/tap refusal on an unplayable card: a 9px hop with a fading side
@@ -28,31 +22,36 @@ export function useUnplayableNudge() {
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const still = shouldReduceMotion === true || !(animationSpeedMultiplier > 0);
   const [rose, setRose] = useState(false);
+  const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return () => {
       clearTimeout(timerRef.current ?? undefined);
       timerRef.current = null;
+      roseShadow.stop();
     };
-  }, []);
+  }, [roseShadow]);
 
   const nudge = useCallback(
     (element: HTMLElement | null) => {
       clearTimeout(timerRef.current ?? undefined);
+      timerRef.current = null;
       setRose(true);
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        setRose(false);
-      }, UNPLAYABLE_ROSE_MS);
+      if (still) {
+        roseShadow.stop();
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          setRose(false);
+        }, UNPLAYABLE_ROSE_MS);
+      } else {
+        fadeUnplayableRose(roseShadow, UNPLAYABLE_ROSE_MS, () => setRose(false));
+      }
       animateUnplayableNudge(element, still);
-      // A second click keeps the same class, so the fade's CSS animation would run on from the first
-      // click and cut the edge while the new hold is still on: start it again.
-      restartRoseFade(element);
     },
-    [still],
+    [roseShadow, still],
   );
 
   // Reduced motion or speed 0 keeps the edge as it was: on for the hold, then cut.
-  return { rose, nudge, roseFade: still ? "" : UNPLAYABLE_ROSE_FADE_CLICK };
+  return { rose, nudge, roseShadow: rose && !still ? roseShadow : undefined };
 }

@@ -3,11 +3,11 @@ import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { useReducedMotion } from "framer-motion";
 
 import { carryFaceRect } from "../../animation/cardCarry.ts";
-import { UNPLAYABLE_GLIDE_MS, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
+import { UNPLAYABLE_GLIDE_MS } from "../../animation/unplayableCard.ts";
 import type { DispatchOutcome } from "../../game/dispatch.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { hoverOwner, newCardGestureHoldOwner, useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, newCardGestureHoldOwner, useUiStore, type MobileHandGesture } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 const HOLD_DELAY_MS = 400;
@@ -87,10 +87,11 @@ export function useHandScrubPreview(
   const gestureGenerationRef = useRef(0);
   /** The owner id of the gesture currently on the hand, if any. */
   const holdOwnerRef = useRef<string | null>(null);
-  /** The owner of preview suppression during the current refusal glide, if any. */
-  const returnPreviewOwnerRef = useRef<string | null>(null);
-  /** The timer that ends the refusal glide; at most one is live. */
-  const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refusalRef = useRef<{
+    owner: string;
+    gesture: MobileHandGesture;
+    staticTimer?: ReturnType<typeof setTimeout>;
+  } | null>(null);
   /** Read by a deferred settlement: a disabled hand must not start a glide. */
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -111,23 +112,16 @@ export function useHandScrubPreview(
     for (const owner of heldOwnersRef.current) releaseHold(owner);
   }, [releaseHold]);
 
-  const releaseReturnPreview = useCallback((owner: string | null) => {
-    if (owner === null) return;
-    if (returnPreviewOwnerRef.current === owner) returnPreviewOwnerRef.current = null;
-    useUiStore.getState().releaseCardReturnPreview(owner);
-  }, []);
-
-  /** End the refusal glide now: the pose, the suppression and its timer go together. */
+  /** Retire only this return's pose and preview suppression. */
   const endGlide = useCallback(() => {
-    if (glideTimerRef.current != null) {
-      clearTimeout(glideTimerRef.current);
-      glideTimerRef.current = null;
-    }
-    const owner = returnPreviewOwnerRef.current;
-    if (owner === null) return;
-    if (useUiStore.getState().mobileHandGesture?.refused) setMobileHandGesture(null);
-    releaseReturnPreview(owner);
-  }, [releaseReturnPreview, setMobileHandGesture]);
+    const refusal = refusalRef.current;
+    if (refusal === null) return;
+    refusalRef.current = null;
+    clearTimeout(refusal.staticTimer);
+    const state = useUiStore.getState();
+    if (state.mobileHandGesture === refusal.gesture) state.setMobileHandGesture(null);
+    state.releaseCardReturnPreview(refusal.owner);
+  }, []);
 
   const clearClickSuppression = useCallback(() => {
     suppressClickRef.current = false;
@@ -257,27 +251,29 @@ export function useHandScrubPreview(
     const releaseMark = useUiStore.getState().previewRequestMark();
     const returnHeldCard = (refused: boolean) => {
       if (mode === "interrupt" || heldGesture?.phase !== "drag" || !enabledRef.current) return;
-      const returningGesture = {
+      const returningGesture: MobileHandGesture = {
         ...heldGesture,
-        phase: "return" as const,
+        phase: "return",
         playable: false,
         castReady: false,
         refused,
       };
       if (refused && owner !== null) {
-        returnPreviewOwnerRef.current = owner;
-        // Keep newer deliberate requests, but don't resurrect the hover from the lift.
-        useUiStore.getState().suppressCardReturnPreview(owner, { restoreRequestsSince: releaseMark });
+        const settle = () => {
+          if (refusalRef.current?.gesture === returningGesture) endGlide();
+        };
         const motionEnabled = !reducedMotionRef.current
           && usePreferencesStore.getState().animationSpeedMultiplier > 0;
-        glideTimerRef.current = setTimeout(() => {
-          glideTimerRef.current = null;
-          if (gestureGenerationRef.current === generation
-            && useUiStore.getState().mobileHandGesture === returningGesture) {
-            setMobileHandGesture(null);
-          }
-          releaseReturnPreview(owner);
-        }, UNPLAYABLE_GLIDE_MS + (motionEnabled ? UNPLAYABLE_SHAKE_MS : 0));
+        // An animated return starts its clock when the portal renders it. Only
+        // the static cue uses a hold measured from the release.
+        if (motionEnabled) returningGesture.completeReturn = settle;
+        refusalRef.current = {
+          owner,
+          gesture: returningGesture,
+          staticTimer: motionEnabled ? undefined : setTimeout(settle, UNPLAYABLE_GLIDE_MS),
+        };
+        // Keep newer deliberate requests, but don't resurrect the hover from the lift.
+        useUiStore.getState().suppressCardReturnPreview(owner, { restoreRequestsSince: releaseMark });
       }
       setMobileHandGesture(returningGesture);
     };
@@ -315,8 +311,15 @@ export function useHandScrubPreview(
     void pending.then(settle, (error: unknown) => settle({ status: "refused", error }));
   }, [
     clearActiveCard, clearClickSuppression, clearHoldTimer, containerRef, dismissPreview,
-    onReleaseToCast, releaseHold, releaseReturnPreview, setMobileHandGesture,
+    endGlide, onReleaseToCast, releaseHold, setMobileHandGesture,
   ]);
+
+  // An outside dismissal can remove the visual without going through this
+  // hook. Its owner must not keep suppressing inspections after that.
+  useLayoutEffect(() => useUiStore.subscribe((next, previous) => {
+    if (refusalRef.current?.gesture === previous.mobileHandGesture
+      && next.mobileHandGesture !== previous.mobileHandGesture) endGlide();
+  }), [endGlide]);
 
   // Pointer-only interruption: a submitted cast may change its own prompt.
   const cancelScrub = useCallback(() => {

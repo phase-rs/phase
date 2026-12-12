@@ -262,6 +262,32 @@ test.describe("desktop card return while the pointer stays at the drop point", (
   });
 });
 
+test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
+  await loadHand(page, 2);
+  await page.setViewportSize({ width: 3440, height: 166 });
+  const [, forest] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+  const face = card.locator("[data-hand-card-face]");
+  const detail = page.locator("[data-card-preview]");
+  // Reach the short-fit fallback, not the regular hand zoom.
+  await expect.poll(() => card.evaluate((el) =>
+    (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
+  )).toBe(true);
+  const at = await pointOn(page, forest);
+  await page.mouse.move(at.x, at.y);
+  await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+  // Leave the cursor stationary past the second (first effective) dismiss poll.
+  await page.waitForTimeout(700);
+  await expect(detail).toBeVisible();
+  await expect(face).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+  expect(await card.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), at)).toBe(true);
+  await page.mouse.dblclick(at.x, at.y);
+  await expect(page.getByTestId("player-area-0").locator(`[data-object-id="${forest}"]`).first()).toBeVisible();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
+});
+
 for (const seats of [2, 4]) {
   for (const [name, width, height, hasTouch] of [
     ["desktop 1440", 1440, 900, false],

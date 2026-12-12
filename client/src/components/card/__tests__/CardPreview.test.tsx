@@ -189,10 +189,17 @@ describe("CardPreview chosen attributes", () => {
     });
     document.body.appendChild(source);
 
-    render(<CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} />);
+    const onDismiss = vi.fn();
+    const { container } = render(
+      <CardPreview cardName="Pithing Needle" objectId={101} handSourceObjectId={101} onDismiss={onDismiss} />,
+    );
 
-    // The card is drawn in the centred detail view, so the fan card must stay painted.
+    const detail = container.querySelector("[data-card-preview]")!;
+    expect(detail).toContainElement(screen.getByAltText("Pithing Needle"));
+    // The detail is drawn separately, so the fan card must stay painted.
     expect(useUiStore.getState().handZoomSourceId).toBeNull();
+    fireEvent.pointerDown(detail);
+    expect(onDismiss).not.toHaveBeenCalled();
     source.remove();
   });
 

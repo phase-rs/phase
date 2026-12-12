@@ -535,6 +535,7 @@ function CardPreviewInner({
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
   const altHeld = useUiStore((s) => s.altHeld);
+  const previewSticky = useUiStore((s) => s.previewSticky);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const narrowViewport = useIsMobile();
   const isMobile = narrowViewport && mobileLayout !== "hover";
@@ -1057,6 +1058,8 @@ function CardPreviewInner({
   // Generic mobile inspections use the blocking modal. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
   // the player can keep their finger down and scrub the stable fan beneath it.
+  // A desktop hover that can't fit a zoom still leaves the fan painted and
+  // hit-testable, including while the cursor sits still over its source.
   if ((isMobile && !handPreview) || needsDetailView) {
     return (
       <MobilePreviewOverlay
@@ -1065,7 +1068,9 @@ function CardPreviewInner({
         fallback={artFallback}
         reloadOtherSurfaces={reloadOtherSurfaces}
         onDismiss={onDismiss ?? dismissPreview}
-        layout={mobileLayout === "compact" && !needsDetailView ? "compact" : "modal"}
+        layout={needsDetailView
+          ? (!isMobile && !altHeld && !previewSticky ? "passive" : "modal")
+          : mobileLayout === "compact" ? "compact" : "modal"}
         report={reportContext}
       />
     );
@@ -1261,7 +1266,7 @@ function MobilePreviewOverlay({
    *  preview's own art loaded; the full modal layout shows it as a pill. */
   reloadOtherSurfaces?: () => void;
   onDismiss: () => void;
-  layout?: "modal" | "compact";
+  layout?: "modal" | "compact" | "passive";
   /** In-game report context; absent in the deck builder. Only the full modal
    *  layout hosts the button — the compact peek dismisses on any tap. */
   report?: CardReportContext;
@@ -1297,7 +1302,7 @@ function MobilePreviewOverlay({
     };
   }, [layout, onDismiss]);
 
-  if (layout !== "modal") {
+  if (layout === "compact") {
     // Non-blocking peek: a smaller card, no dimming backdrop, click-through
     // container (taps fall through to the deck so the next card can be tapped
     // directly). The card itself dismisses on tap.
@@ -1340,7 +1345,8 @@ function MobilePreviewOverlay({
     );
   }
 
-  const hasActions = isFlip || report != null || reloadOtherSurfaces != null;
+  const passive = layout === "passive";
+  const hasActions = !passive && (isFlip || report != null || reloadOtherSurfaces != null);
 
   // pointerdown (not click): the touch-release that opened this overlay fires
   // pointerup, not pointerdown, so a fresh tap is required to dismiss. Only the
@@ -1350,19 +1356,21 @@ function MobilePreviewOverlay({
   // and above the strip, in landscape) still reads as backdrop and dismisses.
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4 landscape:justify-end landscape:p-6"
+      className={passive
+        ? "pointer-events-none fixed right-6 top-1/2 z-[100] -translate-y-1/2"
+        : "fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4 landscape:justify-end landscape:p-6"}
       data-card-preview
-      onPointerDown={onDismiss}
+      onPointerDown={passive ? undefined : onDismiss}
     >
       <div
         className="pointer-events-none flex flex-col items-center gap-3 landscape:flex-row-reverse landscape:items-end"
-        onPointerDown={(event) => event.stopPropagation()}
+        onPointerDown={passive ? undefined : (event) => event.stopPropagation()}
       >
         {/* The frame's size comes from its own width and aspect ratio alone;
             every child is laid over it, so none depends on a percentage of a
             height the browser might not treat as definite. */}
         <div
-          className={`pointer-events-auto relative shrink-0 overflow-hidden rounded-lg shadow-2xl ${
+          className={`${passive ? "" : "pointer-events-auto"} relative shrink-0 overflow-hidden rounded-lg shadow-2xl ${
             isRotated ? MOBILE_PREVIEW_FRAME_CLASS.rotated : MOBILE_PREVIEW_FRAME_CLASS.upright
           }`}
         >
@@ -1376,7 +1384,7 @@ function MobilePreviewOverlay({
               oracleText={fallback.rulesText}
               variant="preview"
               className="absolute inset-0 h-full w-full"
-              onReload={fallback.reload}
+              onReload={passive ? undefined : fallback.reload}
             />
           ) : !src ? (
             // Still resolving: a skeleton, not the artless tile.

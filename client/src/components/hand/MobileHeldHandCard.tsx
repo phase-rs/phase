@@ -1,19 +1,20 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
-import { motion } from "framer-motion";
+import { motion, useAnimate, useMotionValue } from "framer-motion";
 
 import { useCardCarry } from "../../animation/cardCarry.ts";
 import { markPlaySurface } from "../../animation/playSurface.ts";
 import {
+  fadeUnplayableRose,
   playUnplayableShake,
   UNPLAYABLE_GLIDE_EASE,
   UNPLAYABLE_GLIDE_MS,
   UNPLAYABLE_ROSE_EDGE,
-  UNPLAYABLE_ROSE_FADE_RELEASE,
+  UNPLAYABLE_ROSE_SHADOW,
   UNPLAYABLE_SHAKE_MS,
 } from "../../animation/unplayableCard.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
-import { CARD_RETURN_TRANSITION } from "../../hooks/useCardGesture.ts";
+import { CARD_RETURN_TRANSITION, RETURN_SETTLE_FALLBACK_MS, settleWhenDone } from "../../hooks/useCardGesture.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import type { GameObject } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -46,21 +47,15 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const backFace = useBackFaceSpellCost(object?.id, object?.back_face?.mana_cost);
   const carry = useCardCarry();
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
-  const overlayRef = useRef<HTMLDivElement>(null);
+  const [overlayRef, animate] = useAnimate<HTMLDivElement>();
+  const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
   const dragging = gesture?.phase === "drag";
   const returning = gesture?.phase === "return";
   const origin = gesture?.sourceOrigin;
   const objectId = gesture?.objectId;
   const refused = returning && gesture.refused === true;
-  const animatedRefusal = refused && carry.enabled;
+  const animatedRefusal = refused && carry.enabled && gesture.completeReturn !== undefined;
   const { begin, sample, release } = carry;
-
-  const clearReturn = useCallback(() => {
-    const state = useUiStore.getState();
-    if (returning && !refused && state.mobileHandGesture === gesture) {
-      state.setMobileHandGesture(null);
-    }
-  }, [gesture, refused, returning]);
 
   useLayoutEffect(() => {
     if (!dragging || !origin || objectId == null) return;
@@ -76,29 +71,67 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
     };
     sample({ x, y }, pointer);
     return markPlaySurface(overlayRef.current, pointer, gesture.playable && gesture.castReady);
-  }, [dragging, gesture, sample]);
+  }, [dragging, gesture, overlayRef, sample]);
 
   useLayoutEffect(() => {
     if (!dragging && !animatedRefusal) release();
-    if (returning && !carry.enabled) clearReturn();
-  }, [animatedRefusal, carry.enabled, clearReturn, dragging, release, returning]);
+  }, [animatedRefusal, dragging, release]);
 
-  useEffect(() => {
-    if (!animatedRefusal) return;
-    const shake = playUnplayableShake(overlayRef.current, false);
-    let live = true;
-    void shake.promise.then(() => { if (live) release(); });
-    return () => {
-      live = false;
-      shake.stop();
+  useLayoutEffect(() => {
+    if (gesture?.phase !== "return") return;
+    const complete = () => {
+      const state = useUiStore.getState();
+      if (state.mobileHandGesture !== gesture) return;
+      if (gesture.completeReturn) gesture.completeReturn();
+      else if (!gesture.refused) state.setMobileHandGesture(null);
     };
-  }, [animatedRefusal, release]);
+    const element = overlayRef.current;
+    if (!element) {
+      complete();
+      return;
+    }
 
-  useEffect(() => {
-    if (!returning || refused || !carry.enabled) return;
-    const timer = window.setTimeout(clearReturn, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS + 120);
-    return () => window.clearTimeout(timer);
-  }, [carry.enabled, clearReturn, refused, returning]);
+    const glide = () => {
+      const animation = animate(element, {
+        x: -gesture.offsetX,
+        y: -gesture.offsetY,
+        rotate: gesture.sourceOrigin.rotation,
+      }, animatedRefusal
+        ? { duration: UNPLAYABLE_GLIDE_MS / 1000, ease: UNPLAYABLE_GLIDE_EASE }
+        : carry.enabled && !gesture.refused ? CARD_RETURN_TRANSITION : { duration: 0 });
+      let cancelSettlement: (() => void) | undefined;
+      if (animatedRefusal || !gesture.refused) {
+        cancelSettlement = settleWhenDone(animation, complete, animatedRefusal
+          ? UNPLAYABLE_GLIDE_MS + RETURN_SETTLE_FALLBACK_MS
+          : UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS + 120);
+      } else if (gesture.completeReturn) {
+        // Motion was switched off during this return. Finish with the static cue.
+        const timer = setTimeout(complete, UNPLAYABLE_GLIDE_MS);
+        cancelSettlement = () => clearTimeout(timer);
+      }
+      return () => {
+        cancelSettlement?.();
+        animation.stop?.();
+      };
+    };
+    if (!animatedRefusal) return glide();
+
+    const fade = fadeUnplayableRose(roseShadow, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS);
+    const shake = playUnplayableShake(element, false);
+    let stopGlide: (() => void) | undefined;
+    const cancelShakeSettlement = settleWhenDone(shake.promise, () => {
+      if (useUiStore.getState().mobileHandGesture !== gesture) return;
+      shake.stop();
+      release();
+      stopGlide = glide();
+    }, UNPLAYABLE_SHAKE_MS + RETURN_SETTLE_FALLBACK_MS);
+    return () => {
+      cancelShakeSettlement();
+      if (stopGlide) stopGlide();
+      else shake.stop();
+      fade.stop();
+    };
+  }, [animate, animatedRefusal, carry.enabled, gesture, overlayRef, release, roseShadow]);
 
   if (
     typeof document === "undefined"
@@ -115,21 +148,12 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const roseEdge = refused || (dragging && !gesture.playable && gesture.offsetY < HAND_PLAY_THRESHOLD_PX);
   // The refusal's edge fades out over the glide home; with motion off it is cut as before.
   const highlightClass = roseEdge
-    ? `${UNPLAYABLE_ROSE_EDGE} ${animatedRefusal ? UNPLAYABLE_ROSE_FADE_RELEASE : ""}`
+    ? UNPLAYABLE_ROSE_EDGE
     : gesture.castReady
       ? "ring-2 ring-amber-300 shadow-[0_0_22px_6px_rgba(251,191,36,0.72)]"
       : gesture.playable
         ? "ring-2 ring-cyan-400 shadow-[0_0_16px_4px_rgba(34,211,238,0.6)]"
         : "";
-  const returnTransition = !carry.enabled
-    ? { duration: 0 }
-    : refused
-      ? {
-          delay: UNPLAYABLE_SHAKE_MS / 1000,
-          duration: UNPLAYABLE_GLIDE_MS / 1000,
-          ease: UNPLAYABLE_GLIDE_EASE,
-        }
-      : CARD_RETURN_TRANSITION;
 
   return createPortal(
     <motion.div
@@ -143,19 +167,8 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
         width: sourceOrigin.width,
       }}
       initial={carry.enabled ? { opacity: 0 } : false}
-      animate={{
-        opacity: 1,
-        x: returning ? -gesture.offsetX : 0,
-        y: returning ? -gesture.offsetY : 0,
-        rotate: returning ? sourceOrigin.rotation : 0,
-      }}
-      transition={{
-        opacity: { duration: 0.12 * animationSpeedMultiplier, ease: [0.22, 1, 0.36, 1] },
-        x: returnTransition,
-        y: returnTransition,
-        rotate: returnTransition,
-      }}
-      onAnimationComplete={clearReturn}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.12 * animationSpeedMultiplier, ease: [0.22, 1, 0.36, 1] }}
       data-mobile-held-card
       data-mobile-held-card-motion={carry.enabled ? "velocity" : undefined}
       data-mobile-held-card-state={
@@ -164,7 +177,10 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       data-mobile-held-card-phase={gesture.phase}
     >
       <CardCarrySurface carry={carry}>
-        <div className={`relative h-full w-full rounded-lg ${highlightClass}`}>
+        <motion.div
+          className={`relative h-full w-full rounded-lg ${highlightClass}`}
+          style={{ boxShadow: animatedRefusal ? roseShadow : undefined }}
+        >
           <CardImage
             cardName={object.name}
             size="normal"
@@ -182,7 +198,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
           {stormCopyCount !== undefined && (
             <StormCopyBadge count={stormCopyCount} variant="held" />
           )}
-        </div>
+        </motion.div>
       </CardCarrySurface>
     </motion.div>,
     document.body,
