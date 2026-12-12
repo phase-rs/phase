@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { UNPLAYABLE_ROSE_EDGE } from "../../../animation/unplayableCard.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { MobileHandGesture } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
@@ -47,6 +48,26 @@ describe("MobileHeldHandCard", () => {
     expect(heldCard?.style.top).toBe("490px");
     expect(heldCard?.style.width).toBe("120px");
     expect(heldCard?.style.height).toBe("168px");
+  });
+
+  it("shows the rose edge instead of the offered glow when the engine refuses the play", () => {
+    render(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: true }} object={object} />);
+    const heldCard = document.querySelector("[data-mobile-held-card]");
+    expect(heldCard?.classList.contains(UNPLAYABLE_ROSE_EDGE)).toBe(true);
+    expect(heldCard?.classList.contains("ring-cyan-400")).toBe(false);
+  });
+
+  it("leaves no rose edge once the refused glide has ended and the gesture is cleared", () => {
+    const { rerender } = render(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: true }} object={object} />);
+    expect(document.querySelector("[data-mobile-held-card]")).not.toBeNull();
+    expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(1);
+    // The refusal ending clears the flag while the card is still held: the edge
+    // goes with it, not only with the card's unmount.
+    rerender(<MobileHeldHandCard gesture={{ ...gesture, castReady: false, refused: false }} object={object} />);
+    expect(document.querySelector("[data-mobile-held-card]")).not.toBeNull();
+    expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
+    rerender(<MobileHeldHandCard gesture={null} object={object} />);
+    expect(document.querySelector("[data-mobile-held-card]")).toBeNull();
   });
 
   it("paints independently in the held portal and retires the proof on cancel", () => {

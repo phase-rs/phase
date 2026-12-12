@@ -603,6 +603,231 @@ pub fn normalize_deck_printings(db: &CardDatabase, payload: &mut PlayerDeckPaylo
     bind_printing_rows(payload, submitted, LookupNames::Database(db));
 }
 
+/// A physical occurrence in an accepted Limited pool, including legacy
+/// occurrences whose printing was never recorded.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedLimitedCopy {
+    pub name: String,
+    pub printing: Option<CardPrinting>,
+}
+
+/// An ordered main-deck slot uses a physical occurrence or an added basic.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AcceptedLimitedSlot {
+    Physical(AcceptedLimitedCopy),
+    Virtual,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedLimitedRegistration {
+    pub main_slots: Vec<AcceptedLimitedSlot>,
+    pub sideboard: Vec<AcceptedLimitedCopy>,
+    pub companion_index: Option<usize>,
+}
+
+/// Technical slot budget for exact Limited registrations. The local builder
+/// supports 1,000 virtual basics plus an entire four-seat shared-stack pool
+/// (eight packs per seat of up to 255 cards each).
+pub const MAX_ACCEPTED_LIMITED_SLOTS: usize = 1_000 + 4 * 8 * u8::MAX as usize;
+
+/// Resolve an accepted Limited registration with its original copy ordinals.
+/// Update the name-list projection to the playable inclusive sideboard for
+/// callers that also run name-based deck legality checks.
+pub fn resolve_accepted_limited_registration(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &mut PlayerDeckList,
+    format: &crate::types::format::FormatConfig,
+    registration: &AcceptedLimitedRegistration,
+) -> Result<PlayerDeckPayload, String> {
+    let AcceptedLimitedRegistration {
+        main_slots,
+        sideboard,
+        companion_index,
+    } = registration;
+    // CR 100.2b + CR 100.5: Ordinary Limited decks have a minimum size and no rules maximum.
+    if main_slots.len() != list.main_deck.len()
+        || main_slots.len() > MAX_ACCEPTED_LIMITED_SLOTS
+        || sideboard.len() > MAX_ACCEPTED_LIMITED_SLOTS
+    {
+        return Err("Invalid accepted Limited registration size".into());
+    }
+    if companion_index.is_some_and(|index| index >= sideboard.len()) {
+        return Err("Accepted companion index is outside the sideboard".into());
+    }
+
+    let mut playable = Vec::new();
+    let mut designated = None;
+    for (index, copy) in sideboard.iter().enumerate() {
+        // CR 100.4b + CR 407.3: only the playable Limited complement
+        // enters the sideboard, which includes the designated companion.
+        let excluded = crate::database::removed_cards::is_removed_offensive_card(&copy.name)
+            || db
+                .get_face_by_name(&copy.name)
+                .is_some_and(|face| !crate::game::ante_policy_admits_face(format, face));
+        if excluded {
+            if *companion_index == Some(index) {
+                return Err(format!(
+                    "Excluded card designated as companion: {}",
+                    copy.name
+                ));
+            }
+            continue;
+        }
+        if *companion_index == Some(index) {
+            designated = Some(playable.len());
+        }
+        playable.push(copy);
+    }
+
+    let mut positions = Vec::new();
+    let mut virtual_positions = HashSet::new();
+    let main = resolve_accepted_section(
+        db,
+        AcceptedSection::MainDeck,
+        list.main_deck
+            .iter()
+            .map(String::as_str)
+            .zip(main_slots.iter().map(|slot| match slot {
+                AcceptedLimitedSlot::Physical(copy) => Some(copy),
+                AcceptedLimitedSlot::Virtual => None,
+            })),
+        None,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    let companion_copy = designated.map(|index| playable[index]);
+    if list.companion.len() != usize::from(companion_copy.is_some()) {
+        return Err("Accepted designation does not match submitted companion".into());
+    }
+    let companion = resolve_accepted_section(
+        db,
+        AcceptedSection::Companion,
+        list.companion
+            .iter()
+            .map(String::as_str)
+            .zip(companion_copy.map(Some)),
+        None,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    let side = resolve_accepted_section(
+        db,
+        AcceptedSection::Sideboard,
+        playable
+            .iter()
+            .map(|copy| (copy.name.as_str(), Some(*copy))),
+        designated,
+        &mut positions,
+        &mut virtual_positions,
+    )?;
+    list.sideboard = playable.iter().map(|copy| copy.name.clone()).collect();
+    let mut payload = resolve_seat_deck_list_entries(
+        db,
+        combos,
+        list,
+        "accepted_limited",
+        [main, side, companion],
+    );
+    let trusted_rows: Vec<_> = positions
+        .iter()
+        .map(|position| position.row.clone())
+        .collect();
+    crate::types::card_printing::validate_deck_printings_bounds(
+        "accepted printings",
+        &trusted_rows,
+    )?;
+    bind_trusted_deck_printings_with_art_slots(
+        db,
+        &mut payload,
+        CompanionSlot::LimitedPool,
+        positions,
+        Some(&virtual_positions),
+    )?;
+    Ok(payload)
+}
+
+enum AcceptedSection {
+    MainDeck,
+    Sideboard,
+    Companion,
+}
+
+fn resolve_accepted_section<'a>(
+    db: &CardDatabase,
+    section: AcceptedSection,
+    slots: impl Iterator<Item = (&'a str, Option<&'a AcceptedLimitedCopy>)>,
+    designated: Option<usize>,
+    positions: &mut Vec<TrustedPrintingPosition>,
+    virtual_positions: &mut HashSet<(usize, usize)>,
+) -> Result<Vec<DeckEntry>, String> {
+    let (section, label) = match section {
+        AcceptedSection::MainDeck => (DeckSection::MainDeck, "main"),
+        AcceptedSection::Sideboard => (DeckSection::Sideboard, "sideboard"),
+        AcceptedSection::Companion => (DeckSection::Companion, "companion"),
+    };
+    let mut indices = HashMap::new();
+    let mut entries: Vec<DeckEntry> = Vec::new();
+    let mut designated_entry = None;
+    for (index, (name, copy)) in slots.enumerate() {
+        let face = db
+            .get_face_by_name(name)
+            .ok_or_else(|| format!("Unresolvable card names: {label}:{name}"))?;
+        let identity = deck_face_identity(face);
+        if let Some(copy) = copy {
+            let copy_face = db
+                .get_face_by_name(&copy.name)
+                .ok_or_else(|| format!("Unresolvable card names: {label}:{}", copy.name))?;
+            if deck_face_identity(copy_face) != identity {
+                return Err("Trusted copy does not match submitted card".into());
+            }
+        // CR 100.2b: basic lands may be added to the opened Limited pool.
+        } else if !face.card_type.supertypes.contains(&Supertype::Basic)
+            || !face.card_type.core_types.contains(&CoreType::Land)
+        {
+            return Err(format!(
+                "Virtual Limited occurrence is not a basic land: {name}"
+            ));
+        }
+        let entry_index = *indices.entry(identity).or_insert_with(|| {
+            let entry_index = entries.len();
+            entries.push(DeckEntry::from_resolved_face(db, face, 0));
+            entry_index
+        });
+        let entry = &mut entries[entry_index];
+        let ordinal = entry.count as usize;
+        entry.count += 1;
+        if designated == Some(index) {
+            // Keep inclusive capacity, but skip this copy in the residual stream.
+            designated_entry = Some(entry_index);
+            continue;
+        }
+        match copy {
+            Some(copy) => {
+                if let Some(printing) = &copy.printing {
+                    positions.push(TrustedPrintingPosition {
+                        entry_index,
+                        ordinal: ordinal - usize::from(designated_entry == Some(entry_index)),
+                        row: DeckPrinting {
+                            section,
+                            name: copy.name.clone(),
+                            count: 1,
+                            printing: printing.clone(),
+                        },
+                    });
+                }
+            }
+            None => {
+                virtual_positions.insert((entry_index, ordinal));
+            }
+        }
+    }
+    Ok(entries)
+}
+
 /// A trusted single-copy annotation at a resolved entry's original ordinal.
 pub struct TrustedPrintingPosition {
     pub entry_index: usize,
@@ -618,6 +843,16 @@ pub fn bind_trusted_deck_printings(
     payload: &mut PlayerDeckPayload,
     companion_slot: CompanionSlot,
     positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+) -> Result<(), String> {
+    bind_trusted_deck_printings_with_art_slots(db, payload, companion_slot, positions, None)
+}
+
+fn bind_trusted_deck_printings_with_art_slots(
+    db: &CardDatabase,
+    payload: &mut PlayerDeckPayload,
+    companion_slot: CompanionSlot,
+    positions: impl IntoIterator<Item = TrustedPrintingPosition>,
+    virtual_positions: Option<&HashSet<(usize, usize)>>,
 ) -> Result<(), String> {
     const EXACT_SECTIONS: [DeckSection; 3] = [
         DeckSection::MainDeck,
@@ -658,6 +893,16 @@ pub fn bind_trusted_deck_printings(
         }
     }
 
+    let mut art_positions = HashSet::new();
+    if let Some(virtual_positions) = virtual_positions {
+        for &(entry, ordinal) in virtual_positions {
+            art_positions.insert((
+                entry_bindings[&(section_index(DeckSection::MainDeck), entry)],
+                ordinal,
+            ));
+        }
+    }
+    let art_positions = &art_positions;
     let mut rows = Vec::new();
     for TrustedPrintingPosition {
         entry_index,
@@ -701,7 +946,12 @@ pub fn bind_trusted_deck_printings(
                         .iter()
                         .flatten()
                         .enumerate()
-                        .filter_map(move |(ordinal, row)| row.is_none().then_some((index, ordinal)))
+                        .filter_map(move |(ordinal, row)| {
+                            (row.is_none()
+                                && (virtual_positions.is_none()
+                                    || art_positions.contains(&(index, ordinal))))
+                            .then_some((index, ordinal))
+                        })
                 })
                 .collect::<Vec<_>>();
             (name, slots.into_iter())
@@ -1032,12 +1282,34 @@ fn resolve_seat_deck_list(
     list: &PlayerDeckList,
     seat: &str,
 ) -> PlayerDeckPayload {
+    let mut payload = resolve_seat_deck_list_entries(
+        db,
+        combos,
+        list,
+        seat,
+        [
+            resolve_names(db, &list.main_deck),
+            resolve_names(db, &list.sideboard),
+            resolve_names(db, &list.companion),
+        ],
+    );
+    normalize_deck_printings(db, &mut payload);
+    payload
+}
+
+fn resolve_seat_deck_list_entries(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &PlayerDeckList,
+    seat: &str,
+    [main_deck, sideboard, companion]: [Vec<DeckEntry>; 3],
+) -> PlayerDeckPayload {
     let estimated_bracket_tier = estimate_tier_for_seat(db, combos, list, seat);
-    let mut payload = PlayerDeckPayload {
-        main_deck: resolve_names(db, &list.main_deck),
-        sideboard: resolve_names(db, &list.sideboard),
+    PlayerDeckPayload {
+        main_deck,
+        sideboard,
         commander: resolve_names(db, &list.commander),
-        companion: resolve_names(db, &list.companion),
+        companion,
         attraction_deck: resolve_names(db, &list.attraction_deck),
         planar_deck: resolve_names(db, &list.planar_deck),
         scheme_deck: resolve_names(db, &list.scheme_deck),
@@ -1049,9 +1321,7 @@ fn resolve_seat_deck_list(
         printings: list.printings.clone(),
         sleeve: list.sleeve,
         printing_entry_names: Vec::new(),
-    };
-    normalize_deck_printings(db, &mut payload);
-    payload
+    }
 }
 
 fn estimate_tier_for_seat(
@@ -1080,17 +1350,58 @@ fn estimate_tier_for_seat(
 /// against that seat's resolved entries. Old payloads that omit either bracket
 /// field deserialize with `None`.
 pub fn resolve_deck_list(db: &CardDatabase, combos: &ComboTable, list: &DeckList) -> DeckPayload {
-    DeckPayload {
-        player: resolve_seat_deck_list(db, combos, &list.player, "player"),
-        opponent: resolve_seat_deck_list(db, combos, &list.opponent, "opponent"),
-        ai_decks: list
-            .ai_decks
+    assemble_deck_payload(
+        list,
+        resolve_seat_deck_list(db, combos, &list.player, "player"),
+        resolve_seat_deck_list(db, combos, &list.opponent, "opponent"),
+        list.ai_decks
             .iter()
             .enumerate()
             .map(|(index, deck)| resolve_seat_deck_list(db, combos, deck, &format!("ai_{index}")))
             .collect(),
-        // ai_difficulties is carried through from the DeckList so the caller's
-        // per-seat difficulty annotations survive resolution.
+    )
+}
+
+/// Resolve the exact seats and update their playable name projections for validation.
+pub fn resolve_deck_list_with_accepted_registrations(
+    db: &CardDatabase,
+    combos: &ComboTable,
+    list: &mut DeckList,
+    format: &crate::types::format::FormatConfig,
+    registrations: &[Option<AcceptedLimitedRegistration>],
+) -> Result<DeckPayload, String> {
+    if registrations.len() != 2 + list.ai_decks.len() {
+        return Err("Accepted registrations do not match the deck seats".into());
+    }
+    let resolve = |index: usize, deck: &mut PlayerDeckList, seat: &str| match &registrations[index]
+    {
+        Some(registration) => {
+            resolve_accepted_limited_registration(db, combos, deck, format, registration)
+                .map_err(|reason| format!("{seat} deck: {reason}"))
+        }
+        None => Ok(resolve_seat_deck_list(db, combos, deck, seat)),
+    };
+    let player = resolve(0, &mut list.player, "player")?;
+    let opponent = resolve(1, &mut list.opponent, "opponent")?;
+    let ai_decks = list
+        .ai_decks
+        .iter_mut()
+        .enumerate()
+        .map(|(index, deck)| resolve(index + 2, deck, &format!("ai_{index}")))
+        .collect::<Result<_, _>>()?;
+    Ok(assemble_deck_payload(list, player, opponent, ai_decks))
+}
+
+fn assemble_deck_payload(
+    list: &DeckList,
+    player: PlayerDeckPayload,
+    opponent: PlayerDeckPayload,
+    ai_decks: Vec<PlayerDeckPayload>,
+) -> DeckPayload {
+    DeckPayload {
+        player,
+        opponent,
+        ai_decks,
         ai_difficulties: list.ai_difficulties.clone(),
         booster_pack_pool: list.booster_pack_pool.clone(),
     }

@@ -310,6 +310,8 @@ type GamePageMode =
   | "draft-match"
   | "spectate";
 
+const DRAFT_POD_PATH = "/draft-pod";
+
 export function GamePage() {
   const { t } = useTranslation(["game", "multiplayer"]);
   const navigate = useNavigate();
@@ -902,7 +904,7 @@ export function GamePage() {
   }, []);
 
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
-  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join";
+  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
   if (!gameId) return null;
 
@@ -932,6 +934,9 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
+        state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
+      })}
       onResumeReset={handleResumeReset}
     >
       <GamePageContent
@@ -1153,6 +1158,14 @@ function GamePageContent({
     const choice = getBoardChoiceView(waitingFor, objects, gameState?.allows_cancel_cast);
     return canActForWaitingState && choice != null;
   }, [canActForWaitingState, gameState?.allows_cancel_cast, objects, waitingFor]);
+  // Publish the overlay flag for card surfaces outside this subtree (the
+  // command-zone rail and the hand fan's wings) so an already-active drag can
+  // refuse its release behind the overlay.
+  const setBoardChoiceLayerActive = useUiStore((s) => s.setBoardChoiceLayerActive);
+  useEffect(() => {
+    setBoardChoiceLayerActive(boardChoiceLayerActive);
+    return () => setBoardChoiceLayerActive(false);
+  }, [boardChoiceLayerActive, setBoardChoiceLayerActive]);
   const helpSheetOpen = useUiStore((s) => s.helpSheetOpen);
   const setHelpSheetOpen = useUiStore((s) => s.setHelpSheetOpen);
   const dismissedFlowHelpNudge = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
@@ -2287,7 +2300,7 @@ function GamePageContent({
           />
 
           {/* P2P host-only disconnect decision modal. */}
-          {isP2PHost && disconnectChoice !== null && (
+          {(isP2PHost || (mode === "draft-match" && adapter instanceof P2PHostAdapter)) && disconnectChoice !== null && (
             <DisconnectChoiceDialog
               isOpen
               playerLabel={getOpponentDisplayName(disconnectChoice.playerId)}
@@ -3711,7 +3724,7 @@ export function GameOverScreen({
     void useMultiplayerDraftStore
       .getState()
       .endCommanderSession()
-      .finally(() => navigate("/draft-pod"));
+      .finally(() => navigate(DRAFT_POD_PATH));
   };
 
   if (showingBoard) {

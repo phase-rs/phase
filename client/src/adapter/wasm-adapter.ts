@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 import { PLAYER_ID } from "../constants/game";
 import { boundedDiagnosticProbe, recordDiagnostic, registerEngineDiagnostics } from "../services/troubleshooting";
 import type { EngineDiagnosticSnapshot } from "../services/troubleshooting";
@@ -1858,6 +1859,7 @@ export class WasmAdapter
     matchConfig?: MatchConfig,
     firstPlayer?: number,
     admit?: LocalInstallAdmission,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeGame");
     try {
@@ -1866,6 +1868,7 @@ export class WasmAdapter
       if (admit && !admit()) throw new LocalInstallationSuperseded();
       throw error;
     }
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (admit && !admit()) throw new LocalInstallationSuperseded();
     if (this.engine) {
@@ -1876,7 +1879,8 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
-        draftSessionAuthorityOf(formatConfig),
+        draftMinimum,
+        ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1888,7 +1892,8 @@ export class WasmAdapter
       matchConfig ?? null,
       playerCount,
       firstPlayer,
-      draftSessionAuthorityOf(formatConfig),
+      draftMinimum,
+      ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
     );
     this.invalidateAiDecisionDiagnostics();
     return result;
@@ -1910,11 +1915,13 @@ export class WasmAdapter
     firstPlayer?: number,
     owner?: HostSessionOwner,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     this.assertInitialized("initializeMultiplayerHostGame");
     if (deckData) {
       await this.requireCardDb();
     }
+    const draftMinimum = draftSessionAuthorityOf(formatConfig);
     const seed = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
     if (this.engine) {
       const result = await this.engine.initializeMultiplayerHostGame(
@@ -1924,8 +1931,9 @@ export class WasmAdapter
         matchConfig ?? null,
         playerCount,
         firstPlayer,
-        draftSessionAuthorityOf(formatConfig),
+        draftMinimum,
         retainedDeckPrintings,
+        ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
       );
       this.invalidateAiDecisionDiagnostics();
       return result;
@@ -1938,8 +1946,9 @@ export class WasmAdapter
       playerCount,
       firstPlayer,
       owner,
-      draftSessionAuthorityOf(formatConfig),
+      draftMinimum,
       retainedDeckPrintings,
+      ...(acceptedRegistrations === undefined ? [] : [acceptedRegistrations]),
     );
     this.invalidateAiDecisionDiagnostics();
     return { events: result.events, log_entries: result.log_entries };
@@ -2056,6 +2065,7 @@ interface MainThreadFallback {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult>;
   initializeMultiplayerHostGame(
     deckData: unknown | null,
@@ -2067,6 +2077,7 @@ interface MainThreadFallback {
     owner?: HostSessionOwner,
     draftSessionMinDeckSize?: number,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult>;
   estimateBracketForDeck(request: BracketEstimateRequest): Promise<BracketEstimate | null>;
   deckSignalsForDeck(deck: BracketDeckRequest): Promise<DeckSignals | null>;
@@ -2468,16 +2479,20 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       playerCount?: number,
       firstPlayer?: number,
       draftSessionMinDeckSize?: number,
+      acceptedRegistrations?: AcceptedLimitedRegistrations,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
           )
           : wasm.initialize_draft_match_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         return { events: r.events ?? [], log_entries: r.log_entries ?? [] };
@@ -2494,17 +2509,21 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
       owner?: HostSessionOwner,
       draftSessionMinDeckSize?: number,
       retainedDeckPrintings?: true,
+      acceptedRegistrations?: AcceptedLimitedRegistrations,
     ) => {
       await mainThread.ensureComboTable();
       return enqueue(() => {
-        const r = draftSessionMinDeckSize === undefined
+        const r = draftSessionMinDeckSize === undefined && acceptedRegistrations === undefined
           ? wasm.initialize_multiplayer_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
             retainedDeckPrintings,
           )
           : wasm.initialize_draft_match_host_game(
             deckData, seed, formatConfig, matchConfig, playerCount ?? undefined, firstPlayer ?? undefined,
-            draftSessionMinDeckSize,
+            {
+              session_min_deck_size: draftSessionMinDeckSize,
+              accepted_registrations: acceptedRegistrations,
+            },
           );
         throwInitFailure(r);
         if (owner) {

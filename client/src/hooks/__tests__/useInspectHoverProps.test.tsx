@@ -84,6 +84,31 @@ describe("useInspectHoverProps", () => {
     expect(useUiStore.getState().previewPlacement).toBe("side");
   });
 
+  it("retains a modal long press's docked preview through a refusal return", () => {
+    render(<ModalHoverPropsHarness />);
+    const card = screen.getByTestId("card");
+    const { suppressCardReturnPreview, releaseCardReturnPreview } = useUiStore.getState();
+    act(() => suppressCardReturnPreview("return"));
+    try {
+      fireEvent.pointerDown(card, {
+        button: 0,
+        clientX: 10,
+        clientY: 10,
+        isPrimary: true,
+        pointerId: 1,
+        pointerType: "touch",
+      });
+      act(() => vi.advanceTimersByTime(500));
+    } finally {
+      act(() => releaseCardReturnPreview("return"));
+    }
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: OBJECT_ID,
+      previewPlacement: "side",
+      previewSticky: true,
+    });
+  });
+
   // A pen genuinely hovers, so it is deliberately treated like a mouse; only
   // touch — where the enter is synthesized from a tap — is suppressed.
   for (const pointerType of ["mouse", "pen"] as const) {

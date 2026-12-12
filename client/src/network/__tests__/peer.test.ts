@@ -235,7 +235,7 @@ describe("PeerSession", () => {
     await conn.simulateData(actionMessage);
 
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number));
+    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number), expect.any(Number));
     session.close();
   });
 
@@ -245,7 +245,7 @@ describe("PeerSession", () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const received: Array<{ type: string; receivedAtMs: number }> = [];
-    session.onMessage(async (msg, receivedAtMs) => {
+    session.onMessage(async (msg, _receivedAtMonotonic, receivedAtMs) => {
       received.push({ type: msg.type, receivedAtMs });
       if (msg.type === "action") await blocked;
     });
@@ -295,7 +295,7 @@ describe("PeerSession", () => {
     await flushAsync();
 
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number));
+    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number), expect.any(Number));
     session.close();
   });
 
@@ -495,6 +495,7 @@ describe("PeerSession", () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith(
       expect.objectContaining({ type: "game_setup", wireProtocolVersion: 25 }),
+      expect.any(Number),
       expect.any(Number),
     );
     session.close();
