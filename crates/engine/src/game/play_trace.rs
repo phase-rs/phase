@@ -2002,10 +2002,11 @@ impl FrameBase {
         depth != self.depth || beneath == Some(&self.beneath)
     }
 
-    /// Whether `stack`, with the frame's top node on top, stands at the frame again.
+    /// Whether `stack`, with the frame's top node on top, stands at the frame exactly: its depth
+    /// and the entry beneath its top, so no point inside the period qualifies.
     pub(crate) fn recurs_at(&self, stack: &im::Vector<StackEntry>) -> bool {
         let at = Self::of(stack);
-        self.admits(at.depth, Some(&at.beneath))
+        at.depth == self.depth && at.beneath == self.beneath
     }
 }
 

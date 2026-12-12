@@ -8805,9 +8805,9 @@ mod tests {
         assert_eq!(periods(&[&[(1, one), (0, &[])]]), (false, false));
     }
 
-    /// CR 104.4b + CR 603.6a: the frame's top trigger resolving again at the frame's depth over
-    /// another entry is a point inside the period, so a draw on each side of it keeps the count;
-    /// over the frame's own entry, or at another depth, the frame came round.
+    /// CR 104.4b + CR 603.6a: the frame's top trigger resolving again over another entry or at
+    /// another depth is a point inside the period, so a draw on each side of it keeps the count;
+    /// only at the frame's own depth over its own entry did the frame come round.
     #[test]
     fn a_draw_on_each_side_of_a_point_inside_the_period_keeps_the_count() {
         const TOP: &str = "Ajani's Welcome";
@@ -8859,7 +8859,7 @@ mod tests {
                 stack(&["Animate Dead", "Worldgorger Dragon", TOP]),
             ]
             .map(drawn_across),
-            [true, false, false]
+            [true, false, true]
         );
     }
 
