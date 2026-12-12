@@ -3917,40 +3917,80 @@ mod tests {
     }
 
     /// CR 105.1: the five colour words are the vocabulary; the list shapes below
-    /// — single word, comma list, plain conjunction, Oxford comma, and the
+    /// — single word, plain conjunction, Oxford comma, bare comma list, and the
     /// no-Oxford three-colour form — are Oracle surface conventions with no CR
     /// backing. Design invariant: each shape must set exactly its colours and
     /// leave no colour word or list separator in the type line.
+    ///
+    /// The first three clauses are printed, verbatim from the local MTGJSON
+    /// Oracle corpus (export 2026-12-08): Chishiro, the Shattered Blade (single
+    /// colour), Cabaretti Charm (plain conjunction), Hazezon, Shaper of Sand
+    /// (Oxford comma). The last two have no printed token clause in that corpus,
+    /// so each is a control named with its nearest printed card and the grammar
+    /// invariant that needs the invented form:
+    ///
+    /// - bare comma list ("red, green"): nearest printed card Quirion Dryad,
+    ///   "Whenever you cast a spell that's white, blue, black, or red" — the
+    ///   bare-comma list is printed on the relative-pronoun surface, never in a
+    ///   leading descriptor. The invariant: a comma is a list separator, so it
+    ///   must be consumed with its list and never reach the type line.
+    /// - no-Oxford three-colour list ("red, green and white"): no printed form
+    ///   anywhere in that corpus. The invariant: the separator alternatives must
+    ///   try `", and "` before `", "`, or the final conjunction is read as a
+    ///   bare comma and `and` strands in the type line. This is the arm order the
+    ///   final commit of this change pins.
     #[test]
     fn token_color_list_shapes_set_colors_and_keep_them_out_of_types() {
-        let shapes: [(&str, &[ManaColor], &str); 5] = [
-            ("green", &[ManaColor::Green], "Soldier"),
-            (
-                "green and white",
-                &[ManaColor::Green, ManaColor::White],
-                "Citizen",
-            ),
-            ("red, green", &[ManaColor::Red, ManaColor::Green], "Soldier"),
-            (
-                "red, green, and white",
-                &[ManaColor::Red, ManaColor::Green, ManaColor::White],
-                "Soldier",
-            ),
-            (
-                "red, green and white",
-                &[ManaColor::Red, ManaColor::Green, ManaColor::White],
-                "Soldier",
-            ),
+        struct Shape {
+            clause: &'static str,
+            colors: &'static [ManaColor],
+            name: &'static str,
+            types: &'static [&'static str],
+        }
+
+        let shapes = [
+            // Chishiro, the Shattered Blade — printed (mid-sentence form).
+            Shape {
+                clause: "create a 2/2 red Spirit creature token.",
+                colors: &[ManaColor::Red],
+                name: "Spirit",
+                types: &["Creature", "Spirit"],
+            },
+            // Cabaretti Charm — printed (bullet-initial form).
+            Shape {
+                clause: "Create two 1/1 green and white Citizen creature tokens.",
+                colors: &[ManaColor::Green, ManaColor::White],
+                name: "Citizen",
+                types: &["Creature", "Citizen"],
+            },
+            // Hazezon, Shaper of Sand — printed (mid-sentence form).
+            Shape {
+                clause: "create two 1/1 red, green, and white Sand Warrior creature tokens.",
+                colors: &[ManaColor::Red, ManaColor::Green, ManaColor::White],
+                name: "Sand Warrior",
+                types: &["Creature", "Sand", "Warrior"],
+            },
+            // Synthetic control: bare comma list.
+            Shape {
+                clause: "create a 1/1 red, green Soldier creature token",
+                colors: &[ManaColor::Red, ManaColor::Green],
+                name: "Soldier",
+                types: &["Creature", "Soldier"],
+            },
+            // Synthetic control: no-Oxford three-colour list.
+            Shape {
+                clause: "create a 1/1 red, green and white Soldier creature token",
+                colors: &[ManaColor::Red, ManaColor::Green, ManaColor::White],
+                name: "Soldier",
+                types: &["Creature", "Soldier"],
+            },
         ];
 
-        for (list, expected_colors, noun) in shapes {
-            let clause = format!("create a 1/1 {list} {noun} creature token");
-            let effect = try_parse_token(
-                &clause.to_lowercase(),
-                &clause,
-                &mut ParseContext::default(),
-            )
-            .unwrap_or_else(|| panic!("`{list}` must parse as a token colour list"));
+        for shape in shapes {
+            let clause = shape.clause;
+            let effect =
+                try_parse_token(&clause.to_lowercase(), clause, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("`{clause}` must parse as a token colour list"));
             let Effect::Token {
                 name,
                 colors,
@@ -3958,18 +3998,17 @@ mod tests {
                 ..
             } = effect
             else {
-                panic!("expected Token effect for `{list}`, got {effect:?}");
+                panic!("expected Token effect for `{clause}`, got {effect:?}");
             };
 
-            assert_eq!(colors, expected_colors, "`{list}`: the colours it names");
+            assert_eq!(colors, shape.colors, "`{clause}`: the colours it names");
             assert_eq!(
-                name, noun,
-                "`{list}`: the list must not spill into the name"
+                name, shape.name,
+                "`{clause}`: the list must not spill into the name"
             );
             assert_eq!(
-                types,
-                vec!["Creature".to_string(), noun.to_string()],
-                "`{list}`: no colour word or joining comma may reach the type line"
+                types, shape.types,
+                "`{clause}`: no colour word or joining comma may reach the type line"
             );
         }
     }
@@ -4049,7 +4088,14 @@ mod tests {
             );
         }
 
-        // Trailing a keyword clause: the keyword text is not the clause's to take.
+        // Trailing a keyword clause: the keyword text is not the clause's to
+        // take. No printed card pairs a keyword clause with an explicit colour
+        // list — the nearest printed forms are the keyword-plus-relative-colour
+        // shape with "all colors" (Jared Carthalion's "+1: Create a 3/3 Kavu
+        // creature token with trample that's all colors"; Mechtitan Core's
+        // keyword list) — so this control is synthetic. The invariant it alone
+        // pins: the explicit colour list is read from the suffix *after* the
+        // keyword clause, and the keyword text survives for the keyword reader.
         let (suffix, colors) = strip_token_color_suffix("with flying that's red, green, and white");
         assert_eq!(suffix, "with flying");
         assert_eq!(
