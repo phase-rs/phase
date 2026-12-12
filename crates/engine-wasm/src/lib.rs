@@ -32,6 +32,7 @@ use engine::game::takeback::{
     admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
     TakebackResolution, TakebackVote,
 };
+use engine::game::undo_window::{admit_undo_checkpoint, UndoCheckpointRefusal};
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
 use engine::game::deck_validation::{
@@ -5229,18 +5230,19 @@ fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<Undo
     if context.scope.as_deref() != Some(expected_scope) {
         return Err(STALE_GAME_CHECKPOINT.into());
     }
+    let installed = with_installed_state(GameState::local_checkpoint_boundary)
+        .map_err(|_| STALE_GAME_CHECKPOINT.to_string())?;
     let mut window_closed = false;
     let restored =
         restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
-            let boundary = checkpoint.local_checkpoint_boundary();
-            if !boundary.playable || boundary.game_number != context.game_number {
-                return Err(STALE_GAME_CHECKPOINT.into());
+            match admit_undo_checkpoint(&installed, &checkpoint.local_checkpoint_boundary()) {
+                Ok(()) => Ok(()),
+                Err(UndoCheckpointRefusal::OutsideGame) => Err(STALE_GAME_CHECKPOINT.into()),
+                Err(UndoCheckpointRefusal::WindowClosed) => {
+                    window_closed = true;
+                    Err(UNDO_WINDOW_CLOSED.into())
+                }
             }
-            if boundary.undo_window != context.undo_window {
-                window_closed = true;
-                return Err(UNDO_WINDOW_CLOSED.into());
-            }
-            Ok(())
         });
     match restored {
         Ok(()) => Ok(UndoOutcome::Restored),

@@ -18,9 +18,12 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-/// A land whose mana ability reveals the top card of its controller's library
-/// (CR 733.1: a library reveal is not reversible).
-const LIBRARY_WITNESS: &str = "{T}: Add {B}. Reveal the top card of your library.";
+/// Chromatic Sphere, verbatim Oracle text (Scryfall).
+const CHROMATIC_SPHERE: &str =
+    "{1}, {T}, Sacrifice this artifact: Add one mana of any color. Draw a card.";
+
+/// Millikin, verbatim Oracle text (Scryfall).
+const MILLIKIN: &str = "{T}, Mill a card: Add {C}.";
 
 /// Lightning Strike, verbatim Oracle text (Scryfall).
 const LIGHTNING_STRIKE: &str = "Lightning Strike deals 3 damage to any target.";
@@ -211,19 +214,83 @@ fn playing_a_land_closes_the_window() {
     assert_eq!(runner.state().objects[&land].zone, Zone::Battlefield);
 }
 
-/// CR 733.1: a mana ability that reveals a card from a library is not
-/// reversible, though a plain mana ability is.
+/// CR 605.1a + CR 400.2: Chromatic Sphere's draw moves a card from a library, so
+/// it is not a mana ability; its activation goes on the stack, which Undo cannot
+/// step back across.
 #[test]
-fn a_mana_ability_that_reveals_a_library_card_closes_the_window() {
+fn activating_chromatic_sphere_closes_the_window() {
     let mut scenario = main_phase();
-    let witness = scenario
-        .add_land_from_oracle(P0, "Library Witness", LIBRARY_WITNESS)
+    scenario.with_library_top(P0, &["Forest"]);
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let sphere = scenario
+        .add_artifact_from_oracle(P0, "Chromatic Sphere", CHROMATIC_SPHERE)
         .id();
-    scenario.with_library_top(P0, &["Island"]);
+    let mut runner = scenario.build();
+    let opened = runner.state().undo_window;
+
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: sphere,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    // A cost payment the activation stops at is confirmed like any other.
+    for _ in 0..4 {
+        if !matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+            break;
+        }
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == sphere),
+        "CR 605.1a: the activation is on the stack: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().undo_window > opened,
+        "committing the activation to the stack closed the window"
+    );
+}
+
+/// CR 605.1a + CR 400.2: Millikin's mill cost moves a card from a library; the
+/// activation that pays it cannot be stepped back.
+#[test]
+fn activating_millikin_closes_the_window() {
+    let mut scenario = main_phase();
+    let milled = scenario.add_card_to_library_top(P0, "Forest");
+    let millikin = scenario
+        .add_artifact_from_oracle(P0, "Millikin", MILLIKIN)
+        .as_artifact_creature()
+        .id();
     let mut runner = scenario.build();
 
-    let tap = tap_for_mana(&runner, witness);
-    assert_eq!(act(&mut runner, tap), Some(UndoBoundary::HiddenInformation));
+    let crossed = act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: millikin,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    assert_eq!(
+        runner.state().objects[&milled].zone,
+        Zone::Graveyard,
+        "reach guard: the activation milled the card, {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        matches!(
+            crossed,
+            Some(UndoBoundary::HiddenInformation | UndoBoundary::StackCommitted)
+        ),
+        "milling a card is irreversible: {crossed:?}"
+    );
 }
 
 /// CR 601.2c + CR 601.2g + CR 601.2h + CR 605.3a: every choice of a cast paid

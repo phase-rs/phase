@@ -19,7 +19,7 @@
 //! one window, so consecutive Undos step back through it one checkpoint at a
 //! time, and stop at the action that closed the window before it.
 
-use crate::types::game_state::{GameState, PendingCastOwner};
+use crate::types::game_state::{GameState, LocalCheckpointBoundary, PendingCastOwner};
 use crate::types::identifiers::ObjectId;
 use crate::types::resolved_commands::{ResolvedInformationEdit, ResolvedRulesCommand};
 use crate::types::zones::Zone;
@@ -102,6 +102,32 @@ pub(crate) fn close_window_if_crossed(
     if crossed_boundary(before, state, journal_start).is_some() {
         state.undo_window = state.undo_window.wrapping_add(1);
     }
+}
+
+/// Why Undo refuses to put a checkpoint back over the installed game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoCheckpointRefusal {
+    /// The checkpoint is not a playable state of the installed game.
+    OutsideGame,
+    /// An irreversible boundary lies between the checkpoint and the game.
+    WindowClosed,
+}
+
+/// Whether Undo may restore a checkpoint (`checkpoint`) over the installed
+/// game (`installed`): it is a playable state of the same game, taken in the
+/// game's live Undo window. The game having ended is `takeback::admit_rewind`'s
+/// to refuse.
+pub fn admit_undo_checkpoint(
+    installed: &LocalCheckpointBoundary,
+    checkpoint: &LocalCheckpointBoundary,
+) -> Result<(), UndoCheckpointRefusal> {
+    if !checkpoint.playable || checkpoint.game_number != installed.game_number {
+        return Err(UndoCheckpointRefusal::OutsideGame);
+    }
+    if checkpoint.undo_window != installed.undo_window {
+        return Err(UndoCheckpointRefusal::WindowClosed);
+    }
+    Ok(())
 }
 
 /// CR 601.2a + CR 601.2i: the stack's committed objects, bottom to top. A spell
