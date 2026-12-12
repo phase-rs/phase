@@ -17,11 +17,12 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, AttachSelection, AttachmentReferent, ChoiceType,
     CoinFlipResult, CoinFlipRun, Comparator, ControllerRef, CopyRetargetPermission,
-    CostPaidObjectSnapshot, DelayedTriggerCondition, Effect, EffectError, EffectKind, FilterProp,
-    MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope, PreventionAmount, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, StackAbilityKind, SubAbilityLink, TargetChoiceTiming, TargetFilter,
-    TargetRef, TargetSelectionMode, TriggerDefinition, TypeFilter, TypedFilter, VoterScope,
+    CostPaidObjectSnapshot, DelayedTriggerCondition, DelayedTriggerLifetime, Effect, EffectError,
+    EffectKind, FilterProp, MultiTargetSpec, ObjectScope, PileSource, PlayerFilter, PlayerScope,
+    PreventionAmount, PtStat, PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, StackAbilityKind, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetRef, TargetSelectionMode, TriggerDefinition,
+    TypeFilter, TypedFilter, VoterScope,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -1451,6 +1452,7 @@ fn delayed_death_condition_never_widens_an_unavailable_announcement() {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(AbilityDefinition::new(
                     AbilityKind::Spell,

@@ -2077,6 +2077,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
             std::sync::Arc::make_mut(&mut obj.base_abilities).push(pump);
             obj.casting_permissions.push(
                 engine::types::ability::CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
                     duration: Duration::UntilEndOfTurn,
                     granted_to: caster,
@@ -2084,6 +2085,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
                     frequency: engine::types::statics::CastFrequency::Unlimited,
                     source_id: None,
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: None,
                     mana_spend_permission: None,
                     card_filter: None,

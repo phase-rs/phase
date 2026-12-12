@@ -2127,6 +2127,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
         .expect("the exiled Disenchant exists")
         .casting_permissions
         .push(CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: PlayFromExileProvenance::Impulse,
             duration: Duration::UntilEndOfTurn,
             granted_to: P0,
@@ -2134,6 +2135,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
             frequency: CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

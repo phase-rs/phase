@@ -141,6 +141,7 @@ fn tracked_set_cast_candidates(
         | TargetFilter::CostPaidObject
         | TargetFilter::AmassedArmy
         | TargetFilter::ChosenCard
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -2433,6 +2434,7 @@ pub(crate) fn freeze_resolution_cast_filter(
         | TargetFilter::LastCreated
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -3497,6 +3499,7 @@ fn record_lingering_permissions(
                 let play_duration = granted_duration.clone().unwrap_or(Duration::Permanent);
 
                 let play_permission = CastingPermission::PlayFromExile {
+                    graveyard_replacement: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::LandLookCompanion,
                     mode: crate::types::ability::CardPlayMode::Play,
                     duration: play_duration,
@@ -3504,6 +3507,7 @@ fn record_lingering_permissions(
                     frequency: CastFrequency::Unlimited,
                     source_id: Some(ability.source_id),
                     invalidation: None,
+                    source_name: None,
                     exiled_by_ability_controller: Some(ability.controller),
                     mana_spend_permission,
                     card_filter: None,
@@ -4111,11 +4115,11 @@ mod tests {
         }
     }
 
-    /// Keldon Flamesage's parsed attack trigger reaches its real optional
-    /// exile/cast path and preserves the parser's tracked-set provenance into
-    /// the MDFC face-choice policy.
+    /// Keldon Flamesage's parsed attack trigger reaches its real Dig choice and
+    /// optional cast, and freezes the kept card (the card exiled "from among
+    /// them") into the MDFC face-choice policy.
     #[test]
-    fn keldon_flamesage_parsed_trigger_reaches_modal_choice_with_tracked_policy() {
+    fn keldon_flamesage_parsed_trigger_reaches_modal_choice_with_kept_card_policy() {
         let mut state = make_test_state();
         let source = create_object(
             &mut state,
@@ -4154,32 +4158,42 @@ mod tests {
         let mut events = Vec::new();
         crate::game::effects::resolve_ability_chain(&mut state, &ability, &mut events, 0)
             .expect("parsed Keldon trigger must begin resolving");
-        for gate in 1..=2 {
-            match &state.waiting_for {
-                WaitingFor::OptionalEffectChoice
-                {
-                    player, source_id, ..
-                } => {
-                    assert_eq!(
-                        *player,
-                        PlayerId(0),
-                        "Keldon's optional gate {gate} must belong to its controller"
-                    );
-                    assert_eq!(
-                        *source_id, source,
-                        "Keldon's optional gate {gate} must belong to the parsed source"
-                    );
-                }
-                other => panic!(
-                    "expected Keldon's parsed optional gate {gate} before its face choice, got {other:?}"
-                ),
-            }
-            apply_as_current(
-                &mut state,
-                GameAction::DecideOptionalEffect { accept: true },
-            )
-            .expect("accepting Keldon's parsed optional gate must continue its trigger");
+        // CR 701.20e + CR 608.2c: the exile-from-among clause is the look's own
+        // kept selection; only the eligible instant/sorcery is selectable.
+        match &state.waiting_for {
+            WaitingFor::DigChoice {
+                selectable_cards, ..
+            } => assert_eq!(
+                *selectable_cards,
+                vec![spell],
+                "Keldon's Dig choice offers only the eligible MDFC"
+            ),
+            other => panic!("expected Keldon's parsed Dig choice, got {other:?}"),
         }
+        apply_as_current(&mut state, GameAction::SelectCards { cards: vec![spell] })
+            .expect("selecting Keldon's eligible card must continue its trigger");
+        assert!(
+            matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+            "expected Keldon's parsed optional cast before its face choice, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.waiting_for.acting_player(),
+            Some(PlayerId(0)),
+            "Keldon's optional cast must belong to its controller"
+        );
+        assert_eq!(
+            state
+                .active_optional_effect_frame()
+                .map(|frame| frame.ability.source_id),
+            Some(source),
+            "Keldon's optional cast must belong to the parsed source"
+        );
+        apply_as_current(
+            &mut state,
+            GameAction::DecideOptionalEffect { accept: true },
+        )
+        .expect("accepting Keldon's parsed optional cast must continue its trigger");
         assert_eq!(
             state.objects[&spell].zone,
             Zone::Exile,
@@ -4209,31 +4223,12 @@ mod tests {
                 _ => None,
             })
             .expect("Keldon's modal election must retain its resolution cleanup policy");
-        let TargetFilter::TrackedSetFiltered {
-            id,
-            filter,
-            caused_by,
-        } = &cleanup.face_policy.filter
-        else {
-            panic!(
-                "Keldon's installed policy must retain its tracked-set filter, got {:?}",
-                cleanup.face_policy.filter
-            );
-        };
+        // CR 608.2c: "the exiled card" is the Dig's kept selection; the
+        // resolution-cast policy freezes that exact card.
         assert_eq!(
-            *id,
-            TrackedSetId(0),
-            "the parsed tracked-set sentinel is retained"
-        );
-        assert_eq!(
-            *caused_by,
-            Some(ThisWayCause::Exiled),
-            "the parsed exile cause is retained in the installed policy"
-        );
-        assert_eq!(
-            **filter,
-            TargetFilter::Any,
-            "Keldon's tracked-set membership is retained without an unrelated residual filter"
+            cleanup.face_policy.filter,
+            TargetFilter::SpecificObject { id: spell },
+            "Keldon's installed policy is restricted to the kept card"
         );
         apply_as_current(&mut state, GameAction::ChooseModalFace { back_face: true })
             .expect("the player must be able to cast Keldon's eligible back face");
@@ -4425,6 +4420,7 @@ mod tests {
                     duration: Duration::Permanent,
                     granted_to,
                     source_id: Some(ObjectId(999)),
+                    source_name: None,
                     exiled_by_ability_controller: Some(PlayerId(0)),
                     mana_spend_permission: None,
                     card_filter: None,

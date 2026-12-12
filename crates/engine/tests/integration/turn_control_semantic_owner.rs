@@ -870,6 +870,7 @@ fn stack_session_at_mana_payment(
             GameAction::SetAutoPass {
                 mode: AutoPassRequest::UntilTurnBoundary {
                     until: TurnBoundary::EndOfCurrentTurn,
+                    first_pass: Default::default(),
                 },
             },
         )

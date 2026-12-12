@@ -94,47 +94,53 @@
       {
         "kind": "Spell",
         "effect": {
-          "type": "Unimplemented",
-          "name": "unrecognized_clause_head",
-          "description": "Starting with the next opponent in turn order"
+          "type": "ChooseFromZone",
+          "count": 1,
+          "zone": "Battlefield",
+          "zone_owner": "AllOwners",
+          "filter": {
+            "type": "And",
+            "filters": [
+              {
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ],
+                "controller": null,
+                "properties": []
+              },
+              {
+                "type": "Not",
+                "filter": {
+                  "type": "Typed",
+                  "type_filters": [
+                    "Permanent"
+                  ],
+                  "controller": "You",
+                  "properties": []
+                }
+              }
+            ]
+          },
+          "chooser": {
+            "Each": "AllPlayers"
+          },
+          "candidate_source": "Direct",
+          "up_to": false
         },
         "cost": null,
         "sub_ability": {
           "kind": "Spell",
           "effect": {
-            "type": "TargetOnly",
+            "type": "DestroyAll",
             "target": {
-              "type": "Typed",
-              "type_filters": [
-                "Creature"
-              ],
-              "controller": "Opponent",
-              "properties": []
-            }
-          },
-          "declares_chosen_group": 1,
-          "cost": null,
-          "sub_ability": {
-            "kind": "Spell",
-            "effect": {
-              "type": "Destroy",
-              "target": {
-                "type": "ParentTarget"
-              },
-              "cant_regenerate": false
+              "type": "TrackedSet",
+              "id": 0
             },
-            "reads_chosen_group": 1,
-            "cost": null,
-            "sub_ability": null,
-            "duration": null,
-            "description": null,
-            "target_prompt": null,
-            "condition": null,
-            "optional_targeting": false,
-            "optional": false,
-            "forward_result": false,
-            "sub_link": "SequentialSibling"
+            "cant_regenerate": false
           },
+          "cost": null,
+          "sub_ability": null,
           "duration": null,
           "description": null,
           "target_prompt": null,
@@ -142,9 +148,7 @@
           "optional_targeting": false,
           "optional": false,
           "forward_result": false,
-          "player_scope": {
-            "type": "All"
-          }
+          "sub_link": "SequentialSibling"
         },
         "duration": null,
         "description": "Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.",
@@ -152,7 +156,8 @@
         "condition": null,
         "optional_targeting": false,
         "optional": false,
-        "forward_result": false
+        "forward_result": false,
+        "starting_with": "NextOpponentAfterController"
       }
     ]
   }

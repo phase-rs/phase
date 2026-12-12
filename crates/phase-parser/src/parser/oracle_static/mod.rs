@@ -40,7 +40,7 @@ mod prelude {
         distribute_controller_to_or, parse_block_exception_phrase, parse_block_filter_phrase,
         parse_combat_status_prefix, parse_counter_suffix, parse_filter_phrase_union,
         parse_mana_value_suffix, parse_target, parse_that_clause_suffix, parse_type_phrase_folding,
-        scope_target_spell_phrase, BlockFilterPhrase,
+        scope_target_spell_phrase, type_filter_includes_card, BlockFilterPhrase,
     };
     pub(super) use super::super::oracle_util::{
         has_unconsumed_conditional, infer_core_type_for_subtype, parse_comparator_prefix,
@@ -148,7 +148,7 @@ mod support {
     pub(super) use super::restriction::{
         parse_cant_be_activated_exemption_in_text, parse_cant_draw_cards_or_gain_life,
         parse_cast_and_activate_only_during, parse_relative_count_typed_cast_prohibitions,
-        strip_casting_prohibition_subject,
+        parse_temporal_prefix_cant_cast_or_activate, strip_casting_prohibition_subject,
     };
     pub(super) use super::shared::*;
     pub(super) use super::static_helpers::*;

@@ -762,6 +762,7 @@ fn until_turn_boundary() -> GameAction {
     GameAction::SetAutoPass {
         mode: AutoPassRequest::UntilTurnBoundary {
             until: Default::default(),
+            first_pass: Default::default(),
         },
     }
 }

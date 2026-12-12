@@ -11,7 +11,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CastingVariant, DepartedStackSpell, GameState, StackEntry, StackEntryKind, StagedSpellCopy,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
@@ -175,11 +175,63 @@ fn prepare_from_source(
     // entries are objects too, but this engine does not store GameObjects for
     // activated/triggered ability entries; clone a GameObject only when the
     // copied stack entry already has one.
+    let source_is_face_down = source_object.is_some_and(|obj| obj.face_down);
     let object = source_object.map(|source_obj| {
+        if source_obj.face_down {
+            // CR 702.168b + CR 707.2 + CR 707.10 + CR 707.10f + CR 708.2 + CR 708.5:
+            // A copy of a face-down spell is face UP with only the original's copiable
+            // values as they stand after the face-down layer (CR 613.2b: a 2/2
+            // colorless nameless creature, plus ward {2} for disguise) — never live
+            // non-copiable continuous effects such as Purelace's color change or
+            // hidden card metadata (`back_face`,
+            // `card_id`, printed identity). Build directly from `CopiableValues` BEFORE
+            // applying copy-exception modifications so exceptions survive.
+            let intrinsic_with_keyword_triggers = |obj: &GameObject| {
+                let mut values = crate::game::printed_cards::intrinsic_copiable_values(obj);
+                crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values(
+                    &mut values,
+                );
+                values
+            };
+            let copiable_values = if top_entry.departed_object.is_some() {
+                intrinsic_with_keyword_triggers(source_obj)
+            } else {
+                crate::game::layers::compute_current_copiable_values(state, top_entry.entry.id)
+                    .unwrap_or_else(|| intrinsic_with_keyword_triggers(source_obj))
+            };
+            // allow-raw-zone: spell-copy birth directly on stack has no from-zone event (CR 707.10).
+            let mut copy_obj = GameObject::new(
+                copy_id,
+                CardId(0),
+                copy_controller,
+                String::new(),
+                Zone::Stack,
+            );
+            crate::game::printed_cards::install_copiable_values_as_base(
+                &mut copy_obj,
+                &copiable_values,
+            );
+            copy_obj.is_token = true;
+            // CR 707.12: if this copy is later cast ("you may cast the copy"), it is
+            // cast from the zone the copied object is in.
+            copy_obj.copied_from_zone = Some(crate::game::game_object::CastOrigin::of(source_obj));
+            copy_obj.display_source = crate::game::game_object::DisplaySource::Token;
+            apply_spell_copy_modifications(
+                &mut copy_obj,
+                &additional_modifications,
+                starting_loyalty_from_casualty_sacrifice,
+                top_entry.entry.ability(),
+                all_creature_types,
+            );
+            return Box::new(copy_obj);
+        }
         // CR 722.3d: the clone intentionally keeps `prepared_copy_source`, so a
         // copy of a spell cast as a prepare spell is itself a prepare spell;
         // `FilterProp::PrepareSpell` relies on this inheritance.
         let mut copy_obj = source_obj.clone();
+        // CR 707.2 + CR 707.10: the redirect belongs to the spell cast through
+        // the grant. The copy acquires the original's choices and characteristics.
+        crate::game::casting_costs::retire_spell_graveyard_replacement_rider(&mut copy_obj);
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
@@ -235,9 +287,13 @@ fn prepare_from_source(
         let mut kind = top_entry.entry.kind.clone();
         match &mut kind {
             StackEntryKind::Spell {
+                card_id,
                 ability: Some(ref mut a),
                 ..
             } => {
+                if source_is_face_down {
+                    *card_id = CardId(0);
+                }
                 set_resolved_source_recursive(a, copy_id);
                 clear_cast_from_zone_recursive(a);
                 // CR 707.10: a copy of a spell isn't cast, so it must never
@@ -248,7 +304,15 @@ fn prepare_from_source(
                 a.context.graveyard_permission_authority = None;
                 a.context.graveyard_permission_latch = None;
             }
-            StackEntryKind::Spell { ability: None, .. } => {}
+            StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                ..
+            } => {
+                if source_is_face_down {
+                    *card_id = CardId(0);
+                }
+            }
             StackEntryKind::ActivatedAbility { ability, .. } => {
                 preserve_ability_copy_source_recursive(ability);
                 // CR 610.3a + CR 707.10: the copy is put onto the stack now, so
@@ -4692,6 +4756,8 @@ mod tests {
             PlayerId(0),
         );
         original.cost_paid_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: ObjectId(99),
             lki: LKISnapshot {
                 name: "Sacrifice".to_string(),

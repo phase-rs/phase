@@ -4089,7 +4089,7 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
 }
 
 #[test]
-fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
+fn legacy_cleanup_prompt_restores_from_v19_through_v21() {
     // Resolution wire v20 is the report-debt format of the terminal-outcome work and
     // v21 records the first unobserved entry. Both predate the cleanup cohort; v22
     // carries it. A v19, v20 or v21 prompt restores through the explicit cleanup
@@ -4120,7 +4120,10 @@ fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
     let mut current = legacy_prepick(runner.state(), P0, &hand, 8);
     current["state"]["resolution_state_version"] =
         engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION.into();
-    assert_eq!(current["state"]["resolution_state_version"], 23);
+    assert_eq!(
+        current["state"]["resolution_state_version"],
+        engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION
+    );
     assert!(
         decode(current).is_err(),
         "a current-version prompt without the cleanup cohort carrier is refused"

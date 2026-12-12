@@ -1556,6 +1556,7 @@ fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::TriggeringSpellController
         | TargetFilter::TriggeringSpellOwner
@@ -1637,8 +1638,9 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
     None
 }
 
-/// CR 605.1a: Match the mana-ability exemption suffix " unless they're mana
-/// abilities" with either the ASCII (`'`) or typographic (U+2019) apostrophe.
+/// CR 605.1a: Match the mana-ability exemption suffix `" unless they're mana
+/// abilities"` / `" that aren't mana abilities"` with either the ASCII (`'`) or
+/// typographic (U+2019) apostrophe.
 ///
 /// MTGJSON oracle text carries the U+2019 form, and there is no global apostrophe
 /// normalization in the parser pipeline — which is exactly why the `can't be
@@ -1647,12 +1649,30 @@ pub(crate) fn attached_subject_filter<'a>(tp: &TextPair<'a>) -> Option<(TargetFi
 /// The exemption suffix must accept both glyphs too, or a U+2019 printing silently
 /// loses the carve-out and the runtime wrongly blocks mana abilities that CR 605.1a
 /// requires to stay activatable. Single authority shared by every "can't be
-/// activated" / "cost {N} more to activate" exemption site.
+/// activated" / "can't ... activate abilities" / "cost {N} more to activate"
+/// exemption site.
 pub(crate) fn parse_mana_ability_exemption_suffix(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         (
-            alt((tag(" unless they're "), tag(" unless they\u{2019}re "))),
+            alt((
+                value(
+                    (),
+                    (
+                        tag(" unless they"),
+                        nom_condition::parse_apostrophe_re,
+                        tag(" "),
+                    ),
+                ),
+                value(
+                    (),
+                    (
+                        tag(" that aren"),
+                        nom_condition::parse_apostrophe,
+                        tag("t "),
+                    ),
+                ),
+            )),
             tag("mana abilities"),
         ),
     )
@@ -3001,6 +3021,46 @@ pub(crate) fn parse_cant_win_lose_compound_statics(
     )
 }
 
+/// CR 104.2b + CR 104.3e + CR 611.3a: Parse a leading `If <condition>, `
+/// gate before the compound game-outcome lock. The condition parser is run
+/// first, rather than splitting at the first comma, because control predicates
+/// may themselves be an Oxford-comma list (Platinum Angel Avatar).
+fn try_parse_leading_if_cant_win_lose_compound_statics(
+    tp: &TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let (after_if, _) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower).ok()?;
+    let (after_condition, condition) = nom_condition::parse_inner_condition(after_if).ok()?;
+    let (body_lower, _) = tag::<_, _, OracleError<'_>>(", ")
+        .parse(after_condition)
+        .ok()?;
+    let body_start = tp.lower.len() - body_lower.len();
+    let body = tp.slice(body_start, tp.lower.len());
+    let mut defs = parse_cant_win_lose_compound_statics(body.original, body.lower)?;
+    for def in &mut defs {
+        def.condition = Some(condition.clone());
+        def.description = Some(tp.original.to_string());
+    }
+    Some(defs)
+}
+
+/// Probe an untyped leading-if line without classifying arbitrary prose by
+/// substring. The last comma after `if ` is the condition/effect boundary for
+/// this grammar; only adopt the fail-closed result when the suffix is the same
+/// all-consuming outcome compound owned by the typed parser.
+fn has_untyped_leading_if_cant_win_lose_compound(tp: &TextPair<'_>) -> bool {
+    let Ok((after_if, _)) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower) else {
+        return false;
+    };
+    let Some((_, _, body_lower)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(after_if, |input| {
+            recognize((take_until(", "), tag(", "))).parse(input)
+        })
+    else {
+        return false;
+    };
+    parse_cant_win_lose_compound_statics(body_lower, body_lower).is_some()
+}
+
 /// CR 601.2f: Split "<cast-cost clause> to cast and <activate-cost clause>" into
 /// its two clauses with composed combinators. `recognize` captures the cast
 /// clause THROUGH its "to cast" tail (so the reused single-line cost parser sees a
@@ -3467,6 +3527,14 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
+    // CR 101.2 + CR 601.3 + CR 602.5: Temporal-prefix cast+activate prohibitions
+    // (Yuriko, Blade of the Mighty; Hand to Hand; Grand Abolisher; Myrel, Shield
+    // of Argive) — "During [your turn | combat], [subject] can't cast [type]
+    // spells [or activate abilities [of <types>] [that aren't mana abilities]]."
+    if let Some(defs) = parse_temporal_prefix_cant_cast_or_activate(&tp, &stripped) {
+        return defs;
+    }
+
     if let Some(defs) = parse_cost_payment_prohibition_statics(&tp, &stripped) {
         return defs;
     }
@@ -3579,6 +3647,18 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // (Mornsong Aria) — CantDraw plus CantGainLife for the same subject.
     if let Some(defs) = parse_cant_draw_cards_or_gain_life(tp.lower, &stripped) {
         return defs;
+    }
+
+    // CR 104.2b + CR 104.3e + CR 611.3a: A conditional static's leading condition on a
+    // compound game-outcome lock must be attached to every emitted conjunct.
+    // If the gate is present and the outcome markers are recognized but the
+    // condition grammar cannot type it, fail closed rather than exporting an
+    // unconditional lock (`StaticCondition::Unrecognized` is always active).
+    if let Some(defs) = try_parse_leading_if_cant_win_lose_compound_statics(&tp) {
+        return defs;
+    }
+    if has_untyped_leading_if_cant_win_lose_compound(&tp) {
+        return Vec::new();
     }
 
     // CR 104.2b + CR 104.3e + CR 810.8a: "<player-scope> can't lose/win the

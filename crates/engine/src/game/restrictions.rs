@@ -4,7 +4,7 @@ use crate::game::game_object::{CastOrigin, GameObject};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, ActivationRestriction, CastTimingPermission, CastingPermission,
     CastingRestriction, CommanderOwnership, ControllerRef, FilterProp, ParsedCondition,
-    QuantityExpr, SpellCastingOptionKind, TargetFilter, TypeFilter,
+    QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -24,6 +24,73 @@ use super::engine::EngineError;
 use crate::game::functioning_abilities::{active_static_definitions, static_kind_present};
 use crate::types::events::GameEvent;
 use crate::types::identifiers::ObjectId;
+
+/// CR 101.2: Check membership in a runtime prohibition's affected-player scope.
+pub(crate) fn restriction_scope_matches_player(
+    affected_players: &RestrictionPlayerScope,
+    player: PlayerId,
+    source_is_opponent: impl FnOnce() -> bool,
+) -> bool {
+    match affected_players {
+        RestrictionPlayerScope::AllPlayers => true,
+        RestrictionPlayerScope::SpecificPlayer(affected) => *affected == player,
+        RestrictionPlayerScope::TargetedPlayer => {
+            debug_assert!(
+                false,
+                "TargetedPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::ParentTargetedPlayer => {
+            debug_assert!(
+                false,
+                "ParentTargetedPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::DefendingPlayer => {
+            // CR 508.5a: resolved to `SpecificPlayer` by `add_restriction` when
+            // the restriction is created. An unresolved scope here means the
+            // source was not attacking, so it restricts no one.
+            debug_assert!(
+                false,
+                "DefendingPlayer should be resolved by add_restriction"
+            );
+            false
+        }
+        RestrictionPlayerScope::ScopedPlayer => {
+            // CR 109.5: resolved to `SpecificPlayer` by `add_restriction` when
+            // the restriction is created, so an unresolved scope here is a bug.
+            debug_assert!(false, "ScopedPlayer should be resolved by add_restriction");
+            false
+        }
+        RestrictionPlayerScope::ParentObjectTarget { .. } => {
+            // CR 608.2h: add_restriction resolves the affected player from the
+            // referenced object. Without a referent the scope matches no player.
+            false
+        }
+        RestrictionPlayerScope::OpponentsOfSourceController => source_is_opponent(),
+        // CR 109.5 + CR 611.2a: the affected "you" ("you can't cast additional
+        // spells this turn" — Conduit of Worlds) is the player who activated the
+        // ability (CR 109.5: an activated ability's "you" is the activator), fixed
+        // at resolution, and the resulting continuous effect lasts until end of
+        // turn independent of its source (CR 611.2a). `add_restriction` lowers
+        // `SourceController` to `SpecificPlayer` at creation so the ban stays with
+        // the activator even after the source leaves play or changes controller —
+        // reading it live here would silently drop the ban when the source is
+        // gone (`source_controller == None`). An unresolved scope here is a bug:
+        // a corrupt/forged snapshot is scrubbed of it on restore by
+        // `GameState::drop_unresolved_source_controller_restrictions`, so a raw
+        // scope reaching this arm means the invariant was violated in a live state.
+        RestrictionPlayerScope::SourceController => {
+            debug_assert!(
+                false,
+                "SourceController should be resolved by add_restriction"
+            );
+            false
+        }
+    }
+}
 
 /// CR 602.5b / CR 602.5d: loop-invariant existence gates for rare static modes
 /// consulted by activation restrictions. A false gate is a sound skip because

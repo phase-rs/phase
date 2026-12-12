@@ -345,6 +345,7 @@ describe("StackEntry", () => {
       <>
         <StackEntry calloutOpen entry={entry} index={0} isTop isPending cardSize={{ width: 120, height: 168 }} />
         <button type="button">After the stack</button>
+        <button type="button" tabIndex={1}>Earlier in tab order</button>
       </>,
     );
     await screen.findByRole("button", { name: /auto-pass/i });
@@ -357,7 +358,8 @@ describe("StackEntry", () => {
     const lastInCard = inCard[inCard.length - 1];
     const lastInCallout = inCallout[inCallout.length - 1];
 
-    // From the card: Tab goes into the callout, and out of its last control to after the card.
+    // The positive-index button follows `after` in the DOM but precedes the card in tab order.
+    // From the card: Tab goes into the callout, then to the normal successor, not that button.
     act(() => lastInCard.focus());
     fireEvent.keyDown(lastInCard, { key: "Tab" });
     expect(document.activeElement).toBe(inCallout[0]);

@@ -1,11 +1,11 @@
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{is_not, tag, tag_no_case, take_till, take_until};
-use nom::character::complete::{multispace0, multispace1, one_of};
+use nom::character::complete::{anychar, multispace0, multispace1, one_of};
 use nom::combinator::{
     all_consuming, eof, map, map_opt, not, opt, peek, recognize, rest, value, verify,
 };
-use nom::multi::separated_list1;
+use nom::multi::{many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
@@ -36,14 +36,14 @@ use crate::parser::oracle_quantity::{
 };
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
-    CastingPermission, ChoiceAssignmentSide, ChoiceType, Chooser, ContinuousModification,
-    ControllerRef, CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder,
-    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
-    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
-    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
-    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
-    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
-    TokenAttackDestination, TypeFilter, TypedFilter,
+    CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
+    ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRetargetPermission,
+    CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Duration, Effect,
+    EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody, FaceDownProfile, FilterProp,
+    ForEachCategoryAction, LibraryPosition, ManaSpendRestriction, MultiTargetSpec, ObjectScope,
+    PermissionGrantee, PlayerFilter, PtValue, QuantityExpr, QuantityRef, RevealUntilDisposition,
+    SpellStackToGraveyardReplacement, StaticDefinition, SubAbilityLink, TargetChoiceTiming,
+    TargetFilter, ThisWayCause, TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1180,11 +1180,13 @@ fn append_definition_to_sub_chain(ability: &mut AbilityDefinition, mut next: Abi
     let mut cursor = ability;
     loop {
         if cursor.sub_ability.is_none() {
-            if cursor.optional
-                && super::lower::is_linked_exile_cast_bottom_cleanup(&cursor.effect, &next.effect)
-            {
-                super::lower::normalize_linked_exile_cast_bottom_cleanup(&mut next.effect);
-                cursor.else_ability = Some(Box::new(next.clone()));
+            if super::lower::is_linked_exile_cast_bottom_cleanup(cursor, &next.effect) {
+                super::lower::normalize_linked_exile_cast_bottom_cleanup(cursor, &mut next.effect);
+                // CR 608.2d: only an `OptionalEffectChoice` has a decline branch;
+                // the resolution window's continuation runs the cleanup on every path.
+                if cursor.optional {
+                    cursor.else_ability = Some(Box::new(next.clone()));
+                }
             } else if super::lower::is_exile_until_hit_bottom_cleanup(
                 &head_effect,
                 &cursor.effect,
@@ -1365,6 +1367,138 @@ pub(super) fn promote_labeled_card_predicate_choices_for_chosen_kind(def: &mut A
     if let Some(else_ability) = def.else_ability.as_mut() {
         promote_labeled_card_predicate_choices_for_chosen_kind(else_ability);
     }
+}
+
+/// CR 205.2a + CR 608.2c: An immediately following type-dependent instruction
+/// establishes the meaning of an otherwise opaque card-type list.
+#[inline(never)]
+pub(super) fn bind_labeled_card_type_sequence(def: &mut AbilityDefinition) {
+    if let Some(sub) = def.sub_ability.as_deref_mut() {
+        let target = bind_labeled_card_type_consumer(def.effect.as_mut(), sub);
+        bind_labeled_card_type_sequence(sub);
+        if let Some((target, group)) = target {
+            let mut declaration = AbilityDefinition::new(def.kind, Effect::TargetOnly { target });
+            declaration.description = def.description.clone();
+            declaration.declares_chosen_group = group;
+            let chooser = std::mem::replace(def, declaration);
+            def.sub_ability = Some(Box::new(chooser));
+            def.sub_link = SubAbilityLink::SequentialSibling;
+        }
+    }
+    if let Some(otherwise) = def.else_ability.as_deref_mut() {
+        bind_labeled_card_type_sequence(otherwise);
+    }
+}
+
+#[inline(never)]
+fn bind_labeled_card_type_consumer(
+    chooser: &mut Effect,
+    consumer: &mut AbilityDefinition,
+) -> Option<(TargetFilter, Option<ChosenGroupId>)> {
+    use crate::types::ability::InstructionCardTypeReader;
+
+    let Effect::Choose {
+        choice_type,
+        persist,
+        ..
+    } = chooser
+    else {
+        return None;
+    };
+    let ChoiceType::Labeled { options } = choice_type else {
+        return None;
+    };
+    let types = crate::parser::oracle::labeled_card_type_options(options)?;
+    match consumer.effect.as_mut() {
+        Effect::DestroyAll { target, .. } => {
+            if let Some(prop) = chosen_type_property(target) {
+                *prop = FilterProp::IsChosenCardType;
+                *choice_type = ChoiceType::card_type_from(types);
+                *persist = false;
+                consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            None
+        }
+        Effect::ChooseOneOf { branches, .. }
+            if !branches.is_empty()
+                && branches
+                    .iter()
+                    .all(|branch| chosen_type_tap_population(branch).is_some()) =>
+        {
+            // CR 115.1a: An explicit "target player" in the population declares
+            // the spell's player target. The card type and tap-or-untap choice
+            // are made during resolution (CR 608.2d).
+            let mut declarations = branches.iter().enumerate().filter_map(|(index, branch)| {
+                chosen_type_tap_population(branch)
+                    .is_some_and(|filter| filter.controller == Some(ControllerRef::TargetPlayer))
+                    .then_some(index)
+            });
+            let declared_player = declarations.next();
+            if declarations.next().is_some() {
+                return None;
+            }
+            let group =
+                declared_player.and_then(|index| branches[index].declares_chosen_group.take());
+            for (index, branch) in branches.iter_mut().enumerate() {
+                let Effect::SetTapState {
+                    target: TargetFilter::Typed(filter),
+                    ..
+                } = branch.effect.as_mut()
+                else {
+                    unreachable!("all branches were checked for a typed tap population");
+                };
+                if let Some(group) = group.filter(|_| declared_player == Some(index)) {
+                    filter.controller = Some(ControllerRef::DeclaredPlayer { group });
+                }
+                if let Some(prop) = filter
+                    .properties
+                    .iter_mut()
+                    .find(|prop| is_chosen_type_property(prop))
+                {
+                    *prop = FilterProp::IsChosenCardType;
+                }
+                branch.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            }
+            *choice_type = ChoiceType::card_type_from(types);
+            *persist = false;
+            consumer.reads_instruction_card_type = Some(InstructionCardTypeReader {});
+            declared_player.map(|_| (TargetFilter::Player, group))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn chosen_type_tap_population(branch: &AbilityDefinition) -> Option<&TypedFilter> {
+    let Effect::SetTapState {
+        target: TargetFilter::Typed(filter),
+        scope: EffectScope::All,
+        ..
+    } = branch.effect.as_ref()
+    else {
+        return None;
+    };
+    filter
+        .properties
+        .iter()
+        .any(is_chosen_type_property)
+        .then_some(filter)
+}
+
+fn is_chosen_type_property(prop: &FilterProp) -> bool {
+    matches!(
+        prop,
+        FilterProp::IsChosenCreatureType | FilterProp::IsChosenCardType
+    )
+}
+
+fn chosen_type_property(target: &mut TargetFilter) -> Option<&mut FilterProp> {
+    let TargetFilter::Typed(filter) = target else {
+        return None;
+    };
+    filter
+        .properties
+        .iter_mut()
+        .find(|prop| is_chosen_type_property(prop))
 }
 
 /// CR 701.20b + CR 608.2c: In a reorder-only look instruction ("look at the
@@ -6486,6 +6620,7 @@ pub(super) fn apply_clause_continuation(
             reorder_all,
             rest_order,
             complement_of_put,
+            rest_library_position,
         } => {
             // CR 608.2c + CR 701.20b (Portent of Calamity): After a per-category
             // exile from among revealed cards, "put the rest into <zone>" moves
@@ -6598,6 +6733,19 @@ pub(super) fn apply_clause_continuation(
                         },
                     ));
                     return;
+                }
+                // CR 401.4 + CR 701.20e: "put the rest on top" is the degenerate
+                // all-top split (Diabolic Vision), set before the patch so its
+                // validation sees it.
+                if !reorder_all && rest_library_position.as_deref() == Some(&LibraryPosition::Top) {
+                    if let Effect::Dig {
+                        count,
+                        rest_split_top_count,
+                        ..
+                    } = &mut *defs[bound_index].effect
+                    {
+                        *rest_split_top_count = Some(count.clone());
+                    }
                 }
                 patch_rest_destination_recursively(
                     &mut defs[bound_index],
@@ -6755,6 +6903,7 @@ pub(super) fn apply_clause_continuation(
             reveal_verb,
             caused_by,
             enter_with_counters,
+            constraint: budget,
         } => {
             // CR 608.2c: the "from among those cards" continuation patches the
             // earlier "look at the top N" instruction. When a transparent
@@ -6821,6 +6970,23 @@ pub(super) fn apply_clause_continuation(
                     let sac_pos = dig_intervening_cost_host(env, defs, dig_pos);
 
                     if let Some(sac_pos) = sac_pos {
+                        // CR 608.2d: no printed card budgets a keep behind an
+                        // intervening optional cost (Birthing Ritual, the one
+                        // printed shape, bounds each card's mana value, not the
+                        // total), and demoting an anchor that already carries a
+                        // budget would leave it on a look-only Dig; fail closed.
+                        if budget.is_some()
+                            || matches!(
+                                &*defs[dig_pos].effect,
+                                Effect::Dig {
+                                    constraint: Some(_),
+                                    ..
+                                }
+                            )
+                        {
+                            replace_with_unsupported_budgeted_keep(&mut defs[dig_pos]);
+                            return;
+                        }
                         // CR 608.2c + CR 701.20e: Birthing Ritual pattern.
                         debug_assert!(
                             dig_patch_represents_from_among(&enters_under, &face_down_profile),
@@ -6891,6 +7057,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
 
@@ -6918,6 +7085,7 @@ pub(super) fn apply_clause_continuation(
                                 source: DigSource::PriorLook,
                                 enter_with_counters,
                                 second_keep: None,
+                                constraint: None,
                             },
                         );
                         // Gate on sacrifice having been performed.
@@ -6952,7 +7120,9 @@ pub(super) fn apply_clause_continuation(
             let previous = &mut defs[dig_pos];
             let mut unsupported_split = false;
             let mut unsupported_double_keep = false;
+            let mut unsupported_budget = false;
             if let Effect::Dig {
+                player: dig_player,
                 count: dig_count,
                 keep_count,
                 keep_count_expr,
@@ -6968,6 +7138,7 @@ pub(super) fn apply_clause_continuation(
                 enters_attacking: dig_enters_attacking,
                 enter_with_counters: dig_enter_with_counters,
                 second_keep,
+                constraint,
                 ..
             } = &mut *previous.effect
             {
@@ -7018,6 +7189,11 @@ pub(super) fn apply_clause_continuation(
                     if !first_is_routed || second_keep.is_some() || new_keep_expr.is_some() {
                         unsupported_double_keep = true;
                     }
+                    // CR 608.2d: `DigSecondKeep` has no budget field; fail closed
+                    // rather than drop it.
+                    if budget.is_some() {
+                        unsupported_budget = true;
+                    }
                 }
                 if !unsupported_double_keep {
                     if is_second_keep {
@@ -7043,6 +7219,7 @@ pub(super) fn apply_clause_continuation(
                         *dig_enter_tapped = enter_tapped;
                         *dig_enters_attacking = enters_attacking;
                         *dig_enter_with_counters = enter_with_counters;
+                        *constraint = budget;
                     }
                     // CR 701.20a vs 701.20e: a "reveal ... from among them" clause is
                     // public, so promote to reveal:true even when the kept card routes
@@ -7104,6 +7281,7 @@ pub(super) fn apply_clause_continuation(
                     (*keep_count, *up_to, *destination)
                 };
                 unsupported_split = unsupported_rest_split(
+                    dig_player,
                     rest_split_top_count.is_some(),
                     *rest_order,
                     eff_keep,
@@ -7132,6 +7310,14 @@ pub(super) fn apply_clause_continuation(
                 // `resolve_all` would default to scanning the battlefield and move
                 // nothing.
                 let mill_destination = *mill_destination;
+                // CR 608.2d: the milled-set selection has no budget carrier.
+                if budget.is_some() {
+                    defs.push(AbilityDefinition::new(
+                        kind,
+                        unsupported_budgeted_keep_effect(),
+                    ));
+                    return;
+                }
                 match quantity {
                     PutCount::All => {
                         // CR 701.17c: "put ALL <filter> milled this way ..." moves
@@ -7227,6 +7413,15 @@ pub(super) fn apply_clause_continuation(
                 previous.sub_ability = None;
                 previous.else_ability = None;
                 previous.forward_result = false;
+            }
+            if unsupported_budget
+                || matches!(
+                    &*defs[dig_pos].effect,
+                    Effect::Dig { constraint, up_to, keep_count, .. }
+                        if unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
+                )
+            {
+                replace_with_unsupported_budgeted_keep(&mut defs[dig_pos]);
             }
         }
         ContinuationAst::FaceDownProfileSpec { profile } => {
@@ -7444,6 +7639,7 @@ pub(super) fn apply_clause_continuation(
             };
             let mut unsupported_split = false;
             if let Effect::Dig {
+                player,
                 keep_count,
                 up_to,
                 destination,
@@ -7469,6 +7665,7 @@ pub(super) fn apply_clause_continuation(
                 // positions and ignores a split an earlier clause installed
                 // (see `unsupported_rest_split`).
                 unsupported_split = unsupported_rest_split(
+                    player,
                     rest_split_top_count.is_some(),
                     *rest_order,
                     *keep_count,
@@ -8034,6 +8231,18 @@ pub(super) fn apply_clause_continuation(
             ) else {
                 return;
             };
+            // CR 608.2d: this rewrite replaces the whole Dig, so a budget on its
+            // keep would be dropped; fail closed.
+            if matches!(
+                &*defs[bound_index].effect,
+                Effect::Dig {
+                    constraint: Some(_),
+                    ..
+                }
+            ) {
+                replace_with_unsupported_budgeted_keep(&mut defs[bound_index]);
+                return;
+            }
             *defs[bound_index].effect = Effect::ExileTop {
                 player,
                 count,
@@ -8111,7 +8320,7 @@ pub(super) fn apply_clause_continuation(
                 return;
             };
             let previous = &mut defs[bound_index];
-            match &mut *previous.effect {
+            let budgeted_keep_unsupported = match &mut *previous.effect {
                 Effect::Dig {
                     keep_count,
                     up_to,
@@ -8119,6 +8328,7 @@ pub(super) fn apply_clause_continuation(
                     rest_destination,
                     rest_split_top_count,
                     rest_remainder,
+                    constraint,
                     ..
                 } => {
                     *keep_count = Some(count);
@@ -8135,8 +8345,15 @@ pub(super) fn apply_clause_continuation(
                         *rest_destination,
                         rest_split_top_count.is_some(),
                     );
+                    // CR 608.2d: an exact exile keep may have no set within an
+                    // earlier clause's budget.
+                    unsupported_budgeted_keep(constraint.as_ref(), *up_to, *keep_count)
                 }
                 _ => unreachable!(),
+            };
+            if budgeted_keep_unsupported {
+                replace_with_unsupported_budgeted_keep(previous);
+                return;
             }
             // CR 406.3 + CR 608.2c: the looking player, the ability's controller, keeps the look.
             append_conceal_sub_ability(
@@ -8323,7 +8540,14 @@ pub(super) fn is_mass_put_all(
 ///   own arrangement (`split_rest_pile_or_park`). CR 401.4 gives the owner that
 ///   arrangement, but the card's "in a random order" overrides it (CR 101.1),
 ///   so no arrangement may be offered.
+/// - A remainder in a library the controller may not own:
+///   `split_rest_pile_or_park` hands its CR 401.4 arrangement to that
+///   library's owner, but a card's "in any order" is an instruction its
+///   controller follows (CR 608.2c; Sealed Fate ruling: "The controller of
+///   this spell decides the order of the cards on the library."), so no
+///   arrangement may be offered to the owner.
 pub(super) fn unsupported_rest_split(
+    library: &TargetFilter,
     has_split: bool,
     order: DigRestOrder,
     keep_count: Option<u32>,
@@ -8331,7 +8555,8 @@ pub(super) fn unsupported_rest_split(
     kept_destination: Option<Zone>,
 ) -> bool {
     has_split
-        && (order == DigRestOrder::Random
+        && (*library != TargetFilter::Controller
+            || order == DigRestOrder::Random
             || kept_destination == Some(Zone::Library)
             || is_mass_put_all(keep_count, up_to, kept_destination))
 }
@@ -8357,6 +8582,51 @@ pub(super) fn unsupported_double_keep_effect() -> Effect {
         DOUBLE_KEEP_UNSUPPORTED_SHAPE,
         "a further from-among keep this dig cannot sequence",
     )
+}
+
+// Single source of truth for the receipt name; tests compare against the const (Gate A family E).
+pub(super) const BUDGETED_KEEP_UNSUPPORTED_SHAPE: &str = "dig_budgeted_keep_unsupported_shape";
+
+/// CR 608.2d + CR 107.1c: whether a Dig's keep fields (`constraint`, `up_to`,
+/// `keep_count`) carry a whole-set budget on a keep that does not always have
+/// a legal choice, or that the Dig resolver would settle without the choice
+/// the budget is validated at. Accepted: an "or less" budget on an up-to keep
+/// of a literal count above zero ("up to N", "any number"), where the empty
+/// set is always legal. Evaluated on the final fields of the lowered Dig,
+/// wherever a clause rewrites its keep.
+pub(super) fn unsupported_budgeted_keep(
+    constraint: Option<&ChooseFromZoneConstraint>,
+    up_to: bool,
+    keep_count: Option<u32>,
+) -> bool {
+    let Some(constraint) = constraint else {
+        return false;
+    };
+    match constraint {
+        ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            ..
+        } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
+        ChooseFromZoneConstraint::TotalManaValue { .. }
+        | ChooseFromZoneConstraint::DistinctCardTypes { .. } => true,
+    }
+}
+
+/// The strict unsupported receipt for [`unsupported_budgeted_keep`] shapes and
+/// for a budget on a keep with no carrier (a second keep, the PriorLook choice,
+/// the milled set).
+pub(super) fn unsupported_budgeted_keep_effect() -> Effect {
+    Effect::unimplemented(
+        BUDGETED_KEEP_UNSUPPORTED_SHAPE,
+        "a total mana value budget on a keep this dig cannot enforce",
+    )
+}
+
+fn replace_with_unsupported_budgeted_keep(def: &mut AbilityDefinition) {
+    *def.effect = unsupported_budgeted_keep_effect();
+    def.sub_ability = None;
+    def.else_ability = None;
+    def.forward_result = false;
 }
 
 // Single source of truth for the receipt name; tests compare against the const (Gate A family E).
@@ -8455,6 +8725,7 @@ fn patch_rest_destination_recursively(
     let mut unsupported_split = false;
     match &mut *def.effect {
         Effect::Dig {
+            player,
             keep_count,
             up_to,
             destination: kept_destination,
@@ -8480,6 +8751,7 @@ fn patch_rest_destination_recursively(
             // cannot honor; validate the effective remainder (see
             // `unsupported_rest_split`).
             unsupported_split = unsupported_rest_split(
+                player,
                 rest_split_top_count.is_some(),
                 *dig_rest_order,
                 *keep_count,
@@ -8786,6 +9058,30 @@ fn append_unreadable_dig_filter(
     ));
 }
 
+/// The verb heading a dig keep clause.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DigKeepVerb {
+    Put,
+    Return,
+    Reveal,
+    Exile,
+}
+
+/// "[you may] put/return/reveal/exile " heading a dig keep clause. The
+/// optional "you may " is returned so each keep form decides what it means.
+fn parse_dig_keep_lead(input: &str) -> OracleResult<'_, (Option<&str>, DigKeepVerb)> {
+    (
+        opt(tag("you may ")),
+        alt((
+            value(DigKeepVerb::Put, tag("put ")),
+            value(DigKeepVerb::Return, tag("return ")),
+            value(DigKeepVerb::Reveal, tag("reveal ")),
+            value(DigKeepVerb::Exile, tag("exile ")),
+        )),
+    )
+        .parse(input)
+}
+
 /// CR 701.20e + CR 608.2c: Parse "put/return up to N [filter] from among
 /// them/those cards onto the battlefield / into your hand / to your hand" into
 /// a DigFromAmong continuation that patches the preceding Dig effect. The
@@ -8942,6 +9238,7 @@ pub(super) fn parse_dig_from_among(
         ))
         .parse(rest.trim())
         .is_err()
+            || names_total_mana_value_budget(lower)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -8983,6 +9280,7 @@ pub(super) fn parse_dig_from_among(
             reveal_verb,
             caused_by: Some(ThisWayCause::Milled),
             enter_with_counters,
+            constraint: None,
         });
     }
 
@@ -8995,22 +9293,26 @@ pub(super) fn parse_dig_from_among(
     {
         let before_from = before_from.trim();
 
-        // Strip leading "put " or "you may reveal " using nom combinators.
+        // Strip the leading "[you may] <verb> " (or a bare "puts ") using nom
+        // combinators.
         // CR 701.20a vs 701.20e: capture whether the stripped verb was "reveal"
         // (a public action) vs "put"/"return" (a private look) so the patch arm can
         // promote the Dig to `reveal: true` even when the kept card routes to a
         // fixed destination (Fertile Thicket).
-        let (after_put, reveal_verb) = alt((
-            value(true, tag::<_, _, OracleError<'_>>("you may reveal ")),
-            value(false, tag("you may put ")),
-            value(false, tag("you may return ")),
-            value(false, tag("put ")),
-            value(false, tag("puts ")),
-            value(true, tag("reveal ")),
-            value(false, tag("return ")),
+        let (after_put, verb) = alt((
+            parse_dig_keep_lead,
+            value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_from)
-        .unwrap_or((before_from, false));
+        .map_or((before_from, None), |(rest, (_, verb))| (rest, Some(verb)));
+        let reveal_verb = verb == Some(DigKeepVerb::Reveal);
+        // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
+        // selection; the kept cards go to exile.
+        let destination = if verb == Some(DigKeepVerb::Exile) {
+            Some(Zone::Exile)
+        } else {
+            destination
+        };
 
         // CR 701.20e: Mass quantifier ("put all/each <filter> from among them onto
         // the battlefield ...") moves the entire matching set → `PutCount::All`.
@@ -9048,10 +9350,21 @@ pub(super) fn parse_dig_from_among(
 
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
         let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
+        // CR 608.2d + CR 202.3: a whole-set budget on the kept cards follows
+        // the per-card filter ("nonland permanent cards with total mana value
+        // 4 or less"). Its shape is validated where it is bound
+        // (`unsupported_budgeted_keep`).
+        let (rest, constraint) = opt(preceded(
+            multispace0,
+            super::search::parse_fixed_total_mana_value_budget,
+        ))
+        .parse(rest)
+        .unwrap_or((rest, None));
         if !rest
             .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '.')
             .is_empty()
             || parse_dig_from_among_source(source_tail).is_err()
+            || names_total_mana_value_budget(source_tail)
         {
             return Some(ContinuationAst::DigFromAmongFilterUnreadable {
                 fragment: original.to_owned(),
@@ -9106,6 +9419,7 @@ pub(super) fn parse_dig_from_among(
             reveal_verb,
             caused_by: None,
             enter_with_counters,
+            constraint,
         });
     }
 
@@ -9121,16 +9435,19 @@ pub(super) fn parse_dig_from_among(
     .parse(lower)
     {
         let before_of = before_of.trim();
-        if let Ok((after_put, prefix_optional)) = alt((
-            value(true, tag::<_, _, OracleError<'_>>("you may put ")),
-            value(false, tag("put ")),
-            value(true, tag("you may reveal ")),
-            value(false, tag("reveal ")),
-            value(true, tag("you may return ")),
-            value(false, tag("return ")),
-        ))
-        .parse(before_of)
-        {
+        if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
+            if names_total_mana_value_budget(lower) {
+                return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                    fragment: original.to_owned(),
+                });
+            }
+            // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
+            // selection; the kept cards go to exile.
+            let destination = if verb == DigKeepVerb::Exile {
+                Some(Zone::Exile)
+            } else {
+                destination
+            };
             let quantity = if let Ok((_rest, _)) = alt((
                 tag::<_, _, OracleError<'_>>("any number of "),
                 tag("any number"),
@@ -9150,7 +9467,7 @@ pub(super) fn parse_dig_from_among(
             } else if let Some((expr, _)) = parse_count_expr(after_put).ok()? {
                 // CR 701.20e: literal → `Fixed`; "X" → `Variable` (dynamic keep).
                 // CR 608.2d: a "you may" verb prefix makes the keep optional.
-                if prefix_optional {
+                if you_may.is_some() {
                     PutCount::Up(expr)
                 } else {
                     PutCount::Exactly(expr)
@@ -9191,6 +9508,7 @@ pub(super) fn parse_dig_from_among(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters,
+                constraint: None,
             });
         }
     }
@@ -9229,6 +9547,44 @@ fn parse_milled_this_way_destination(lower: &str) -> Option<(Option<Zone>, bool,
     .parse(lower)
     .ok()?;
     parse_dig_destination_tail(tail)
+}
+
+/// The "from among" anaphor that closes an exile-from-among keep clause.
+fn parse_from_among_anaphor(input: &str) -> OracleResult<'_, &str> {
+    alt((
+        tag(" from among them"),
+        tag(" from among those cards"),
+        tag(" of those cards"),
+        tag(" of them"),
+    ))
+    .parse(input)
+}
+
+/// CR 701.20e + CR 701.13a + CR 608.2c: "[then] [you may] exile <count>
+/// [<filter>] (from among them / from among those cards / of those cards / of
+/// them) [and [put] the rest/the other …]" after a look is the Dig's own kept
+/// selection, not a mass exile of the looked-at pile. All-consuming: any tail
+/// after the anaphor that is not a remainder clause ("face down", "at random",
+/// "in a face-down pile", "until …") names a different selection and rejects
+/// the fusion.
+pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = opt(tag("then ")).parse(input)?;
+    let (input, _) = opt(tag("you may ")).parse(input)?;
+    let (input, _) = tag("exile ").parse(input)?;
+    let (input, _) = many_till(anychar, peek(parse_from_among_anaphor)).parse(input)?;
+    let (input, _) = parse_from_among_anaphor(input)?;
+    let (input, _) = opt(preceded(tag(" "), (parse_rest_anaphor, rest))).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    let (input, _) = eof(input)?;
+    Ok((input, ()))
+}
+
+/// CR 608.2d + CR 202.3: whether `text` names a whole-set total mana value
+/// budget. A keep position the dig reader binds no budget from (the text after
+/// "from among them", the "<n> of them" keep, the "milled this way" keep)
+/// refuses the clause rather than drop the budget.
+fn names_total_mana_value_budget(text: &str) -> bool {
+    nom_primitives::scan_contains(text, "with total mana value ")
 }
 
 fn parse_dig_from_among_source(input: &str) -> OracleResult<'_, &str> {
@@ -9607,8 +9963,23 @@ pub(super) fn parse_its_face_down_profile(lower: &str) -> Option<FaceDownProfile
     }
 }
 
-/// Extract rest_destination from "put N of them into your hand and the rest/the other on the bottom/graveyard".
-/// Returns None if neither "and the rest" nor "and the other" anaphor is present.
+/// CR 608.2c: the remainder anaphor of a same-clause keep ("… and [put] the
+/// rest/the other …"); shared by the exile-from-among gate and the rest lowering
+/// so the gate admits only what the lowering consumes.
+fn parse_rest_anaphor(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("and "),
+            opt(tag("put ")),
+            alt((tag("the rest"), tag("the other"))),
+        ),
+    )
+    .parse(input)
+}
+
+/// Extract rest_destination from "put N of them into your hand and [put] the rest/the other on the bottom/graveyard".
+/// Returns None if neither "and [put] the rest" nor "and [put] the other" anaphor is present.
 ///
 /// CR 401.1 + CR 401.4: "the rest" / "the other" both refer to the un-chosen
 /// remainder of the looked-at pile. The grammatical difference is purely a
@@ -9620,9 +9991,8 @@ pub(super) fn parse_its_face_down_profile(lower: &str) -> Option<FaceDownProfile
 fn parse_of_them_rest_destination(
     lower: &str,
 ) -> Option<(Zone, DigRestOrder, Option<Box<LibraryPosition>>)> {
-    let (_, (_, after_rest)) = nom_primitives::split_once_on(lower, " and the rest")
-        .or_else(|_| nom_primitives::split_once_on(lower, " and the other"))
-        .ok()?;
+    let (_, (), after_rest) =
+        nom_primitives::scan_at_word_boundaries_with_offset(lower, parse_rest_anaphor)?;
     let destination = if contains_possessive(after_rest, "into", "graveyard") {
         Zone::Graveyard
     } else if contains_possessive(after_rest, "into", "hand") {
@@ -9759,6 +10129,14 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         // shuffling it for its "If you do" rider is an intervening instruction;
         // a later continuation may still refer to an earlier Dig.
         Effect::ExileFaceDownPile { .. } => true,
+        // CR 608.2c + CR 702.170c: a casting permission granted to the kept card
+        // ("If you do, it becomes plotted.") acts only on the card the Dig selected;
+        // it neither selects nor re-binds the looked-at pile, so a later "put the
+        // rest …" still patches the Dig (Make Your Own Luck).
+        Effect::GrantCastingPermission {
+            target: TargetFilter::ParentTarget,
+            ..
+        } => true,
         // CR 406.3: turning the exiled card face up is its own resolving effect,
         // not a Dig-lookback-transparent clause.
         Effect::TurnFaceUp { .. } => false,
@@ -10648,6 +11026,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters: vec![],
+                constraint: None,
             })
         }
         // "You may put one of those cards back on top of your library" after
@@ -10673,6 +11052,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reveal_verb: false,
                 caused_by: None,
                 enter_with_counters: vec![],
+                constraint: None,
             })
         }
         // "put them back in any order" after Dig means all looked-at cards
@@ -10684,6 +11064,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         Effect::SearchLibrary {
@@ -10719,6 +11100,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 406.3 + CR 701.20e: "[then] exile it/them [face down]" after a
@@ -10775,7 +11157,16 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: remainder.rest_order,
                 complement_of_put: Some(remainder.excluded),
+                rest_library_position: None,
             })
+        }
+        // CR 608.2c + CR 701.20e: "[then] [you may] exile <count> [<filter>] from
+        // among them [and the rest …]" after a look is that look's own kept
+        // selection (the face-down form above keeps precedence). Fuse it into the
+        // Dig's keep so the picked card is the only one exiled and the following
+        // "the exiled card" anaphor binds to it.
+        Effect::Dig { .. } if parse_exile_from_among_keep_clause(lower.trim()).is_ok() => {
+            parse_dig_from_among(&lower, text, ctx)
         }
         // "put the rest on the bottom" / "put them back" after Dig — sets
         // rest_destination on the preceding Dig effect. "put those cards" is
@@ -10824,6 +11215,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order,
                 complement_of_put: None,
+                rest_library_position: (destination == Zone::Library)
+                    .then(|| super::parse_put_rest_library_position(&lower))
+                    .flatten()
+                    .map(Box::new),
             })
         }
         // CR 608.2c + CR 701.20b (Portent of Calamity / Sanar class): "Put the
@@ -10852,6 +11247,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 701.20a + CR 608.2c: A reveal-until rest-pile clause may be
@@ -10866,6 +11262,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // CR 202.3 + CR 608.2c: "If its mana value is <comparator> <dynamic
@@ -11043,6 +11440,7 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
                 reorder_all: false,
                 rest_order,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         }
         // "create a ... token and suspect it" → chain suspect on last created token
@@ -15343,6 +15741,55 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
+        }
+    }
+
+    /// CR 608.2d + CR 107.1c: only an "or less" budget on an up-to keep of a
+    /// literal count above zero is enforceable (the empty set is always legal);
+    /// every other budgeted keep shape is refused, and a keep without a budget
+    /// is never refused.
+    #[test]
+    fn budgeted_keep_shape_predicate_covers_its_input_range() {
+        let total = |comparator: Comparator| ChooseFromZoneConstraint::TotalManaValue {
+            comparator,
+            value: 4,
+        };
+
+        for (label, constraint, up_to, keep) in [
+            ("no budget", None, true, Some(2)),
+            ("LE up to two", Some(total(Comparator::LE)), true, Some(2)),
+            (
+                "LE any number",
+                Some(total(Comparator::LE)),
+                true,
+                Some(u32::MAX),
+            ),
+        ] {
+            assert!(
+                !unsupported_budgeted_keep(constraint.as_ref(), up_to, keep),
+                "{label} is accepted"
+            );
+        }
+
+        for (label, constraint, up_to, keep) in [
+            ("LE up to zero", total(Comparator::LE), true, Some(0)),
+            ("GE up to two", total(Comparator::GE), true, Some(2)),
+            ("LE exactly two", total(Comparator::LE), false, Some(2)),
+            ("LE dynamic count", total(Comparator::LE), true, None),
+            (
+                "distinct card types",
+                ChooseFromZoneConstraint::DistinctCardTypes {
+                    categories: vec![CoreType::Creature, CoreType::Land],
+                },
+                true,
+                Some(2),
+            ),
+        ] {
+            assert!(
+                unsupported_budgeted_keep(Some(&constraint), up_to, keep),
+                "{label} is refused"
+            );
         }
     }
 
@@ -15402,6 +15849,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::PlayerChoice,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15421,6 +15869,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15440,6 +15889,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15459,6 +15909,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Random,
                 complement_of_put: None,
+                rest_library_position: Some(Box::new(LibraryPosition::Bottom)),
             })
         );
     }
@@ -15478,6 +15929,7 @@ mod tests {
                 reorder_all: true,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15497,6 +15949,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: None,
+                rest_library_position: None,
             })
         );
     }
@@ -15655,6 +16108,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Preserve,
                 complement_of_put: Some(Zone::Battlefield),
+                rest_library_position: None,
             })
         );
 
@@ -15685,6 +16139,7 @@ mod tests {
                 reorder_all: false,
                 rest_order: DigRestOrder::Random,
                 complement_of_put: Some(Zone::Battlefield),
+                rest_library_position: None,
             })
         );
 
@@ -15946,6 +16401,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(2),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -15976,6 +16432,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(1),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16011,6 +16468,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(1),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16040,6 +16498,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::exactly(2),
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16069,6 +16528,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16100,6 +16560,7 @@ mod tests {
             assert_eq!(
                 result,
                 Some(ContinuationAst::DigFromAmong {
+                    constraint: None,
                     quantity: PutCount::All,
                     filter: TargetFilter::Any,
                     destination: Some(Zone::Hand),
@@ -16408,6 +16869,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Any,
                 destination: Some(Zone::Hand),
@@ -16503,6 +16965,7 @@ mod tests {
 
     fn dig_from_among_patch(destination: Option<Zone>, quantity: PutCount) -> ContinuationAst {
         ContinuationAst::DigFromAmong {
+            constraint: None,
             quantity,
             filter: TargetFilter::Any,
             destination,
@@ -16812,6 +17275,87 @@ mod tests {
         assert_eq!(quantity, PutCount::All);
     }
 
+    /// CR 701.20a + CR 701.20e + CR 701.13a: every lead of the filtered
+    /// "from among them" keep. "reveal" marks the keep public with or without
+    /// "you may", "exile" sends it to exile, and "puts" is accepted only bare.
+    /// A lead outside the vocabulary is left in the filter text, which then
+    /// fails honestly.
+    #[test]
+    fn dig_from_among_keep_lead_vocabulary() {
+        for (lead, reveal_verb, destination) in [
+            ("you may reveal ", true, Zone::Hand),
+            ("you may put ", false, Zone::Hand),
+            ("you may return ", false, Zone::Hand),
+            ("you may exile ", false, Zone::Exile),
+            ("reveal ", true, Zone::Hand),
+            ("put ", false, Zone::Hand),
+            ("puts ", false, Zone::Hand),
+            ("return ", false, Zone::Hand),
+            ("exile ", false, Zone::Exile),
+            ("", false, Zone::Hand),
+        ] {
+            let fragment = format!("{lead}a creature card from among them into your hand");
+            let mut ctx = ParseContext::default();
+            match parse_dig_from_among(&fragment, &fragment, &mut ctx) {
+                Some(ContinuationAst::DigFromAmong {
+                    reveal_verb: parsed_reveal,
+                    destination: parsed_destination,
+                    quantity,
+                    ..
+                }) => {
+                    assert_eq!(parsed_reveal, reveal_verb, "{fragment:?}");
+                    assert_eq!(parsed_destination, Some(destination), "{fragment:?}");
+                    assert_eq!(quantity, PutCount::up(1), "{fragment:?}");
+                }
+                other => panic!("{fragment:?} must parse as a keep, got {other:?}"),
+            }
+        }
+        for lead in ["you may puts ", "you may cast "] {
+            let fragment = format!("{lead}a creature card from among them into your hand");
+            let mut ctx = ParseContext::default();
+            assert!(
+                matches!(
+                    parse_dig_from_among(&fragment, &fragment, &mut ctx),
+                    Some(ContinuationAst::DigFromAmongFilterUnreadable { .. })
+                ),
+                "{fragment:?} must fail honestly"
+            );
+        }
+    }
+
+    /// CR 608.2d + CR 701.20e + CR 701.13a: every lead of the bare
+    /// "N of them" keep. "you may" makes an explicit count optional, "exile"
+    /// sends the keep to exile, and "puts" or an unknown verb is no keep.
+    #[test]
+    fn bare_dig_keep_lead_vocabulary() {
+        for (lead, quantity, destination) in [
+            ("you may put ", PutCount::up(2), Zone::Hand),
+            ("put ", PutCount::exactly(2), Zone::Hand),
+            ("you may reveal ", PutCount::up(2), Zone::Hand),
+            ("reveal ", PutCount::exactly(2), Zone::Hand),
+            ("you may return ", PutCount::up(2), Zone::Hand),
+            ("return ", PutCount::exactly(2), Zone::Hand),
+            ("you may exile ", PutCount::up(2), Zone::Exile),
+            ("exile ", PutCount::exactly(2), Zone::Exile),
+        ] {
+            let fragment = format!("{lead}two of them into your hand");
+            assert_eq!(
+                bare_keep_quantity(&fragment),
+                (quantity, Some(destination)),
+                "{fragment:?}"
+            );
+        }
+        for lead in ["puts ", "you may puts ", "you may cast ", ""] {
+            let fragment = format!("{lead}two of them into your hand");
+            let mut ctx = ParseContext::default();
+            assert_eq!(
+                parse_dig_from_among(&fragment, &fragment, &mut ctx),
+                None,
+                "{fragment:?} must not parse as a keep"
+            );
+        }
+    }
+
     // ---- U20: the walk-back's ONLY witnesses -------------------------------
     //
     // `DamageDealer` and `DigLook` bind the nearest def OF THEIR ROLE, walking
@@ -17119,6 +17663,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::All,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
                 destination: Some(Zone::Hand),
@@ -17175,6 +17720,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::AnyNumber,
                 filter: TargetFilter::Typed(TypedFilter::creature()),
                 destination: Some(Zone::Hand),
@@ -17249,6 +17795,7 @@ mod tests {
         apply_clause_continuation(
             &mut defs,
             ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::up(1),
                 filter: or_filter.clone(),
                 destination: Some(Zone::Hand),
@@ -18557,6 +19104,7 @@ mod tests {
         assert_eq!(
             result,
             Some(ContinuationAst::DigFromAmong {
+                constraint: None,
                 quantity: PutCount::up(1),
                 filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
                     FilterProp::NameMatchesAnyPermanent { controller: None },
@@ -20277,6 +20825,7 @@ mod tests {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         }
     }
 

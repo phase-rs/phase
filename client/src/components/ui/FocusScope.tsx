@@ -19,10 +19,13 @@ type LayerId = symbol;
 type ScopeId = symbol;
 type FocusCandidate = () => FocusTarget | null;
 
-function tryFocusTarget(target: FocusTarget | null | undefined): boolean {
+function tryFocusTarget(
+  target: FocusTarget | null | undefined,
+  options?: FocusOptions,
+): boolean {
   if (!isFocusTargetAvailable(target)) return false;
   try {
-    target.focus();
+    target.focus(options);
   } catch {
     return false;
   }
@@ -79,7 +82,11 @@ interface FocusScopeManager {
   registerScope: (registration: ScopeRegistration) => () => void;
   registerPortalBranch: (registration: PortalBranchRegistration) => () => void;
   handleKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void;
-  focusInitial: (scopeId: ScopeId, target: HTMLElement | null) => void;
+  focusInitial: (
+    scopeId: ScopeId,
+    target: HTMLElement | null,
+    options?: FocusOptions,
+  ) => void;
   flushRestoration: () => void;
 }
 
@@ -433,13 +440,19 @@ function createFocusScopeManager(): FocusScopeManager {
     focusWithin(event, top.container);
   };
 
-  const focusInitial = (scopeId: ScopeId, target: HTMLElement | null) => {
+  const focusInitial = (
+    scopeId: ScopeId,
+    target: HTMLElement | null,
+    options?: FocusOptions,
+  ) => {
     const top = topLayer();
     if (
       top?.kind === "scope" &&
       top.scopeId === scopeId
     ) {
-      if (!tryFocusTarget(target)) tryFocusTarget(top.container);
+      if (!tryFocusTarget(target, options)) {
+        tryFocusTarget(top.container, options);
+      }
     }
   };
 
@@ -520,6 +533,12 @@ interface FocusScopeProps {
   containerRef: RefObject<HTMLElement | null>;
   ownerRef?: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  /**
+   * Set for a surface that slides in from off screen: the first focus lands
+   * while it is still outside the viewport, and the browser would otherwise
+   * scroll a clipping ancestor to reach it, leaving the surface misplaced.
+   */
+  preventInitialScroll?: boolean;
   /** Stable destination used when pointer activation does not move focus. */
   returnFocusRef?: RefObject<FocusTarget | null>;
   onEscape: () => void;
@@ -536,6 +555,7 @@ export function FocusScope({
   containerRef,
   ownerRef = containerRef,
   initialFocusRef,
+  preventInitialScroll,
   returnFocusRef,
   onEscape,
   children,
@@ -584,13 +604,21 @@ export function FocusScope({
       manager.focusInitial(
         scopeId,
         initialFocusRef?.current ?? containerRef.current,
+        { preventScroll: preventInitialScroll },
       );
     });
     return () => {
       cancelAnimationFrame(frame);
       manager.flushRestoration();
     };
-  }, [active, containerRef, initialFocusRef, manager, scopeId]);
+  }, [
+    active,
+    containerRef,
+    initialFocusRef,
+    manager,
+    preventInitialScroll,
+    scopeId,
+  ]);
 
   const context = useMemo(
     () => ({ manager, scopeId, depth }),

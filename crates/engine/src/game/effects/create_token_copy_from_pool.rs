@@ -9,9 +9,11 @@
 //! into `GameState` up front: the candidate set is the entire creature corpus
 //! (~19,500 faces), which the card database already owns, and the ability needs
 //! exactly one face per activation. Selection walks
-//! `CardDatabase::faces_in_scan_order` — a fixed order for any two loads of the
-//! same card data — and consumes exactly one RNG word, so every peer and every
-//! replay of a given seed draws the same creature.
+//! `CardDatabase::face_headers_in_scan_order` — a fixed order for any two loads of
+//! the same card data — answers eligibility from face headers, types only the
+//! picked face (and, for a type filter that needs the face, the header-eligible
+//! candidates), and consumes exactly one RNG word, so every peer and every replay
+//! of a given seed draws the same creature.
 //!
 //! The copy source exists only as a `CardFace` (no battlefield object), so the
 //! resolver builds `CopiableValues` directly from the face via
@@ -19,9 +21,10 @@
 //! token apply path (`token_copy::drive_copy_token_batches`) so the replacement
 //! pipeline and token construction are never duplicated.
 
+use crate::database::card_db::FaceHeaderView;
 use crate::game::effects::token::{no_token, resolve_token_owner};
 use crate::game::effects::token_copy::drive_copy_token_batches;
-use crate::game::filter::matches_target_filter_against_face;
+use crate::game::filter::{face_filter_read, matches_target_filter_against_face, FaceFilterRead};
 use crate::game::game_object::{DisplayIdentity, DisplaySource};
 use crate::game::printed_cards::{
     copiable_values_from_face, printed_prepare_face, printed_ref_from_face,
@@ -86,8 +89,18 @@ pub fn resolve(
     };
 
     // 4. CR 205 + CR 111.5 + CR 202.3: one predicate decides eligibility, used
-    // by BOTH the count and the pick below so they can never disagree.
-    let eligible = |face: &&CardFace| face_is_eligible(face, mv, bound, &type_filter);
+    // by BOTH the count and the pick below so they can never disagree. Header
+    // conjuncts first; the type filter types a candidate only when it needs the face.
+    let read = face_filter_read(&type_filter);
+    let is_candidate = |&(key, header): &(&str, FaceHeaderView<'_>)| {
+        header_is_eligible(header, mv, bound)
+            && match read {
+                FaceFilterRead::AdmitsEveryFace => true,
+                FaceFilterRead::ReadsFace => db
+                    .face_for_key(key)
+                    .is_some_and(|face| face_is_eligible(face, mv, bound, &type_filter)),
+            }
+    };
 
     // 5. CR 608.2d: "chosen at random" has no dedicated CR, so the selection
     // rule CR 608.2d governs. Count first, draw one index, then walk to it —
@@ -95,7 +108,7 @@ pub fn resolve(
     // how large the candidate set is.
     let face = match selection {
         crate::types::ability::CardSelectionMode::Random => {
-            let candidates = db.faces_in_scan_order().filter(eligible).count();
+            let candidates = db.face_headers_in_scan_order().filter(is_candidate).count();
             // CR 609.3: a mana value with no qualifying creatures creates no
             // token. Not an error.
             if candidates == 0 {
@@ -105,10 +118,13 @@ pub fn resolve(
                 .rng
                 .draw(RandomDraw::Outcome)
                 .random_range(0..candidates);
-            db.faces_in_scan_order()
-                .filter(eligible)
+            let (key, _) = db
+                .face_headers_in_scan_order()
+                .filter(is_candidate)
                 .nth(index)
-                .expect("index drawn from the counted candidate set")
+                .expect("index drawn from the counted candidate set");
+            db.face_for_key(key)
+                .expect("a candidate's key is stored in the same face index")
                 .clone()
         }
         crate::types::ability::CardSelectionMode::Chosen => {
@@ -182,16 +198,28 @@ pub fn resolve(
     Ok(())
 }
 
-/// Whether `face` may be copied by this effect. The SINGLE authority for
-/// candidate eligibility — public so tests can assert the class-general
-/// property ("no costless back face is ever pickable") directly, instead of
-/// sampling the random draw and hoping to hit an offender — the random draw counts and picks through it, so a
-/// change here can never make the two disagree.
+/// Whether a typed `face` may be copied by this effect: `header_is_eligible` on the face's
+/// header, then the type filter through the face-filter authority. Public so tests can assert
+/// the class-general property ("no costless back face is ever pickable") directly. The random
+/// draw applies the same two predicates to face headers, typing a candidate only when the type
+/// filter reads the face, so its count and its pick can never disagree with this function.
+pub fn face_is_eligible(
+    face: &CardFace,
+    mv: Comparator,
+    bound: i32,
+    type_filter: &crate::types::ability::TargetFilter,
+) -> bool {
+    header_is_eligible(FaceHeaderView::of_face(face), mv, bound)
+        && matches_target_filter_against_face(face, type_filter)
+}
+
+/// The header conjuncts of [`face_is_eligible`]: everything but the type filter, read without
+/// typing a face.
 ///
 /// - CR 111.5: a token copy of a non-creature card makes no creature, and the
 ///   caller's pool is creature-only; instants/sorceries are excluded explicitly
 ///   so a future caller's `type_filter` cannot admit them.
-/// - CR 202.1b + CR 202.3b + CR 712.8a: `faces_in_scan_order` yields BOTH faces
+/// - CR 202.1b + CR 202.3b + CR 712.8a: `face_headers_in_scan_order` yields BOTH faces
 ///   of every multi-face card, so a transform/flip/meld BACK face (no printed
 ///   mana cost -> `ManaCost::NoCost`, mana value 0) would otherwise be drawable
 ///   at mana value 0. Outside the battlefield a DFC has only its front face's
@@ -200,16 +228,11 @@ pub fn resolve(
 ///   backs (explicit cost -> `Cost{..}`) and genuine `{0}` creatures
 ///   (`Cost{generic:0}`) are preserved.
 /// - CR 202.3: the effect's comparator against the resolved mana-value bound.
-pub fn face_is_eligible(
-    face: &CardFace,
-    mv: Comparator,
-    bound: i32,
-    type_filter: &crate::types::ability::TargetFilter,
-) -> bool {
-    if !face.card_type.core_types.contains(&CoreType::Creature) {
+fn header_is_eligible(header: FaceHeaderView<'_>, mv: Comparator, bound: i32) -> bool {
+    if !header.card_type.core_types.contains(&CoreType::Creature) {
         return false;
     }
-    if face
+    if header
         .card_type
         .core_types
         .iter()
@@ -217,17 +240,16 @@ pub fn face_is_eligible(
     {
         return false;
     }
-    if matches!(face.mana_cost, ManaCost::NoCost) {
+    if matches!(header.mana_cost, ManaCost::NoCost) {
         return false;
     }
-    let mana_value = face.mana_cost.mana_value() as i32;
-    let matches_bound = match mv {
+    let mana_value = header.mana_cost.mana_value() as i32;
+    match mv {
         Comparator::EQ => mana_value == bound,
         Comparator::NE => mana_value != bound,
         Comparator::LE => mana_value <= bound,
         Comparator::LT => mana_value < bound,
         Comparator::GE => mana_value >= bound,
         Comparator::GT => mana_value > bound,
-    };
-    matches_bound && matches_target_filter_against_face(face, type_filter)
+    }
 }

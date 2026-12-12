@@ -248,6 +248,7 @@ fn exiled_card_with_play_permission_stays_on_exile_path() {
         };
         obj.casting_permissions
             .push(CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: engine::types::ability::PlayFromExileProvenance::Impulse,
                 duration: Duration::UntilEndOfTurn,
                 granted_to: P0,
@@ -255,6 +256,7 @@ fn exiled_card_with_play_permission_stays_on_exile_path() {
                 frequency: engine::types::statics::CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,

@@ -10,7 +10,7 @@ use nom::character::complete::{multispace1, satisfy};
 use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, recognize, value, verify,
 };
-use nom::multi::many0;
+use nom::multi::{many0, many1};
 use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
@@ -1438,20 +1438,36 @@ fn parse_created_this_way_count(input: &str) -> OracleResult<'_, StaticCondition
     ))
 }
 
-/// CR 603.4: Parse "you control a/an [type] and a/an [type]" as a compound
+/// CR 109.5 + CR 611.3a: Parse "you control a/an [type] and a/an [type]" as a compound
 /// presence check. This keeps two independent control predicates composable
 /// instead of hard-coding card text such as "artifact and enchantment".
 fn parse_compound_control_presence(input: &str) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("you control ").parse(input)?;
-    let (rest, first) = parse_control_presence_tail(rest)?;
-    let (rest, _) = tag(" and ").parse(rest)?;
-    let (rest, second) = parse_control_presence_tail(rest)?;
-    Ok((
-        rest,
-        StaticCondition::And {
-            conditions: vec![first, second],
-        },
+    let (rest, first) = parse_control_presence_list_member(rest)?;
+    let (rest, following) = many1(preceded(
+        // CR 109.5 + CR 611.3a: serial control predicates use the same conjunction axis
+        // as the two-member form, with the Oxford-comma spelling added for
+        // three or more members. Try the longer separator first so ", and "
+        // cannot be consumed as the shorter ", " arm.
+        alt((tag(", and "), tag(", "), tag(" and "))),
+        parse_control_presence_list_member,
     ))
+    .parse(rest)?;
+    // A comma followed by `or` belongs to the existing disjunctive
+    // `parse_you_control_a` reader (Done for the Day), not this conjunction
+    // parser. `many1` may have already accepted the preceding comma members,
+    // so reject the partial conjunction before it can claim the condition and
+    // strand the final alternative in the trigger body.
+    if alt((tag::<_, _, OracleError<'_>>(", or "), tag(" or ")))
+        .parse(rest)
+        .is_ok()
+    {
+        return Err(oracle_err(input));
+    }
+    let mut conditions = Vec::with_capacity(following.len() + 1);
+    conditions.push(first);
+    conditions.extend(following);
+    Ok((rest, StaticCondition::And { conditions }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1632,6 +1648,27 @@ fn parse_control_named_typed_member(
         rest,
         (with_named_property(filter_base, name), next_connector),
     ))
+}
+
+/// Parse one member of a serial control-presence list without allowing the
+/// shared type-phrase reader to fold the whole list into an `Or` filter. The
+/// delimiter-bearing arm isolates one member with nom before delegating the
+/// member itself to the existing typed filter authority; the fallback handles
+/// the final two-member tail, which has no following list delimiter.
+fn parse_control_presence_list_member(input: &str) -> OracleResult<'_, StaticCondition> {
+    if let Ok((rest, member)) = alt((
+        take_until::<_, _, OracleError<'_>>(", "),
+        take_until(" and "),
+    ))
+    .parse(input)
+    {
+        if let Ok((member_rest, condition)) = parse_control_presence_tail(member) {
+            if member_rest.is_empty() {
+                return Ok((rest, condition));
+            }
+        }
+    }
+    parse_control_presence_tail(input)
 }
 
 fn parse_shared_type_control_named_pair<'a>(
@@ -5220,6 +5257,7 @@ fn typed_slot_type_axis_matches(
         | TargetFilter::Neighbor { .. }
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledCardByIndex { .. }
         | TargetFilter::ParentTargetSlot { .. }
@@ -7844,6 +7882,7 @@ fn parse_youve_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
         parse_youve_card_history_condition,
         parse_youve_zone_history_condition,
         parse_youve_life_history_condition,
+        parse_youve_energy_history_condition,
         parse_youve_combat_history_condition,
         parse_youve_player_action_history_condition,
         // CR 603.4 + CR 608.2c: "you've done all four this turn" — back-references
@@ -8013,6 +8052,25 @@ fn parse_youve_life_history_condition(input: &str) -> OracleResult<'_, StaticCon
         ),
     ))
     .parse(input)
+}
+
+/// CR 107.14 + CR 122.1: "you've paid or lost N or more {E} this turn" (Izzet
+/// Generatorium's activation restriction). Paying {E} removes energy counters, so
+/// paid and lost energy are one per-turn tally, `EnergyPaidOrLostThisTurn`, the
+/// same quantity Blaster Hulk's "for each {E} you've paid or lost this turn"
+/// reads. Input is positioned after "you've "; callers pass lowercase text, so
+/// the symbol arrives as `{e}`.
+fn parse_youve_energy_history_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(
+        tag("paid or lost "),
+        parse_ge_threshold,
+        tag("{e} this turn"),
+    )
+    .parse(input)?;
+    Ok((
+        rest,
+        make_quantity_ge(QuantityRef::EnergyPaidOrLostThisTurn, n),
+    ))
 }
 
 fn parse_youve_combat_history_condition(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -14365,6 +14423,44 @@ mod tests {
         );
     }
 
+    fn energy_paid_or_lost_ge(n: i32) -> StaticCondition {
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::EnergyPaidOrLostThisTurn,
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: n },
+        }
+    }
+
+    /// CR 107.14 + CR 122.1: Izzet Generatorium's "Activate only if you've paid or
+    /// lost four or more {E} this turn" reads the per-turn paid-or-lost energy tally
+    /// as a `>= N` threshold. The remainder must be empty: the restriction route
+    /// wraps `parse_inner_condition` in `all_consuming`. The "at least N" idiom and
+    /// the curly apostrophe share the same grammar; a different threshold carries
+    /// through, so the arm is not pinned to four.
+    #[test]
+    fn youve_paid_or_lost_n_or_more_energy_this_turn_is_a_tally_threshold() {
+        for (text, n) in [
+            ("you've paid or lost four or more {e} this turn", 4),
+            ("you\u{2019}ve paid or lost four or more {e} this turn", 4),
+            ("you've paid or lost at least two {e} this turn", 2),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).expect("must parse");
+            assert_eq!(rest, "", "{text:?} should be fully consumed");
+            assert_eq!(cond, energy_paid_or_lost_ge(n), "{text:?}");
+        }
+        // The energy symbol is required: life ("you've lost life this turn") keeps its
+        // own arm, and "paid or lost four or more life" is not this condition.
+        assert!(
+            !matches!(
+                parse_inner_condition("you've paid or lost four or more life this turn"),
+                Ok(("", cond)) if cond == energy_paid_or_lost_ge(4)
+            ),
+            "only {{E}} is energy"
+        );
+    }
+
     /// CR 603.4 + CR 608.2c: Avatar Aang's intervening-if "you've done all four
     /// this turn" parses to a distinct-bend-count comparison (`>= 4`).
     #[test]
@@ -16566,6 +16662,12 @@ mod tests {
             }
             other => panic!("expected And(IsPresent, IsPresent), got {other:?}"),
         }
+
+        let (rest, _) = parse_inner_condition(
+            "you control an artifact and an enchantment as you cast this spell",
+        )
+        .unwrap();
+        assert_eq!(rest, " as you cast this spell");
     }
 
     /// CR 604.1 + CR 611.3a: Doctor Doom's conditional-static gate
@@ -28642,6 +28744,7 @@ mod tests {
             | TargetFilter::ChosenCard
             | TargetFilter::TrackedSet { .. }
             | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ChoiceResult
             | TargetFilter::ChoiceAssignment { .. }
             | TargetFilter::ExiledBySource
             | TargetFilter::ExiledCardByIndex { .. }

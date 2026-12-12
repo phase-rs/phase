@@ -37,6 +37,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmission";
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
 vi.mock("../../services/scryfall", async (original) => ({
@@ -13803,12 +13804,12 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
   usePreferencesStore.setState({ showOwnerPrintings: true, language: "en" });
   const response = (input: string) => {
     const faces = (i: number) => foilCatalog[i].names.map((_, face) => ({ normal: exactFoilUrl(i, face === 1) }));
-    if (input.includes("scryfall-printings")) {
-      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
-        id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
-        released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
-      }]])));
-    }
+    if (input.includes("scryfall-printings-singletons")) return Response.json({});
+    const printings = printingsFixtureResponse(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
+      id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
+      released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
+    }]])), input);
+    if (printings) return printings;
     if (input.includes("scryfall-data")) {
       return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, {
         oracle_id: row.oracle, name: row.names[0], face_names: row.names.map((name) => name.toLowerCase()),

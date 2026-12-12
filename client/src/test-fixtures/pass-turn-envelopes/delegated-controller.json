@@ -1,0 +1,214 @@
+{
+  "autoPass": null,
+  "scenario": "delegated request, controller's view",
+  "viewer": 0,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      0
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "witness": {
+          "interactionId": "pass-turn-envelopes.0.1",
+          "response": {
+            "data": {
+              "choiceId": "pass-turn-envelopes.0.1.pass.3"
+            },
+            "type": "choose"
+          }
+        }
+      },
+      "type": "progressAvailable"
+    },
+    "canSubmit": true,
+    "opportunities": [
+      {
+        "interactionId": "pass-turn-envelopes.0.1",
+        "progress": {
+          "aggregate": null,
+          "confirmable": false,
+          "maximum": null,
+          "minimum": 0,
+          "selected": 0
+        },
+        "response": {
+          "data": {
+            "choices": [
+              {
+                "id": "pass-turn-envelopes.0.1.pass.3",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "aa9063230e9a1e8880abc47051b715da0ce68724929194424f44c81e1695ecca0",
+                      "code": "passPriority"
+                    },
+                    "type": "action"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c1",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "a66fba21f96113ed9e238fb7c17ac3597942561fa935c73de7686e456f8dca451",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 1,
+                      "index": null,
+                      "name": "Lightning Bolt",
+                      "power": null,
+                      "reference": "5",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "auto"
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c2",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "a9cccdc747d85d33ffc37d187dae54cd7667ebb81da3dcb0be77a04751ab0f87f",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 1,
+                      "index": null,
+                      "name": "Lightning Bolt",
+                      "power": null,
+                      "reference": "5",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "manual"
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c3",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "ab2cb2c613a454891a910e2d488b27a57a0f07bd2d7124be00b014eee8ee3f00c",
+                      "code": "tapLandForMana"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 1,
+                      "index": null,
+                      "name": "Mountain",
+                      "power": null,
+                      "reference": "4",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "battlefield"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": 0,
+                      "restrictions": [],
+                      "role": "producedMana",
+                      "symbols": [
+                        "R"
+                      ]
+                    },
+                    "type": "mana"
+                  }
+                ]
+              }
+            ]
+          },
+          "type": "exactChoices"
+        },
+        "surfaces": [
+          {
+            "data": {
+              "code": "decision"
+            },
+            "type": "summary"
+          }
+        ]
+      }
+    ],
+    "passTurnCancelSeats": [
+      1
+    ],
+    "passTurnResponseTo": 3,
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

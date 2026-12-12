@@ -252,8 +252,17 @@ export class EngineWorkerClient {
     );
   }
 
-  async loadCardDb(text: string): Promise<number> {
-    return this.request<number>({ type: "loadCardDb", cardDataText: text });
+  /**
+   * Load card-data bytes into the worker. The view's ArrayBuffer is transferred, so the
+   * caller's view is detached after the call; pass a view that spans its whole buffer.
+   */
+  async loadCardDb(cardData: Uint8Array): Promise<number> {
+    return this.request<number>(
+      { type: "loadCardDb", cardData },
+      undefined,
+      undefined,
+      [cardData.buffer as ArrayBuffer],
+    );
   }
 
   async loadCardDbFromUrl(): Promise<number> {

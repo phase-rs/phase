@@ -33,6 +33,7 @@ fn keyed_optional_effect_exposes_and_resolves_remember_choices() {
     state.waiting_for = WaitingFor::OptionalEffectChoice {
         player: PlayerId(0),
         source_id,
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         may_trigger_key: Some(key.clone()),

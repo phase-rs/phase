@@ -5,7 +5,7 @@
 
 use nom::branch::alt;
 use nom::bytes::complete::tag;
-use nom::character::complete::{satisfy, space1};
+use nom::character::complete::{one_of, satisfy, space1};
 use nom::combinator::{all_consuming, eof, map, map_opt, not, opt, peek, success, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, terminated};
@@ -957,12 +957,29 @@ pub fn parse_event_context_ref(input: &str) -> OracleResult<'_, TargetFilter> {
             TargetFilter::TriggeringSourceController,
             tag("the attacking player"),
         ),
-        // CR 608.2k: "the player" in trigger context is synonymous with
+        // CR 608.2c: "the player" in trigger context is synonymous with
         // "that player" — anaphoric reference to the triggering player.
         // Ordered after "the defending player" so longest-match-first is
         // preserved for the specific defending-player phrasing.
-        value(TargetFilter::TriggeringPlayer, tag("the player")),
+        parse_the_player_anaphor,
     ))
+    .parse(input)
+}
+
+/// Matches "the player" as the anaphor for the player a trigger names.
+pub fn parse_the_player_anaphor(input: &str) -> OracleResult<'_, TargetFilter> {
+    value(TargetFilter::TriggeringPlayer, tag("the player")).parse(input)
+}
+
+/// CR 608.2c: a clause-final "the player" damage recipient inside a triggered
+/// ability is the anaphor for the player the trigger named; a longer phrase
+/// ("the player or planeswalker …", "the player who …") is a different noun
+/// phrase and is left to its own parser.
+pub fn parse_the_player_recipient(input: &str) -> OracleResult<'_, TargetFilter> {
+    terminated(
+        parse_the_player_anaphor,
+        peek(alt((value((), eof), value((), one_of(".,;"))))),
+    )
     .parse(input)
 }
 
@@ -2280,6 +2297,33 @@ mod tests {
 
         assert!(parse_event_context_ref("that permanent or player").is_err());
         assert!(parse_event_context_ref("that permanent or a player").is_err());
+    }
+
+    /// CR 608.2c: the clause-final "the player" recipient accepts the bare
+    /// anaphor at a clause boundary and declines a longer noun phrase that
+    /// merely starts with it.
+    #[test]
+    fn the_player_recipient_is_clause_final() {
+        for (text, rest) in [
+            ("the player", ""),
+            ("the player.", "."),
+            (
+                "the player, where X is the number of Islands",
+                ", where X is the number of Islands",
+            ),
+        ] {
+            assert_eq!(
+                parse_the_player_recipient(text).unwrap(),
+                (rest, TargetFilter::TriggeringPlayer),
+                "{text}"
+            );
+        }
+        for text in [
+            "the player or planeswalker it's attacking",
+            "the player who cast it",
+        ] {
+            assert!(parse_the_player_recipient(text).is_err(), "{text}");
+        }
     }
 
     #[test]

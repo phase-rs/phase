@@ -2159,6 +2159,7 @@ fn replacement_cost_description(cost: &AbilityCost) -> String {
                 | TargetFilter::ChosenCard
                 | TargetFilter::TrackedSet { .. }
                 | TargetFilter::TrackedSetFiltered { .. }
+                | TargetFilter::ChoiceResult
                 | TargetFilter::ChoiceAssignment { .. }
                 | TargetFilter::ExiledBySource
                 | TargetFilter::ExiledCardByIndex { .. }
@@ -6446,6 +6447,7 @@ fn lose_life_applier(
             player_id,
             amount,
             applied,
+            damage_source,
         } = event
         else {
             return ApplyResult::Modified(event);
@@ -6459,10 +6461,12 @@ fn lose_life_applier(
             // saturates.
             ScaledQuantity::Unrepresentable => u32::MAX,
         };
+        // CR 614.1a: a changed amount is still the same hit's loss.
         return ApplyResult::Modified(ProposedEvent::LifeLoss {
             player_id,
             amount: new_amount,
             applied,
+            damage_source,
         });
     }
 
@@ -6475,6 +6479,7 @@ fn lose_life_applier(
                 player_id,
                 amount,
                 applied,
+                damage_source,
             },
             Effect::LoseLife {
                 amount: replacement_amount,
@@ -6487,6 +6492,7 @@ fn lose_life_applier(
                     player_id: *player_id,
                     amount: new_amount,
                     applied: applied.clone(),
+                    damage_source: *damage_source,
                 });
             }
         }
@@ -8145,11 +8151,13 @@ fn bind_search_found_definition(
                         granted_to,
                         frequency,
                         source_id: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission,
                         card_filter: None,
                         single_use_group: None,
                         single_use: false,
+                        graveyard_replacement: None,
                         cast_cost_modifier: None,
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
@@ -13086,6 +13094,28 @@ fn record_proposed_event(event: &ProposedEvent) {
             buffer.push(event.clone());
         }
     });
+}
+
+/// CR 101.2 + CR 701.26b: Read-only probe for whether `object_id` can't become
+/// untapped right now — a mandatory `Untap` replacement with no alternative
+/// effect applies to it (Blossombind, Frozen in Ice: "can't become untapped").
+/// The untap event would be prevented outright, so an effect that lets a player
+/// choose permanents to untap must not offer it (CR 608.2d). An untap
+/// replacement that substitutes another effect, or an optional one, does not
+/// make the untap impossible and is not reported. Like
+/// [`begin_turn_would_be_prevented`], this never calls `replace_event`.
+pub(crate) fn untap_would_be_prevented(state: &GameState, object_id: ObjectId) -> bool {
+    let proposed = ProposedEvent::Untap {
+        object_id,
+        applied: HashSet::new(),
+    };
+    find_applicable_replacements(state, &proposed, replacement_registry())
+        .into_iter()
+        .any(|rid| {
+            replacement_definition_for_id(state, rid).is_some_and(|def| {
+                def.execute.is_none() && !replacement_mode_is_optional(&def.mode)
+            })
+        })
 }
 
 /// CR 614.1b + CR 614.10: Read-only probe for whether a turn-start skip
@@ -23422,6 +23452,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 vec![
                     ReplacementEvent::LoseLife,
@@ -25420,6 +25451,7 @@ mod tests {
             player_id: PlayerId(1),
             amount,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         }
     }
 
@@ -27005,7 +27037,7 @@ mod tests {
     }
 
     /// CR 106.7 + CR 616.1e + CR 616.1f, on the read path a Reflecting Pool's
-    /// mana display takes (`display_land_mana_pips` to `types_for_clause` to
+    /// mana display takes (`display_land_mana_pips` to `options_for_clause` to
     /// this authority), at the scale of a legal Legacy board: Doppelgang for
     /// X = 29 copies each of Contamination, Ritual of Subdual, Mana Reflection
     /// and Nyxbloom Ancient 29 times, so thirty of each. An order search would
@@ -35594,6 +35626,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -35661,6 +35694,7 @@ mod tests {
                         player_id: *recipient,
                         amount: 3,
                         applied: HashSet::new(),
+                        damage_source: Default::default(),
                     },
                     &mut events,
                 );
@@ -35696,6 +35730,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             &mut events,
         );
@@ -35726,6 +35761,7 @@ mod tests {
                 player_id: PlayerId(1),
                 amount: 3,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             &mut events,
         );
@@ -35769,6 +35805,7 @@ mod tests {
             player_id: PlayerId(1),
             amount: 3,
             applied: HashSet::new(),
+            damage_source: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);

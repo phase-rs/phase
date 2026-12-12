@@ -13,7 +13,7 @@ use super::ability::{
     ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration, FaceDownProfile,
     LibraryPosition, TargetFilter, TargetRef,
 };
-use super::events::EventObjectSnapshot;
+use super::events::{DamageResultSource, EventObjectSnapshot};
 use super::identifiers::{ObjectId, ObjectIncarnationRef, ProtectionReplacementSourceExt};
 use super::keywords::{Keyword, MatchedProtectionQuality};
 use super::mana::{ManaType, UnitDecision};
@@ -982,6 +982,10 @@ pub enum ProposedEvent {
         amount: u32,
         #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
         applied: HashSet<AppliedReplacementKey>,
+        /// CR 120.3a: set when this loss is a hit's result, so a loss parked on a
+        /// CR 616.1 choice still names its source when it settles.
+        #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+        damage_source: DamageResultSource,
     },
     AddCounter {
         /// CR 122.1 + CR 107.14: Counter placement may affect an object or a

@@ -45,6 +45,7 @@ import {
   serverProtocolRejection,
   type ServerInfo,
 } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -63,6 +64,7 @@ import type {
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -318,6 +320,8 @@ vi.stubGlobal("localStorage", {
   setItem: vi.fn(),
   removeItem: vi.fn(),
 });
+
+disposePingingAdaptersAfterEach();
 
 function createMockState(): GameState {
   return {
@@ -2741,6 +2745,25 @@ describe("WebSocketAdapter", () => {
       subject.dispose();
     });
 
+    it("cancels the ping interval a completed handshake scheduled when disposed", async () => {
+      vi.useFakeTimers();
+      try {
+        const { subject } = await liveReconnectFixture(SERVER_HELLO);
+        try {
+          expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
+          expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+          subject.dispose();
+
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          subject.dispose();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not close legacy servers during sixty seconds of visible AI silence", async () => {
       vi.useFakeTimers();
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -3752,7 +3775,7 @@ describe("WebSocketAdapter", () => {
       deliverOwnershipStateUpdate(socket, "own-stale-completion", 4, commandId);
       await expect(outcome()).resolves.toEqual({
         // The cached board (5) is newer than this frame's (4): not this command's own pair.
-        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced" },
+        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced", stale: true },
       });
       expect(subject.lastSettledRevision).toBe(4);
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
@@ -4257,15 +4280,23 @@ describe("WebSocketAdapter", () => {
       );
     });
 
-    it("sends the action frame and keeps the promise pending on a healthy socket", () => {
+    it("sends the action frame and keeps the promise pending on a healthy socket", async () => {
       ws.send.mockClear();
-      void adapter.submitAction({ type: "PassPriority" }, 0);
+      const pending = trackRejection(adapter.submitAction({ type: "PassPriority" }, 0));
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({
           type: "Action",
           data: { action: { type: "PassPriority" } },
         }),
       );
+      expect(await pending()).toBe("never settled");
+
+      adapter.dispose();
+
+      expect(await pending()).toMatchObject({
+        code: "WS_CLOSED",
+        message: "Adapter disposed during action",
+      });
     });
 
     it("sends only the compact replacement selector and settles ActionNoOp", async () => {
@@ -4991,7 +5022,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect((await adapter.getSnapshot()).state.turn_number).toBe(1);
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
     if (own) {
-      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced" });
+      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced", stale: true });
       expect(settled).toHaveBeenCalledOnce();
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
     } else {
@@ -11911,12 +11942,12 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
   usePreferencesStore.setState({ showOwnerPrintings: true, language: "en" });
   const response = (input: string) => {
     const faces = (i: number) => foilCatalog[i].names.map((_, face) => ({ normal: exactFoilUrl(i, face === 1) }));
-    if (input.includes("scryfall-printings")) {
-      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
-        id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
-        released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
-      }]])));
-    }
+    if (input.includes("scryfall-printings-singletons")) return Response.json({});
+    const printings = printingsFixtureResponse(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
+      id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
+      released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
+    }]])), input);
+    if (printings) return printings;
     if (input.includes("scryfall-data")) {
       return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, {
         oracle_id: row.oracle, name: row.names[0], face_names: row.names.map((name) => name.toLowerCase()),

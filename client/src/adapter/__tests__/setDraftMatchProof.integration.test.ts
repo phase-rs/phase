@@ -124,7 +124,7 @@ describe("Set draft to real bot match", () => {
     ]);
     await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
     await initEngine({ module_or_path: await WebAssembly.compile(engineBytes) });
-    load_card_database(cardData());
+    load_card_database(new TextEncoder().encode(cardData()));
   }, 300_000);
 
   it("starts an emitted Premier Bot launch while draft CARD_DB is absent", async () => {

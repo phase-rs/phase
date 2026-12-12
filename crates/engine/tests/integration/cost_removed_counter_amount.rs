@@ -47,7 +47,9 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{
+    CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
@@ -5174,9 +5176,10 @@ fn prompt_siblings() -> Vec<PromptSibling> {
             answer: ManaChoice::SingleColor(ManaType::Green),
         },
         PromptSibling {
-            name: "AnyTypeProduceableBy",
-            produced: ManaProduction::AnyTypeProduceableBy {
+            name: "AnyProduceableBy (types)",
+            produced: ManaProduction::AnyProduceableBy {
                 count: previous_effect_amount(),
+                measure: CouldProduceMeasure::Types,
                 land_filter: you_control(TypedFilter::land()),
             },
             board: |scenario| {
@@ -5187,9 +5190,13 @@ fn prompt_siblings() -> Vec<PromptSibling> {
             answer: ManaChoice::SingleColor(ManaType::Green),
         },
         PromptSibling {
-            name: "OpponentLandColors",
-            produced: ManaProduction::OpponentLandColors {
+            name: "AnyProduceableBy (colors)",
+            produced: ManaProduction::AnyProduceableBy {
                 count: previous_effect_amount(),
+                measure: CouldProduceMeasure::Colors,
+                land_filter: TargetFilter::Typed(
+                    TypedFilter::land().controller(ControllerRef::Opponent),
+                ),
             },
             board: |scenario| {
                 scenario.add_basic_land(P1, ManaColor::Red);

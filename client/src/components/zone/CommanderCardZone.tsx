@@ -14,6 +14,7 @@ import { useLocalizedCardName } from "../../hooks/useEngineCardData.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { getPlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useDragToCast } from "../../hooks/useDragToCast.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -137,6 +138,7 @@ function CommanderCard({
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
   const canActForWaitingState = useCanActForWaitingState();
+  const { priorityPauseLit } = useStateDisplay();
   const affordances = useMemo(
     () =>
       deriveActivationAffordances(waitingFor, canActForWaitingState, legalActionsByObject, objects),
@@ -311,7 +313,7 @@ function CommanderCard({
       )}
 
       {/* Actionable glow ring — castable or commander-ninjutsu available */}
-      {(canCast || canNinjutsu) && (
+      {(canCast || canNinjutsu) && priorityPauseLit && (
         <div className={`absolute inset-0 rounded-lg ${CASTABLE_AFFORDANCE_ACTIVE}`} />
       )}
 

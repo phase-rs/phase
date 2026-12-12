@@ -175,6 +175,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         reads_chosen_group: None,
         linked_exile_role: None,
         declares_return_result: None,
+        instruction_card_type: None,
         reads_return_result: None,
         kind: AbilityKind::Activated,
         sub_ability: None,

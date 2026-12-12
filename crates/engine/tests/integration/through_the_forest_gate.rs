@@ -346,6 +346,7 @@ fn a_silent_remainder_is_never_moved_to_the_library_bottom() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner
@@ -408,6 +409,7 @@ fn a_silent_remainder_in_the_reorder_form_keeps_the_unchosen_cards_in_place() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner
@@ -466,6 +468,7 @@ fn a_zero_card_selection_in_the_reorder_form_leaves_the_library_unchanged() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner
@@ -529,6 +532,7 @@ fn a_silent_remainder_ends_the_reveal_of_the_cards_it_leaves_in_the_library() {
         enter_with_counters: vec![],
         second_keep: None,
         prior_kept: vec![],
+        constraint: None,
     };
 
     runner

@@ -54,7 +54,7 @@ const wasm = vi.hoisted(() => ({
   start_sealed_draft: vi.fn(),
   start_quick_cube_draft: vi.fn(),
   import_draft_session: vi.fn(),
-  load_card_database: vi.fn((_json: string) => 0),
+  load_card_database: vi.fn((_cardData: Uint8Array) => 0),
   set_draft_pick_enhancements: vi.fn(),
   submit_pick: vi.fn(),
   submit_pick_with_draft_effect: vi.fn(),
@@ -584,8 +584,8 @@ describe("draft store workspace authority", () => {
 
   it("loads the typed database before a fresh difficulty-2 Quick match requests a bot deck", async () => {
     let databaseLoaded = false;
-    wasm.load_card_database.mockImplementationOnce((database: string) => {
-      expect(database).toBe("typed database");
+    wasm.load_card_database.mockImplementationOnce((database: Uint8Array) => {
+      expect(new TextDecoder().decode(database)).toBe("typed database");
       databaseLoaded = true;
       return 0;
     });
@@ -611,8 +611,8 @@ describe("draft store workspace authority", () => {
 
   it("loads the typed database before a resumed difficulty-2 Quick match requests a bot deck", async () => {
     let databaseLoaded = false;
-    wasm.load_card_database.mockImplementationOnce((database: string) => {
-      expect(database).toBe("typed database");
+    wasm.load_card_database.mockImplementationOnce((database: Uint8Array) => {
+      expect(new TextDecoder().decode(database)).toBe("typed database");
       databaseLoaded = true;
       return 0;
     });
@@ -1956,7 +1956,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resume before a Sealed run's first match keeps launching with the remembered format", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue({
       id: "sealed-pre-run-id",
       setCode: "TST",
@@ -1989,7 +1989,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("persists a nondefault format picker choice before the first match and restores it on resume", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     const poolView = {
       ...view([card("c1", "C1"), card("c2", "C2")]),
       kind: "Sealed" as const,
@@ -2041,7 +2041,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resumes an interrupted first-match launch from the durable run (stale launching meta)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // Crash between publishInitialDraftMatch's run write and meta write:
     // meta still says "launching", but the durable run is committed with an
     // active staged match. Resume must show Between Matches, not the picker.
@@ -2090,7 +2090,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resumes a terminal run as complete (stale playing meta)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // Crash between recordDraftMatchResult's run write and meta write: meta
     // still says "playing", but the durable run has hit the 3-loss limit.
     // Resume must show RunComplete — Between Matches would reject Next Match.
@@ -2136,7 +2136,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("records a resumed run's result with legacy metadata lacking runFormat", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // ActiveQuickDraftMeta deliberately permits an absent runFormat (legacy
     // metadata shape). Resume restores the format from the durable run —
     // result recording must not gate out on the absent meta field and drop
@@ -2373,7 +2373,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("publishes_monotonic_generations_across_lifecycle_invocations", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView() });
     wasm.start_sealed_draft.mockReturnValue({ ...view(), kind: "Sealed", status: "Deckbuilding" });
     wasm.start_quick_cube_draft.mockReturnValue({ owner: 12, view: fifoView() });
@@ -2670,7 +2670,7 @@ describe("draft store workspace authority", () => {
       face_up_draft_cards: [],
     }];
     if (Array.isArray(pool)) {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       await restoreLegacyQuick({ view: draftView, meta: { setCode: "custom-cube", setName: "Same label" } });
     } else {
       await restoreLegacyQuick({ view: draftView });
@@ -2772,7 +2772,7 @@ describe("draft store workspace authority", () => {
     });
 
     it("saves a solo sealed submission as the Sealed autosave", async () => {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       const sealedView = { ...view([card("bolt", "Bolt")]), kind: "Sealed" as const, status: "Deckbuilding" as const };
       wasm.start_sealed_draft.mockReturnValue(sealedView);
       await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);
@@ -2786,7 +2786,7 @@ describe("draft store workspace authority", () => {
     });
 
     it("saves a solo cube submission as the Cube Draft autosave, not the Quick Draft one", async () => {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       const cubeView = view([card("bolt", "Bolt")]);
       await restoreLegacyQuick({ view: cubeView, meta: { setCode: "custom-cube", setName: "Cube" } });
       useDraftStore.getState().setWorkspacePlacement("bolt", { zone: "deck", row: 0, column: 0, order: 0 });
@@ -3257,7 +3257,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("publishes an immediate nondefault Sealed Full Run choice and reloads it from the durable run", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     const sealedView = { ...view([card("human", "Forest")]), kind: "Sealed" as const, status: "Deckbuilding" as const };
     wasm.start_sealed_draft.mockReturnValue(sealedView);
     await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);

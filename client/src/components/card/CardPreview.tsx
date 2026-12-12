@@ -4,6 +4,7 @@ import {
   AnimatePresence,
   motion,
   useAnimationControls,
+  useIsPresent,
   useReducedMotion,
 } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -38,6 +39,7 @@ import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { getCardImageSrcSetProps } from "./cardImageSrcSet.ts";
+import { UnimplementedMechanicsBadge } from "./UnimplementedMechanicsBadge.tsx";
 import { ReportCardButton, type CardReportContext } from "./ReportCardButton.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
@@ -98,6 +100,10 @@ interface CardPreviewProps {
    *  Explicitly carrying the identity keeps an exiting animation pinned to its
    *  original object while a rapid hover/scrub starts the next preview. */
   objectId?: number | null;
+  /** The game `objectId` belongs to (`gameSessionGeneration`). A zoom that is
+   *  still closing after the game was replaced keeps this, so it stops reading the
+   *  replacement game's object for that id. Leave unset outside a live game. */
+  objectGeneration?: number;
   backFaceName?: string | null;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -133,11 +139,36 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+  /** The game session the inspection of this card began in. */
+  sessionGeneration: number;
+}
+
+let handZoomTokenCounter = 0;
+function nextHandZoomToken(): number {
+  handZoomTokenCounter += 1;
+  return handZoomTokenCounter;
+}
+
+/** Where an open zoom rests: fully opaque, unrotated, at its own place. */
+function previewRestingPose(left: number | undefined, duration: number) {
+  return {
+    left,
+    opacity: 1,
+    rotate: 0,
+    scale: 1,
+    x: 0,
+    y: 0,
+    transition: {
+      duration,
+      ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
+    },
+  };
 }
 
 export function CardPreview({
   cardName,
   objectId,
+  objectGeneration,
   backFaceName,
   faceIndex,
   position,
@@ -164,6 +195,12 @@ export function CardPreview({
     objectId: number;
     origin: HandPreviewOrigin | null;
   } | null>(null);
+  // An in-place import keeps the inspection open on a reused id, so the session is
+  // taken when the inspected card changes, not each time it is measured again.
+  const inspectionRef = useRef({ objectId: handSourceObjectId, generation: useGameStore.getState().gameSessionGeneration });
+  if (inspectionRef.current.objectId !== handSourceObjectId) {
+    inspectionRef.current = { objectId: handSourceObjectId, generation: useGameStore.getState().gameSessionGeneration };
+  }
 
   useLayoutEffect(() => {
     // Same question as the render gate below, spelled the same way: an empty
@@ -179,7 +216,11 @@ export function CardPreview({
     if (heldSourceOrigin) {
       setMeasuredHandOrigin({
         objectId: handSourceObjectId,
-        origin: { objectId: handSourceObjectId, ...heldSourceOrigin },
+        origin: {
+          objectId: handSourceObjectId,
+          sessionGeneration: inspectionRef.current.generation,
+          ...heldSourceOrigin,
+        },
       });
       return;
     }
@@ -209,6 +250,7 @@ export function CardPreview({
         centerX: rect.left + rect.width / 2,
         rotation: Number.isFinite(rotation) ? rotation : 0,
         width: source.offsetWidth || rect.width,
+        sessionGeneration: inspectionRef.current.generation,
       },
     });
   }, [cardName, handSourceObjectId, heldSourceOrigin]);
@@ -267,6 +309,7 @@ export function CardPreview({
           key={previewKey}
           cardName={cardName}
           objectId={objectId}
+          objectGeneration={objectGeneration}
           backFaceName={backFaceName ?? null}
           faceIndex={faceIndex}
           position={position}
@@ -284,9 +327,49 @@ export function CardPreview({
   );
 }
 
+/** The latest value seen while `current` held; once it stops holding, that value stays. */
+function useRetainedWhileStale<T>(live: T, current: boolean): T {
+  const retained = useRef(live);
+  if (current) retained.current = live;
+  return current ? live : retained.current;
+}
+
+/**
+ * The game-store display inputs a preview reads besides its own object, read in one place.
+ * A preview that outlives the game it was opened in must keep ALL of these from that game
+ * together, so a restore can never set one game's price, counters or combat next to another's
+ * power and toughness. Add any new game-store read for the preview HERE, not in a child.
+ * The viewer's seat, spectator mode and opponents' display names, and the card-back sleeve,
+ * are read separately.
+ */
+function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: ManaCost | undefined) {
+  const objectId = obj?.id;
+  const key = objectId == null ? undefined : String(objectId);
+  return {
+    spellCost: useGameStore((s) => (key == null ? undefined : s.spellCosts[key])),
+    backFaceCost: useBackFaceSpellCost(objectId, printedBackFaceCost),
+    legalActionsByObject: useGameStore((s) => s.legalActionsByObject),
+    attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
+    objects: useGameStore((s) => s.gameState?.objects),
+    transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    counterDisplay: useCounterDisplay(objectId ?? -1),
+    attacker: useGameStore((s) =>
+      objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
+    ),
+    attackTarget: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
+    ),
+    gameId: useGameStore((s) => s.gameId),
+    gameMode: useGameStore((s) => s.gameMode),
+  };
+}
+
+type PreviewGameReads = ReturnType<typeof useLivePreviewGameReads>;
+
 function CardPreviewInner({
   cardName,
   objectId,
+  objectGeneration,
   backFaceName: backFaceNameProp,
   faceIndex,
   position,
@@ -301,6 +384,7 @@ function CardPreviewInner({
 }: {
   cardName: string;
   objectId?: number | null;
+  objectGeneration?: number;
   backFaceName: string | null;
   faceIndex?: number;
   position?: { x: number; y: number };
@@ -316,12 +400,21 @@ function CardPreviewInner({
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
-  const sleeve = useObjectBack(previewObjectId);
+  // Past a replaced game the id names whatever the new game put there.
+  const inObjectsGame = useGameStore(
+    (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
+  );
+  const sleeve = useObjectBack(inObjectsGame ? previewObjectId : null);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
-  const obj = useGameStore((s) =>
-    previewObjectId != null ? s.gameState?.objects[previewObjectId] ?? null : null,
+  const liveObj = useGameStore((s) =>
+    previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] ?? null : null,
   );
+  // A zoom that is still closing after the game was replaced keeps the last object
+  // it showed, so its art and cost do not change while it fades out.
+  const lastObjRef = useRef(liveObj);
+  if (inObjectsGame) lastObjRef.current = liveObj;
+  const obj = inObjectsGame ? liveObj : lastObjRef.current;
   // Catalog previews may inherit legacy inspection metadata, but not owner art.
   const ownerLookup = objectId !== undefined && obj ? cardImageLookup(obj) : undefined;
   const ownerPrinting = ownerLookup?.ownerPrinting;
@@ -330,8 +423,11 @@ function CardPreviewInner({
   // builder) has no zone and a possibly-stale `gameMode`, `gameId == null` means
   // no game at all, and spectators don't report — building no context in these
   // cases keeps both the event and the button's wrapper elements out entirely.
-  const gameId = useGameStore((s) => s.gameId);
-  const gameMode = useGameStore((s) => s.gameMode);
+  const gameReads = useRetainedWhileStale(
+    useLivePreviewGameReads(obj, obj?.back_face?.mana_cost),
+    inObjectsGame,
+  );
+  const { gameId, gameMode } = gameReads;
 
   // Auto-derive back face name from " // " separator when not explicitly provided
   // (e.g., deck builder passes "Delver of Secrets // Insectile Aberration" as cardName)
@@ -726,6 +822,8 @@ function CardPreviewInner({
         })()
       : defaultDesktopStyle;
 
+  const showsParsedPanel =
+    altHeld && !suppressArtLookup && Boolean(frontParseDetails || engineFrontFace);
   const animatePreview = animationSpeedMultiplier > 0;
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
@@ -763,6 +861,12 @@ function CardPreviewInner({
     && animatePreview
     && !shouldReduceMotion;
 
+  // A mouse hover grows the hand zoom a little faster than a touch hold does.
+  const handEnterDuration = activeMobileHandGesture ? 0.24 : 0.18;
+  const enterDuration = (
+    shouldReduceMotion ? 0.12 : handPreview ? handEnterDuration : 0.2
+  ) * animationSpeedMultiplier;
+
   useLayoutEffect(() => {
     if (activeMobileHandDragObjectId != null) {
       const duration = (
@@ -782,9 +886,6 @@ function CardPreviewInner({
       return;
     }
 
-    const duration = (
-      shouldReduceMotion ? 0.12 : handPreview ? 0.24 : 0.2
-    ) * animationSpeedMultiplier;
     const handSourceChanged =
       handPreview
       && handOrigin.objectId !== previousHandSourceRef.current;
@@ -805,21 +906,13 @@ function CardPreviewInner({
     }
 
     previousHandSourceRef.current = handPreview ? handOrigin.objectId : null;
-    void previewControls.start({
-      left: handPreview ? handPreviewLeft : undefined,
-      opacity: 1,
-      rotate: 0,
-      scale: 1,
-      x: 0,
-      y: 0,
-      transition: {
-        duration,
-        ease: [0.22, 1, 0.36, 1],
-      },
-    });
+    void previewControls.start(
+      previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration),
+    );
   }, [
     activeMobileHandDragObjectId,
     animationSpeedMultiplier,
+    enterDuration,
     handOrigin,
     handPreview,
     handPreviewLeft,
@@ -830,6 +923,81 @@ function CardPreviewInner({
     previewControls,
     shouldReduceMotion,
   ]);
+
+  // Tell the hand fan which card this zoom replaced so it can hide that one
+  // card. Published only while the hand-origin zoom is what is on screen, and
+  // cleared on unmount, which AnimatePresence defers until the exit animation
+  // has shrunk the zoom back onto the card.
+  // This zoom instance's claim token: only the instance that claimed the id may
+  // release it, so an old exiting zoom never clears a newer zoom's claim.
+  const handZoomToken = useRef<number | null>(null);
+  if (handZoomToken.current == null) handZoomToken.current = nextHandZoomToken();
+  const claimHandZoomSource = useUiStore((s) => s.claimHandZoomSource);
+  const releaseHandZoomSource = useUiStore((s) => s.releaseHandZoomSource);
+  // The zoom owns the card only while it draws the card: the parsed-abilities
+  // panel shows neither art nor cost.
+  const handZoomSourceId = handPreview && !showsParsedPanel ? handOrigin.objectId : null;
+  const handZoomGeneration = handPreview ? handOrigin.sessionGeneration : null;
+  const handZoomOwner = useUiStore((s) => s.handZoomOwner);
+  // An exiting zoom (presence ended) keeps its claim but never renews it: a
+  // drag start releases the id on purpose while the zoom is still leaving.
+  const isPresent = useIsPresent();
+  // Reduced motion (or the speed multiplier's fade-only path) does not grow the
+  // zoom out of the card: it fades in and out in place. The source may only be
+  // hidden while that fade is fully opaque, otherwise the card vanishes before
+  // its replacement is visible and pops back after it has faded.
+  const fadesInPlace = animatePreview && !movePreview;
+  const [fadeSettled, setFadeSettled] = useState(false);
+  // Layout effects, like the geometry reset above: claim and release land in the
+  // same commit as the zoom, so no frame shows the source card at the zoom's new
+  // position, or neither the card nor the zoom. Re-runs when the store's owner
+  // changes, so a zoom that is brought back (same key) re-claims after a release.
+  useLayoutEffect(() => {
+    const token = handZoomToken.current!;
+    if (handZoomSourceId == null || handZoomGeneration == null) {
+      releaseHandZoomSource(token);
+      return;
+    }
+    if (fadesInPlace && (!isPresent || !fadeSettled)) {
+      // An exit that starts voids the entrance's completion: if the same zoom is
+      // brought back mid-exit it must finish a fresh fade-in before it hides the
+      // card again.
+      if (fadeSettled && !isPresent) setFadeSettled(false);
+      releaseHandZoomSource(token);
+      return;
+    }
+    if (!isPresent) return;
+    const state = useUiStore.getState();
+    if (
+      state.handZoomOwner !== token
+      || state.handZoomSourceId !== handZoomSourceId
+      || state.handZoomGeneration !== handZoomGeneration
+    ) {
+      claimHandZoomSource(handZoomSourceId, token, handZoomGeneration);
+    }
+  }, [handZoomSourceId, handZoomGeneration, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
+  // A zoom brought back while it is leaving (same key) is put back by framer at
+  // its `initial` pose, which is invisible, and the effect that grows it in does
+  // not run again when nothing it reads has changed. Grow it in again here. This
+  // is a passive effect so that it lands after framer's own.
+  const hasLeftRef = useRef(false);
+  const returnPoseRef = useRef(previewRestingPose(undefined, 0));
+  returnPoseRef.current = previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration);
+  useEffect(() => {
+    if (!isPresent) {
+      hasLeftRef.current = true;
+      return;
+    }
+    if (!hasLeftRef.current) return;
+    hasLeftRef.current = false;
+    if (activeMobileHandDragObjectId == null) void previewControls.start(returnPoseRef.current);
+  }, [isPresent, activeMobileHandDragObjectId, previewControls]);
+  // Released when this zoom finally unmounts, which AnimatePresence defers until
+  // the exit animation has shrunk the zoom back onto the card.
+  useLayoutEffect(() => {
+    const token = handZoomToken.current!;
+    return () => releaseHandZoomSource(token);
+  }, [releaseHandZoomSource]);
 
   // Generic mobile inspections use the blocking modal. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
@@ -867,6 +1035,10 @@ function CardPreviewInner({
           : false
       }
       animate={previewControls}
+      onAnimationComplete={(definition) => {
+        // Only an arrival counts: framer also completes its own return to `initial`.
+        if (isPresent && (definition as { opacity?: number } | undefined)?.opacity !== 0) setFadeSettled(true);
+      }}
       exit={{
         opacity: animatePreview && (!handPreview || !movePreview) ? 0 : 1,
         rotate: handPreview && movePreview ? handOrigin.rotation : 0,
@@ -887,7 +1059,7 @@ function CardPreviewInner({
       data-card-preview
     >
       <motion.div
-        className={`rounded-[4%] transition-[box-shadow] motion-safe:duration-100 ${mobileHandHighlightClass}`}
+        className={`relative rounded-[4%] transition-[box-shadow] motion-safe:duration-100 ${mobileHandHighlightClass}`}
         style={{ transformOrigin: "50% 85%" }}
         animate={wobbleHeldPreview ? { rotate: [0, -0.55, 0.55, 0] } : { rotate: 0 }}
         transition={
@@ -902,7 +1074,7 @@ function CardPreviewInner({
         data-mobile-hand-preview-state={mobileHandPreviewState}
         data-mobile-hand-preview-wobble={wobbleHeldPreview || undefined}
       >
-        {altHeld && !suppressArtLookup && (frontParseDetails || engineFrontFace) ? (
+        {showsParsedPanel ? (
           <ParsedAbilitiesPanel
             name={showOtherFace ? (engineBackFace?.name ?? backFaceName ?? "") : (obj?.name ?? engineFrontFace?.name ?? frontFaceName)}
             cardTypes={showOtherFace ? engineBackFace?.card_type : (obj?.card_types ?? engineFrontFace?.card_type)}
@@ -921,6 +1093,7 @@ function CardPreviewInner({
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview}
             obj={obj}
+            gameReads={gameReads}
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
@@ -933,6 +1106,10 @@ function CardPreviewInner({
             altAvailable={Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
+        )}
+        {/* The hand zoom lies over its card, so it carries the card's warning. */}
+        {handPreview && !showsParsedPanel && (
+          <UnimplementedMechanicsBadge mechanics={obj?.unimplemented_mechanics} variant="overlay" />
         )}
       </motion.div>
     </motion.div>
@@ -1194,6 +1371,7 @@ function CardImagePreview({
   showFooter,
   compactDesktop,
   obj,
+  gameReads,
   showOtherFace,
   otherFaceCost,
   art,
@@ -1209,6 +1387,8 @@ function CardImagePreview({
   showFooter?: boolean;
   compactDesktop?: boolean;
   obj: GameObject | null;
+  /** The game reads, kept with the preview's own object once its game was replaced. */
+  gameReads: PreviewGameReads;
   showOtherFace?: boolean;
   otherFaceCost?: ManaCost | null;
   art: CardPreviewArt;
@@ -1261,12 +1441,11 @@ function CardImagePreview({
   // cost only applies to the active face, so for the back face we use its printed
   // mana cost (e.g. The Prismatic Bridge's {W}{U}{B}{R}{G} instead of Esika's
   // {1}{G}{G}). See cardImageLookup / back_face wiring.
-  const effectiveCost = useGameStore((s) => obj ? s.spellCosts[String(obj.id)] : undefined);
-  // CR 709.3 + CR 712.11b: the other castable spell face's live cost, when
-  // the engine published one; only the cast-cost badge shows it, never the
-  // Ctrl "other face" view, which already IS that face.
-  const backFaceCost = useBackFaceSpellCost(obj?.id, obj?.back_face?.mana_cost);
-  const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
+  // CR 709.3 + CR 712.11b: `backFaceCost` is the other castable spell face's live cost, when
+  // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
+  // view, which already IS that face. All of these come from `gameReads`, which holds the
+  // game the preview opened in.
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1367,6 +1546,7 @@ function CardImagePreview({
           obj={obj}
           altAvailable={altAvailable}
           activateLabels={activateLabels}
+          gameReads={gameReads}
         />
       )}
       {showFooter && backFaceHint && (
@@ -1577,10 +1757,12 @@ function CardInfoPanel({
   obj,
   altAvailable,
   activateLabels,
+  gameReads,
 }: {
   obj: GameObject;
   altAvailable: boolean;
   activateLabels: ActivateLabel[];
+  gameReads: PreviewGameReads;
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
@@ -1594,28 +1776,19 @@ function CardInfoPanel({
   // characteristic. The engine writes these refs into `state.attribution`
   // during layer application; the FE only dereferences. See
   // `viewmodel/attribution.ts` for the resolution logic.
-  const attribution = useGameStore((s) => s.gameState?.attribution?.[String(obj.id)]);
-  const objects = useGameStore((s) => s.gameState?.objects);
-  const transientContinuousEffects = useGameStore(
-    (s) => s.gameState?.transient_continuous_effects,
-  );
+  const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
   // a row silently drops in one of them. The loyalty TOTAL is already partitioned out by the
   // engine; this site renders no loyalty badge, so it takes the pills alone.
-  const counterDisplay = useCounterDisplay(obj.id);
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
   const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
-  const attacker = useGameStore((s) =>
-    s.gameState?.combat?.attackers.find((a) => a.object_id === obj.id),
-  );
-  // CR 506.4c: the engine's current target of this creature's attack; absent once that relation
-  // has ended, while the creature is still attacking.
-  const attackTarget = useGameStore((s) => s.gameState?.derived?.attack_targets?.[String(obj.id)]);
+  // CR 506.4c: `attackTarget` is the engine's current target of this creature's attack; absent
+  // once that relation has ended, while the creature is still attacking.
   const myId = usePlayerId();
   // `usePlayerId()` answers seat 0 in spectate mode, so the second-person arms are gated on
   // `useSpectatorMode()`: a spectator reads the third-person copy, never "you".

@@ -366,12 +366,19 @@ pub(crate) fn parse_exiled_card_anaphor(input: &str) -> OracleResult<'_, Anaphor
     .parse(input)
 }
 
-/// CR 607.2a: the members the linked exile instruction put into exile — the
-/// chain's tracked set narrowed to the `Exiled`-caused subset.
+/// CR 608.2c + CR 400.7j: the members an earlier exile instruction in the same
+/// resolution put into exile — the chain's tracked set narrowed to the
+/// `Exiled`-caused subset.
 pub(crate) fn exiled_caused_tracked_set() -> TargetFilter {
+    exiled_caused_tracked_set_matching(TargetFilter::Any)
+}
+
+/// CR 608.2c + CR 400.7j: the Exiled-caused members of the chain's tracked set
+/// that also match `filter` — a qualified "the exiled <qualifier> card" referent.
+pub(crate) fn exiled_caused_tracked_set_matching(filter: TargetFilter) -> TargetFilter {
     TargetFilter::TrackedSetFiltered {
         id: TrackedSetId(0),
-        filter: Box::new(TargetFilter::Any),
+        filter: Box::new(filter),
         caused_by: Some(ThisWayCause::Exiled),
     }
 }
@@ -1769,6 +1776,8 @@ fn parse_target_with_referent<'a>(
             referent,
             ProvenanceTime::Optional,
         );
+        let (filter, rest_after_type_phrase) =
+            fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
@@ -2578,9 +2587,12 @@ fn parse_target_with_referent<'a>(
     if target_filter_has_meaningful_content(&filter) {
         // CR 115.1d, CR 115.10a: “other target” declares a target even though
         // the typed noun reader consumes the qualifier together with the noun.
-        if nom_target::parse_declared_target_prefix(&lower).is_ok() {
+        let (filter, rest) = if nom_target::parse_declared_target_prefix(&lower).is_ok() {
             syntax = TargetSyntax::TargetKeyword;
-        }
+            fold_cross_zone_target_leg(filter, rest, ctx, ThresholdReferent::Source)
+        } else {
+            (filter, rest)
+        };
         let consumed_end = lower.len() - rest.len();
         (
             scope_target_spell_phrase(filter, &lower[..consumed_end]),
@@ -4916,13 +4928,15 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    // CR 205.3 (#2905): positive "that's a/an <Subtype> [or a/an <Subtype>]"
-    // relative-clause restriction ("creature you control that's an Ape or a
-    // Monkey"). Append the subtype constraint as an adjective type filter so it
-    // AND-merges with the core type (Creature) rather than being dropped — the
-    // clause previously fell through, leaving every creature eligible. Checked
-    // before `parse_that_clause_suffix` (mirrors the `that isn't` arm); it only
-    // fires for real subtypes, so color/supertype "that's" clauses are unaffected.
+    // CR 205.2a + CR 205.3 (#2905, #11992): positive "that's a/an <leg> [or a/an
+    // <leg>]" relative-clause restriction whose legs name at least one subtype and
+    // may mix in core card types ("creature you control that's an Ape or a
+    // Monkey", "permanent you control that's a creature or Vehicle"). Append the
+    // disjunction as an adjective type filter so it AND-merges with the head noun
+    // rather than being dropped. Checked before `parse_that_clause_suffix`
+    // (mirrors the `that isn't` arm); it only fires when a leg is a real subtype,
+    // so color/supertype "that's" clauses are unaffected, and lists of core types
+    // only fall through to the next block.
     if let Some((subtype_filter, consumed)) = parse_that_is_subtype_suffix(&lower[pos..]) {
         adjective_type_filters.push(subtype_filter);
         pos += consumed;
@@ -8862,7 +8876,7 @@ fn phrase_denotes_battlefield_permanents(
 /// CR 205: exhaustive over every `TypeFilter` variant so a negated or disjunctive
 /// `Card` leg cannot slip past the CR 109.2a carve-out, and so a future variant
 /// forces a CR 109.2a decision rather than defaulting to "battlefield".
-fn type_filter_includes_card(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_includes_card(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Card => true,
         TypeFilter::Non(inner) => type_filter_includes_card(inner),
@@ -11388,6 +11402,7 @@ pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12488,6 +12503,7 @@ fn narrow_population_for_exclusion(
         | TargetFilter::ChosenCard
         | TargetFilter::TrackedSet { .. }
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -12658,7 +12674,7 @@ pub(crate) fn parse_relative_subtype_list(input: &str) -> Option<(Vec<String>, u
 /// the legs and the bytes consumed.
 ///
 /// Adapter over the shared [`nom_primitives::parse_or_closed_list`] grammar: a
-/// list is closed only by an "or" leg, so a comma run that never closes ("a
+/// list is closed only by an "or" / "and/or" leg, so a comma run that never closes ("a
 /// Demon, Zombies you control ...") rolls back to the legs up to the last
 /// closing conjunction, or to the first leg.
 fn parse_relative_list<T>(
@@ -12815,28 +12831,23 @@ fn parse_that_is_token_or_subtype_suffix(text: &str) -> Option<(Vec<RelativeToke
         return None;
     }
     // An "or" / "and/or" leg the list could not read ("a token or an artifact") widens the
-    // clause; claiming only the read legs would narrow it, so leave it unparsed.
-    if alt((
-        tag::<_, _, OracleError<'_>>(", or "),
-        tag(" or "),
-        tag(" and/or "),
-    ))
-    .parse(&after_intro[list_len..])
-    .is_ok()
-    {
+    // clause; claiming only the read legs would narrow it, so leave it unparsed
+    // (the same closers the list grammar accepts).
+    if nom_primitives::parse_or_list_closer(&after_intro[list_len..]).is_ok() {
         return None;
     }
     Some((legs, leading_ws + intro_len + list_len))
 }
 
-/// CR 205.3 (#2905): the positive counterpart of `parse_that_isnt_subtype_suffix`.
-/// Parses a "that's a/an <Subtype> [or a/an <Subtype>]*" relative clause into a
-/// single `Subtype` (one subtype) or an `AnyOf` of `Subtype`s (disjunction).
-/// "creature you control that's an Ape or a Monkey" →
-/// `AnyOf([Subtype("Ape"), Subtype("Monkey")])`, which AND-merges with the
-/// Creature core type. Returns the bytes consumed (including leading whitespace).
-/// Returns `None` unless the clause names at least one recognized subtype, so
-/// color/supertype "that's …" relative clauses are left to their own parsers.
+/// CR 205.2a + CR 205.3 (#2905, #11992): a positive "that's / that is / that are"
+/// relative clause whose legs name at least one subtype; the other legs may be
+/// core card types ("that's a creature or Vehicle", "that's an artifact or Human",
+/// "that are Otters and/or enchantments"). Any leg satisfies the clause, so the
+/// legs become one `TypeFilter::AnyOf` (a single leg stays bare) that AND-merges
+/// with the head noun. Lists of core types only are left to
+/// `parse_that_is_core_type_suffix`. A list followed by a closing leg it cannot
+/// read is refused (`None`), because claiming only the read legs would narrow
+/// the clause. Returns the bytes consumed (including leading whitespace).
 pub(crate) fn parse_that_is_subtype_suffix(text: &str) -> Option<(TypeFilter, usize)> {
     let trimmed = text.trim_start();
     let leading_ws = text.len() - trimmed.len();
@@ -12853,15 +12864,29 @@ pub(crate) fn parse_that_is_subtype_suffix(text: &str) -> Option<(TypeFilter, us
         return None;
     };
 
-    // CR 205.3: one subtype, "X or Y", or an Oxford-comma list ("that's a Demon,
+    // CR 205.3: one leg, "X or Y", or an Oxford-comma list ("that's a Demon,
     // Horror, or Nightmare" — Ancient Cellarspawn); any leg satisfies the clause.
-    let (subtypes, list_len) = parse_relative_subtype_list(after_intro)?;
+    // A leg is a core card type or a subtype; the two leg parsers are disjoint.
+    let (mut legs, list_len) = parse_relative_list(after_intro, |i| {
+        parse_relative_core_type_leg(i)
+            .ok()
+            .map(|(rest, type_filter)| (type_filter, rest))
+            .or_else(|| {
+                parse_relative_subtype_leg(i)
+                    .map(|(subtype, rest)| (TypeFilter::Subtype(subtype), rest))
+            })
+    })?;
+    if !legs.iter().any(|leg| matches!(leg, TypeFilter::Subtype(_))) {
+        return None;
+    }
+    if nom_primitives::parse_or_list_closer(&after_intro[list_len..]).is_ok() {
+        return None;
+    }
     let consumed = leading_ws + (trimmed.len() - after_intro.len()) + list_len;
-    let mut subtypes: Vec<TypeFilter> = subtypes.into_iter().map(TypeFilter::Subtype).collect();
-    let filter = if subtypes.len() == 1 {
-        subtypes.pop().expect("non-empty")
+    let filter = if legs.len() == 1 {
+        legs.pop().expect("non-empty")
     } else {
-        TypeFilter::AnyOf(subtypes)
+        TypeFilter::AnyOf(legs)
     };
     Some((filter, consumed))
 }
@@ -13751,15 +13776,201 @@ fn parse_zone_suffix_nom(
     } else {
         FilterProp::InAnyZone { zones }
     };
-    let out = match &qual {
+    let (props, controller) = lower_zone_qual(zone_prop, &qual);
+
+    Ok((i, (props, controller, qual)))
+}
+
+/// Lower a zone phrase's qualifier onto its zone property: the zone's owner
+/// property, or the controller the qualifier names.
+fn lower_zone_qual(
+    zone_prop: FilterProp,
+    qual: &ZoneQual,
+) -> (Vec<FilterProp>, Option<ControllerRef>) {
+    match qual {
         // CR 108.3: cards in a player's zone are owned by that player.
         ZoneQual::Owner(owner) => (owned_zone_props(zone_prop, owner.clone()).into(), None),
         ZoneQual::You => (vec![zone_prop], Some(ControllerRef::You)),
         ZoneQual::ChosenPlayer => (vec![zone_prop], Some(ControllerRef::SourceChosenPlayer)),
         ZoneQual::OtherPoss | ZoneQual::Plain => (vec![zone_prop], None),
-    };
+    }
+}
 
-    Ok((i, (out.0, out.1, qual)))
+/// One zone phrase with no list continuation ("card in a graveyard", "on the
+/// battlefield"), lowered through [`lower_zone_qual`]. A zone list stays
+/// [`parse_zone_suffix`]'s job.
+///
+/// "card"/"cards" is optional because the type-phrase reader consumes the noun
+/// in some shapes and stops before it in others.
+fn parse_single_zone_entry(i: &str) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>)> {
+    let (i, (qual, zone)) = preceded(
+        multispace0,
+        preceded(
+            opt(alt((tag("cards "), tag("card ")))),
+            parse_zone_phrase_entry,
+        ),
+    )
+    .parse(i)?;
+    Ok((i, lower_zone_qual(FilterProp::InZone { zone }, &qual)))
+}
+
+/// CR 109.2 + CR 110.1: a zone-less leg is a battlefield permanent. A union of
+/// legs is cross-zone only when the legs, bare ones counted as battlefield, name
+/// at least two distinct zones; then each bare leg gains an explicit
+/// InZone(Battlefield), so zone-union consumers (extract_zones /
+/// extract_explicit_zones) see it.
+pub(crate) fn scope_cross_zone_legs(mut legs: Vec<TypedFilter>) -> Option<TargetFilter> {
+    let leg_zones: Vec<Vec<Zone>> = legs
+        .iter()
+        .map(|leg| TargetFilter::Typed(leg.clone()).extract_zones())
+        .collect();
+    let mut zones: Vec<Zone> = vec![];
+    for leg in &leg_zones {
+        let effective = if leg.is_empty() {
+            &[Zone::Battlefield][..]
+        } else {
+            leg.as_slice()
+        };
+        for zone in effective {
+            if !zones.contains(zone) {
+                zones.push(*zone);
+            }
+        }
+    }
+    if zones.len() < 2 {
+        return None;
+    }
+    for (leg, zones) in legs.iter_mut().zip(&leg_zones) {
+        if zones.is_empty() {
+            extend_zone_properties(
+                &mut leg.properties,
+                vec![FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }],
+            );
+        }
+    }
+    Some(TargetFilter::Or {
+        filters: legs.into_iter().map(TargetFilter::Typed).collect(),
+    })
+}
+
+/// CR 115.2 + CR 109.2 + CR 109.2a: a declared target whose "or" legs name
+/// different zones (one may be zone-less, i.e. on the battlefield) is one target
+/// drawn from either zone ("target artifact card in a graveyard or artifact on
+/// the battlefield").
+///
+/// Declines — returning its input unchanged, with no `ctx` side effects — unless
+/// both legs are typed and [`scope_cross_zone_legs`] finds two effective zones.
+fn fold_cross_zone_target_leg<'a>(
+    head: TargetFilter,
+    rest: &'a str,
+    ctx: &mut ParseContext,
+    referent: ThresholdReferent,
+) -> (TargetFilter, &'a str) {
+    let TargetFilter::Typed(head_typed) = &head else {
+        return (head, rest);
+    };
+    if head_typed.type_filters.is_empty() {
+        return (head, rest);
+    }
+    let lower = rest.to_lowercase();
+    let mut leg1 = head_typed.clone();
+    let mut after_leg1 = lower.as_str();
+    if head.extract_zones().is_empty() {
+        if let Ok((after, (props, controller))) = parse_single_zone_entry(&lower) {
+            extend_zone_properties(&mut leg1.properties, props);
+            if leg1.controller.is_none() {
+                leg1.controller = controller;
+            }
+            after_leg1 = after;
+        }
+    }
+    let disjunction: OracleResult<'_, &str> =
+        preceded(multispace0, alt((tag("or "), tag(", or ")))).parse(after_leg1);
+    let Ok((after_or, _)) = disjunction else {
+        return (head, rest);
+    };
+    if !starts_with_type_word(after_or) {
+        return (head, rest);
+    }
+    let mut tentative = ctx.clone();
+    let (leg2, after_leg2) = parse_type_phrase_folding_with_referent(
+        &rest[lower.len() - after_or.len()..],
+        &mut tentative,
+        referent,
+        ProvenanceTime::Optional,
+    );
+    let TargetFilter::Typed(leg2) = leg2 else {
+        return (head, rest);
+    };
+    if leg2.type_filters.is_empty() {
+        return (head, rest);
+    }
+    let Some(folded) = scope_cross_zone_legs(vec![leg1, leg2]) else {
+        return (head, rest);
+    };
+    *ctx = tentative;
+    (folded, after_leg2)
+}
+
+/// CR 115.1: text that still belongs to the declared target's noun phrase — a
+/// further "or" leg, a zone phrase, a relative clause, a qualifier, a
+/// controller phrase, a count modifier, or a coordinated declared target. A
+/// consumer that cannot carry it must not drop it silently.
+pub(crate) fn continues_target_noun_phrase(remainder: &str) -> bool {
+    fn quantifier(i: &str) -> OracleResult<'_, ()> {
+        alt((
+            value((), tag("any number of ")),
+            value((), (tag("up to "), nom_primitives::parse_number, tag(" "))),
+        ))
+        .parse(i)
+    }
+    let lower = remainder.trim_start().to_lowercase();
+    let continuation: OracleResult<'_, ()> = alt((
+        // A further disjunctive leg or a zone phrase.
+        value(
+            (),
+            preceded(opt(tag(", ")), alt((tag("or "), tag("and/or ")))),
+        ),
+        value((), parse_zone_phrase_entry),
+        // A relative clause.
+        value(
+            (),
+            alt((
+                tag("that "),
+                tag("that's "),
+                tag("that\u{2019}s "),
+                tag("who "),
+                tag("whose "),
+                tag("which "),
+            )),
+        ),
+        // A participial or prepositional qualifier.
+        value(
+            (),
+            alt((
+                tag("with "),
+                tag("without "),
+                tag("other than "),
+                tag("controlled by "),
+                tag("owned by "),
+            )),
+        ),
+        value((), nom_target::parse_controller_phrase),
+        // A count modifier.
+        value((), tag("for each ")),
+        // A coordinated declared target.
+        value(
+            (),
+            preceded(
+                tag("and "),
+                preceded(opt(quantifier), nom_target::parse_declared_target_prefix),
+            ),
+        ),
+    ))
+    .parse(lower.as_str());
+    continuation.is_ok()
 }
 
 pub(crate) fn parse_demonstrative_player_possessive(
@@ -14752,6 +14963,202 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    fn cross_zone_leg(
+        type_filter: TypeFilter,
+        controller: Option<ControllerRef>,
+        properties: Vec<FilterProp>,
+    ) -> TargetFilter {
+        let typed = TypedFilter::new(type_filter).properties(properties);
+        TargetFilter::Typed(match controller {
+            Some(controller) => typed.controller(controller),
+            None => typed,
+        })
+    }
+
+    /// CR 115.2 + CR 109.2 + CR 109.2a: a declared target whose "or" legs name
+    /// different zones folds into one `Or` of zone-scoped legs, at both
+    /// declared-target sites (the `"target "` arm and the bare fallback that
+    /// reads "other target"). A zone-less leg is a battlefield permanent and
+    /// carries an explicit `InZone{Battlefield}` (CR 109.2), and a possessive on
+    /// the graveyard names its owner, not its controller (CR 108.3).
+    ///
+    /// Printed: Daretti, Ingenious Iconoclast; Taskmaster, Mercenary Mimic;
+    /// Kami of Mourning; Savior of Ollenbock. The owner/controller split
+    /// ("creature card in an opponent's graveyard or creature an opponent
+    /// controls") is synthetic: no printed card has that phrase (MTGJSON
+    /// 5.3.0+20261208). The nearest printed card is Kami of Mourning ("target
+    /// creature you control or creature card in your graveyard"); the row is
+    /// building-block coverage of `lower_zone_qual`'s `Owner` arm, which the
+    /// printed class reaches only through `Plain`/`You`.
+    #[test]
+    fn cross_zone_target_disjunction_folds_into_zone_scoped_legs() {
+        let graveyard = FilterProp::InZone {
+            zone: Zone::Graveyard,
+        };
+        let battlefield = FilterProp::InZone {
+            zone: Zone::Battlefield,
+        };
+        for (text, expected) in [
+            (
+                "target artifact card in a graveyard or artifact on the battlefield",
+                vec![
+                    cross_zone_leg(TypeFilter::Artifact, None, vec![graveyard.clone()]),
+                    cross_zone_leg(TypeFilter::Artifact, None, vec![battlefield.clone()]),
+                ],
+            ),
+            (
+                "up to one target creature on the battlefield or creature card in a graveyard",
+                vec![
+                    cross_zone_leg(TypeFilter::Creature, None, vec![battlefield.clone()]),
+                    cross_zone_leg(TypeFilter::Creature, None, vec![graveyard.clone()]),
+                ],
+            ),
+            (
+                "target creature you control or creature card in your graveyard",
+                vec![
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        Some(ControllerRef::You),
+                        vec![battlefield.clone()],
+                    ),
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        Some(ControllerRef::You),
+                        vec![graveyard.clone()],
+                    ),
+                ],
+            ),
+            (
+                "target creature card in an opponent's graveyard or creature an opponent controls",
+                vec![
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        None,
+                        vec![
+                            FilterProp::Owned {
+                                controller: ControllerRef::Opponent,
+                            },
+                            graveyard.clone(),
+                        ],
+                    ),
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        Some(ControllerRef::Opponent),
+                        vec![battlefield.clone()],
+                    ),
+                ],
+            ),
+            (
+                "up to one other target creature from the battlefield or creature card from a graveyard",
+                vec![
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        None,
+                        vec![FilterProp::Another, battlefield.clone()],
+                    ),
+                    cross_zone_leg(TypeFilter::Creature, None, vec![graveyard.clone()]),
+                ],
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            assert_eq!(rest, "", "{text:?}");
+            assert_eq!(filter, TargetFilter::Or { filters: expected }, "{text:?}");
+        }
+    }
+
+    /// The cross-zone fold declines a disjunction whose legs, bare ones counted
+    /// as battlefield, name one zone: that is a same-zone disjunction, outside
+    /// the CR 109.2 cross-zone class, and the declined fold keeps no zone it read
+    /// for leg 1. An adjective-list disjunction sharing one "card in your
+    /// graveyard" head is folded by the type reader before the fold sees it.
+    ///
+    /// The two declined phrases are synthetic hostile pins: no printed card has
+    /// either (MTGJSON 5.3.0+20261208). The nearest printed cards are Angelic
+    /// Intervention ("Target creature or planeswalker you control gains
+    /// protection ...") for the same-zone "or" leg, and Taskmaster, Mercenary
+    /// Mimic ("up to one target creature on the battlefield or creature card in
+    /// a graveyard") for the explicit-battlefield first leg. The adjective-list
+    /// phrase is printed on Jolted Awake.
+    #[test]
+    fn cross_zone_target_fold_declines_same_zone_disjunctions() {
+        for (text, expected, remainder) in [
+            (
+                "target creature you control or planeswalker you control",
+                cross_zone_leg(TypeFilter::Creature, Some(ControllerRef::You), vec![]),
+                " or planeswalker you control",
+            ),
+            (
+                "target creature on the battlefield or creature you control",
+                cross_zone_leg(TypeFilter::Creature, None, vec![]),
+                " on the battlefield or creature you control",
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            assert_eq!(filter, expected, "{text:?}");
+            assert_eq!(rest, remainder, "{text:?}");
+        }
+
+        let graveyard = FilterProp::InZone {
+            zone: Zone::Graveyard,
+        };
+        let (filter, rest) = parse_target("target artifact or creature card in your graveyard");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Or {
+                filters: vec![
+                    cross_zone_leg(
+                        TypeFilter::Artifact,
+                        Some(ControllerRef::You),
+                        vec![graveyard.clone()],
+                    ),
+                    cross_zone_leg(
+                        TypeFilter::Creature,
+                        Some(ControllerRef::You),
+                        vec![graveyard]
+                    ),
+                ],
+            }
+        );
+    }
+
+    /// CR 115.1: the recognizer for a remainder that still belongs to the
+    /// declared target's noun phrase, one case per arm, and the new
+    /// instructions and non-continuations it must leave alone.
+    #[test]
+    fn continues_target_noun_phrase_recognizes_each_arm() {
+        for remainder in [
+            " or suspended card you own",
+            ", or artifact",
+            "in a graveyard or artifact on the battlefield",
+            " that was discarded",
+            " who has more life than they do",
+            " whose controller controls an Island",
+            " with mana value less than X",
+            " other than a basic land card",
+            " controlled by the same opponent",
+            " they control",
+            " for each time this spell was kicked",
+            " and up to two target nonland permanents you don't control",
+            " and any number of target attacking creatures",
+        ] {
+            assert!(continues_target_noun_phrase(remainder), "{remainder:?}");
+        }
+        for remainder in [
+            " and flip a coin",
+            "",
+            ".",
+            " and sacrifices it",
+            ", where X is the number of times this spell was kicked",
+            " target for the copy",
+            " one at a time",
+            "on an adventure",
+            "from it",
+        ] {
+            assert!(!continues_target_noun_phrase(remainder), "{remainder:?}");
+        }
     }
 
     /// Issue #3677 (Flare of Denial): "sacrifice a nontoken blue creature" must
@@ -24151,6 +24558,7 @@ mod tests {
         for unread in [
             " that's a token or an artifact",
             " that are tokens and/or have the word \"Maro\" in the name",
+            " that's a token, and/or an artifact",
         ] {
             assert_eq!(
                 parse_that_is_token_or_subtype_suffix(unread),
@@ -24158,6 +24566,210 @@ mod tests {
                 "an unread leg must not shrink the clause to its token leg: {unread}"
             );
         }
+    }
+
+    /// CR 205.2a + CR 205.3m (#11992): a positive relative clause whose legs mix
+    /// a card type and a subtype is one disjunction that AND-merges with the head
+    /// noun. CR 205.3g + CR 301.7: Vehicle is an artifact subtype, so "a creature
+    /// or Vehicle" is a card type or a subtype (Ao, the Dawn Sky; Paladin Danse,
+    /// Steel Maverick; Enduring Friendship).
+    #[test]
+    fn parse_type_phrase_mixed_type_subtype_relative_clause() {
+        let typed = |type_filters: Vec<TypeFilter>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: Some(ControllerRef::You),
+                properties: vec![],
+            })
+        };
+        let subtype = |name: &str| TypeFilter::Subtype(name.to_string());
+        for (text, expected) in [
+            (
+                "each permanent you control that's a creature or Vehicle",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![TypeFilter::Creature, subtype("Vehicle")]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            (
+                "each creature you control that's an artifact or Human",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![TypeFilter::Artifact, subtype("Human")]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+            (
+                "creatures you control that are Otters and/or enchantments",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Otter"), TypeFilter::Enchantment]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+            (
+                "each permanent you control that's a Vehicle or creature",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Vehicle"), TypeFilter::Creature]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            (
+                "each permanent you control that's a creature, an artifact, or a Vehicle",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![
+                        TypeFilter::Creature,
+                        TypeFilter::Artifact,
+                        subtype("Vehicle"),
+                    ]),
+                    TypeFilter::Permanent,
+                ]),
+            ),
+            // Homogeneous lists keep their existing readings: core types only
+            // fall through to the core-type reader's `Or` branches.
+            (
+                "each permanent you control that's an artifact or creature",
+                TargetFilter::Or {
+                    filters: vec![
+                        typed(vec![TypeFilter::Permanent, TypeFilter::Artifact]),
+                        typed(vec![TypeFilter::Permanent, TypeFilter::Creature]),
+                    ],
+                },
+            ),
+            (
+                "each creature you control that's an Ape or a Monkey",
+                typed(vec![
+                    TypeFilter::AnyOf(vec![subtype("Ape"), subtype("Monkey")]),
+                    TypeFilter::Creature,
+                ]),
+            ),
+        ] {
+            let (filter, rest) = parse_target(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(filter, expected, "{text}");
+        }
+
+        // A token leg mixed with a core type, and a negated mixed list, are not
+        // claimed by this reader: the clause stays in the remainder.
+        for (text, unread) in [
+            (
+                "each creature you control that's a token or an artifact",
+                " that's a token or an artifact",
+            ),
+            (
+                "each creature that isn't a creature or Vehicle",
+                " that isn't a creature or Vehicle",
+            ),
+        ] {
+            let (_, rest) = parse_target(text);
+            assert_eq!(rest, unread, "{text}");
+        }
+
+        // The superlative population ranks the same disjunction the candidate
+        // carries.
+        let (ranked, rest) = parse_target(
+            "each creature you control with the greatest power that's an artifact or Human",
+        );
+        assert_eq!(rest, "");
+        let artifact_or_human = TypeFilter::AnyOf(vec![TypeFilter::Artifact, subtype("Human")]);
+        let tf = typed_leg(&ranked).expect("superlative phrase is Typed");
+        assert_eq!(
+            tf.type_filters,
+            vec![artifact_or_human.clone(), TypeFilter::Creature]
+        );
+        let population = tf.properties.iter().find_map(|prop| match prop {
+            FilterProp::PtComparison {
+                value:
+                    QuantityExpr::Ref {
+                        qty: QuantityRef::PropertyAggregate(aggregate),
+                    },
+                ..
+            } => match aggregate.source() {
+                CardTypeSetSource::Objects { filter } => typed_leg(filter),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(
+            population.map(|population| population.type_filters.clone()),
+            Some(vec![artifact_or_human, TypeFilter::Creature]),
+            "the ranked population must carry the mixed disjunction, got {ranked:?}"
+        );
+    }
+
+    /// A mixed relative list followed by a closing leg the reader cannot read is
+    /// refused rather than narrowed to the legs it did read.
+    #[test]
+    fn that_is_subtype_suffix_refuses_unread_closing_leg() {
+        let input = " that's a creature or Vehicle";
+        assert_eq!(
+            parse_that_is_subtype_suffix(input),
+            Some((
+                TypeFilter::AnyOf(vec![
+                    TypeFilter::Creature,
+                    TypeFilter::Subtype("Vehicle".to_string()),
+                ]),
+                input.len(),
+            )),
+            "reach-guard: the read list is claimed whole"
+        );
+        for unread in [
+            " that's a Vehicle or blah",
+            " that's a creature or Vehicle or blah",
+        ] {
+            assert_eq!(parse_that_is_subtype_suffix(unread), None, "{unread}");
+        }
+    }
+
+    /// An "and/or" leg closes a relative list, and the token reader's widening
+    /// guard reads the same closers.
+    #[test]
+    fn relative_list_closes_on_and_or() {
+        let (filter, rest) =
+            parse_target("each creature you control that's an Ape and/or a Monkey");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::AnyOf(vec![
+                        TypeFilter::Subtype("Ape".to_string()),
+                        TypeFilter::Subtype("Monkey".to_string()),
+                    ]),
+                    TypeFilter::Creature,
+                ],
+                controller: Some(ControllerRef::You),
+                properties: vec![],
+            })
+        );
+
+        let (filter, rest) =
+            parse_target("each creature you control that's a token and/or a Rabbit");
+        assert_eq!(rest, "", "reach-guard: a closed token list is claimed");
+        let leg = |type_filters: Vec<TypeFilter>, properties: Vec<FilterProp>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters,
+                controller: Some(ControllerRef::You),
+                properties,
+            })
+        };
+        assert_eq!(
+            filter,
+            TargetFilter::Or {
+                filters: vec![
+                    leg(vec![TypeFilter::Creature], vec![FilterProp::Token]),
+                    leg(
+                        vec![
+                            TypeFilter::Creature,
+                            TypeFilter::Subtype("Rabbit".to_string())
+                        ],
+                        vec![],
+                    ),
+                ],
+            }
+        );
+        assert_eq!(
+            parse_that_is_token_or_subtype_suffix(" that's a token, and/or an artifact"),
+            None
+        );
     }
 
     #[test]

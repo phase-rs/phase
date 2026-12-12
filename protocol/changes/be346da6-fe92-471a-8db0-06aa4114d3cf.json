@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add SpellContext.revealed_cards_by_player so coordinated reveal readers retain the producer's revealer-keyed card snapshots across pauses. Older peers drop this result and cannot reliably recover those bindings."
+}

@@ -228,6 +228,54 @@ describe("OptionalEffectModalContent", () => {
     expect(screen.getByLabelText(sameCardLabel)).not.toBeChecked();
     expect(screen.getByLabelText(rememberLabel)).not.toBeChecked();
   });
+
+  it("substitutes the source name for the engine's self-reference in the description", () => {
+    const solemn = gameObjectFactory
+      .creature(2, 2)
+      .named("Solemn Simulacrum")
+      .withId(100)
+      .build();
+    const waitingFor = optionalEffectChoiceWaitingForFactory
+      .withData({
+        player: 0,
+        source_id: solemn.id,
+        description: "When ~ dies, you may draw a card.",
+      })
+      .build();
+
+    renderModal(waitingFor, { [solemn.id]: solemn });
+
+    expect(
+      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
+    ).toBeInTheDocument();
+  });
+
+  it("names the captured trigger source when the live object reverted to its printed name", () => {
+    const clone = gameObjectFactory
+      .creature(0, 0)
+      .named("Clone")
+      .withId(100)
+      .build();
+    const waitingFor = optionalEffectChoiceWaitingForFactory
+      .withData({
+        player: 0,
+        source_id: clone.id,
+        source_display_name: "Solemn Simulacrum",
+        description: "When ~ dies, you may draw a card.",
+      })
+      .build();
+
+    renderModal(waitingFor, { [clone.id]: clone });
+
+    expect(
+      screen.getByRole("dialog", { name: "Solemn Simulacrum - Optional Effect" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
+    ).toBeInTheDocument();
+    // The preview still shows the live object the prompt belongs to.
+    expect(screen.getByRole("img", { name: "Clone" })).toBeInTheDocument();
+  });
 });
 
 // Issue #11006: on a phone on its side the stacked prompt was a narrow column

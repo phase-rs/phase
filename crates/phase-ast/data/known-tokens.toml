@@ -111509,6 +111509,11 @@ scryfall_oracle_id = "de301ef8-8ba0-423d-9117-a8492a58d01b"
 scryfall_id = "bc7778d4-f1b6-4295-adb9-78ba7c185e9d"
 
 [[token.source_card_refs]]
+card_name = "Hazezon, Shaper of Sand"
+scryfall_oracle_id = "66b16cb3-c2b1-447c-a4b0-a67326c99f20"
+scryfall_id = "410f50dd-9857-4078-8bf6-38a191a99949"
+
+[[token.source_card_refs]]
 card_name = "Desert Warfare"
 scryfall_oracle_id = "de301ef8-8ba0-423d-9117-a8492a58d01b"
 scryfall_id = "399f59ce-0b0f-4c40-865b-b2e876e07cfe"

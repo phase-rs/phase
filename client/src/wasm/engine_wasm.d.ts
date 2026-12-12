@@ -642,10 +642,13 @@ export function list_token_presets_js(): any;
 export function llmProviderCatalog(): any;
 
 /**
- * Load the card database from a JSON string (card-data.json contents).
+ * Load the card database from the bytes of card-data.json.
  * Must be called before initialize_game to enable name-based deck resolution.
+ * The bytes become the database's backing text without a further copy, and each face is
+ * typed on its first read. A malformed export throws `Failed to parse card database: …`,
+ * naming the offending record's key; the previously loaded database stays installed.
  */
-export function load_card_database(json_str: string): number;
+export function load_card_database(card_data: Uint8Array): number;
 
 /**
  * Load the combo table (combo-table.json). Optional: with no table loaded the

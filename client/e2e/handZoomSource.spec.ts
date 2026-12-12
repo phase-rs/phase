@@ -1,0 +1,247 @@
+// The page callbacks below run in the browser; the Node project this spec is
+// type-checked in has no DOM types of its own.
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+// The hand zoom grows out of the hovered (or held) hand card, so that one card
+// must not draw a second copy behind it, while the rest of the fan stays put.
+// Real WASM adapter and the shipped Load Game State UI; printed card text only.
+
+const contract: unknown = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8"));
+const native = (contract as { data: { state: { players: Record<string, unknown>[] } & Record<string, unknown> } }).data.state;
+const playerDefaults = native.players[0];
+
+const cost = (generic: number, shards: string[]) => ({ type: "Cost", generic, shards });
+const noCost = { type: "NoCost" };
+const printed = (name: string, mana_cost: unknown, core_types: string[], subtypes: string[], supertypes: string[],
+  oracle_text: string | null, pt: [number, number] | null = null) => ({
+  name, mana_cost, card_type: { supertypes, core_types, subtypes },
+  power: pt ? { type: "Fixed", value: pt[0] } : null, toughness: pt ? { type: "Fixed", value: pt[1] } : null,
+  loyalty: null, defense: null, oracle_text, abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+});
+const database: Record<string, ReturnType<typeof printed>> = {
+  "toxic deluge": printed("Toxic Deluge", cost(2, ["Black"]), ["Sorcery"], [], [], "As an additional cost to cast this spell, pay X life.\nAll creatures get -X/-X until end of turn."),
+  "lightning bolt": printed("Lightning Bolt", cost(0, ["Red"]), ["Instant"], [], [], "Lightning Bolt deals 3 damage to any target."),
+  counterspell: printed("Counterspell", cost(0, ["Blue", "Blue"]), ["Instant"], [], [], "Counter target spell."),
+  "giant growth": printed("Giant Growth", cost(0, ["Green"]), ["Instant"], [], [], "Target creature gets +3/+3 until end of turn."),
+  "serra angel": printed("Serra Angel", cost(3, ["White", "White"]), ["Creature"], ["Angel"], [], "Flying\nVigilance (Attacking doesn't cause this creature to tap.)", [4, 4]),
+  island: printed("Island", noCost, ["Land"], ["Island"], ["Basic"], "({T}: Add {U}.)"),
+  forest: printed("Forest", noCost, ["Land"], ["Forest"], ["Basic"], "({T}: Add {G}.)"),
+};
+const HAND = ["toxic deluge", "lightning bolt", "counterspell", "giant growth", "serra angel", "island", "forest"];
+
+function handObject(id: number, owner: number, key: string) {
+  const c = database[key];
+  const p = c.power?.value ?? null, t = c.toughness?.value ?? null;
+  return {
+    id, card_id: id, owner, controller: owner, zone: "Hand", tapped: false, face_down: false, flipped: false, transformed: false,
+    damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {},
+    name: c.name, base_name: c.name, power: p, toughness: t, base_power: p, base_toughness: t, loyalty: null,
+    card_types: c.card_type, base_card_types: c.card_type, mana_cost: c.mana_cost, base_mana_cost: c.mana_cost,
+    keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [], color: [],
+    base_keywords: [], base_color: [], base_abilities: [], base_trigger_definitions: [], base_replacement_definitions: [],
+    base_static_definitions: [], timestamp: id, entered_battlefield_turn: null,
+  };
+}
+
+function handState(seats: number) {
+  const objects: Record<number, ReturnType<typeof handObject>> = {};
+  const hands: number[][] = [];
+  let next = 1;
+  for (let seat = 0; seat < seats; seat++) {
+    hands[seat] = [];
+    for (const key of seat === 0 ? HAND : ["island", "forest", "island"]) {
+      objects[next] = handObject(next, seat, key);
+      hands[seat].push(next++);
+    }
+  }
+  const ffa = seats > 2;
+  return {
+    ...native, rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
+    format_config: { ...(native.format_config as object), format: ffa ? "FreeForAll" : "Standard", starting_life: ffa ? 40 : 20,
+      min_players: 2, max_players: Math.max(seats, 2), team_based: false },
+    players: Array.from({ length: seats }, (_, id) => ({ ...playerDefaults, id, life: ffa ? 40 : 20, library: [], hand: hands[id], graveyard: [] })),
+    seat_order: Array.from({ length: seats }, (_, id) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
+    next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
+
+async function loadHand(page: Page, seats: number, motion: "normal" | "reduced", speed = 1) {
+  await page.emulateMedia({ reducedMotion: motion === "reduced" ? "reduce" : "no-preference" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript((animationSpeedMultiplier) => {
+    if (localStorage.getItem("phase-preferences") !== null) return;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier,
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode: "follow", boardBackground: "none", nativeEngineEnabled: false,
+      },
+    }));
+  }, speed);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  // Sandbox tooltips can sit over the hand; dismiss whatever is there.
+  // They appear one after another, so give each a moment to show before looking for the next.
+  for (let i = 0; i < 5; i++) {
+    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
+  }
+  await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+}
+
+/** Effective opacity of every hand card face, and of the zoom, as the product up the ancestor chain. */
+function measure(page: Page) {
+  return page.evaluate(() => {
+    const eff = (el: Element) => {
+      let o = 1;
+      for (let n: Element | null = el; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+      return o;
+    };
+    return {
+      faces: Array.from(document.querySelectorAll("[data-hand-card]")).map((c) => {
+        const face = c.querySelector("[data-hand-card-face]");
+        return face ? eff(face) : NaN;
+      }),
+      zoom: (() => {
+        const z = document.querySelector("[data-card-preview]");
+        return z ? eff(z) : null;
+      })(),
+    };
+  });
+}
+
+/** A point that really lands on a hand card (not on an overlay laid over the hand). */
+function handPoint(page: Page) {
+  return page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll("[data-hand-card]"));
+    for (const [idx, c] of cards.entries()) {
+      const r = c.getBoundingClientRect();
+      for (let fy = 0.15; fy <= 0.9; fy += 0.1) for (let fx = 0.25; fx <= 0.75; fx += 0.1) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy;
+        if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+        const e = document.elementFromPoint(x, y);
+        if (e && e.closest("[data-player-hand]")) return { idx, x, y };
+      }
+    }
+    return null;
+  });
+}
+
+const allVisible = (faces: number[]) => faces.every((f) => f === 1);
+
+for (const seats of [2, 4]) {
+  for (const motion of ["normal", "reduced"] as const) {
+    test.describe(`${seats} players, ${motion} motion, mouse`, () => {
+      test.use({ viewport: { width: 1440, height: 900 } });
+
+      test("the zoomed card leaves the fan, its neighbours stay, and it returns afterwards", async ({ page }) => {
+        await loadHand(page, seats, motion);
+        const at = await handPoint(page);
+        expect(at).not.toBeNull();
+        await page.mouse.move(at!.x, at!.y);
+
+        await expect.poll(async () => (await measure(page)).faces[at!.idx]).toBe(0);
+        const during = await measure(page);
+        expect(during.zoom).toBe(1);
+        expect(during.faces.filter((_, i) => i !== at!.idx).every((f) => f === 1)).toBe(true);
+
+        await page.mouse.move(720, 250);
+        await expect.poll(async () => allVisible((await measure(page)).faces)).toBe(true);
+        await expect.poll(async () => (await measure(page)).zoom).toBeNull();
+      });
+    });
+  }
+
+  test.describe(`${seats} players, reduced motion, re-entry mid-exit`, () => {
+    test.use({ viewport: { width: 1440, height: 900 } });
+
+    test("the card stays visible until the returning zoom is fully opaque", async ({ page }) => {
+      // The exit fade is stretched (speed 8: about 0.64 s) so that the pointer can really come back
+      // while the zoom is part-transparent, instead of racing a fixed delay against an 80 ms fade.
+      await loadHand(page, seats, "reduced", 8);
+      const at = await handPoint(page);
+      expect(at).not.toBeNull();
+      await page.mouse.move(at!.x, at!.y);
+      await expect.poll(async () => (await measure(page)).faces[at!.idx], { timeout: 20_000 }).toBe(0);
+      await expect.poll(async () => (await measure(page)).zoom).toBe(1);
+
+      // Leave; frame by frame, wait until the exit is genuinely under way, and pin that very element.
+      await page.mouse.move(720, 250);
+      const interrupted = await page.waitForFunction(() => {
+        const z = document.querySelector("[data-card-preview]");
+        if (!z) return null;
+        let o = 1;
+        for (let n: Element | null = z; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+        if (o <= 0.1 || o >= 0.9) return null;
+        (window as unknown as { __zoom: Element }).__zoom = z;
+        return o;
+      }, undefined, { polling: "raf", timeout: 20_000 });
+      expect(await interrupted.jsonValue()).toBeGreaterThan(0.1);
+
+      // Record every frame from here on, then bring the pointer back mid-exit.
+      await page.evaluate((idx) => {
+        type Frame = { face: number; zoom: number | null; same: boolean };
+        const w = window as unknown as { __zoom: Element; __frames: Frame[]; __stop: boolean };
+        w.__frames = [];
+        w.__stop = false;
+        const eff = (el: Element) => {
+          let o = 1;
+          for (let n: Element | null = el; n; n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+          return o;
+        };
+        const tick = () => {
+          const z = document.querySelector("[data-card-preview]");
+          const face = document.querySelectorAll("[data-hand-card]")[idx]?.querySelector("[data-hand-card-face]");
+          w.__frames.push({ face: face ? eff(face) : NaN, zoom: z ? eff(z) : null, same: z === w.__zoom });
+          if (!w.__stop) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }, at!.idx);
+      await page.mouse.move(at!.x, at!.y);
+      await expect.poll(async () => (await measure(page)).faces[at!.idx], { timeout: 20_000 }).toBe(0);
+      await page.evaluate(() => { (window as unknown as { __stop: boolean }).__stop = true; });
+
+      const frames = await page.evaluate(
+        () => (window as unknown as { __frames: { face: number; zoom: number | null; same: boolean }[] }).__frames,
+      );
+      expect(frames.every((f) => f.zoom === null || f.same)).toBe(true); // the same preview came back
+      const translucent = frames.filter((f) => f.zoom !== null && f.zoom < 0.99);
+      test.info().annotations.push({ type: "translucent frames", description: String(translucent.length) });
+      // The card is visible in every frame in which the returning zoom is part-transparent...
+      expect(translucent.map((f) => f.face)).toEqual(translucent.map(() => 1));
+      // ...and that was not vacuous: at 8x the fade-in spans a couple of dozen frames, so a handful is a floor.
+      expect(translucent.length).toBeGreaterThanOrEqual(10);
+      // ...and ends up hidden under the opaque zoom.
+      expect(frames[frames.length - 1]).toMatchObject({ face: 0, zoom: 1 });
+    });
+  });
+}
+
+test.describe("iPad landscape, touch hold", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+
+  // From 1024 px up a held card gets the ordinary zoom beside it, not one grown
+  // out of the card, so the card must stay as it is and stay uncovered.
+  test("a held card gets a visible zoom that does not cover it", async ({ page }) => {
+    await loadHand(page, 2, "normal");
+    await expect.poll(() => handPoint(page)).not.toBeNull();
+    const at = await handPoint(page);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
+
+    await expect.poll(async () => (await measure(page)).zoom).toBe(1);
+    expect(allVisible((await measure(page)).faces)).toBe(true);
+    const zoom = await page.locator("[data-card-preview]").boundingBox();
+    const covered = zoom != null
+      && at!.x >= zoom.x && at!.x <= zoom.x + zoom.width && at!.y >= zoom.y && at!.y <= zoom.y + zoom.height;
+    expect(covered).toBe(false);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  });
+});

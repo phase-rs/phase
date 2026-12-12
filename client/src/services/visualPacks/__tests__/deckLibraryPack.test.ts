@@ -8,10 +8,12 @@ import { detectAndParseDeck, type ParsedDeck } from "../../deckParser.ts";
 import type { CuratedMembershipInput } from "../curatedMembership.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { DeckMap } from "../../../hooks/useDecks.ts";
+import type { ShardWarmOutcome } from "../../scryfall.ts";
 
 const state = vi.hoisted(() => ({
   cards: {} as unknown,
   printings: {} as unknown,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   catalog: [] as DeckCatalogCandidate[],
   catalogError: null as Error | null,
   plannerError: null as Error | null,
@@ -26,6 +28,7 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../scryfall.ts")>(),
   loadScryfallData: vi.fn(async () => state.cards),
   loadPrintingsData: vi.fn(async () => state.printings),
+  warmPrintingsShards: vi.fn(async () => state.shardsWarm),
   resolveOracleIdSync: vi.fn((name: string) => {
     if (state.resolveError) throw state.resolveError;
     return state.oracleIds.get(name) ?? null;
@@ -62,6 +65,7 @@ import { buildDeckCatalog } from "../../deckCatalog.ts";
 import { getCachedFeed, listSubscriptions } from "../../feedService.ts";
 import { planCuratedMembership } from "../curatedMembership.ts";
 import { loadPreconDeckMap } from "../../../hooks/useDecks.ts";
+import { warmPrintingsShards } from "../../scryfall.ts";
 
 const PACK = packId("complete");
 const BOLT = "11111111-abcd-4111-8111-111111111111";
@@ -87,6 +91,7 @@ describe("deck-library membership planner", () => {
     invalidateDeckLibraryPack();
     state.cards = {};
     state.printings = {};
+    state.shardsWarm = "warmed";
     state.catalog = [];
     state.catalogError = null;
     state.plannerError = null;
@@ -100,6 +105,7 @@ describe("deck-library membership planner", () => {
     vi.mocked(listSubscriptions).mockClear();
     vi.mocked(getCachedFeed).mockClear();
     vi.mocked(planCuratedMembership).mockClear();
+    vi.mocked(warmPrintingsShards).mockClear();
     usePreferencesStore.setState({ artChain: [], artOverrides: {} });
   });
 
@@ -306,6 +312,34 @@ describe("deck-library membership planner", () => {
     state.printings = null;
     await expect(planDeckLibraryPack(PACK)).rejects.toMatchObject({ kind: "network", detail: null });
     expect(planCuratedMembership).not.toHaveBeenCalled();
+  });
+
+  it("rejects as network while the shard family has failed transiently, then retries", async () => {
+    state.shardsWarm = "failed";
+
+    await expect(planDeckLibraryPack(PACK)).rejects.toMatchObject({ kind: "network", detail: null });
+    expect(planCuratedMembership).not.toHaveBeenCalled();
+
+    state.shardsWarm = "warmed";
+    await expect(planDeckLibraryPack(PACK)).resolves.toBeDefined();
+    expect(warmPrintingsShards).toHaveBeenCalledTimes(2);
+  });
+
+  it("plans when no shard is served", async () => {
+    // The real warm-up (the actual module, not the mock the planner reads) over
+    // a data host that serves no shard of the family.
+    const actual = await vi.importActual<typeof import("../../scryfall.ts")>("../../scryfall.ts");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      state.shardsWarm = await actual.warmPrintingsShards();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(state.shardsWarm).toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    await expect(planDeckLibraryPack(PACK)).resolves.toBeDefined();
   });
 
   it("classifies unexpected catalog, resolution, and planner errors as internal", async () => {

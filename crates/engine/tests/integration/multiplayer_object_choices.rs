@@ -1118,10 +1118,10 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
             "Sadistic Shell Game",
             "Starting with the next opponent in turn order, each player chooses a creature you don't control. Destroy the chosen creatures.",
             "Sorcery",
-            "/abilities/0/sub_ability/effect",
-            "TargetOnly",
-            "target",
-            json!({"type": "Typed", "type_filters": ["Creature"], "controller": "Opponent", "properties": []}),
+            "/abilities/0/effect",
+            "ChooseFromZone",
+            "zone_owner",
+            json!("AllOwners"),
         ),
         (
             "Grenzo's Rebuttal",
@@ -1136,7 +1136,7 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
             "Rejoin the Fight",
             "Mill three cards. Then starting with the next opponent in turn order, each opponent chooses a creature card in your graveyard that hasn't been chosen. Return each card chosen this way to the battlefield under your control.",
             "Sorcery",
-            "/abilities/0/sub_ability/sub_ability/effect",
+            "/abilities/0/sub_ability/effect",
             "ChooseFromZone",
             "zone_owner",
             json!("Controller"),
@@ -1164,9 +1164,20 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
         let effect = result.pointer(clause).expect(name);
         assert_eq!(effect["type"], kind, "{name}: {effect}");
         assert_eq!(effect[field], expected, "{name}: {effect}");
-        if kind == "ChooseFromZone" {
-            assert_eq!(effect["chooser"], "Controller");
+        if name == "Rejoin the Fight" {
+            let choice = &result["abilities"][0]["sub_ability"];
+            assert_eq!(choice["starting_with"], "NextOpponentAfterController");
+            assert_eq!(effect["chooser"], json!({"Each": {"scope": "Opponents", "repetition": "Distinct"}}));
             assert_eq!(effect["zone"], "Graveyard");
+            assert_eq!(choice["sub_ability"]["effect"]["type"], "ChangeZoneAll");
+        }
+        if name == "Sadistic Shell Game" {
+            let choice = &result["abilities"][0];
+            assert_eq!(choice["starting_with"], "NextOpponentAfterController");
+            assert_eq!(effect["chooser"], json!({"Each": "AllPlayers"}));
+            assert_eq!(effect["filter"]["filters"][1]["type"], "Not");
+            assert_eq!(effect["filter"]["filters"][1]["filter"]["controller"], "You");
+            assert_eq!(choice["sub_ability"]["effect"]["type"], "DestroyAll");
         }
     }
 }

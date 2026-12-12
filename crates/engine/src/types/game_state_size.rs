@@ -254,6 +254,11 @@
 //! `settled_discards_this_way` (populated only within one resolution) brought it
 //! to 16,896 B.
 //!
+//! With the per-seat Pass turn records (`pass_turn_shortcuts`, a 24 B map) on
+//! top of #11855, x86_64 Linux measured 16,912 B. Boxing
+//! `active_departure_combat` (88 B inline, filled only while one member of a
+//! simultaneous departure is delivered) brings it back under the ceiling.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

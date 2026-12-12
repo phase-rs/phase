@@ -1,6 +1,11 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+
+import type * as EngineWasm from "@wasm/engine";
 
 import type { LocalGamePosition } from "../types";
+
+/** True when some overload of `F` accepts the card data as a string. */
+type AcceptsString<F> = F extends (cardData: string) => unknown ? true : false;
 
 // The worker module's top level only assigns `self.onmessage` and declares
 // `cardDbLoaded`; `canonicalCardNames` and `get_card_face_data` are stubbed
@@ -475,5 +480,106 @@ describe("engine worker — state-codec sessions", () => {
       { type: "error", id: decoded, message: `Unknown state-codec session ${session}` },
     ]);
     expect(wasm.state_codec_decode).not.toHaveBeenCalled();
+  });
+});
+
+// Every row evaluates a fresh copy of the module, so the module-level
+// `cardDbLoaded` starts false in each: the requests block above leaves it set
+// once its own load returns cards.
+describe("engine worker — card-data loading", () => {
+  let fakeSelf: { postMessage: ReturnType<typeof vi.fn>; onmessage: unknown };
+
+  const send = async (data: Record<string, unknown>) =>
+    (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+  const responseTo = (id: number) =>
+    fakeSelf.postMessage.mock.calls.map(([m]) => m).find((m) => m.id === id);
+
+  beforeEach(async () => {
+    vi.resetModules();
+    fakeSelf = { postMessage: vi.fn(), onmessage: null };
+    vi.stubGlobal("self", fakeSelf);
+    await import("../engine-worker");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Object.values(wasm).forEach((fn) => fn.mockReset());
+  });
+
+  it("types the card-database export as bytes only", () => {
+    expectTypeOf<Parameters<typeof EngineWasm.load_card_database>[0]>().toEqualTypeOf<Uint8Array>();
+    expectTypeOf<AcceptsString<typeof EngineWasm.load_card_database>>().toEqualTypeOf<false>();
+  });
+
+  it("reads the fetched card data as bytes and hands the engine a view of them", async () => {
+    const buffer = new TextEncoder().encode('{"forest":{}}').buffer;
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => buffer,
+    })));
+    wasm.load_card_database.mockReturnValue(1);
+
+    await send({ type: "loadCardDbFromUrl", id: 2001 });
+
+    expect(responseTo(2001)).toEqual({ type: "result", id: 2001, data: 1 });
+    const [cardData] = wasm.load_card_database.mock.calls[0]!;
+    expect(ArrayBuffer.isView(cardData)).toBe(true);
+    expect((cardData as Uint8Array).buffer).toBe(buffer);
+
+    wasm.load_card_database.mockClear();
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503 })));
+
+    await send({ type: "loadCardDbFromUrl", id: 2002 });
+
+    expect(responseTo(2002)).toEqual({
+      type: "error",
+      id: 2002,
+      message: expect.stringContaining("(503)"),
+    });
+    expect(wasm.load_card_database).not.toHaveBeenCalled();
+  });
+
+  it("loads the bytes a loadCardDb request carries", async () => {
+    const view = new TextEncoder().encode('{"forest":{}}');
+    wasm.load_card_database.mockReturnValue(3);
+
+    await send({ type: "loadCardDb", id: 2003, cardData: view });
+
+    expect(wasm.load_card_database).toHaveBeenCalledOnce();
+    expect(wasm.load_card_database.mock.calls[0]![0]).toBe(view);
+    expect(responseTo(2003)).toEqual({ type: "result", id: 2003, data: 3 });
+  });
+
+  it("returns a thrown load error unchanged and keeps refusing card-database queries", async () => {
+    const message =
+      "Failed to parse card database: card-data record `lightning bolt` does not deserialize: invalid type";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"forest":{}}')));
+    wasm.load_card_database.mockImplementationOnce(() => {
+      throw message;
+    });
+    const classify = { type: "query", name: "classifyDeck", args: [["Forest"]] };
+
+    await send({ type: "loadCardDbFromUrl", id: 2004 });
+    await send({ ...classify, id: 2005 });
+
+    expect(responseTo(2004)).toEqual({ type: "error", id: 2004, message });
+    expect(responseTo(2005)).toEqual({
+      type: "error",
+      id: 2005,
+      message: expect.stringMatching(/card database/i),
+    });
+    expect(wasm.classify_deck_js).not.toHaveBeenCalled();
+
+    // Reach guard: once a load returns cards, the same query reaches the engine.
+    wasm.load_card_database.mockReturnValueOnce(5);
+    wasm.classify_deck_js.mockReturnValue({ archetype: "Ramp" });
+
+    await send({ type: "loadCardDbFromUrl", id: 2006 });
+    await send({ ...classify, id: 2007 });
+
+    expect(responseTo(2006)).toEqual({ type: "result", id: 2006, data: 5 });
+    expect(responseTo(2007)).toEqual({ type: "result", id: 2007, data: { archetype: "Ramp" } });
+    expect(wasm.classify_deck_js).toHaveBeenCalledWith(["Forest"]);
   });
 });

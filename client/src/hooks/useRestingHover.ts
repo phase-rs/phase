@@ -1,0 +1,73 @@
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+
+/** A pointer moving faster than this is on its way somewhere else. */
+const PASSING_PX_PER_MS = 0.5;
+/** No movement for this long means the pointer has stopped. */
+const STOPPED_MS = 50;
+
+interface Sample {
+  x: number;
+  y: number;
+  time: number;
+}
+
+/** Hover for elements the pointer has to cross to reach something else.
+ *  `resting` turns true (and `onRest` runs) as soon as a mouse or pen slows or
+ *  stops on the element, and stays true until it leaves. A pointer passing
+ *  through, or dragging with a button held, never sets it. `pointing` says a
+ *  mouse or pen is over the element, `visited` that one ever was; touch is left
+ *  to its own gestures. */
+export function useRestingHover(onRest: (element: Element) => void) {
+  const [resting, setResting] = useState(false);
+  const restingRef = useRef(false);
+  const pointing = useRef(false);
+  const visited = useRef(false);
+  const last = useRef<Sample | null>(null);
+  const element = useRef<Element | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const settle = () => {
+    window.clearTimeout(timer.current);
+    if (restingRef.current) return;
+    restingRef.current = true;
+    setResting(true);
+    if (element.current) onRest(element.current);
+  };
+
+  const track = (event: ReactPointerEvent) => {
+    if (event.pointerType === "touch") return;
+    element.current = event.currentTarget;
+    pointing.current = true;
+    visited.current = true;
+    if (restingRef.current) return;
+    window.clearTimeout(timer.current);
+    if (event.buttons !== 0) return;
+    const sample = { x: event.clientX, y: event.clientY, time: event.timeStamp };
+    const previous = last.current;
+    last.current = sample;
+    const elapsed = previous ? sample.time - previous.time : 0;
+    const slow = previous !== null && elapsed > 0
+      && Math.hypot(sample.x - previous.x, sample.y - previous.y) / elapsed < PASSING_PX_PER_MS;
+    if (slow) settle();
+    else timer.current = window.setTimeout(settle, STOPPED_MS);
+  };
+
+  // A press is a grab or a click, not a rest: drop the pending one.
+  const press = () => window.clearTimeout(timer.current);
+
+  const leave = () => {
+    window.clearTimeout(timer.current);
+    pointing.current = false;
+    last.current = null;
+    restingRef.current = false;
+    setResting(false);
+  };
+
+  return {
+    resting,
+    pointing,
+    visited,
+    handlers: { onPointerEnter: track, onPointerMove: track, onPointerDown: press, onPointerLeave: leave },
+  };
+}

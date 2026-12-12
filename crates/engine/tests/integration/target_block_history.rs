@@ -2591,7 +2591,9 @@ fn triton_tactics_tapped_creatures_skip_one_untap_step() {
 /// already tapped from attacking. At end of combat T, blocked by B, is tapped again
 /// and doesn't untap during P0's next untap step; P1's own untap step before it
 /// does not use up the restriction. T2, blocked only by the non-target B2, untaps
-/// there. T untaps in P0's untap step after that.
+/// there. T untaps in P0's untap step after that. CR 608.2c (#11869): the target
+/// B is not a member of the tapped population: tapped after combat, it untaps in
+/// P1's next untap step even though T emitted no tap event (already tapped).
 #[test]
 fn triton_tactics_cast_by_the_defender_restricts_the_attackers_controller() {
     let Some(db) = shared_card_db() else {
@@ -2627,11 +2629,23 @@ fn triton_tactics_cast_by_the_defender_restricts_the_attackers_controller() {
         "reach: it fired"
     );
     assert!(tapped(&runner, t) && tapped(&runner, t2));
+    for id in [b, b2] {
+        runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
+        assert!(tapped(&runner, id), "reach: tapped after combat");
+    }
 
     let turn = runner.state().turn_number;
     pass_until(&mut runner, "P1's next upkeep", |state| {
         state.active_player == P1 && state.phase == Phase::Upkeep
     });
+    assert!(
+        !tapped(&runner, b2),
+        "reach: P1's untap step ran and untapped B2"
+    );
+    assert!(
+        !tapped(&runner, b),
+        "the target B is not restricted: it untaps in P1's untap step"
+    );
     pass_until(&mut runner, "P0's next upkeep", |state| {
         state.active_player == P0 && state.phase == Phase::Upkeep && state.turn_number == turn + 2
     });
@@ -2690,6 +2704,123 @@ fn triton_tactics_with_no_targets_taps_nothing() {
     assert!(x.runner.state().stack.is_empty());
     assert!(matches!(
         x.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+/// CR 608.2c + CR 502.3 (#11869): "it doesn't untap" names each creature blocked
+/// by one of the targets, including a creature that was itself a target; a
+/// target is in the set only through its block history. P0 casts Triton Tactics on
+/// its own T and T2 (Alaborn Troopers, no vigilance), which then attack and are not
+/// blocked. At end of combat no creature was blocked by a target, so nothing is
+/// tapped and nothing is restricted: T and T2 untap in P0's next untap step.
+#[test]
+fn triton_tactics_targets_that_blocked_nothing_untap_normally() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let t = s.add_real_card(P0, "Alaborn Trooper", Zone::Battlefield, db);
+    let t2 = s.add_real_card(P0, "Alaborn Trooper", Zone::Battlefield, db);
+    let b = s.add_real_card(P1, "Armored Whirl Turtle", Zone::Battlefield, db);
+    let triton = free_spell(&mut s, P0, "Triton Tactics", TRITON);
+    let forest = s.add_basic_land(P0, ManaColor::Green);
+    s.with_library_top(P0, &["Forest", "Forest", "Forest"]);
+    s.with_library_top(P1, &["Forest", "Forest", "Forest"]);
+    let mut runner = s.build();
+    runner.cast(triton).target_objects(&[t, t2]).resolve();
+    drain(&mut runner);
+    assert_eq!(
+        zone(&runner, triton),
+        Zone::Graveyard,
+        "reach: cast resolved"
+    );
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "reach: the delayed ability exists"
+    );
+    assert!(
+        runner.state().delayed_triggers[0]
+            .ability
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_))),
+        "reach: the delayed ability carries the targets as its referents: {:?}",
+        runner.state().delayed_triggers[0].ability.targets
+    );
+
+    let p1_before = life(&runner, P1);
+    runner.advance_to_combat();
+    attack(&mut runner, &[t, t2]);
+    assert!(
+        tapped(&runner, t) && tapped(&runner, t2),
+        "reach: the targets tapped to attack"
+    );
+    // P1 declares no blockers (`pass_until`'s default answer).
+    past_end_of_combat(&mut runner);
+    assert!(
+        runner.state().delayed_triggers.is_empty(),
+        "reach: it fired"
+    );
+    assert_eq!(
+        life(&runner, P1),
+        p1_before - 4,
+        "reach: T and T2 were not blocked"
+    );
+    assert!(
+        !tapped(&runner, b),
+        "reach: P1's creature, which declared no block, is untouched"
+    );
+    let restricted: Vec<_> = runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    engine::types::ability::ContinuousModification::AddStaticMode {
+                        mode: engine::types::statics::StaticMode::CantUntap
+                    }
+                )
+            })
+        })
+        .map(|effect| effect.affected.clone())
+        .collect();
+    assert!(
+        restricted.is_empty(),
+        "no creature was blocked by a target, so nothing is restricted: {restricted:?}"
+    );
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: forest,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("produce mana in the postcombat main phase");
+    assert!(tapped(&runner, forest), "reach: the Forest is tapped");
+    let turn = runner.state().turn_number;
+    pass_until(&mut runner, "P0's next upkeep", |state| {
+        state.active_player == P0 && state.phase == Phase::Upkeep && state.turn_number == turn + 2
+    });
+    assert!(
+        !tapped(&runner, forest),
+        "reach: P0's untap step ran and untapped the Forest"
+    );
+    assert!(
+        !tapped(&runner, t),
+        "the target T is not restricted: it untaps in P0's untap step"
+    );
+    assert!(
+        !tapped(&runner, t2),
+        "the target T2 is not restricted: it untaps in P0's untap step"
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
 }

@@ -86,10 +86,14 @@ function useTargetScale(target: DraggableTarget): number {
  * the call site decides which node to wrap so existing transforms (e.g. a HUD's
  * `-translate-x-1/2`) on the outer node are never clobbered.
  */
-export function useDraggableWidget(target: DraggableTarget, offsetBounds?: WidgetOffsetBounds): DraggableWidgetProps {
+export function useDraggableWidget(
+  target: DraggableTarget,
+  offsetBounds?: WidgetOffsetBounds,
+  maxScale = Infinity,
+): DraggableWidgetProps {
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   const offset = useTargetOffset(target);
-  const scale = useTargetScale(target);
+  const scale = Math.min(useTargetScale(target), maxScale);
   const ref = useRef<HTMLDivElement>(null);
   const x = useMotionValue(offset?.dx ?? 0);
   const y = useMotionValue(offset?.dy ?? 0);

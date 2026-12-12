@@ -222,6 +222,101 @@ fn relative_discard_this_way_drives_mog_draw_and_both_riders() {
     }
 }
 
+/// Altar of the Brood: "Whenever another permanent you control enters, each
+/// opponent mills a card." CR 101.4: each player chooses before any chosen card
+/// is discarded, so the last answer finishes the discard batch. CR 608.2c: Mog's
+/// later instructions run after it, so the Moogle token is created by that
+/// answer's continuation. CR 111.1 + CR 603.6a: the token entering is a
+/// permanent entering; P0's Altar triggers for it exactly once (CR 603.2c), and
+/// P1's Altar does not (the Moogle is not a permanent P1 controls).
+#[test]
+fn relative_discard_this_way_mog_moogle_from_the_last_answer_triggers_altar_once() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let mog = scenario
+        .add_creature(P0, "Mog, Moogle Warrior", 1, 2)
+        .with_subtypes(vec!["Moogle", "Warrior"])
+        .from_oracle_text_with_keywords(&["Lifelink"], MOG)
+        .id();
+    let p0_altar = scenario.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db);
+    let p1_altar = scenario.add_real_card(P1, "Altar of the Brood", Zone::Battlefield, db);
+    let bears = scenario
+        .add_creature_to_hand(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let forest = scenario.add_land_to_hand(P1, "Forest").id();
+    scenario.add_land_to_library_top(P0, "Plains");
+    for _ in 0..3 {
+        scenario.add_land_to_library_top(P1, "Island");
+    }
+    let mut runner = scenario.build();
+
+    runner.advance_to_end_step();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, mog);
+    runner.resolve_top();
+
+    discard(&mut runner, P0, bears, true);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    // The last scoped answer: P1 declines, and the batch completes.
+    discard(&mut runner, P1, forest, false);
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bears].zone,
+        Zone::Graveyard,
+        "reach: the creature card was discarded"
+    );
+    let moogles: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            object.is_token
+                && object.controller == P0
+                && object
+                    .card_types
+                    .subtypes
+                    .iter()
+                    .any(|subtype| subtype == "Moogle")
+        })
+        .collect();
+    assert_eq!(moogles.len(), 1, "reach: the Moogle was created");
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let triggers_from = |source: ObjectId| {
+        state
+            .stack
+            .iter()
+            .filter(|entry| entry.source_id == source)
+            .count()
+    };
+    // The discriminating assertion.
+    assert_eq!(
+        triggers_from(p0_altar),
+        1,
+        "CR 603.6a + CR 603.2c: the Moogle's entry triggers P0's Altar once; stack = {:?}",
+        state.stack
+    );
+    assert_eq!(triggers_from(p1_altar), 0, "the Moogle is not P1's");
+    assert_eq!(state.stack.len(), 1, "Mog has finished; only Altar waits");
+
+    let p1_library = |runner: &GameRunner| {
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|player| player.id == P1)
+            .expect("P1 exists")
+            .library
+            .len()
+    };
+    let before = p1_library(&runner);
+    runner.resolve_top();
+    assert_eq!(p1_library(&runner), before - 1, "P1 milled a card");
+    assert!(runner.state().stack.is_empty());
+}
+
 #[test]
 fn relative_discard_this_way_mog_counts_hidden_redirect_without_a_type_rider() {
     mog_with_library_of_leng(false);

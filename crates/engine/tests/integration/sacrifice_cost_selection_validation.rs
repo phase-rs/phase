@@ -7,9 +7,9 @@ use engine::game::effects::attach::attach_to;
 use engine::game::engine::{apply, EngineError};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, ControllerRef, Effect,
-    QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost, SacrificeRequirement,
-    TargetFilter, TypeFilter, TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostOrigin,
+    ControllerRef, Effect, QuantityExpr, ReplacementDefinition, ReplacementMode, SacrificeCost,
+    SacrificeRequirement, TargetFilter, TypeFilter, TypedFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
@@ -1032,7 +1032,8 @@ fn selected_keyword_sacrifice_revalidates_its_current_quality() {
                 match kind {
                     "offering" => SpellCostSource::Offering,
                     "emerge" | "emerge_artifact" => SpellCostSource::Emerge,
-                    _ => SpellCostSource::Other,
+                    "other" => SpellCostSource::Additional(AdditionalCostOrigin::Printed),
+                    _ => unreachable!("unexpected sacrifice cost kind {kind}"),
                 }
             );
             let AbilityCost::Sacrifice(selected) = cost.as_ref() else {

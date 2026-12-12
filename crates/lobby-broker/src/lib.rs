@@ -30,8 +30,8 @@ pub mod validation;
 
 pub use broker::{
     check_build_commit, lobby_frame_for_viewer, lobby_frame_json_for_viewer, lobby_row_visible_to,
-    row_delivery, Broker, BuildCommitCheck, ClientHelloInfo, ConnState, Handled, Outbound,
-    PersistedChange, ReapOutcome, RowDelivery, RowDelta, MAX_LOBBY_ENTRIES,
+    row_delivery, Broker, BuildCommitCheck, ClientHelloInfo, ConnState, Handled, HostedSeatClaim,
+    Outbound, PersistedChange, ReapOutcome, RowDelivery, RowDelta, MAX_LOBBY_ENTRIES,
     MAX_SNAPSHOT_ENCODED_BYTES, SNAPSHOT_STORAGE_KEY,
 };
 pub use directory::{

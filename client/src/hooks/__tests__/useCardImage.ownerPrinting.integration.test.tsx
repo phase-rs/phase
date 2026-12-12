@@ -27,7 +27,9 @@ import { MyDecks } from "../../components/menu/MyDecks";
 import { ACTIVE_DECK_KEY, loadActiveDeck, loadSavedDeck, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { addOneCopy, parseMtgaDeck, type FinishIntent } from "../../services/deckParser";
 import { submitDeckList, submitParsedDeck, type SubmissionArtSnapshot, type SubmissionDeck } from "../../services/deckSubmission";
-import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, type PrintingEntry } from "../../services/scryfall";
+import { fetchCardImageByOracleId, getCanonicalFinishPrinting, getCardPrintings, printingsShardUrl, type PrintingEntry } from "../../services/scryfall";
+import { printingsShardKey } from "../../services/printingsShard";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import type { VisualPackBackend } from "../../services/visualPacks/backend";
 import { encodeCandidateKey } from "../../services/visualPacks/candidateKeys";
 import { assetKey, catalogRoot, decodeCandidateKey, installedRevision, packId } from "../../services/visualPacks/types";
@@ -37,6 +39,10 @@ import { useGameStore } from "../../stores/gameStore";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useCardImage } from "../useCardImage";
+
+function loadCards(cards: object): number {
+  return load_card_database(new TextEncoder().encode(JSON.stringify(cards)));
+}
 
 const forestOracle = "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6";
 const forest = {
@@ -187,17 +193,8 @@ function response(input: string) {
       [huatliOracle]: huatliPrinting,
     });
   }
-  if (input.includes("scryfall-printings")) {
-    return Response.json({
-      [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
-      [palinchronOracle]: [palinchronDigital, palinchronPaper],
-      [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
-      [gandalfOracle]: [gandalfPinned, gandalfPicked],
-      [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
-      [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
-      [emrakulOracle]: [emrakulPrinting], [solRingOracle]: [solRingPrinting],
-    });
-  }
+  const printings = printingsFixtureResponse(PRINTINGS_MAP, input);
+  if (printings) return printings;
   if (input.includes("scryfall-data")) return Response.json({
     [forestOracle]: canonicalEntry("Forest", forestOracle, canonicalForest.id),
     forest: canonicalEntry("Forest", forestOracle, canonicalForest.id),
@@ -236,11 +233,13 @@ beforeAll(async () => {
 
 it("reopens a saved singleton foil when the catalogs are served offline from cache", async () => {
   await getSharedAdapter().warmCardDatabase();
-  expect(load_card_database(JSON.stringify(await realFinishCards(singletonName)))).toBe(3);
+  expect(loadCards(await realFinishCards(singletonName))).toBe(3);
   const name = "Saved EOE foil";
   const storageKey = STORAGE_KEY_PREFIX + name;
   const saved = parseMtgaDeck(`Deck\n1 ${singletonName} *F*`);
-  const urls = ["/scryfall-data.json", "/scryfall-printings.json", "/scryfall-printings-singletons.json"];
+  const urls = [
+    "/scryfall-data.json", printingsShardUrl(printingsShardKey(singletonOracle)!), "/scryfall-printings-singletons.json",
+  ];
   const onlineFetch = vi.mocked(fetch).getMockImplementation()!;
   const cached = new Map(await Promise.all(urls.map(async (url) => [
     url, await onlineFetch(url),
@@ -265,12 +264,12 @@ it("reopens a saved singleton foil when the catalogs are served offline from cac
   } finally {
     vi.mocked(fetch).mockImplementation(onlineFetch);
     localStorage.removeItem(storageKey);
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it("restores raw and trusted finish values on both objects and detached printing rows", async () => {
-  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  expect(loadCards(await realFinishCards())).toBe(2);
   try {
     const initial = initialize_game({
       player: {
@@ -327,13 +326,13 @@ it("restores raw and trusted finish values on both objects and detached printing
       }
     }
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it("validates external import printings before replacing the authoritative game", async () => {
   const cards = await realFinishCards(lurrusName);
-  expect(load_card_database(JSON.stringify(cards))).toBe(3);
+  expect(loadCards(cards)).toBe(3);
   const adapter = getSharedAdapter();
   const oldStore = useGameStore.getState();
   useGameStore.setState({ adapter, gameId: null });
@@ -393,7 +392,7 @@ it("validates external import printings before replacing the authoritative game"
     for (const [, readPrinting] of carriers) expect(readPrinting(after).finish).toEqual(finish);
   } finally {
     useGameStore.setState(oldStore);
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -495,6 +494,17 @@ const solRingPrinting: PrintingEntry = {
   frame: "1997", promo_types: [],
 };
 
+/** The printings every catalog file serves: the full catalog and each shard. */
+const PRINTINGS_MAP: Record<string, PrintingEntry[]> = {
+  [forestOracle]: [...entries, canonicalForest], [witnessOracle]: [witnessAlternate, witnessPrinting], [shelobOracle]: [shelobPrinting],
+  [palinchronOracle]: [palinchronDigital, palinchronPaper],
+  [minstrelOracle]: [minstrelCanonical, minstrelFoil], [rograkhOracle]: [rograkhCanonical, rograkhEtched],
+  [gandalfOracle]: [gandalfPinned, gandalfPicked],
+  [ardennOracle]: [ardennEtchedPrinting], [wilsonOracle]: [wilsonFoilPrinting], [giantsOracle]: [giantsEtchedPrinting, giantsFoilPrinting],
+  [medallionOracle]: [medallionPrinting, normalMedallionPrinting], [lurrusOracle]: [lurrusPrinting], [signetOracle]: [signetPrinting],
+  [emrakulOracle]: [emrakulPrinting], [solRingOracle]: [solRingPrinting],
+};
+
 it("resolves paper eligibility and availability through the real engine binding", async () => {
   const { resolveDeckPrintingFinishes } = await import("@wasm/engine");
   const inputs = [
@@ -562,7 +572,7 @@ async function realFinishCards(...extraNames: string[]): Promise<Record<string, 
 it("renders the foil on the loaded opening-hand image of a real paper singleton", async () => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  expect(load_card_database(JSON.stringify(await realFinishCards(singletonName)))).toBe(3);
+  expect(loadCards(await realFinishCards(singletonName))).toBe(3);
   try {
     const parsed = parseMtgaDeck(`Deck
 1 ${singletonName}
@@ -619,13 +629,13 @@ it("renders the foil on the loaded opening-hand image of a real paper singleton"
       expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "standard");
     });
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it("carries the fixed foil for name-added Huatli XLN 285 into the opening hand with the same art", async () => {
   await getSharedAdapter().warmCardDatabase();
-  expect(load_card_database(JSON.stringify(await realFinishCards(huatliName)))).toBe(3);
+  expect(loadCards(await realFinishCards(huatliName))).toBe(3);
   try {
     const parsed = parseMtgaDeck("Deck\n6 Forest");
     parsed.main = addOneCopy(parsed.main, huatliName);
@@ -655,13 +665,13 @@ it("carries the fixed foil for name-added Huatli XLN 285 into the opening hand w
     render(<CardImage cardName={huatliName} {...imageProps(card!)} />);
     await waitFor(() => expect(screen.getByRole("img", { name: huatliName })).toHaveAttribute("src", baselineArt));
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it("keeps source-less Palinchron on VMA 86 without borrowing paper finishes from ULG 38", async () => {
   await getSharedAdapter().warmCardDatabase();
-  expect(load_card_database(JSON.stringify(await realFinishCards(palinchronName)))).toBe(3);
+  expect(loadCards(await realFinishCards(palinchronName))).toBe(3);
   try {
     const parsed = parseMtgaDeck(`Deck\n1 ${palinchronName} *F*`);
     expect(await fetchCardImageByOracleId(palinchronOracle, palinchronName)).toBe(imageUrl(palinchronDigitalId));
@@ -677,14 +687,14 @@ it("keeps source-less Palinchron on VMA 86 without borrowing paper finishes from
     expect(deck.main_deck).toEqual([palinchronName]);
     expect(deck.printings).toBeUndefined();
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it.each(["menu", "picker"] as const)("submits one default-art Eternal Witness foil from the %s", async (control) => {
   usePreferencesStore.setState({ artOverrides: {} });
   await getSharedAdapter().warmCardDatabase();
-  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  expect(loadCards(await realFinishCards())).toBe(2);
   try {
     const parsed = parseMtgaDeck(`Deck\n2 ${witnessName}`);
     const [entry] = parsed.main;
@@ -726,7 +736,7 @@ it.each(["menu", "picker"] as const)("submits one default-art Eternal Witness fo
       expect(result.current.src).toBe(baselineArt);
     });
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -742,7 +752,7 @@ it("previews both saved Pearl Medallion printings in stack and list view and sta
   installFifoWebLocks();
   await getSharedAdapter().warmCardDatabase();
   const cards = await realFinishCards(name, "Plains");
-  expect(load_card_database(JSON.stringify(cards))).toBe(4);
+  expect(loadCards(cards)).toBe(4);
   try {
     const { result } = renderHook(() => useDeckBuilder({
       format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
@@ -830,7 +840,7 @@ it("previews both saved Pearl Medallion printings in stack and list view and sta
   } finally {
     uninstallWebLocks();
     await resetSavedDeckLibraryForTests();
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -850,7 +860,7 @@ it.each(["list", "stack"] as const)("resets only the copy selected in the %s art
   installFifoWebLocks();
   await getSharedAdapter().warmCardDatabase();
   const cards = await realFinishCards(name, "Plains");
-  expect(load_card_database(JSON.stringify(cards))).toBe(4);
+  expect(loadCards(cards)).toBe(4);
   try {
     const seed = renderHook(() => useDeckBuilder({
       format: "Freeform", onFormatChange: vi.fn(), searchFilters: {} as never,
@@ -913,7 +923,7 @@ it.each(["list", "stack"] as const)("resets only the copy selected in the %s art
   } finally {
     uninstallWebLocks();
     await resetSavedDeckLibraryForTests();
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -921,7 +931,7 @@ it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand f
   const medallionName = "Pearl Medallion";
   await getSharedAdapter().warmCardDatabase();
   const cards = await realFinishCards(shelobName, medallionName, lurrusName, signetName);
-  expect(load_card_database(JSON.stringify(cards))).toBe(6);
+  expect(loadCards(cards)).toBe(6);
   try {
     const pin = ({ id, set, collector_number }: PrintingEntry) => ({
       scryfallId: id, setCode: set, collectorNumber: collector_number,
@@ -1000,13 +1010,13 @@ it("projects the unmarked LTR 785 commander as Surge and unmarked opening-hand f
     fireEvent.load(image);
     await waitFor(() => expect(image.nextElementSibling).toHaveAttribute("data-card-foil", "surge"));
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it.each(["host bounds", "host admission with the compatibility argument", "replay import"] as const)(
   "checks every seat at %s", async (entry) => {
-  expect(load_card_database(JSON.stringify({ forest }))).toBe(1);
+  expect(loadCards({ forest })).toBe(1);
   const seat = (collector_number: string, finish: string | { foil: string }) => ({
     main_deck: Array<string>(60).fill("Forest"), sideboard: [],
     printings: [{ section: "main_deck", name: "Forest", count: 1,
@@ -1062,7 +1072,7 @@ it.each(["host bounds", "host admission with the compatibility argument", "repla
 }, 60_000);
 
 it("preserves saved replay finishes through real playback header decode and seeks", async () => {
-  expect(load_card_database(JSON.stringify(await realFinishCards()))).toBe(2);
+  expect(loadCards(await realFinishCards())).toBe(2);
   try {
     const row = {
       section: "main_deck", name: witnessName, count: 1,
@@ -1117,7 +1127,7 @@ it("preserves saved replay finishes through real playback header decode and seek
       expect(export_game_state_json()).toBe(live);
     }
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -1168,7 +1178,7 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
         terminate() {}
       });
     } else {
-      expect(load_card_database(JSON.stringify(cards))).toBe(4);
+      expect(loadCards(cards)).toBe(4);
     }
     await getSharedAdapter().warmCardDatabase();
     const baseDeck = parseMtgaDeck("Deck\n2 Eternal Witness (CMM) 286");
@@ -1235,7 +1245,7 @@ it.each(["worker", "fallback"] as const)("validates finished runs through the re
     vi.stubGlobal("Worker", originalWorker);
     vi.stubGlobal("fetch", originalFetch);
     vi.stubGlobal("caches", originalCache);
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
     await getSharedAdapter().initialize();
   }
 }, 60_000);
@@ -1536,7 +1546,7 @@ it("shows and launches the saved Gandalf picker choice over a competing pin", as
 
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  load_card_database(JSON.stringify(await realFinishCards(gandalfName, "Island", "Mountain")));
+  loadCards(await realFinishCards(gandalfName, "Island", "Mountain"));
   await resetSavedDeckLibraryForTests();
   installFifoWebLocks();
   try {
@@ -1589,7 +1599,7 @@ it("shows and launches the saved Gandalf picker choice over a competing pin", as
     cleanup();
     uninstallWebLocks();
     await resetSavedDeckLibraryForTests();
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -1602,7 +1612,7 @@ it.each([
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
   const cards = await realFinishCards(fixture.name, "Island", "Mountain");
-  load_card_database(JSON.stringify(cards));
+  loadCards(cards);
   const key = "Saved printed commander";
   const saved = parseMtgaDeck(`Commander\n1 ${fixture.name} (${fixture.set}) ${fixture.collector} ${fixture.marker}\nDeck\n${fixture.main}`);
   localStorage.setItem(STORAGE_KEY_PREFIX + key, JSON.stringify({ ...saved, format: "Commander" }));
@@ -1693,14 +1703,14 @@ it.each([
     seed.mockRestore();
     localStorage.removeItem(ACTIVE_DECK_KEY);
     localStorage.removeItem(STORAGE_KEY_PREFIX + key);
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it.each([rograkhName, rograkhAlias])("launches both copies of %s with default art in Commander Draft", async (first) => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  load_card_database(JSON.stringify(await realFinishCards(rograkhName, "Mountain")));
+  loadCards(await realFinishCards(rograkhName, "Mountain"));
   try {
     expect(await adapter.getCardFaceData(first)).toMatchObject({ round_trip_name: rograkhName });
     const parsed = parseMtgaDeck(`Commander\n1 ${first} (CMR) 197 *F*\n1 ${rograkhName} (CMR) 575 *E*\nDeck\n58 Mountain`);
@@ -1715,7 +1725,7 @@ it.each([rograkhName, rograkhAlias])("launches both copies of %s with default ar
       await expectCommanderArt(object, undefined, rograkhCanonical.id, undefined);
     }
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -1761,7 +1771,7 @@ it.each([
 ])("saves and places the printed commanders from real $view controls", async ({ labels, main, lines, printings, art, view }) => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  load_card_database(JSON.stringify(await realFinishCards("Plains", "Mountain", ...labels)));
+  loadCards(await realFinishCards("Plains", "Mountain", ...labels));
   installFifoWebLocks();
   try {
     await resetSavedDeckLibraryForTests();
@@ -1812,14 +1822,14 @@ it.each([
     localStorage.removeItem(key);
   } finally {
     uninstallWebLocks();
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
 it("places an imported CLB 520 etched Background", async () => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  load_card_database(JSON.stringify(await realFinishCards(wilsonName, giantsName)));
+  loadCards(await realFinishCards(wilsonName, giantsName));
   try {
     const deck = parseMtgaDeck(`Commander\n1 ${wilsonName} (CLB) 411 *F*\n1 ${giantsName} (CLB) 520 *E*\nDeck\n98 Forest`);
     const player = await submitParsedDeck(deck, plain);
@@ -1829,7 +1839,7 @@ it("places an imported CLB 520 etched Background", async () => {
     await expectCommanderArt(placed[0], { set_code: "clb", collector_number: "411", finish: standardFoil }, wilsonFoilPrinting.id, "standard");
     await expectCommanderArt(placed[1], { set_code: "clb", collector_number: "520", finish: "etched" }, giantsEtchedPrinting.id, "etched");
   } finally {
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);
 
@@ -1837,7 +1847,7 @@ it("places an imported CLB 520 etched Background", async () => {
 it("drops a real affirmative pairing answer after the editor removes the first designation", async () => {
   const adapter = getSharedAdapter();
   await adapter.warmCardDatabase();
-  load_card_database(JSON.stringify(await realFinishCards(ardennName, rograkhName)));
+  loadCards(await realFinishCards(ardennName, rograkhName));
   const realPairing = engineRuntime.commanderPartnerCandidates;
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => { release = resolve; });
@@ -1867,6 +1877,6 @@ it("drops a real affirmative pairing answer after the editor removes the first d
   } finally {
     release();
     pairing.mockRestore();
-    load_card_database(JSON.stringify({ forest }));
+    loadCards({ forest });
   }
 }, 60_000);

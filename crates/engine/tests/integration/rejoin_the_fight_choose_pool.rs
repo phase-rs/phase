@@ -6,51 +6,25 @@
 //! > opponent chooses a creature card in your graveyard that hasn't been chosen.
 //! > Return each card chosen this way to the battlefield under your control.
 //!
-//! The clause NAMES its own zone, so its candidate pool is that zone (CR 608.2c:
-//! instructions are followed in the order written; CR 608.2d: the choice is made
-//! while applying the effect). Two defects met here:
-//!
-//! * **Candidate pool.** `ChooseImperativeAst::FromZone` lowered with
-//!   `ZoneChoiceCandidateSource::Legacy`, which prefers the resolution chain's
-//!   tracked set whenever one exists. The preceding `Mill` publishes one, so the
-//!   spell offered only the three cards it had just milled — and, because every
-//!   selection republishes that set, each later opponent was offered only the
-//!   previous opponent's pick.
-//!
-//! * **Zone owner.** CR 109.5: "your" means the spell's controller. The
-//!   `player_scope` fan-out rebinds `ability.controller` to the iterated player
-//!   and preserves the printed controller in `original_controller`
-//!   (`game/effects/mod.rs:14389-14397`, `:13039-13041`), so
-//!   `resolve_zone_owner` reading `controller` scanned each iterated OPPONENT's
-//!   graveyard.
-//!
-//! Deferred, deliberately, and visible in the expectations below: `"that hasn't
-//! been chosen"` still produces no constraint, so the opponents may re-pick one
-//! another's cards. The `starting with the next opponent in turn order` clause
-//! remains a declared `Unimplemented`.
-//!
-//! Revert-to-red:
-//! * restore `candidate_source: Legacy` in the `FromZone` lowering arm ⇒
-//!   `pool_is_the_casters_whole_graveyard_not_just_the_milled_cards` fails with
-//!   only the milled cards offered.
-//! * restore `ZoneOwner::Controller => Ok(ability.controller)` in
-//!   `resolve_zone_owner` ⇒ `your_graveyard_is_the_casters_not_each_iterated_
-//!   opponents` fails with each opponent offered their own decoy.
+//! The spell names the caster’s entire graveyard. The distributed producer
+//! collects distinct answers before the final instruction returns the set.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-
-const REJOIN_THE_FIGHT: &str = "Mill three cards. Then starting with the next opponent in turn order, each opponent chooses a creature card in your graveyard that hasn't been chosen. Return each card chosen this way to the battlefield under your control.";
+use engine::types::zones::Zone;
 
 /// Every pool the resolution offered, in prompt order, with the chooser.
 fn drive(
     runner: &mut GameRunner,
     spell: engine::types::identifiers::ObjectId,
 ) -> Vec<(PlayerId, Vec<String>)> {
-    let mut commit = runner.cast(spell).free_cast().commit();
+    let mut commit = runner.cast(spell).commit();
     let mut offers: Vec<(PlayerId, Vec<String>)> = Vec::new();
 
     for _ in 0..80 {
@@ -106,9 +80,14 @@ fn board() -> (GameRunner, engine::types::identifiers::ObjectId) {
     let mut scenario = GameScenario::new_n_player(4, 42);
     scenario.at_phase(Phase::PreCombatMain);
 
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Rejoin the Fight", false, REJOIN_THE_FIGHT)
-        .id();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let spell = scenario.add_real_card(P0, "Rejoin the Fight", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..6)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
 
     for name in ["Buried Alpha", "Buried Beta", "Buried Gamma"] {
         scenario.add_creature_to_graveyard(P0, name, 2, 2);

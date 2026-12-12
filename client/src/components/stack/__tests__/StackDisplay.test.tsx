@@ -17,6 +17,7 @@ import {
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { loadScryfallData, type PrintingEntry } from "../../../services/scryfall.ts";
+import { printingsFixtureResponse } from "../../../services/__tests__/printingsFixture.ts";
 import type * as Platform from "../../../services/platform.ts";
 import type { ResolvedAsset } from "../../../services/visualPacks/types.ts";
 import { assetKey, catalogRoot, installedRevision, packId } from "../../../services/visualPacks/types.ts";
@@ -66,13 +67,18 @@ beforeAll(async () => {
     frame_effects: [], full_art: false, faces: [{ normal: `/${id}.jpg` }],
   })) };
   catalog[OTHER_ORACLE] = [{ ...catalog[ORACLE][0], id: B, faces: [{ normal: `/${B}.jpg` }] }];
-  const gate = new Promise<Response>((resolve) => {
-    admitCatalog = () => resolve(new Response(JSON.stringify(catalog)));
+  const gate = new Promise<void>((resolve) => {
+    admitCatalog = () => resolve();
   });
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-    new URL(String(input), "http://localhost").pathname === "/scryfall-printings.json"
-      ? gate : new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
-        [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }))));
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const printings = printingsFixtureResponse(catalog, String(input));
+    if (printings) {
+      await gate;
+      return printings;
+    }
+    return new Response(JSON.stringify({ [ORACLE]: entry, alpha: entry,
+      [OTHER_ORACLE]: { ...entry, oracle_id: OTHER_ORACLE } }));
+  }));
   for (const id of [A, B, V]) {
     for (const rung of ["small", "normal"] as const) {
       installed.set(encodeCandidateKey("english_printing", [id, 0, "full_card", rung]), [{

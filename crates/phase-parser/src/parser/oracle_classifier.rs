@@ -16,7 +16,12 @@ use crate::parser::oracle_effect::{
 };
 
 pub(crate) fn is_cant_win_lose_compound(lower: &str) -> bool {
-    scan_contains(lower, "can't win the game") && scan_contains(lower, "can't lose the game")
+    // Leading `If` gates belong to the typed static parser. The legacy B20
+    // caller splits this class at every ` and `, which would also split an
+    // Oxford-comma control condition before the static parser can attach it.
+    !tag::<_, _, OracleError<'_>>("if ").parse(lower).is_ok()
+        && scan_contains(lower, "can't win the game")
+        && scan_contains(lower, "can't lose the game")
 }
 
 pub(crate) fn has_roll_die_pattern(lower: &str) -> bool {

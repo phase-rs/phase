@@ -1154,7 +1154,7 @@ describe("DraftPodPage exits", () => {
           },
         },
       } as never;
-      const okResponse = { ok: true, status: 200, text: async () => "{}" };
+      const okResponse = () => new Response("{}", { status: 200 });
       let releaseLoad!: () => void;
       // As the signaling server does, it refuses an id a live peer still holds.
       const live = new Set<string>();
@@ -1173,7 +1173,7 @@ describe("DraftPodPage exits", () => {
           peers.push(peer);
           return peer;
         });
-        vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { releaseLoad = () => resolve(okResponse); })));
+        vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { releaseLoad = () => resolve(okResponse()); })));
         await seedSavedPod(cubePod);
       });
       afterEach(() => { vi.unstubAllGlobals(); });
