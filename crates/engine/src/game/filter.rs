@@ -15315,6 +15315,26 @@ pub fn objects_have_common_quality_value(
     quality_sets_have_common_value(&sets)
 }
 
+/// CR 201.2b: in a multiple-object selection with different names, every
+/// object has a name and no name belongs to two of the selected objects.
+pub(super) fn chosen_quality_sets_satisfy_relation(
+    sets: &[HashSet<String>],
+    quality: &SharedQuality,
+    relation: SharedQualityRelation,
+) -> bool {
+    match relation {
+        SharedQualityRelation::Shares => quality_sets_have_common_value(sets),
+        SharedQualityRelation::DoesNotShare if sets.len() < 2 => true,
+        SharedQualityRelation::DoesNotShare => {
+            let mut seen = HashSet::new();
+            sets.iter().all(|set| {
+                (*quality != SharedQuality::Name || !set.is_empty())
+                    && set.iter().all(|value| seen.insert(value))
+            })
+        }
+    }
+}
+
 pub(super) fn quality_sets_have_common_value(sets: &[HashSet<String>]) -> bool {
     if sets.len() < 2 {
         return true;

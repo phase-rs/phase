@@ -206,13 +206,18 @@ pub(crate) fn latched_source_counters<'a>(
     state: &'a GameState,
     context: &'a crate::types::game_state::TriggerSourceContext,
 ) -> &'a HashMap<CounterType, u32> {
-    &crate::game::filter::exit_lki_for_incarnation(
-        state,
-        context.identity.reference.object_id,
-        context.identity.reference.incarnation,
-    )
-    .unwrap_or(&context.lki)
-    .counters
+    &latched_source_lki(state, context).counters
+}
+
+/// CR 608.2h + CR 400.7: prefer the triggered source's exact exit snapshot
+/// over its trigger-time snapshot when reading a characteristic at resolution.
+fn latched_source_lki<'a>(
+    state: &'a GameState,
+    context: &'a crate::types::game_state::TriggerSourceContext,
+) -> &'a crate::types::game_state::LKISnapshot {
+    let reference = context.identity.reference;
+    crate::game::filter::exit_lki_for_incarnation(state, reference.object_id, reference.incarnation)
+        .unwrap_or(&context.lki)
 }
 
 /// Digital-only Alchemy: the intensity of the resolving ability's source, read
@@ -240,11 +245,9 @@ fn source_intensity(
     if let Some(source) = ctx.trigger_source.as_ref() {
         return match source.source_read(state) {
             crate::types::game_state::TriggerSourceRead::ExactLive(object) => object.intensity,
-            crate::types::game_state::TriggerSourceRead::Latched(context) => exit_intensity(
-                context.identity.reference.object_id,
-                context.identity.reference.incarnation,
-            )
-            .unwrap_or(context.lki.intensity),
+            crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                latched_source_lki(state, context).intensity
+            }
         };
     }
     let live = state.objects.get(&ctx.source);
@@ -380,7 +383,7 @@ fn cards_exiled_this_turn_for_context(state: &GameState, ctx: &QuantityContext) 
 /// non-object population feed characteristic extraction without smuggling
 /// history into `TargetFilter` (which is object/zone-oriented and is consumed by
 /// targeting legality, the layer system, and combat).
-enum CharacteristicView<'a> {
+pub(super) enum CharacteristicView<'a> {
     Object(&'a crate::game::game_object::GameObject),
     Lki(&'a crate::types::game_state::LKISnapshot),
     AttackDeclaration(Box<crate::types::game_state::AttackDeclarationRecord>),
@@ -431,7 +434,7 @@ impl<'a> CharacteristicView<'a> {
     /// Reads the characteristic supplied by this population member. In
     /// particular, an attack declaration record must not be re-resolved through
     /// the live object: Pack Tactics is defined by the declaration event.
-    fn property_value(&self, property: ObjectProperty) -> Option<i32> {
+    pub(super) fn property_value(&self, property: ObjectProperty) -> Option<i32> {
         match (self, property) {
             (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power,
             (CharacteristicView::Object(obj), ObjectProperty::Toughness) => obj.toughness,
@@ -1597,7 +1600,7 @@ fn duration_is_cast_stable_for_pre_cast(duration: &Duration) -> bool {
 
 fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionConstraint) -> bool {
     match constraint {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => {
+        TargetSelectionConstraint::Total { value, .. } => {
             quantity_is_cast_stable_for_pre_cast(value)
         }
         TargetSelectionConstraint::DifferentTargetPlayers
@@ -9767,10 +9770,16 @@ where
         // call with no ability (statics, whose source is on the battlefield, and
         // direct unit reads) defaults to the look-back read.
         ObjectScope::Source => {
-            if ctx.trigger_source.is_some() {
-                return source_lki_for_context(state, &ctx)
-                    .and_then(|lki| lki_extract(&lki))
-                    .unwrap_or(0);
+            if let Some(source) = ctx.trigger_source.as_ref() {
+                return match source.source_read(state) {
+                    crate::types::game_state::TriggerSourceRead::ExactLive(object) => {
+                        obj_extract(object)
+                    }
+                    crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                        lki_extract(latched_source_lki(state, context))
+                    }
+                }
+                .unwrap_or(0);
             }
             let expects_battlefield = ability.is_none_or(|a| a.trigger_source.is_some());
             if expects_battlefield {
@@ -12110,7 +12119,8 @@ mod tests {
         };
         definition
             .target_constraints
-            .push(TargetSelectionConstraint::TotalManaValue {
+            .push(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: graveyard_count.clone(),
             });
