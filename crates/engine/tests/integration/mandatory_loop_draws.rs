@@ -6347,6 +6347,30 @@ fn dualcaster_edict(
     seed: u64,
     p0_cards: &[&str],
 ) -> (GameState, ObjectId) {
+    let (state, edict, _) = dualcaster_edict_until(db, seats, seed, p0_cards, |waiting_for| {
+        matches!(
+            waiting_for,
+            WaitingFor::LoopShortcut { .. } | WaitingFor::NamedChoice { .. }
+        )
+    });
+    (state, edict)
+}
+
+/// The d20s the driven actions rolled: the most in one action, and the count between each
+/// Worldgorger Dragon entry and the next.
+struct Rolls {
+    most_in_one_action: usize,
+    per_dragon_entry: Vec<usize>,
+}
+
+/// [`dualcaster_edict`]'s board, driven until `stop` holds.
+fn dualcaster_edict_until(
+    db: &'static engine::database::card_db::CardDatabase,
+    seats: u8,
+    seed: u64,
+    p0_cards: &[&str],
+    stop: impl Fn(&WaitingFor) -> bool,
+) -> (GameState, ObjectId, Rolls) {
     let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
     let dragon = scenario.add_real_card(P0, "Worldgorger Dragon", Zone::Graveyard, db);
@@ -6373,20 +6397,37 @@ fn dualcaster_edict(
     runner.state_mut().rng = GameRng::seed_from_u64(seed);
     drop(runner.cast(edict).commit());
     drop(runner.cast(animate).target_object(dragon).commit());
-    for beat in 0..120 {
+    let mut rolls = Rolls {
+        most_in_one_action: 0,
+        per_dragon_entry: vec![0],
+    };
+    for beat in 0..200 {
         let state = runner.state();
-        if matches!(
-            state.waiting_for,
-            WaitingFor::LoopShortcut { .. } | WaitingFor::NamedChoice { .. }
-        ) {
+        if stop(&state.waiting_for) {
             break;
         }
         let Some(action) = archer_beat(state, beat, animate) else {
             break;
         };
-        runner.act(action).expect("legal");
+        let result = runner.act(action).expect("legal");
+        let mut rolled = 0;
+        for event in &result.events {
+            match event {
+                GameEvent::DieRolled { .. } => {
+                    rolled += 1;
+                    *rolls.per_dragon_entry.last_mut().expect("an entry") += 1;
+                }
+                GameEvent::ZoneChanged {
+                    object_id,
+                    to: Zone::Battlefield,
+                    ..
+                } if *object_id == dragon => rolls.per_dragon_entry.push(0),
+                _ => {}
+            }
+        }
+        rolls.most_in_one_action = rolls.most_in_one_action.max(rolled);
     }
-    (runner.state().clone(), edict)
+    (runner.state().clone(), edict, rolls)
 }
 
 /// CR 707.10 + CR 101.3 + CR 104.4b: Dualcaster Mage ("When this creature enters, copy target
@@ -6479,6 +6520,39 @@ fn a_tie_among_forced_dice_is_no_way_to_stop_the_loop() {
     assert_eq!(
         (runner.state().waiting_for.clone(), accepts),
         (WaitingFor::GameOver { winner: None }, seats - 1)
+    );
+}
+
+/// CR 104.4b + CR 707.10: with a second Dualcaster Mage ("When this creature enters, copy target
+/// instant or sorcery spell."), each cycle copies Myrkul's Edict twice, and each copy rolls its own
+/// d20 ("1—9 | Choose an opponent. That player sacrifices a creature of their choice."). The proof
+/// holds one natural for every d20 it replays, so two rolls in one cycle keep the offer's count
+/// even though no result here can stop the loop; one Mage rolls once a cycle and is offered
+/// without end.
+#[test]
+fn a_cycle_rolling_in_two_resolutions_keeps_its_count() {
+    let Some(db) = shared_card_db() else { return };
+    let offer = |waiting_for: &WaitingFor| matches!(waiting_for, WaitingFor::LoopShortcut { .. });
+    let largest = |rolls: &Rolls| rolls.per_dragon_entry.iter().copied().max();
+
+    let (once, _, rolls) = dualcaster_edict_until(db, 2, 4, &[], offer);
+    assert_eq!(largest(&rolls), Some(1), "reach: one d20 a cycle");
+    assert_eq!(offered_count(&once), &IterationCount::WithoutEnd);
+
+    let (twice, edict, rolls) = dualcaster_edict_until(db, 2, 4, &["Dualcaster Mage"], offer);
+    assert_eq!(
+        (rolls.most_in_one_action, largest(&rolls)),
+        (1, Some(2)),
+        "reach: two d20s a cycle, in separate actions: {:?}",
+        rolls.per_dragon_entry
+    );
+    assert!(
+        twice.stack.iter().any(|entry| entry.id == edict),
+        "reach: the cast Edict is still beneath"
+    );
+    assert_eq!(
+        offered_count(&twice),
+        &IterationCount::Fixed(MAX_SHORTCUT_CYCLES_MIRROR)
     );
 }
 

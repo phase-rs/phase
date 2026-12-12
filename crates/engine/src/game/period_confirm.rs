@@ -1393,9 +1393,11 @@ struct OutcomeRecord {
     kept: u64,
     /// The outcomes of kept draws, drawn or not, that open a choice a card names.
     choices: Vec<DrawnResult>,
-    /// A step showed what no one forced outcome reproduces: several dice or coins at once, or a
-    /// roll with no numerical result.
+    /// A step showed what no one forced outcome reproduces: several dice or coins at once, a roll
+    /// with no numerical result, or a second drawing step before the period's frame came round.
     unforceable: bool,
+    /// The steps that drew an outcome since the replay last passed the period's frame.
+    period_drawing_steps: u32,
     written: Written,
     lifetime: Option<Lifetime>,
 }
@@ -1610,11 +1612,17 @@ impl BeforeStep {
 }
 
 impl OutcomeRecord {
+    /// The replay passed the period's frame.
+    fn came_round(&mut self) {
+        self.period_drawing_steps = 0;
+    }
+
     /// Notes the step from `before` to `after`, which drew `drawn` outcomes and emitted `events`.
     fn note(&mut self, before: BeforeStep, after: &GameState, drawn: u64, events: &[GameEvent]) {
         let fed_a_player = before.players != player_marks(after);
         if drawn > 0 {
             self.kept += drawn;
+            self.period_drawing_steps += 1;
             let keyed = keyed_triggers(after, events);
             // CR 603.5 + CR 104.4b: an outcome the replay did not draw may still open a choice.
             let keyed_choices = possible_outcomes(events).into_iter().filter(|outcome| {
@@ -1635,8 +1643,9 @@ impl OutcomeRecord {
                     self.choices.push(choice);
                 }
             }
-            // One forced outcome cannot stand for several dice or coins shown at once, and a planar
-            // roll has no numerical result to force (CR 706.7).
+            // One forced outcome holds every draw of its kind, so it cannot stand for several dice
+            // or coins shown at once or drawn in two steps of one period, and a planar roll has no
+            // numerical result to force (CR 706.7).
             let shown = events
                 .iter()
                 .filter(|event| {
@@ -1647,6 +1656,7 @@ impl OutcomeRecord {
                 })
                 .count();
             self.unforceable |= shown > 1
+                || self.period_drawing_steps > 1
                 || events.iter().any(|event| {
                     matches!(
                         event,
@@ -1862,7 +1872,7 @@ impl OutcomesAdmitted {
     }
 
     /// The outcomes of draws kept since this guard was entered that open a named choice, and
-    /// whether a step showed what no one forced outcome reproduces.
+    /// whether the replay showed what no one forced outcome reproduces.
     fn choices(&self) -> (Vec<DrawnResult>, bool) {
         self.with(|record| (record.choices.clone(), record.unforceable))
     }
@@ -2725,12 +2735,18 @@ fn replay_cycle_ordered(
             }
             if stop.is_some() {
                 last_priority = Some(replay.clone());
-            } else if beat > 0
-                && end.reached(start, replay)
-                && (cycle_complete(items, &done)
-                    || (end.departed(replay) && only_answers_unmade(items, &done)))
-            {
-                return Ok(performed);
+            } else if beat > 0 && end.reached(start, replay) {
+                // A draw after the frame comes round belongs to the period's next repetition.
+                OUTCOMES.with(|record| {
+                    if let Some(record) = record.borrow_mut().as_mut() {
+                        record.came_round();
+                    }
+                });
+                if cycle_complete(items, &done)
+                    || (end.departed(replay) && only_answers_unmade(items, &done))
+                {
+                    return Ok(performed);
+                }
             }
             // An answer whose prompt never comes within the step stays pending for a later prompt.
             // CR 117.4: passing on an empty stack ends the step, so only a period inside one step
@@ -5154,7 +5170,7 @@ pub(crate) struct MandatoryReading {
     pub(crate) offered: OfferedCount,
 }
 
-/// The outcomes a mandatory reading kept that open a named choice, and whether a step showed
+/// The outcomes a mandatory reading kept that open a named choice, and whether the replay showed
 /// what no one forced outcome reproduces.
 pub(crate) struct OfferedCount {
     choices: Vec<DrawnResult>,
@@ -5295,7 +5311,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
 }
 
 /// CR 104.4b + CR 608.2d: whether a recorded choice-opening outcome may stop the loop: one
-/// whose every-option `proof` does not continue, or any when a step showed what no one forced
+/// whose every-option `proof` does not continue, or any when the replay showed what no one forced
 /// outcome reproduces.
 fn an_outcome_may_stop(
     choices: &[DrawnResult],
@@ -8733,6 +8749,50 @@ mod tests {
         assert_eq!(noted(&[planar], true), (true, true));
         assert_eq!(noted(&[die(Some(3)), die(Some(9))], false), (true, false));
         assert!(an_outcome_may_stop(&[opened], false, |_| OptionProof::Ends));
+    }
+
+    /// CR 104.4b: a second drawing step before the period's frame comes round keeps the count.
+    #[test]
+    fn a_period_drawing_in_two_steps_keeps_the_count() {
+        let state = GameState::new_two_player(7);
+        let d20 = GameEvent::DieRolled {
+            player_id: PlayerId(0),
+            sides: 20,
+            result: Some(3),
+            pre_entry_source: None,
+        };
+        let coin = GameEvent::CoinFlipped {
+            player_id: PlayerId(0),
+            won: true,
+        };
+        let opened = DrawnResult::Die {
+            sides: 20,
+            natural: 7,
+        };
+        let periods = |periods: &[&[(u64, &[GameEvent])]]| {
+            let mut record = OutcomeRecord::default();
+            for steps in periods {
+                record.came_round();
+                for &(drawn, events) in steps.iter() {
+                    let mut before = BeforeStep::of(&state);
+                    before.branch_choices = vec![opened];
+                    record.note(before, &state, drawn, events);
+                }
+            }
+            let stops = an_outcome_may_stop(&record.choices, record.unforceable, |_| {
+                OptionProof::Continues
+            });
+            (record.unforceable, stops)
+        };
+        let one = std::slice::from_ref(&d20);
+        assert_eq!(periods(&[&[(1, one), (1, one)]]), (true, true));
+        assert_eq!(
+            periods(&[&[(1, one), (1, std::slice::from_ref(&coin))]]),
+            (true, true)
+        );
+        assert_eq!(periods(&[&[(1, one)], &[(1, one)]]), (false, false));
+        assert_eq!(periods(&[&[(2, one)]]), (false, false));
+        assert_eq!(periods(&[&[(1, one), (0, &[])]]), (false, false));
     }
 
     /// CR 706.2 + CR 705.1: a held forced outcome shows on every draw of its kind and on no
