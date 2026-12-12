@@ -1881,7 +1881,15 @@ for (const view of cornerViews) {
       const shown = Math.min(offers, view.offerRows);
       // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
       const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
-      expect(m.panel!.w).toBeCloseTo(view.panel[0], 1);
+      // A wide system font (the hosted runner's DejaVu Sans) widens the rail only so that a one-line offer row keeps its whole name.
+      if (m.panel!.w > view.panel[0] + 0.05) {
+        const offerLines = m.rows.filter((row) => row.kind === "offers").flatMap((row) => row.buttons.map((b) => b.lineCount));
+        expect(offerLines.length).toBeGreaterThan(0);
+        expect(Math.max(...offerLines)).toBe(1);
+        expect(m.panel!.w).toBeLessThan(view.panel[0] * 1.2);
+      } else {
+        expect(m.panel!.w).toBeCloseTo(view.panel[0], 1);
+      }
       labelled(m.panel!.h, `${offers} offer rows: ${shown} shown`).toBeCloseTo(view.panel[1] + shown * (view.offer + view.gap) + stacked, 1);
       const h = heights(m);
       expect(h.primary).toEqual([view.primary]);
@@ -1931,6 +1939,23 @@ for (const view of cornerViews) {
       expectCleanPanel(picked, { touch: view.touch });
     });
 
+    test("a double click on Attack with All never reaches Confirm Attackers", async ({ page }) => {
+      await load(page, { scene: "attackers" });
+      const first = page.locator(".corner-action-secondary button").first();
+      await expect(first).toHaveText(/^Attack with All/);
+      const box = (await first.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const buttonAt = () => page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest("button")?.textContent?.trim() ?? null, [x, y]);
+      // The first click arms the selection and redraws the panel; the second lands on the same screen point.
+      await page.mouse.click(x, y);
+      await expect(page.getByRole("button", { name: /^Confirm Attackers/ })).toBeVisible();
+      expect(await buttonAt()).toBe("Clear Attackers");
+      await page.mouse.click(x, y);
+      // Whether the app reads the second click as the same tap or as Clear Attackers, nothing was declared:
+      // the attackers prompt is still up and no declaration moved the game on.
+      await expect(page.locator(".corner-action-panel button", { hasText: /^(Attack with All|Attack with None|Confirm Attackers|Clear Attackers)/ }).first()).toBeVisible();
+    });
+
     if (view.deep) {
       test("six offers: the list scrolls a whole row at a time and every offer is reachable", async ({ page }) => {
         const m = await load(page, { scene: "tapped", licidCount: 6 });
@@ -1945,6 +1970,18 @@ for (const view of cornerViews) {
         // Six rows show whole where the screen is tall enough; on the short ones the list scrolls.
         expect(reach.scrollable).toBe(view.offerRows < 6);
         expect(reach.reachable).toEqual([true, true, true, true, true, true]);
+        if (view.offerRows < 6) {
+          // A wheel over the list, as a player would use it, brings the last offer under the pointer.
+          const list = page.locator(".corner-action-offers");
+          const listBox = (await list.boundingBox())!;
+          await page.mouse.move(listBox.x + listBox.width / 2, listBox.y + listBox.height / 2);
+          await page.mouse.wheel(0, 2000);
+          await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+          const last = page.locator(".corner-action-offers button").last();
+          const lastBox = (await last.boundingBox())!;
+          const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.textContent?.trim() ?? null, [lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2]);
+          expect(hit).toBe((await last.textContent())?.trim());
+        }
       });
 
       test("German labels: the companion offer and the spell window", async ({ page }) => {
@@ -2217,9 +2254,11 @@ for (const { change, portrait, landscape } of orientationCases) test(`a first-ru
   // dy keeps the short hint clear (wide.top + dy >= rows bottom), puts the tall
   // hint over the rows (tall.top + dy < rows bottom) and keeps the tall
   // footprint's prediction a covering on the wide-rail board.
-  const lowest = wide.rowsBottom - wide.top + 8;
-  const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 8;
-  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(8);
+  // The corner panel is two rows tall, which leaves the park room about 36 px smaller than with the one-row panel;
+  // DejaVu Sans leaves about 10 px (the second pair about 5 px), so each condition is kept 1 px clear.
+  const lowest = wide.rowsBottom - wide.top + 1;
+  const highest = Math.min(tall.rowsBottom - tall.top, wide.rowsBottom - wide.top - wide.height + tall.height) - 1;
+  expect(highest - lowest, "premise: a park position meets all three").toBeGreaterThan(1);
   const dy = Math.round((lowest + highest) / 2);
   await openCustomizeLayout(page);
   await dragRail(page, dy);
@@ -2730,6 +2769,12 @@ test.describe("1920x1080: the attack target picker", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("Choose Attack Target");
+    // The picker is portaled after the whole rail, so it takes focus: Tab stays inside it and Escape returns to Confirm.
+    // The focus scope's host is the dialog's grandparent (dialog > backdrop > host).
+    const focusInPicker = () => dialog.evaluate((el) => el.parentElement!.parentElement!.contains(document.activeElement));
+    await expect.poll(focusInPicker).toBe(true);
+    await page.keyboard.press("Tab");
+    expect(await focusInPicker(), "Tab stays inside the picker").toBe(true);
     const { backdrop, card, inRail, parentIsBody } = await dialog.evaluate((el) => {
       const backdrop = el.parentElement!.getBoundingClientRect();
       const card = el.getBoundingClientRect();
@@ -2737,7 +2782,7 @@ test.describe("1920x1080: the attack target picker", () => {
         backdrop: [backdrop.x, backdrop.y, backdrop.width, backdrop.height],
         card: [card.x, card.y, card.width, card.height],
         inRail: Boolean(el.closest("[data-mobile-action-right]")),
-        parentIsBody: el.parentElement!.parentElement === document.body,
+        parentIsBody: el.parentElement!.parentElement!.parentElement === document.body,
       };
     });
     expect(inRail, "the picker is not inside the corner rail").toBe(false);
@@ -2747,5 +2792,9 @@ test.describe("1920x1080: the attack target picker", () => {
     expect(card[0] + card[2] / 2).toBeCloseTo(960, 0);
     expect(card[1] + card[3] / 2).toBeCloseTo(540, 0);
     expect(card[2]).toBeGreaterThan(300);
+    // Escape closes the picker and hands focus back to the control that opened it.
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(panel.getByRole("button", { name: /^Confirm Attackers/ })).toBeFocused();
   });
 });

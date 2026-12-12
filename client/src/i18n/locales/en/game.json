@@ -2926,7 +2926,6 @@
   },
   "status": {
     "chooseAttackers": "Choose attackers",
-    "passingTurn": "Passing turn",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

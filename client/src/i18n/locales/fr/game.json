@@ -2926,7 +2926,6 @@
   },
   "status": {
     "chooseAttackers": "Choisir attaquants",
-    "passingTurn": "Passage du tour",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

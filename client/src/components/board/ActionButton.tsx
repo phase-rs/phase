@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
@@ -13,6 +13,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
+import { FocusScope } from "../ui/FocusScope.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
@@ -156,6 +157,13 @@ export function ActionButton() {
 
   // Attack target picker visibility (multiplayer)
   const [showTargetPicker, setShowTargetPicker] = useState(false);
+  // The picker is portaled to the body, after every control in tab order, so it takes focus on open
+  // and hands it back to the control that opened it.
+  const pickerHost = useRef<HTMLDivElement>(null);
+  const pickerReturn = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (showTargetPicker) pickerReturn.current = document.activeElement as HTMLElement | null;
+  }, [showTargetPicker]);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -372,14 +380,14 @@ export function ActionButton() {
       disabled={blocked || autoPassRefused}
       onClick={showIdle ? undefined : () => void dispatchPassTurn()}
       aria-describedby={showIdle ? undefined : passToEndTooltipId}
-      className={cornerButtonClass("secondary", "secondary", blocked || autoPassRefused)}
+      className={cornerButtonClass("secondary", "secondary", blocked || autoPassRefused, "corner-action-turn")}
     >
       <span>
         {passWords.head}
         {/* The arrow stays with the last word, so it never wraps onto a line alone. */}
         <span className="whitespace-nowrap">
-          {passWords.last}{" "}
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="inline-block size-3 align-text-bottom" aria-hidden>
+          {passWords.last}
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="ml-[0.25em] inline-block size-3 align-text-bottom" aria-hidden>
             <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
           </svg>
         </span>
@@ -621,13 +629,19 @@ export function ActionButton() {
       {/* The rail is a size container (layout containment), which would make this
           fixed full-screen picker fill the rail instead of the screen. */}
       {showTargetPicker && createPortal(
-        <AttackTargetPicker
-          validTargets={validAttackTargets}
-          validTargetsByAttacker={validAttackTargetsByAttacker}
-          selectedAttackers={selectedAttackers}
-          onConfirm={handleTargetPickerConfirm}
-          onCancel={() => setShowTargetPicker(false)}
-        />,
+        <FocusScope active containerRef={pickerHost} returnFocusRef={pickerReturn} onEscape={() => setShowTargetPicker(false)}>
+          {({ onKeyDown }) => (
+            <div ref={pickerHost} tabIndex={-1} onKeyDown={onKeyDown} className="outline-none">
+              <AttackTargetPicker
+                validTargets={validAttackTargets}
+                validTargetsByAttacker={validAttackTargetsByAttacker}
+                selectedAttackers={selectedAttackers}
+                onConfirm={handleTargetPickerConfirm}
+                onCancel={() => setShowTargetPicker(false)}
+              />
+            </div>
+          )}
+        </FocusScope>,
         document.body,
       )}
     </>

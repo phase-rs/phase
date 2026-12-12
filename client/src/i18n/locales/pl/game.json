@@ -2926,7 +2926,6 @@
   },
   "status": {
     "chooseAttackers": "Wybierz atakujących",
-    "passingTurn": "Przekazuję turę",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

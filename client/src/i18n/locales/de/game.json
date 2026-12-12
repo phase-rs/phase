@@ -2926,7 +2926,6 @@
   },
   "status": {
     "chooseAttackers": "Angreifer wählen",
-    "passingTurn": "Zugabgabe läuft",
     "yourPriority": "Du hast Priorität",
     "yourPriorityReason": "Du hast Priorität — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",

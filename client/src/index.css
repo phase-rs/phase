@@ -160,6 +160,19 @@
   min-height: var(--corner-secondary-height);
 }
 
+/* Pass turn keeps the width of its own label (the arrow with it) and takes the rest of the row
+   from its neighbours, so a wide system font cannot wrap it; a long translation is capped and wraps. */
+.corner-action-turn {
+  flex: 1 0 auto;
+  max-width: 65%;
+}
+
+@media (width < 64rem) and (orientation: portrait) {
+  .corner-action-turn {
+    max-width: none;
+  }
+}
+
 .corner-action-offers {
   display: flex;
   flex: none;

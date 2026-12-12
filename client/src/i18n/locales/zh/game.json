@@ -2789,7 +2789,6 @@
     "waitingFor": "等待<player>{{player}}</player>",
     "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
     "chooseAttackers": "选择攻击者",
-    "passingTurn": "正在让过回合",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"
   },

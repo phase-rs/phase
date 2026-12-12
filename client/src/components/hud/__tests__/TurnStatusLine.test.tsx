@@ -70,18 +70,6 @@ describe("TurnStatusLine", () => {
     expect(screen.getByRole("status").textContent).toContain("Choose attackers");
   });
 
-  // A running Pass turn is narrated as itself, for the seat that armed it only.
-  it("says a Pass turn is running while the viewer's own request is armed", () => {
-    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } } });
-    const state = createGameState({ active_player: 0 });
-    useGameStore.setState({
-      gameState: { ...state, auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
-    });
-    render(<TurnStatusLine />);
-
-    expect(screen.getByRole("status").textContent).toContain("Passing turn");
-  });
-
   it.each([
     { decision: "attackers", waitingFor: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [101] } }, expected: "Choose attackers" },
     { decision: "blockers", waitingFor: { type: "DeclareBlockers", data: { player: 0, valid_blocker_ids: [], valid_block_targets: {} } }, expected: "Your priority" },
@@ -97,7 +85,6 @@ describe("TurnStatusLine", () => {
       render(<TurnStatusLine />);
 
       expect(screen.getByRole("status")).toHaveTextContent(expected);
-      expect(screen.getByRole("status")).not.toHaveTextContent("Passing turn");
     },
   );
 
@@ -128,42 +115,6 @@ describe("TurnStatusLine", () => {
     render(<TurnStatusLine />);
 
     expect(screen.getByRole("status").textContent).toContain("Your priority");
-    expect(screen.getByRole("status").textContent).not.toContain("Passing turn");
-  });
-
-  it("does not say a controlled seat's delegated request is running while its controller decides", () => {
-    const envelope = passTurnEnvelopes.delegatedControlled;
-    setup({ seat: 1, waitingFor: waitingForFactory.priority(1).build(), state: { stack: ONE_STACK_ENTRY } });
-    useGameStore.setState({
-      gameState: { ...createGameState({ stack: ONE_STACK_ENTRY }), auto_pass: envelopeAutoPass(envelope) },
-      viewerInteraction: envelope.viewerInteraction,
-      autoPassRecommended: false,
-    });
-    render(<TurnStatusLine />);
-
-    expect(screen.getByRole("status").textContent).not.toContain("Passing turn");
-  });
-
-  it("says a Pass turn is running at the viewer's own window while the engine recommends passing", () => {
-    setup({ seat: 0, waitingFor: waitingForFactory.priority(0).build() });
-    useGameStore.setState({
-      gameState: { ...createGameState(), auto_pass: { 0: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
-      autoPassRecommended: true,
-    });
-    render(<TurnStatusLine />);
-
-    expect(screen.getByRole("status").textContent).toContain("Passing turn");
-  });
-
-  it("does not say so for another seat's request", () => {
-    setup({ seat: 0, waitingFor: { type: "Priority", data: { player: 1 } } });
-    const state = createGameState({ active_player: 0 });
-    useGameStore.setState({
-      gameState: { ...state, auto_pass: { 1: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } } },
-    });
-    render(<TurnStatusLine />);
-
-    expect(screen.getByRole("status")).not.toHaveTextContent("Passing turn");
   });
 
   // The consent dialog is the prompt; calling it priority, or naming the
